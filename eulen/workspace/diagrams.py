@@ -14,12 +14,15 @@ none of Mermaid's own interactive constructs) and leaves full syntactic validity
 renderer that actually draws it — the same posture `eulen/knowledge/ingestion` takes
 toward a file it sniffs before a real parser touches it.
 
-**`click`/`href`/inline script constructs are refused outright**, because Mermaid supports
-node-level interactivity that can carry a URL or a callback, and a diagram is content a
-model wrote from a student's own conversation — the same untrusted-content posture
-§21.4's retrieval-side choke point takes toward a fetched page, applied here to a
-generated one. The renderer additionally runs with `securityLevel: 'strict'`, which is
-defence in depth rather than the only check.
+**`click`/`href`/`link`/inline script constructs are refused outright**, because Mermaid
+supports node-level interactivity that can carry a URL or a callback, and a diagram is content
+a model wrote from a student's own conversation — the same untrusted-content posture §21.4's
+retrieval-side choke point takes toward a fetched page, applied here to a generated one.
+`link` and `links` are the class- and sequence-diagram spellings of the same statement —
+`link Animal "https://…"` attaches a URL a reader can be sent to — and `securityLevel: 'strict'`
+does not remove an `http(s)` one, so they are refused alongside `click` rather than trusted to
+the sanitizer. The renderer additionally runs with `securityLevel: 'strict'`, which is defence
+in depth rather than the only check.
 
 **Chart rendering needs no new dependency.** The constrained schema below is a bar, line
 or pie chart over labelled data — simple enough to draw as SVG directly, in bounded, pure
@@ -63,6 +66,7 @@ import logging
 import math
 import re
 import time
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -72,6 +76,8 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+
+from eulen.workspace.xml_text import xml_safe
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -89,18 +95,25 @@ MERMAID_DIRECTIVES: Final[tuple[str, ...]] = (
 these is not one of the diagrams this phase supports, whatever else it might parse as."""
 
 _DISALLOWED_PATTERN: Final = re.compile(
-    r"(?im)^[ \t]*click\b"  # Mermaid's interactive-statement keyword, at the start of a line
+    r"(?im)^[ \t]*(?:click|href|links?)\b"  # Mermaid's interactive-statement keywords, line-start
     r"|</?script"  # markup, in either direction
     r"|javascript:"  # a script URL
     r"|%%\s*\{"  # any Mermaid directive block, `%%{init: ...}%%` and `%% {` included
 )
 """Mermaid's interactivity and directive surface, refused outright.
 
-**`click` only means something at the start of a line.** Mermaid's interactive statement is
-`click NodeId ...` — the URL (`href`) or callback it attaches lives only inside one — so the
-anchored keyword refuses every interactive statement, while a node the model labelled `Click to
-expand` is ordinary text and validates. Matching the word anywhere refused
-`A[Click button] --> B`, which is not interactivity.
+**Every interactivity keyword is refused, in every family's spelling.** Mermaid attaches a URL
+or a callback to a node through a statement whose first word is `click` (flowchart), `href`
+(flowchart's URL form), or `link`/`links` (class and sequence diagrams — `link Animal
+"https://…"` is the class-diagram statement, `links` the sequence-diagram one). Each is anchored
+to the start of a line, because that is where the keyword has to be to be a statement, and
+because a node the model labelled `Click to expand` is ordinary text and validates. Measured
+2026-10-23: the pattern this replaces named only `click`, so `link`/`links`/`href` statements
+passed validation while this module's docstring promised interactivity was refused. Under
+`securityLevel: 'strict'` Mermaid's `sanitizeUrl` neutralises `javascript:`, `data:` and
+`vbscript:` but returns an `http(s)` link intact, so what got through was a clickable external
+link inside a diagram. `linkStyle` — a styling statement, and no URL — is not matched, because
+the word boundary after `link` falls inside it.
 
 **Any `%%{ ... }%%` directive, not only `init`**, with or without space before the brace.
 Mermaid accepts `init` and its alias `initialize` (and `wrap`), all of which reconfigure the
@@ -132,6 +145,14 @@ class DiagramInvalidReason(StrEnum):
 
     DISALLOWED_CONSTRUCT = "disallowed_construct"
     """Interactivity, an init directive or markup (`_DISALLOWED_PATTERN`)."""
+
+    TOO_LARGE = "too_large"
+    """A valid chart whose drawing would take the answer past `MAX_ANSWER_SVG_CHARACTERS`.
+
+    A member of its own, decided 2026-10-24, rather than `MALFORMED` or `TOO_LONG`: either
+    would describe a valid chart falsely, and the client writes per-reason copy. A client that
+    renders every `invalid` block as its source needs no new behaviour; only one that switches
+    over the members exhaustively needs a new arm."""
 
     MALFORMED = "malformed"
     """A chart that is not JSON, or not the constrained schema."""
@@ -186,8 +207,15 @@ class ChartSpec(BaseModel):
             if len(self.series) != 1:
                 raise ValueError("a pie chart takes exactly one series")
             values = self.series[0].values
-            if any(value < 0 for value in values) or sum(values) <= 0:
+            total = sum(values)
+            if any(value < 0 for value in values) or total <= 0:
                 raise ValueError("a pie chart's values are shares: none negative, not all zero")
+            # Every value is finite, but their sum need not be: measured 2026-10-23, two shares
+            # of 1e308 summed to `inf`, passed validation, and `_render_pie` then divided each
+            # share by infinity — a sweep of 0.0 — so the "valid" chart drew no wedge at all.
+            # A total no float can hold is not a set of shares.
+            if not math.isfinite(total):
+                raise ValueError("a pie chart's values must add up to a finite total")
 
 
 def validate_mermaid(spec: str, *, max_characters: int) -> MermaidSpec:
@@ -195,14 +223,24 @@ def validate_mermaid(spec: str, *, max_characters: int) -> MermaidSpec:
     interactive constructs a generated diagram never needs.
     """
     stripped = _bounded(spec, max_characters=max_characters)
-    first_line = stripped.splitlines()[0].strip()
+    # The first line that is neither blank nor a comment. Mermaid's own comment is a line
+    # beginning `%%` and it may precede the directive — a specification opening with one is a
+    # valid diagram, and reading only the literal first line refused it (measured 2026-10-23).
+    opening = next(
+        (
+            candidate
+            for line in markdown_lines(stripped)
+            if (candidate := line.strip()) and not candidate.startswith("%%")
+        ),
+        "",
+    )
     # The whole first word, not a prefix of it: `startswith` accepted `graphviz` because it
     # begins with `graph`, letting a diagram through that Mermaid cannot parse.
-    directive = first_line.split(maxsplit=1)[0] if first_line else ""
+    directive = opening.split(maxsplit=1)[0] if opening else ""
     if directive not in MERMAID_DIRECTIVES:
         raise DiagramValidationError(
             DiagramInvalidReason.UNSUPPORTED_KIND,
-            f"{first_line!r} does not open with a recognised Mermaid directive",
+            f"{opening!r} does not open with a recognised Mermaid directive",
         )
     if _DISALLOWED_PATTERN.search(stripped):
         raise DiagramValidationError(
@@ -258,6 +296,23 @@ def _bounded(spec: str, *, max_characters: int) -> str:
     return stripped
 
 
+_MARKDOWN_LINE_ENDING: Final = re.compile(r"\r\n|\r|\n")
+
+
+def markdown_lines(text: str) -> list[str]:
+    """`text` split into the lines CommonMark numbers — which is what a token's `map` indexes.
+
+    **Not `str.splitlines()`.** CommonMark ends a line at `\\n`, `\\r\\n` or `\\r` and nowhere
+    else, while `splitlines()` also breaks on `\\x0b`, `\\x0c`, `\\x1c`–`\\x1e`, `\\x85`,
+    `\\u2028` and `\\u2029`. Any of those inside an answer shifts every later line against the
+    parser's own numbering, so a line read by number is the wrong line: measured 2026-10-23,
+    a `\\u2028` in a paragraph above a diagram made a *closed* block read as unterminated
+    (so a valid diagram exported as source) and an *unclosed* one read as closed (so a
+    truncated diagram was drawn as the whole thing).
+    """
+    return _MARKDOWN_LINE_ENDING.split(text)
+
+
 # ------------------------------------------------------------------ rendered output ---
 
 RASTER_SCALE: Final = 2
@@ -303,6 +358,26 @@ _LEGEND_ROW_HEIGHT: Final = 16
 _AXIS_TICKS: Final = 4
 _PIE_LEGEND_ITEM_WIDTH: Final = 140
 _PIE_LEGEND_TOP: Final = _CHART_HEIGHT - _MARGIN + 8
+_LEGEND_FONT_SIZE: Final = 11
+"""The size a legend entry is set in, in CSS pixels — `font-size="11"` on every legend label."""
+
+_LEGEND_TEXT_INDENT: Final = 14
+"""Where a legend entry's label starts, in CSS pixels from the entry's swatch: the 10-pixel
+swatch and the 4-pixel gap after it."""
+
+_ADVANCE_EM: Final = 0.62
+"""A conservative average glyph advance, as a fraction of the font size.
+
+Only ever used to decide where to *stop* a legend label, never to place text: the drawing names
+a font stack and never loads a font file, so no exact measure exists here, and erring wide
+leaves a label short rather than past the edge. 0.62 em is above the average lowercase advance
+of Noto Sans (about 0.5 em) and above Noto Naskh Arabic's (about 0.45 em)."""
+
+_WIDE_ADVANCE_EM: Final = 1.0
+"""The advance assumed for a glyph that may be as wide as its em: capitals like `M` and `W`,
+digits set wide, and every East Asian character."""
+
+_WIDE_GLYPHS: Final = frozenset("MWmw@%#&")
 _PALETTE: Final[tuple[str, ...]] = (
     "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2",
     "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD",
@@ -319,14 +394,58 @@ a space would name no installed face."""
 
 
 def _escape(text: str) -> str:
+    """`text` as SVG character data, or as an attribute value.
+
+    An SVG is XML, so the text is made XML-safe first. `ChartSpec` bounds a label's *length*
+    only, and measured 2026-10-23 an escaped `U+0001` in a category left the drawing ill-formed
+    (`not well-formed (invalid token)`): WeasyPrint then dropped the image without failing the
+    export, so a blank figure was embedded and the source fallback that exists for exactly this
+    never ran.
+    """
     return (
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+        xml_safe(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
     )
 
 
-def _legend_columns(count: int, width: float) -> int:
-    """How many legend items fit on one row, at least one."""
-    return max(1, int(width // _LEGEND_ITEM_WIDTH))
+def _is_wide(char: str) -> bool:
+    """Whether a glyph may be as wide as its em at legend size."""
+    return char in _WIDE_GLYPHS or unicodedata.east_asian_width(char) in ("W", "F")
+
+
+def _text_width(text: str) -> float:
+    """A conservative estimate of `text`'s width in CSS pixels at `_LEGEND_FONT_SIZE`.
+
+    An estimate, and only ever used to decide where to *stop* a legend label — never to place
+    text. The drawing names a font stack and loads no font file, so no exact measure exists
+    here; erring wide leaves a label short rather than past the canvas edge."""
+    return sum(
+        _LEGEND_FONT_SIZE * (_WIDE_ADVANCE_EM if _is_wide(char) else _ADVANCE_EM) for char in text
+    )
+
+
+def _fitted_label(text: str, width: float) -> str:
+    """`text` cut to fit `width` CSS pixels, ending in an ellipsis where it was cut.
+
+    A legend entry wider than its column is unreadable and runs over its neighbour: measured
+    2026-10-23, a 49-character category in the fourth pie column reached x = 742 on a
+    640-pixel canvas, and an ordinary 40-character series name already overran its column by
+    2 pixels. Cut rather than wrapped, because a legend is a key: a two-line entry misaligns
+    with the row it names."""
+    if _text_width(text) <= width:
+        return text
+    kept = text
+    while kept and _text_width(f"{kept}…") > width:
+        kept = kept[:-1]
+    return f"{kept}…" if kept else ""
+
+
+def _legend_columns(count: int, width: float, item_width: float) -> int:
+    """How many legend items fit on one row: at least one, never more than there are."""
+    return max(1, min(count, int(width // item_width)))
 
 
 def _canvas_height(chart: ChartSpec) -> int:
@@ -337,10 +456,14 @@ def _canvas_height(chart: ChartSpec) -> int:
     so a taller drawing costs nothing.
     """
     if chart.kind == "pie":
-        columns = _legend_columns(len(chart.categories), _CHART_WIDTH - 2 * _MARGIN)
+        columns = _legend_columns(
+            len(chart.categories), _CHART_WIDTH - 2 * _MARGIN, _PIE_LEGEND_ITEM_WIDTH
+        )
         rows = math.ceil(len(chart.categories) / columns)
         return max(_CHART_HEIGHT, _PIE_LEGEND_TOP + rows * _LEGEND_ROW_HEIGHT + 4)
-    columns = _legend_columns(len(chart.series), _CHART_WIDTH - 2 * _MARGIN - 20)
+    columns = _legend_columns(
+        len(chart.series), _CHART_WIDTH - 2 * _MARGIN - 20, _LEGEND_ITEM_WIDTH
+    )
     rows = math.ceil(len(chart.series) / columns)
     return _CHART_HEIGHT + max(0, rows - 1) * _LEGEND_ROW_HEIGHT
 
@@ -496,7 +619,8 @@ def _cartesian_legend(
     band `_canvas_height` grew for it. Unbounded horizontal spacing put a fifth series off the
     right edge, where no viewer could read it.
     """
-    columns = _legend_columns(len(chart.series), plot_width)
+    columns = _legend_columns(len(chart.series), plot_width, _LEGEND_ITEM_WIDTH)
+    label_width = _LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
     parts: list[str] = []
     for series_index, series in enumerate(chart.series):
         colour = _PALETTE[series_index % len(_PALETTE)]
@@ -509,8 +633,9 @@ def _cartesian_legend(
             f'fill="{colour}"/>'
         )
         parts.append(
-            f'<text x="{legend_x + 14:.1f}" y="{legend_y - 1:.1f}" '
-            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(series.name)}</text>'
+            f'<text x="{legend_x + _LEGEND_TEXT_INDENT:.1f}" y="{legend_y - 1:.1f}" '
+            f'font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f"{_escape(_fitted_label(series.name, label_width))}</text>"
         )
     return "".join(parts)
 
@@ -522,7 +647,9 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     radius = min(_CHART_WIDTH, _CHART_HEIGHT) / 2 - _MARGIN - 20
 
     values = chart.series[0].values
-    total = sum(values) or 1.0
+    # No `or 1.0` guard: `ChartSpec` refuses a set whose total is zero or not finite, so a
+    # validated pie's total is a finite positive number by construction.
+    total = sum(values)
     parts: list[str] = []
     angle = -math.pi / 2
     for index, value in enumerate(values):
@@ -553,7 +680,10 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
         )
         angle = end_angle
 
-    columns = _legend_columns(len(chart.categories), _CHART_WIDTH - 2 * _MARGIN)
+    columns = _legend_columns(
+        len(chart.categories), _CHART_WIDTH - 2 * _MARGIN, _PIE_LEGEND_ITEM_WIDTH
+    )
+    label_width = _PIE_LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
     for index, label in enumerate(chart.categories):
         colour = _PALETTE[index % len(_PALETTE)]
         legend_x = _MARGIN + (index % columns) * _PIE_LEGEND_ITEM_WIDTH
@@ -563,8 +693,9 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
             f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" fill="{colour}"/>'
         )
         parts.append(
-            f'<text x="{legend_x + 14}" y="{legend_y + 9}" '
-            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(label)}</text>'
+            f'<text x="{legend_x + _LEGEND_TEXT_INDENT}" y="{legend_y + 9}" '
+            f'font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f"{_escape(_fitted_label(label, label_width))}</text>"
         )
     return "".join(parts), height
 
@@ -587,6 +718,11 @@ def fence_format(info: str) -> DiagramFormat | None:
     return FENCE_LANGUAGES.get(words[0].lower()) if words else None
 
 
+_FENCE_OPENING: Final = re.compile(r"^(?P<prefix>(?:[ \t]*>[ \t]?)*[^`~]*?)(?P<fence>`{3,}|~{3,})")
+"""The container prefix and fence run at the start of a fenced block's opening line — any
+blockquote markers, then whatever indentation or list marker precedes the run."""
+
+
 def fence_closed(token: Token, lines: Sequence[str]) -> bool:
     """Whether a fenced block has its closing fence — or ran to the end of the text.
 
@@ -594,14 +730,34 @@ def fence_closed(token: Token, lines: Sequence[str]) -> bool:
     mid-diagram parses as a diagram whose specification simply ends early. A truncated
     flowchart can still draw — as the wrong diagram — so it is recognised here instead:
     `markdown-it` ends a closed block's line range on its closing fence, and an unclosed
-    one's on its last line of content, which is never a fence of the same marker.
+    one's on its last line of content.
+
+    **The indentation is bounded, and that is the whole point.** A closing fence may be
+    indented at most three spaces past its container, so a line that is a fence run indented
+    any further is still fence *content*. Measured 2026-10-23, the unbounded pattern this
+    replaces (`[\\s>]*` before the run) read six-space `      ``` ` as the close of a block
+    opened at two spaces: the block ended, it was reported complete, and a truncated diagram
+    was drawn and exported as if it were the whole thing.
     """
     if token.map is None or not token.markup:
         return False
     start, end = token.map
     if end - 1 <= start or end > len(lines):
         return False
-    closing = re.compile(rf"[\s>]*{re.escape(token.markup[0])}{{{len(token.markup)},}}\s*")
+    opening = _FENCE_OPENING.match(lines[start])
+    if opening is None:
+        return False
+    # A `str`, stated: typeshed types `Match.group` (and `Match[...]`) as `str | Any`, and a
+    # receiver carrying `Any` makes `tools/unused_code` treat the *name* `.count` as reached
+    # for every class in the project — which retired a real allowance elsewhere and failed the
+    # lint gate on 2026-10-23. `lines[start]` is the opening line and the group is a `str`.
+    prefix: str = opening["prefix"]
+    quotes = prefix.count(">")
+    indent = len(prefix) - len(prefix.rstrip())
+    closing = re.compile(
+        rf"(?:[ \t]*>[ \t]?){{{quotes}}}[ \t]{{0,{indent + 3}}}"
+        rf"{re.escape(token.markup[0])}{{{len(token.markup)},}}[ \t]*"
+    )
     return closing.fullmatch(lines[end - 1]) is not None
 
 
@@ -616,7 +772,7 @@ class FencedDiagram:
 
 def fenced_diagrams(markdown: str) -> tuple[FencedDiagram, ...]:
     """Every block in `markdown` fenced as a diagram, in order, whether or not it validates."""
-    lines = markdown.splitlines()
+    lines = markdown_lines(markdown)
     found: list[FencedDiagram] = []
     for token in _MARKDOWN.parse(markdown):
         if token.type != "fence":
@@ -663,9 +819,28 @@ class InlineDiagram(BaseModel):
     `MERMAID_VERSION` and `MERMAID_CONFIG`."""
 
 
+MAX_ANSWER_SVG_CHARACTERS: Final = 2_000_000
+"""How much drawn chart SVG one answer's diagrams may carry between them.
+
+A single chart is bounded by its own schema — 200 categories by 20 series — but nothing
+bounded their *sum*, so every diagram in a long answer drew at full size: measured
+2026-10-23, ten maximal charts turned a 40-kilobyte answer into 2.6 megabytes of SVG in one
+response. This holds the drawn payload to the same order as
+`eulen.chat.schemas.MAX_MESSAGE_CHARACTERS`, the bound on the text that produced it. A chart
+that would cross it is described as `too_large` and shown as its source — the same
+degradation an invalid specification gets, and one a client needs no new behaviour for.
+
+**[DECIDED — founders, 2026-10-24]**: this ceiling is retained, the constant stays `Final` and
+independent of `document_content_max_bytes` — the two bound different resources — and
+degradation stays greedy in fence order, with a refused chart carrying no charge against the
+budget. Recorded as §32.101 in `EULEN_BACKEND_ARCHITECTURE.md`, together with the conditions
+under which a founder would revisit it."""
+
+
 def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagram, ...]:
     """Every diagram block in an answer, validated, with each valid chart drawn."""
     described: list[InlineDiagram] = []
+    drawn_characters = 0
     for ordinal, fenced in enumerate(fenced_diagrams(markdown)):
         if not fenced.complete:
             described.append(
@@ -681,7 +856,21 @@ def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagra
                 )
             )
             continue
-        svg = render_chart_svg(spec).decode("utf-8") if isinstance(spec, ChartSpec) else None
+        if not isinstance(spec, ChartSpec):
+            described.append(InlineDiagram(ordinal=ordinal, format=fenced.format, status="valid"))
+            continue
+        svg = render_chart_svg(spec).decode("utf-8")
+        if drawn_characters + len(svg) > MAX_ANSWER_SVG_CHARACTERS:
+            described.append(
+                InlineDiagram(
+                    ordinal=ordinal,
+                    format=fenced.format,
+                    status="invalid",
+                    reason=DiagramInvalidReason.TOO_LARGE,
+                )
+            )
+            continue
+        drawn_characters += len(svg)
         described.append(
             InlineDiagram(ordinal=ordinal, format=fenced.format, status="valid", svg=svg)
         )
@@ -728,7 +917,28 @@ MERMAID_CONFIG: Final[dict[str, object]] = {
 because Mermaid's default face is Trebuchet MS: present on a student's laptop, absent from
 the rendering browser, so the two drawings would differ. Noto is what the export stack
 already sets a document in (`export/pdf_export.py`), carries Arabic, and is installed on the
-rendering browser (`deploy/diagram-browser/Dockerfile`); a client loads the same two faces."""
+rendering browser (`deploy/diagram-browser/Dockerfile`); a client loads the same two faces.
+
+**The bundled sanitiser is older than its advisories, and none of them is reachable through
+this configuration.** `mermaid@11.17.2` bundles DOMPurify 3.4.12; five advisories cover that
+release (GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-c6gr-qvv4-5v3f, GHSA-6688-9rhm-gjv2,
+GHSA-55q2-fjhq-7xh7), and 3.4.17 is the first published outside every one of their ranges. No
+Mermaid release bundles it: 11.17.2 is the newest 11.x (2026-08-25), and 12.2.0 — published
+2026-10-13, the day after 3.4.17 — still ships 3.4.12 in its `dist/mermaid.min.js` (verified
+2026-10-24). Each of the five needs something the *caller* supplies: `IN_PLACE`,
+`SAFE_FOR_TEMPLATES` or `PARSER_MEDIA_TYPE`, two of them only in combination with a
+node-removing `afterSanitize` hook. Mermaid supplies none — its call sites (`removeScript`,
+`sanitizeText`, the hover tooltip) pass `DOMPurify.sanitize` no options at all, or
+`{FORBID_TAGS: ["style"]}`, and this configuration adds no `dompurifyConfig`, asserted by
+`tests/eulen/workspace/test_diagrams.py`. The exposure is theoretical for this renderer and
+for a client drawing with the same release.
+
+**Decided 2026-10-24: retain 3.4.12.** Both ways out cost more than the residual risk. Moving
+to 12.x re-lays out every student's diagrams (`MERMAID_VERSION`), and patching this bundle
+would fork the release clients pin and break the byte-identity both integrity constants exist
+to prove. Revisit if a Mermaid release bundles 3.4.17 or later — the bump is then a
+`MERMAID_VERSION` change with both constants — or if any release starts passing one of those
+options."""
 
 _MERMAID_SCRIPT: Final = resources.files("eulen.workspace").joinpath("assets", "mermaid.min.js")
 
@@ -881,6 +1091,7 @@ async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | 
 
 __all__ = [
     "FENCE_LANGUAGES",
+    "MAX_ANSWER_SVG_CHARACTERS",
     "MERMAID_CONFIG",
     "MERMAID_DIRECTIVES",
     "MERMAID_NPM_INTEGRITY",
@@ -901,6 +1112,7 @@ __all__ = [
     "fence_format",
     "fenced_diagrams",
     "inline_diagrams",
+    "markdown_lines",
     "mermaid_script",
     "render_chart",
     "render_chart_svg",

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+
 from eulen.workspace.export.message_content import (
     RUN_CHARACTERS,
     StoredCitation,
@@ -112,6 +114,21 @@ def test_a_diagram_the_answer_never_closed_stays_text() -> None:
     assert "flowchart TD" in "".join(
         run.text for block in blocks if isinstance(block, ParagraphBlock) for run in block.runs
     )
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [chr(codepoint) for codepoint in (0x0B, 0x0C, 0x85, 0x2028, 0x2029)],
+)
+def test_a_separator_that_is_not_a_line_ending_still_draws_the_diagram(separator: str) -> None:
+    """A closed block was read against `str.splitlines()`, which breaks on eight characters
+    CommonMark does not; one of them above the block made the export carry a valid diagram as
+    source while chat drew it."""
+    text = f"Before{separator}words.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nAfter."
+
+    blocks = document_from(text, []).blocks
+
+    assert DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B") in blocks
 
 
 def test_a_diagram_longer_than_a_block_holds_stays_text() -> None:

@@ -726,7 +726,7 @@ jobs:
           docker run --detach --name diagram-browser --publish 3000:3000 \
             --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
           for attempt in $(seq 1 60); do
-            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+            if docker logs diagram-browser 2>&1 | grep -q "diagram-browser: listening on"; then
               break
             fi
             if [ "$attempt" = 60 ]; then
@@ -985,7 +985,7 @@ jobs:
           docker run --detach --name diagram-browser --publish 3000:3000 \
             --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
           for attempt in $(seq 1 60); do
-            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+            if docker logs diagram-browser 2>&1 | grep -q "diagram-browser: listening on"; then
               break
             fi
             if [ "$attempt" = 60 ]; then
