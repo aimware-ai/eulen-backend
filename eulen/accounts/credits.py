@@ -40,6 +40,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from functools import partial
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,7 +103,7 @@ from eulen.analytics.tinybird import (
     VendorMeasure,
 )
 from eulen.analytics.vendors import Vendor
-from eulen.data.engine import Database
+from eulen.data.engine import Database, queue_after_commit
 from eulen.data.locks import lock_admission
 
 logger = logging.getLogger(__name__)
@@ -750,8 +751,9 @@ class CreditService:
         action cost less, out when it cost more — and the balances are mirrored. `retain`
         keeps back a chat turn's post-turn retention (§11.3).
 
-        The Tinybird append happens after the ledger write and cannot fail it: §25.2 exists
-        to measure the cost of work, not to gate it.
+        The Tinybird append is registered on the caller's after-commit seam, so it happens
+        once the ledger row is in and never while the transaction that wrote it is still
+        open: §25.2 exists to measure the cost of work, not to gate it.
 
         An action no longer open — released by the stranded-hold sweep, or settled by a
         delivery of this call that came first — takes the lines as late work
@@ -767,7 +769,7 @@ class CreditService:
             raise LookupError(f"No action {reservation.id} to settle.")
         if entry.status is not LedgerStatus.RESERVED:
             late = await self._write_late(session, entry, lines, at)
-            await self._stream_lines(late, reservation.action, dimensions)
+            self._queue_lines(session, late, reservation.action, dimensions)
             return None
         written = await ledger.write_lines(session, lines)
         retained = self._holds.retention(self.model_price(at)) if retain else Decimal(0)
@@ -786,8 +788,11 @@ class CreditService:
             at,
             op_id=f"settle:{reservation.id}",
         )
-        await self._stream_lines(
-            [line for line in lines if line.step_key in written], reservation.action, dimensions
+        self._queue_lines(
+            session,
+            [line for line in lines if line.step_key in written],
+            reservation.action,
+            dimensions,
         )
         return settlement
 
@@ -842,7 +847,7 @@ class CreditService:
             raise LookupError(f"No action {reservation.id} to release.")
         if entry.status is not LedgerStatus.RESERVED:
             late = await self._write_late(session, entry, lines, at)
-            await self._stream_lines(late, reservation.action, dimensions)
+            self._queue_lines(session, late, reservation.action, dimensions)
             return Decimal(0)
         written = await ledger.write_lines(session, lines)
         returned = await ledger.release(
@@ -861,8 +866,11 @@ class CreditService:
             at,
             op_id=f"release:{reservation.id}",
         )
-        await self._stream_lines(
-            [line for line in lines if line.step_key in written], reservation.action, dimensions
+        self._queue_lines(
+            session,
+            [line for line in lines if line.step_key in written],
+            reservation.action,
+            dimensions,
         )
         return returned
 
@@ -1247,6 +1255,32 @@ class CreditService:
             at=at,
             capacities=self._capacities(subscription, pool),
         )
+
+    def _queue_lines(
+        self,
+        session: AsyncSession,
+        lines: Sequence[Line],
+        action: Action,
+        dimensions: TurnDimensions | None,
+    ) -> None:
+        """Stream these lines once the caller's transaction commits (§25.2).
+
+        **Not before it, and that is the whole point.** `settle` and `release` run inside
+        the caller's session — the agent's checkpoint, a Deep Research run's close — and
+        an append awaited here would put a `INGEST_TIMEOUT`-long POST inside a transaction
+        that is still holding the ledger row, the reservation and every bucket row it
+        touched. It would also make the append a *cause* of the ledger's failure, which
+        §25.2 says it can never be: the stream measures the cost of work, it does not
+        gate it. Registering on the after-commit seam is the same route
+        `eulen.accounts.movements` takes for the mirror write, and the one
+        `charge_post_turn` already takes simply by streaming outside its own block.
+
+        Nothing is registered when there is nothing to stream, and a rollback registers
+        nothing at all — the events are removed together with the lines that justify them.
+        """
+        if not lines:
+            return
+        queue_after_commit(session, partial(self._stream_lines, lines, action, dimensions))
 
     async def _stream_lines(
         self, lines: Sequence[Line], action: Action, dimensions: TurnDimensions | None
