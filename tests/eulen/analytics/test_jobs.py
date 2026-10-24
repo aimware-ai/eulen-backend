@@ -41,7 +41,7 @@ from eulen.analytics.sender import OutboxSender
 from eulen.analytics.streams import AnalyticsStreams, TinybirdStream
 from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage
+from eulen.data.objects import ObjectStorage, ObjectStorageNotConfiguredError
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
 
@@ -446,6 +446,74 @@ async def test_an_unknown_subject_closes_the_audit_row_with_a_reason(
         assert stored is not None
         assert stored.status is AccountExportStatus.FAILED
         assert stored.error_reason == "subject_not_found"
+
+
+async def test_a_failed_export_records_its_reason_when_the_queue_gives_up(
+    database: Database, session: AsyncSession, database_settings: Any
+) -> None:
+    """§24.3's durable failure record, written by the attempt that is actually the last.
+
+    The job re-raises so the queue retries, and re-raising is what makes the session it
+    ran in roll back — so a `fail()` flushed into that session goes with it and leaves the
+    row exactly as it was found. This asserts the reason survives the raise.
+
+    Unconfigured storage is the failure: the archive assembles and cannot be stored.
+    """
+    subject = User(email="export@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(subject)
+    await session.flush()
+    row = AccountExport(
+        subject_user_id=subject.id,
+        requested_by="ops@aimware",
+        reason="investigation",
+        status=AccountExportStatus.REQUESTED,
+    )
+    session.add(row)
+    await session.commit()
+
+    jobs = collaborators(database, database_settings)
+    with pytest.raises(ObjectStorageNotConfiguredError):
+        await analytics_jobs.run_account_export(
+            {**context(jobs), "job_try": jobs.max_tries}, str(row.id)
+        )
+
+    async with database.session() as reread:
+        stored = await reread.get(AccountExport, row.id)
+        assert stored is not None
+        assert stored.status is AccountExportStatus.FAILED
+        assert stored.error_reason == "ObjectStorageNotConfiguredError"
+
+
+async def test_an_earlier_failed_attempt_leaves_the_export_reopenable(
+    database: Database, session: AsyncSession, database_settings: Any
+) -> None:
+    """A failure the queue will retry must not close the audit row.
+
+    `account_export.run` treats a `failed` row as finished, so recording the failure on
+    every attempt would turn one transient fault into a permanently failed export: the
+    remaining attempts would find the closed row and do nothing.
+    """
+    subject = User(email="retry@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(subject)
+    await session.flush()
+    row = AccountExport(
+        subject_user_id=subject.id,
+        requested_by="ops@aimware",
+        reason="investigation",
+        status=AccountExportStatus.REQUESTED,
+    )
+    session.add(row)
+    await session.commit()
+
+    jobs = collaborators(database, database_settings)
+    with pytest.raises(ObjectStorageNotConfiguredError):
+        await analytics_jobs.run_account_export({**context(jobs), "job_try": 1}, str(row.id))
+
+    async with database.session() as reread:
+        stored = await reread.get(AccountExport, row.id)
+        assert stored is not None
+        assert stored.status is AccountExportStatus.REQUESTED
+        assert stored.error_reason is None
 
 
 async def test_a_finished_export_is_returned_untouched(

@@ -942,6 +942,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         # reports their windows to Track A — two passes an hour apart could disagree, and
         # the one that did would be whichever ran second.
         notifier=notifier,
+        # §24.3's terminal-failure rule reads the same number the queue retries on, so an
+        # export is closed as `failed` by the attempt that is actually the last one.
+        max_tries=MAX_TRIES,
     )
 
 

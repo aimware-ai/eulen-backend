@@ -142,6 +142,15 @@ class AnalyticsJobs:
     worth producing in a process that has no notifier wired.
     """
 
+    max_tries: int = 5
+    """How many attempts a job gets before the queue abandons it (`eulen.worker.MAX_TRIES`).
+
+    What an export needs to recognise its last attempt: a failure on any earlier one is
+    retried, and only the last one may close the audit row as `failed` — writing that on
+    the first attempt would make every retry a no-op, because `account_export.run` treats
+    a `failed` row as closed.
+    """
+
 
 def _jobs(ctx: dict[str, Any]) -> AnalyticsJobs:
     jobs = ctx[CONTEXT_ANALYTICS]
@@ -466,25 +475,71 @@ async def run_account_export(ctx: dict[str, Any], export_id: str) -> str:
     A failure writes a durable reason on the row rather than raising into silence (§24.3),
     because an audit row stuck at `running` forever is indistinguishable from an export
     still in flight.
+
+    **That reason is written in its own transaction, and only on the last attempt.** The
+    session this job runs in rolls back when the failure is re-raised — the re-raise is
+    what asks the queue for another attempt — so a `fail()` flushed into it would be
+    rolled back with everything else and leave the row at `requested` with no reason at
+    all. Writing after the rollback, from a fresh session, also avoids waiting on the row
+    lock the failed transaction is still holding. It waits for the final attempt because
+    `account_export.run` treats a `failed` row as closed: recording the failure earlier
+    would turn a transient fault into a permanently failed export.
     """
     jobs = _jobs(ctx)
     identifier = uuid.UUID(export_id)
     at = datetime.now(UTC)
 
-    async with jobs.database.session() as session:
-        row = await session.get(AccountExport, identifier)
-        if row is None:
-            return "missing"
-        try:
-            completed = await account_export.run(session, jobs.storage, row, at=at)
-        except account_export.SubjectNotFoundError:
-            await account_export.fail(session, row, reason="subject_not_found", at=at)
-            return "subject_not_found"
-        except Exception as error:
-            await account_export.fail(session, row, reason=type(error).__name__, at=at)
-            raise
-        status = completed.status.value
+    try:
+        async with jobs.database.session() as session:
+            row = await session.get(AccountExport, identifier)
+            if row is None:
+                return "missing"
+            try:
+                completed = await account_export.run(session, jobs.storage, row, at=at)
+            except account_export.SubjectNotFoundError:
+                await account_export.fail(session, row, reason="subject_not_found", at=at)
+                return "subject_not_found"
+            status = completed.status.value
+    except Exception as error:
+        if _is_final_attempt(ctx, jobs):
+            await _record_export_failure(jobs, identifier, type(error).__name__, at=at)
+        raise
     return status
+
+
+def _is_final_attempt(ctx: dict[str, Any], jobs: AnalyticsJobs) -> bool:
+    """Whether the queue will make no further attempt at this job (`ctx["job_try"]`)."""
+    return int(ctx.get("job_try", 1)) >= jobs.max_tries
+
+
+async def _record_export_failure(
+    jobs: AnalyticsJobs, identifier: uuid.UUID, reason: str, *, at: datetime
+) -> None:
+    """Close the audit row as `failed` in a transaction of its own (§24.3).
+
+    A second transaction, because the caller re-raises so the queue can retry: the
+    session that failed has already rolled back, and anything written there is gone.
+
+    Never raises. The reason is a diagnostic and losing it is bad; replacing the failure
+    the caller is about to re-raise with a different one would be worse, because that
+    exception is what the queue's retry decision and the log are both about.
+    """
+    try:
+        async with jobs.database.session() as session:
+            row = await session.get(AccountExport, identifier)
+            if row is None:  # pragma: no cover — the row was read a moment ago
+                return
+            await account_export.fail(session, row, reason=reason, at=at)
+    except Exception:
+        logger.exception(
+            "Account export failure could not be recorded",
+            extra={"account_export_id": str(identifier)},
+        )
+        return
+    logger.error(
+        "Account export failed",
+        extra={"account_export_id": str(identifier), "error_reason": reason},
+    )
 
 
 # ------------------------------------------------------------------- schedules ---
