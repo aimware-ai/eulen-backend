@@ -291,6 +291,8 @@ class TestAggregation:
 
         query = str(captured["query"])
         assert "sumIf(input_tokens, (cost_kind = 'model_call' OR cost_kind = ''))" in query
+        assert "countIf(cost_kind = 'transcription') AS transcription_calls" in query
+        assert "sumIf(audio_seconds, cost_kind = 'transcription') AS audio_seconds" in query
         assert "countIf(cost_kind = 'vendor_call') AS vendor_calls" in query
 
     async def test_vendor_totals_decompose_an_activity_by_who_charged_for_it(self) -> None:

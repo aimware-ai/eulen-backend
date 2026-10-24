@@ -173,10 +173,10 @@ def _activity_row(
 ) -> dict[str, Any]:
     """One line of the register, zeroed where the activity has not run.
 
-    Both cost shapes on one line, counted apart and summed together: `real_cost_usd` is the
-    activity's whole bill, and the token and vendor columns say what it was spent on. The
-    `vendors` list decomposes the second half by who charged for it, which is what makes a
-    vendor figure checkable against a published price rather than merely reported.
+    Every cost shape on one line, counted apart and summed together: `real_cost_usd` is the
+    activity's whole bill, and the token, second and vendor columns say what it was spent
+    on. The `vendors` list decomposes the vendor half by who charged for it, which is what
+    makes a vendor figure checkable against a published price rather than merely reported.
     """
     total = measured.get(activity)
     lines = vendors.get(activity, [])
@@ -188,6 +188,8 @@ def _activity_row(
         "input_tokens": total.input_tokens if total is not None else 0,
         "cached_input_tokens": total.cached_input_tokens if total is not None else 0,
         "output_tokens": total.output_tokens if total is not None else 0,
+        "transcription_calls": total.transcription_calls if total is not None else 0,
+        "audio_seconds": total.audio_seconds if total is not None else 0,
         "vendor_calls": total.vendor_calls if total is not None else 0,
         "vendors": [
             {

@@ -435,12 +435,18 @@ class ActivityTotals:
     together, so a per-user breakdown would be a different question answered by the
     Postgres ledger.
 
-    **`real_cost_usd` spans both cost shapes and the measures beneath it do not.** "How
+    **`real_cost_usd` spans every cost shape and the measures beneath it do not.** "How
     much did activity X cost" has one answer in dollars, which is the question §18.9 asks;
-    "how many tokens" and "how many vendor units" are two different questions about two
-    different populations, and a single `calls` count over both would be the third. So the
-    calls are split, the measures are not mixed, and the totals add up in the one column
-    where adding them up means something.
+    "how many tokens", "how many seconds" and "how many vendor units" are three questions
+    about three populations, and a single `calls` count over all of them would be a fourth.
+    So the calls are split, the measures are not mixed, and the totals add up in the one
+    column where adding them up means something.
+
+    **Transcription is counted, because its dollars are in `real_cost_usd`.** A speech call
+    billed by the second is a model-key call — the same population `model_totals` reconciles
+    against a provider's invoice — and it was the one shape `calls` left out while the
+    dollar column counted its spend. Its measure is `audio_seconds`, on the same rule as a
+    vendor call's `vendor_units`.
     """
 
     activity: Activity
@@ -448,6 +454,8 @@ class ActivityTotals:
     input_tokens: int
     cached_input_tokens: int
     output_tokens: int
+    transcription_calls: int
+    audio_seconds: int
     vendor_calls: int
     vendor_units: int
     unpriced_vendor_units: int
@@ -461,16 +469,16 @@ class ActivityTotals:
     """
 
     real_cost_usd: Decimal
-    """Every priced row's dollars, both shapes together. Understated by whatever
+    """Every priced row's dollars, all shapes together. Understated by whatever
     `unpriced_vendor_units` counts, and never silently: see that field."""
 
     @property
     def calls(self) -> int:
-        """Billed calls of both shapes.
+        """Billed calls of every shape.
 
-        A property rather than a stored column, so it cannot drift from its two parts.
+        A property rather than a stored column, so it cannot drift from its parts.
         """
-        return self.model_calls + self.vendor_calls
+        return self.model_calls + self.transcription_calls + self.vendor_calls
 
     @property
     def fully_priced(self) -> bool:
@@ -764,13 +772,13 @@ class CostLedgerStream:
         unclassified instead. See `UnclassifiedTotals` for why neither skipping nor folding
         it into a known activity is an option.
 
-        **Both cost shapes, counted apart and summed together.** The dollar column spans
-        every row because that is the question; the token and unit columns are computed
-        with `sumIf`/`countIf` over each shape's own rows, so a vendor call contributes no
-        tokens and a model call contributes no units. A plain `sum(input_tokens)` over a
-        mixed population would still be right — a vendor row carries zero — but stating the
-        restriction makes the row's meaning independent of that coincidence, and it is what
-        keeps `model_calls` from counting page reads.
+        **Every cost shape, counted apart and summed together.** The dollar column spans
+        every row because that is the question; the token, second and unit columns are
+        computed with `sumIf`/`countIf` over each shape's own rows, so a vendor call
+        contributes no tokens and a model call contributes no units. A plain
+        `sum(input_tokens)` over a mixed population would still be right — a vendor row
+        carries zero — but stating the restriction makes the row's meaning independent of
+        that coincidence, and it is what keeps `model_calls` from counting page reads.
         """
         if not self.is_configured:
             return None
@@ -780,6 +788,8 @@ class CostLedgerStream:
             f"sumIf(input_tokens, {MODEL_CALL_ROWS}) AS input_tokens, "
             f"sumIf(cached_input_tokens, {MODEL_CALL_ROWS}) AS cached_input_tokens, "
             f"sumIf(output_tokens, {MODEL_CALL_ROWS}) AS output_tokens, "
+            f"countIf(cost_kind = '{CostKind.TRANSCRIPTION.value}') AS transcription_calls, "
+            f"sumIf(audio_seconds, cost_kind = '{CostKind.TRANSCRIPTION.value}') AS audio_seconds, "
             f"countIf(cost_kind = '{CostKind.VENDOR_CALL.value}') AS vendor_calls, "
             "sum(vendor_units) AS vendor_units, "
             "sum(unpriced_vendor_units) AS unpriced_vendor_units, "
@@ -807,8 +817,12 @@ class CostLedgerStream:
                     UnclassifiedTotals(
                         activity=name,
                         # The same definition `ActivityTotals.calls` uses: billed calls of
-                        # both shapes together.
-                        calls=int(row.get("model_calls") or 0) + int(row.get("vendor_calls") or 0),
+                        # every shape together.
+                        calls=(
+                            int(row.get("model_calls") or 0)
+                            + int(row.get("transcription_calls") or 0)
+                            + int(row.get("vendor_calls") or 0)
+                        ),
                         real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
                         unpriced_vendor_units=int(row.get("unpriced_vendor_units") or 0),
                     )
@@ -821,6 +835,8 @@ class CostLedgerStream:
                     input_tokens=int(row.get("input_tokens") or 0),
                     cached_input_tokens=int(row.get("cached_input_tokens") or 0),
                     output_tokens=int(row.get("output_tokens") or 0),
+                    transcription_calls=int(row.get("transcription_calls") or 0),
+                    audio_seconds=int(row.get("audio_seconds") or 0),
                     vendor_calls=int(row.get("vendor_calls") or 0),
                     vendor_units=int(row.get("vendor_units") or 0),
                     unpriced_vendor_units=int(row.get("unpriced_vendor_units") or 0),

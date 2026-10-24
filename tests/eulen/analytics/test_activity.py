@@ -310,6 +310,37 @@ async def test_historical_token_rows_still_count_as_model_calls() -> None:
     assert "cost_kind = ''" in str(captured["query"])
 
 
+async def test_a_transcription_call_is_counted_because_its_dollars_are() -> None:
+    """A speech call is on the provider's key as surely as a token call is.
+
+    `real_cost_usd` sums every row, so an activity that transcribed audio reported dollars
+    for calls its `calls` count did not include — a register line whose total and whose
+    volume disagreed, with the shape responsible invisible in both. `audio_seconds` is the
+    measure that makes the count readable, on the same rule a vendor call carries
+    `vendor_units`.
+    """
+    totals = await stream(
+        totals_transport(
+            [
+                {
+                    "activity": "product",
+                    "model_calls": 3,
+                    "transcription_calls": 2,
+                    "audio_seconds": 84,
+                    "vendor_calls": 1,
+                    "real_cost_usd": "0.0410",
+                }
+            ]
+        )
+    ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
+
+    assert totals is not None
+    (measured,) = totals.classified
+    assert measured.calls == 6
+    assert (measured.model_calls, measured.transcription_calls, measured.vendor_calls) == (3, 2, 1)
+    assert measured.audio_seconds == 84
+
+
 async def test_an_unrecognised_activity_is_reported_not_folded_into_a_known_one() -> None:
     """A row this build cannot name is neither coerced nor dropped.
 
