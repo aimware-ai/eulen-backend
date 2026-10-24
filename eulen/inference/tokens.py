@@ -478,12 +478,6 @@ class _DivergenceWindow:
                 self._alerting = False
             return None
 
-    def clear(self) -> None:
-        """Forget the window. For tests that assert on what it collects."""
-        with self._lock:
-            self._breaches.clear()
-            self._alerting = False
-
 
 _reconciliation_window = _DivergenceWindow()
 

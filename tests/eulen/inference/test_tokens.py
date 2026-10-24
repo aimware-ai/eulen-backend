@@ -544,11 +544,22 @@ def test_a_cache_variable_with_surrounding_space_names_what_it_wraps(
 # ---------------------------------------------------- persistent divergence (F1) ---
 
 
-def test_a_window_below_its_minimum_never_alerts(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.fixture
+def fresh_divergence_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A window of its own for each test that drives the module-level one.
+
+    `_reconciliation_window` is process state: one test's excursion would otherwise be the
+    next one's first turn, and the ordering would decide what the tests mean. Replacing the
+    module attribute is the same seam `monkeypatch` is for everywhere else.
+    """
+    monkeypatch.setattr(tokens, "_reconciliation_window", tokens._DivergenceWindow())
+
+
+def test_a_window_below_its_minimum_never_alerts(
+    fresh_divergence_window: None, caplog: pytest.LogCaptureFixture
+) -> None:
     """A run of bad turns at startup is not a trend, and an alert that can fire on a fresh
     process is noise on every deploy."""
-    tokens._reconciliation_window.clear()
-
     with caplog.at_level(logging.ERROR, logger=tokens.__name__):
         for _ in range(tokens.DIVERGENCE_MINIMUM - 1):
             reconcile(estimated=2000, actual=1000)
@@ -557,6 +568,7 @@ def test_a_window_below_its_minimum_never_alerts(caplog: pytest.LogCaptureFixtur
 
 
 def test_a_persistent_divergence_raises_one_event_per_excursion(
+    fresh_divergence_window: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """§8.7's operational alert, and the reason it is a window rather than a per-turn log:
@@ -566,8 +578,6 @@ def test_a_persistent_divergence_raises_one_event_per_excursion(
     The event fires on the turn that opens the excursion and not again while it persists, so
     one drift is one Sentry issue rather than one issue per turn.
     """
-    tokens._reconciliation_window.clear()
-
     with caplog.at_level(logging.ERROR, logger=tokens.__name__):
         for _ in range(tokens.DIVERGENCE_MINIMUM):
             reconcile(estimated=2000, actual=1000)
@@ -668,12 +678,23 @@ def test_the_window_re_arms_after_the_breach_rate_halves() -> None:
     assert [window.record(breached=True) for _ in range(3)] == [None, None, (3, 10)]
 
 
-def test_a_sample_with_nothing_to_compare_against_is_not_recorded() -> None:
+def test_a_sample_with_nothing_to_compare_against_is_not_recorded(
+    fresh_divergence_window: None, caplog: pytest.LogCaptureFixture
+) -> None:
     """`actual <= 0` says nothing about the estimate. Recording it as a success would dilute
-    the window toward never alerting, which is the failure this signal exists to avoid."""
-    tokens._reconciliation_window.clear()
+    the window toward never alerting, which is the failure this signal exists to avoid.
 
+    Asserted by behaviour rather than by the window's contents: a run of uncomparable turns
+    followed by exactly the minimum number of real breaches must alert on the last one, which
+    can only happen if none of the uncomparable turns were counted.
+    """
     for _ in range(tokens.DIVERGENCE_MINIMUM * 2):
         reconcile(estimated=100, actual=0)
 
-    assert len(tokens._reconciliation_window._breaches) == 0
+    with caplog.at_level(logging.ERROR, logger=tokens.__name__):
+        for _ in range(tokens.DIVERGENCE_MINIMUM - 1):
+            reconcile(estimated=2000, actual=1000)
+        assert "persistently" not in caplog.text
+        reconcile(estimated=2000, actual=1000)
+
+    assert caplog.text.count("persistently") == 1
