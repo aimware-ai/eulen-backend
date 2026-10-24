@@ -452,7 +452,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 - **Hold calibration** per served model (`tools.economics_calibration derive`, checked by `--check`), and the three reconciliations of §25.2 — ledger against stream nightly, ledger against invoice monthly. *(Replaced 2026-09-27 the `w_aux` calibration, §33.1 item 2.)*
 - **Monitored metrics live** (§25.3): citation verification failure rate, hold overrun rate, absorbed cost by cause, ledger reconciliation, cached-vs-uncached ratio, capability-state distribution, queue depth and wait by class, ingestion routing precision/recall, per-language retrieval scores.
 - **Security review** across §21 in full; **operational runbook**; secret-rotation procedure.
-- **Tier 2 evaluation green**, with the **Arabic judge configuration validated against human-scored samples and its agreement rate published** before any Arabic number is treated as evidence.
+- **Tier 2 evaluation green**, with the **Arabic judge configuration validated against human-scored samples and its agreement rate published** before any Arabic number is treated as evidence. (The founder waived the human-scored part on 2026-10-23: a blind AI evaluator under the pre-registered audit is accepted, §32.45.)
 
 **Provisioning.** Track A shared secret, exchanged out of band; production Stripe keys; production DeepInfra capacity confirmation.
 
