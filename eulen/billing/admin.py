@@ -155,7 +155,11 @@ def _verify(secret: str | None, signature: str | None, body: bytes) -> bool:
     ).hexdigest()
     # `compare_digest`, never `==`: an early-exit comparison leaks how much of a guess
     # was correct, and that is enough to reconstruct a signature one byte at a time.
-    return hmac.compare_digest(expected, provided)
+    #
+    # Bytes, not text: `compare_digest` raises `TypeError` on two non-ASCII strings, and
+    # `provided` is whatever an unauthenticated caller put in the header. A malformed
+    # signature must be refused, not raise.
+    return hmac.compare_digest(expected.encode("ascii"), provided.encode("utf-8"))
 
 
 async def _refuse_unless_signed(
