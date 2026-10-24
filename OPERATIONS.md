@@ -286,6 +286,7 @@ to a job that exhausted its retries comes back on the next restart.
 |---|---|---|---|
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
+| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
@@ -508,6 +509,58 @@ closed it, so none is rediscovered as a defect.
   re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (default 4) pages, about four cents at the
   layout model's list price, per such crash. Accepted.
 
+### An institution's licence: provisioning, lapse, renewal, and the card fallback
+
+Every operation is a signed request to `/internal/v1/admin` (`ADMIN_API_SECRET`):
+`X-Eulen-Admin-Signature: t=<unix>,v1=<hex hmac-sha256>` over
+`"<t>.<METHOD> <path>[?<raw query>]." + raw body` — the method and the exact target are signed
+as well as the body, so a signature is good for one request only and cannot be replayed
+against another institution (founder, 2026-10-22; `eulen/security/signed_requests.py`). The
+account export and the skill-review surface sign the same way. Every change names the
+operator and the evidence they relied on, and is recorded in the institution's history
+(`institution_events`); a GET signs its method, path and query over empty bytes. Institutional money
+may arrive by invoice, transfer or cash, so **nothing lapses or renews on its own** — Stripe's
+reports on the institution's invoice appear in the history for you to act on (§32.100, §32.101).
+
+```
+POST /internal/v1/admin/institutions                       # provision and mint the keys (returned once)
+  {"name", "tier", "seats", "paid_through": "<ISO-8601 with offset>", "operator", "evidence",
+   "discount"?, "admin_user_id"?, "stripe_customer_id"?: "cus_…"}
+GET  /internal/v1/admin/institutions/{id}                  # standing, seats, paid-through, full history
+POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
+POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
+```
+
+- **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
+  at it — not when you lapse — and an unredeemed key stops being redeemable at it.
+- **Lapse** when an institution has not paid: new redemptions stop at once; students already on
+  a seat keep it until its `paid_through`. Repeating a lapse changes and records nothing.
+- **Renew** when payment arrives, by any route: every seat is extended to the new date, a lapsed
+  institution returns to `active`, and students whose seat had already ended are put back on it
+  (`holders_resumed` in the response). A renewal can only extend the term; an earlier or past date
+  is a `422`. Repeating the same renewal changes and records nothing.
+- **Seven days before a seat ends**, its holder gets a `billing` notification saying their plan
+  will pause, or — where the fallback applies — that their card will be charged the monthly price.
+- **A student on a card of their own is never moved by any of this**, and cannot redeem a
+  key while that plan is live (founder, 2026-10-23); once they cancel, the key works. A student
+  on a fallback Eulen started can: the seat takes over and the fallback ends at its period end.
+- **A fallback is ended at its period end, never refunded,** whenever it stops being needed:
+  its seat is renewed past the month it is in, the student is covered by a plan or seat of
+  their own, or they withdraw their consent.
+- The `stripe_customer_id` is unique across institutions and may not be a student's: events for
+  it are recorded against the institution and never reach a student's plan.
+
+**The personal-card fallback is off** (`INSTITUTIONAL_CARD_FALLBACK_ENABLED`, default `false`).
+While off, the consent route answers `billing_unavailable`, notices use the pause wording and
+every seat that ends pauses. **Turning it on is the founder's decision** (§32.101), and only after
+a Stripe test-mode run has shown, end to end: consent with a card saved through setup mode; a
+seat ending with consent and a card (a monthly subscription, `seat_fallback`); a declined card and
+an authentication-required card (`refused`, paused, nothing created); and a late renewal (the
+fallback set to end at its period end). It needs no webhook event beyond those already handled —
+`checkout.session.completed` (setup mode) and `customer.subscription.*` — and the monthly price
+id for each tier (`STRIPE_PRICE_MACH_MONTH`, `STRIPE_PRICE_ESCAPE_MONTH`); a tier with no monthly
+price always pauses.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
@@ -563,7 +616,7 @@ recorded against Eulen, not the student, and appears in the cost ledger as such.
 Reconstruct what the turn actually saw:
 
 ```
-POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET
+POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET, over method, target and body
 GET  /internal/v1/exports/accounts/{id}
 ```
 
@@ -669,7 +722,7 @@ the vendors whose spend the dollar total omits.
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
 | Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
-| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
+| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the work around a turn cost per turn beside the answer, from Tinybird — a share, not a coefficient: it is charged exactly (§18.6). Reports the auxiliary calls (the five purposes §9.4 rule 2 names) and the post-turn work no auxiliary purpose can name (the memory embeddings) as separate figures, and `overhead_share` as their sum |
 | The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
 | The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
 | Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
@@ -852,10 +905,19 @@ application no longer reads them.
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
    delayed payment is never granted and a refund or chargeback takes nothing back.
 
-**The Tinybird datasource needs seven new columns** for the stream to land: `provider`,
-`model`, `price_version`, `attribution`, `cause`, `estimated` and `audio_seconds`
-(`eulen/analytics/tinybird.py`). Add them before deploying; an append the datasource
-rejects is lost from the analytical copy, and the nightly reconciliation will say so.
+**The Tinybird datasource needs eleven columns** for the whole stream to land: the seven
+below, the three §25.3 conversation dimensions, and `post_turn` — `provider`, `model`,
+`price_version`, `attribution`, `cause`, `estimated`, `audio_seconds`, `thread_depth`,
+`language`, `passage_count`, `post_turn` (`eulen/analytics/tinybird.py`). Add them before
+deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
+reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
+for — the memory judge, the title and the memory embeddings — because the embedding shares
+its purpose with an upload's chunks, which belong to the turn that uploaded them. Declare it
+as a boolean or numeric column (`Bool` or `UInt8`) receiving the row's JSON `true`/`false`, the
+shape `estimated` already has: `tools/ledger.py --report overhead` reads it as
+`coalesce(post_turn, 0) = 1`, and a `String` column would make that read fail on a type
+mismatch — the report then says it could not measure, rather than reporting that no post-turn
+work happened.
 
 ### Company-borne cost — what to set at each vendor, and when to raise a ceiling
 
@@ -1573,7 +1635,8 @@ instead of 6.4. Their own-work costs were not measured, so neither is in the cal
 
 **Nothing is re-measured for it any more.** The router, the memory judge and the title are
 charged at their exact cost; `tools.ledger --report overhead --days 30` reports what share
-of a turn they are, for interest rather than for pricing.
+of a turn they are, and separately what its post-turn embeddings are, for interest rather
+than for pricing.
 
 ### §33.1 item 3 — the 256K input point, measured
 

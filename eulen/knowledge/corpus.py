@@ -6,8 +6,11 @@ truthful.** §10.5's lexical arm ranks over a stored `tsvector`, lexed under the
 configuration its *document's* language selects — a chunk inserted by a caller that built
 its own `INSERT` would be a chunk the lexical arm cannot rank, and it would fail silently
 because a null `tsvector` matches nothing rather than raising. The same is true of
-`token_count`, which §8.4's truncation reads on every grounded turn and which is measured
-here rather than recomputed per turn.
+`token_count`, which is measured here once rather than recomputed per reader. **It does not
+size a turn**: §8.4's truncation costs the *rendered* passage block live, through the same
+estimator, so a stored count cannot go stale against the constants it was written under.
+What reads it are the ranking and workspace layers, which need a chunk's size without
+rendering it.
 
 **This module writes; Phase 9's pipeline decides what to write.** §10.3's ingestion — the
 born-digital/scanned branch, the three quality gates, the parser bake-off — is Phase 9's,

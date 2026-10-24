@@ -21,17 +21,43 @@ COLLECTOR_TOKEN: Final = "local-collector"
 to the loopback interface for the length of one run."""
 
 
+def _parse(body: bytes) -> tuple[list[dict[str, Any]], int]:
+    """The rows in a newline-delimited JSON body, and how many lines were not objects."""
+    rows: list[dict[str, Any]] = []
+    unreadable = 0
+    for line in body.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            unreadable += 1
+            continue
+        if isinstance(parsed, dict):
+            rows.append(parsed)
+        else:
+            unreadable += 1
+    return rows, unreadable
+
+
 class Collector:
     """Holds what it was sent through the one request the stream makes.
 
     Implements exactly a POST of newline-delimited JSON to `/v0/events` with a bearer token,
     and nothing else. Anything unrecognised is refused rather than accepted, so a change to
     the ingest contract fails a run loudly instead of letting it measure an empty stream.
+
+    **What was refused is counted in rows, not requests.** A refusal is a number of cost rows
+    the measurement did not see, so `refused_rows` is what a caller compares against what it
+    expected; `refused` counts the requests, which says nothing about how much was lost. A
+    body with an unparseable line is refused whole rather than half-stored, so the collector
+    and the client agree about what arrived.
     """
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
         self.refused = 0
+        self.refused_rows = 0
         self._lock = threading.Lock()
         collector = self
 
@@ -40,14 +66,23 @@ class Collector:
                 # Read before deciding: answering with the body unread lets the socket close
                 # under it, and the client sees a reset instead of the refusal.
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                parsed, unreadable = _parse(body)
                 authorised = self.headers.get("Authorization") == f"Bearer {COLLECTOR_TOKEN}"
-                if urlsplit(self.path).path != EVENTS_PATH or not authorised:
+                if not authorised:
+                    status = 401
+                elif urlsplit(self.path).path != EVENTS_PATH:
+                    status = 404
+                elif unreadable:
+                    status = 400
+                else:
+                    status = None
+                if status is not None:
                     with collector._lock:
                         collector.refused += 1
-                    self.send_response(401 if not authorised else 404)
+                        collector.refused_rows += len(parsed) + unreadable
+                    self.send_response(status)
                     self.end_headers()
                     return
-                parsed = [json.loads(line) for line in body.decode("utf-8").splitlines() if line]
                 with collector._lock:
                     collector.rows.extend(parsed)
                 self.send_response(202)

@@ -19,6 +19,7 @@ resulting object -- frozen -- is shared. Tests that need a different profile cal
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 
@@ -35,6 +36,8 @@ from config.production import REQUIRED_IN_PRODUCTION, ProductionSettings
 from config.test import TestSettings
 
 ENVIRONMENT_VARIABLE = "EULEN_ENV"
+
+logger = logging.getLogger(__name__)
 
 _PROFILES: dict[Environment, type[AppSettings]] = {
     Environment.LOCAL: LocalSettings,
@@ -113,14 +116,41 @@ def described_environment(*, only_names: tuple[str, ...]) -> dict[str, str]:
     return {name: os.environ[name] for name in only_names if name in os.environ}
 
 
-def default_third_party_variable(name: str, value: str) -> None:
+def default_third_party_variable(name: str, value: str) -> str:
     """Point a library that reads its own environment variable at `value`, unless the
-    operator set that variable already.
+    operator set that variable already. Returns the value the library will read.
 
     For the variables a dependency documents and this backend does not own (`tiktoken`'s
     `TIKTOKEN_CACHE_DIR`), so the one place the process environment is touched stays `config/`.
+
+    **Blank is treated as unset, not as an instruction.** `tiktoken` reads an empty value as
+    "use no cache directory", and that branch returns before its own integrity check
+    (`tiktoken/load.py`), so a deployed `TIKTOKEN_CACHE_DIR=` would turn every process into a
+    downloader — the exact failure the packaged cache exists to prevent. A variable left
+    empty or whitespace therefore gets the packaged directory and a warning. **Disabling the
+    cache is not offered**: an operator who wants a different location names one, and it must
+    contain the same verified file, while a process with no cache at all is the downloader
+    this exists to prevent. The same reasoning applies to surrounding whitespace: a value of
+    `" /data/cache "` names no directory either, so the value is stripped before it is used
+    and written back in the stripped form.
+
+    The effective value is returned rather than only written because the caller must check
+    the file the library will read, and `config/` is the only package allowed to touch the
+    environment — returning it keeps that rule true.
     """
-    os.environ.setdefault(name, value)
+    configured = os.environ.get(name)
+    effective = configured.strip() if configured is not None else ""
+    if not effective:
+        if configured is not None:
+            logger.warning(
+                "A third-party variable was blank; using the packaged default instead",
+                extra={"variable": name, "effective_value": value},
+            )
+        os.environ[name] = value
+        return value
+    if effective != configured:
+        os.environ[name] = effective
+    return effective
 
 
 __all__ = [

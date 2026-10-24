@@ -49,7 +49,11 @@ from eulen.analytics.jobs import (
     run_account_export,
     snapshot_health,
 )
-from eulen.billing.jobs import process_stripe_event, sweep_stripe_events
+from eulen.billing.jobs import (
+    process_stripe_event,
+    sweep_institutional_seats,
+    sweep_stripe_events,
+)
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
     embed_memory,
@@ -231,6 +235,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
         sweep_stripe_events,
+        sweep_institutional_seats,
         refresh_retractions,
         run_scheduled_task,
         generate_weekly_recaps,

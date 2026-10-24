@@ -13,9 +13,9 @@ rather than a lock-in (§32.4, §32.67): migrating providers is one interface
 implementation plus a `user_identities` backfill, not a re-keying of the database.
 
 Owns `users`, `user_identities`, `universities`, `majors`, `subscriptions`,
-`entitlement_snapshots`, `institutions`, `institution_seats` (§4.2), and §18's metering
-tables — `credit_buckets`, `web_search_quota`, `credit_ledger`, `ledger_lines` and
-`overage_balances`.
+`entitlement_snapshots`, `institutions`, `institution_seats`, `institution_events` (§4.2),
+and §18's metering tables — `credit_buckets`, `web_search_quota`, `credit_ledger`,
+`ledger_lines` and `overage_balances`.
 `device_signals` is §6.3's abuse-correlation table and belongs to `security`, which
 produces and reads it.
 

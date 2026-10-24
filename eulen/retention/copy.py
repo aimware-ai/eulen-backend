@@ -30,7 +30,10 @@ reading about money is not an audience for personality.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import date
 from typing import Final, cast
+
+from babel.dates import format_date
 
 from eulen.accounts.copy import CountedText, LocalisedText
 from eulen.accounts.models import Language
@@ -244,8 +247,46 @@ def _usage(language: Language, values: dict[str, object]) -> str:
     return text.resolve(language)
 
 
-def _billing(language: Language, _values: dict[str, object]) -> str:
-    return BILLING_UPDATE.resolve(language)
+SEAT_ENDING_CHARGE: Final = LocalisedText(
+    en=(
+        "Your seat through {institution} ends on {date}. If it isn't renewed, I'll charge your "
+        "saved card {price} a month from then, so you keep your plan."
+    ),
+    ar=(
+        "ينتهي اشتراكك عبر {institution} في {date}. إن لم يُجدَّد، سأخصم {price} شهريًا من "
+        "بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما هي."
+    ),
+)
+"""The seven-day notice for a holder whose consented card will carry the plan on (founder,
+2026-10-22, §32.101). Names the price Stripe reports at the moment of the notice: a
+disclosure ahead of a charge, which CLAUDE.md §6 requires, not a record of one."""
+
+SEAT_ENDING_PAUSE: Final = LocalisedText(
+    en=(
+        "Your seat through {institution} ends on {date}. If it isn't renewed, your plan pauses "
+        "then. Nothing is lost, and you can keep it going from billing settings."
+    ),
+    ar=(
+        "ينتهي اشتراكك عبر {institution} في {date}. إن لم يُجدَّد، تتوقف خطتك مؤقتًا في ذلك "
+        "اليوم ويبقى كل ما لديك محفوظًا، ويمكنك مواصلتها من إعدادات الفوترة."
+    ),
+)
+"""The seven-day notice for every other holder: §19.5's pause, stated ahead of it, with the
+real alternative and no sales push (founder, 2026-10-22, `EULEN_VOICE.md` §4.5)."""
+
+
+def _billing(language: Language, values: dict[str, object]) -> str:
+    """The generic update, or — when the payload carries a seat's end — the seven-day notice,
+    in the variant its `charge` fact selects."""
+    ends_on = values.get("seat_ends_on")
+    if not isinstance(ends_on, str):
+        return BILLING_UPDATE.resolve(language)
+    text = SEAT_ENDING_CHARGE if values.get("charge") else SEAT_ENDING_PAUSE
+    return text.resolve(language).format(
+        institution=values.get("institution", ""),
+        date=format_date(date.fromisoformat(ends_on), format="d MMMM y", locale=language.value),
+        price=values.get("price", ""),
+    )
 
 
 _BODIES: Final[dict[NotificationCategory, BodyWriter]] = {

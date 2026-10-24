@@ -76,11 +76,18 @@ async def _author(api: httpx2.AsyncClient, name: str = "Exam Cram") -> dict[str,
     return body
 
 
-def _signed(body: dict[str, Any] | None = None) -> tuple[bytes, dict[str, str]]:
+def _signed(
+    method: str, target: str, body: dict[str, Any] | None = None
+) -> tuple[bytes, dict[str, str]]:
     payload = json.dumps(body).encode("utf-8") if body is not None else b""
     # Signed with the review surface's own secret, not the seat-provisioning one (§15.4):
-    # the two are distinct authorities, and signing with the wrong one must fail here.
-    headers = {"X-Eulen-Admin-Signature": admin_signature(payload, secret=SKILL_REVIEW_API_SECRET)}
+    # the two are distinct authorities, and signing with the wrong one must fail here. The
+    # method and target are signed too (`eulen.security.signed_requests`).
+    headers = {
+        "X-Eulen-Admin-Signature": admin_signature(
+            payload, method=method, target=target, secret=SKILL_REVIEW_API_SECRET
+        )
+    }
     if body is not None:
         headers["Content-Type"] = "application/json"
     return payload, headers
@@ -93,13 +100,14 @@ async def _publish_and_list(api: httpx2.AsyncClient, skill_id: str) -> str:
     assert published.json()["status"] == "pending"
     publication_id = str(published.json()["publication_id"])
 
-    _, headers = _signed()
+    _, headers = _signed("GET", REVIEW)
     pending = await api.get(REVIEW, headers=headers)
     assert pending.status_code == status.HTTP_200_OK
     assert {"id": publication_id, "skill_id": skill_id} in pending.json()
 
-    payload, headers = _signed({"listed": True, "note": "reviewed by the founders"})
-    decided = await api.post(f"{REVIEW}/{publication_id}/decide", content=payload, headers=headers)
+    decide = f"{REVIEW}/{publication_id}/decide"
+    payload, headers = _signed("POST", decide, {"listed": True, "note": "reviewed by the founders"})
+    decided = await api.post(decide, content=payload, headers=headers)
     assert decided.status_code == status.HTTP_200_OK
     assert decided.json() == {"status": "listed"}
     return publication_id
@@ -203,7 +211,11 @@ async def test_the_review_surface_refuses_the_seat_provisioning_secret(
 ) -> None:
     """§15.4: the review surface is its own authority. A signature made with the institution
     seat-minting secret must not open it, or the two powers are really one."""
-    forged = {"X-Eulen-Admin-Signature": admin_signature(b"", secret=ADMIN_API_SECRET)}
+    forged = {
+        "X-Eulen-Admin-Signature": admin_signature(
+            b"", method="GET", target=REVIEW, secret=ADMIN_API_SECRET
+        )
+    }
 
     assert (await api.get(REVIEW, headers=forged)).status_code == status.HTTP_401_UNAUTHORIZED
 
@@ -253,9 +265,10 @@ async def test_the_owner_can_read_a_skills_body_and_a_stranger_cannot(
 async def test_deciding_an_unknown_publication_is_not_found(
     api: httpx2.AsyncClient, agent: AgentRuntime
 ) -> None:
-    payload, headers = _signed({"listed": False})
+    missing = f"{REVIEW}/{uuid.uuid4()}/decide"
+    payload, headers = _signed("POST", missing, {"listed": False})
 
-    response = await api.post(f"{REVIEW}/{uuid.uuid4()}/decide", content=payload, headers=headers)
+    response = await api.post(missing, content=payload, headers=headers)
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
 
@@ -265,9 +278,10 @@ async def test_a_decision_note_beyond_its_ceiling_is_refused(api: httpx2.AsyncCl
     characters as a study-group report note (`agent.schemas.MAX_NOTE_CHARACTERS`) — one number
     for both, because both are the same kind of field. Body validation, so the refusal needs
     no publication to exist."""
-    payload, headers = _signed({"listed": True, "note": "x" * 1_001})
+    oversized = f"{REVIEW}/{uuid.uuid4()}/decide"
+    payload, headers = _signed("POST", oversized, {"listed": True, "note": "x" * 1_001})
 
-    refused = await api.post(f"{REVIEW}/{uuid.uuid4()}/decide", content=payload, headers=headers)
+    refused = await api.post(oversized, content=payload, headers=headers)
 
     assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
@@ -283,7 +297,9 @@ async def test_a_rejected_skill_never_reaches_the_library(
     publication = (
         await api.post(f"/v1/skills/{skill['id']}/publish", headers=bearer(AUTHOR))
     ).json()["publication_id"]
-    payload, headers = _signed({"listed": False, "note": "not appropriate"})
+    payload, headers = _signed(
+        "POST", f"{REVIEW}/{publication}/decide", {"listed": False, "note": "not appropriate"}
+    )
 
     decided = await api.post(f"{REVIEW}/{publication}/decide", content=payload, headers=headers)
     library = await api.get("/v1/skills/community", headers=bearer(AUTHOR))
@@ -579,7 +595,7 @@ async def test_the_review_surface_returns_the_skill_under_review_in_full(
     published = await api.post(f"/v1/skills/{skill['id']}/publish", headers=bearer(AUTHOR))
     publication_id = published.json()["publication_id"]
 
-    _, headers = _signed()
+    _, headers = _signed("GET", f"{REVIEW}/{publication_id}")
     detail = await api.get(f"{REVIEW}/{publication_id}", headers=headers)
 
     assert detail.status_code == status.HTTP_200_OK
