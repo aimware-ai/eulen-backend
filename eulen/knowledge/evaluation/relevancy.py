@@ -154,13 +154,15 @@ Grade = Literal["complete", "mostly", "partial", "slight", "none"]
 
 COVERAGE_GRADES: Final[dict[Grade, float]] = {
     "complete": 1.0,
-    "mostly": 0.75,
-    "partial": 0.5,
-    "slight": 0.25,
+    "mostly": 0.8,
+    "partial": 0.65,
+    "slight": 0.5,
     "none": 0.0,
 }
 """What each grade is worth. The ends are the brief's anchors: "1.0 = squarely and completely
-answers the question asked", "0.0 = does not address the question at all"."""
+answers the question asked", "0.0 = does not address the question at all". The middle three were
+fitted once, on the development set alone, to the mean of its three raters
+(`eval/gold/v2/validation/relevancy/fitted-grades-preregistration.md`, 2026-10-24)."""
 
 
 class Coverage(BaseModel):
