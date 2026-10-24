@@ -19,8 +19,8 @@ name something an operator can act on:
   has not. Either the sweeper is not running, or that apply keeps failing; the row's own
   `op_id` is the handle for looking at it.
 - **A row whose state contradicts its columns.** `applied` with no `applied_at`, or
-  `pending` with one: a movement the ledger believes is in one state while the row says
-  another, which is what a half-finished flip leaves behind.
+  `pending` or `refused` with one: a movement the ledger believes is in one state while the
+  row says another, which is what a half-finished flip leaves behind.
 - **A movement that cannot be applied as written.** `from_overage` false and `pool` null
   names no window pair to move, and the apply's fallback would land it on a ledger the
   operation never touched.
@@ -78,12 +78,8 @@ DEFAULT_MAX_AGE_MINUTES: Final = 15
 
 Three sweeps: `accounts.jobs.SWEEP_INTERVAL` is five minutes, so a movement queued just
 before a sweep is due is normal for a few minutes and one that has waited a quarter of an
-hour has been passed over by three of them."""
-
-SWEEP_INTERVAL_MINUTES: Final = 5
-"""The sweeper's cadence, stated here only to explain the default above. The reconcile
-command reads no scheduling state and would report an older backlog exactly the same way
-if the interval were ever changed."""
+hour has been passed over by three of them. The command reads no scheduling state: the
+interval explains the default, and a changed interval does not change what is reported."""
 
 
 def _as_str(amount: Decimal | None) -> str | None:
@@ -167,10 +163,12 @@ async def inconsistent(database: Database, user: uuid.UUID | None) -> list[dict[
     `from_overage` false and no pool would be applied to a window pair the operation never
     touched. Neither is a balance problem yet; both are the way one becomes.
     """
+    # `applied_at` is set exactly when the effect landed, so it is null on both states that
+    # landed nothing: `pending`, and `refused` — a decision, not a landing.
     statement = select(BalanceMovement).where(
         ((BalanceMovement.state == MovementState.APPLIED) & (BalanceMovement.applied_at.is_(None)))
         | (
-            (BalanceMovement.state == MovementState.PENDING)
+            (BalanceMovement.state != MovementState.APPLIED)
             & (BalanceMovement.applied_at.is_not(None))
         )
         | (BalanceMovement.from_overage.is_(False) & BalanceMovement.pool.is_(None))
@@ -187,7 +185,7 @@ async def inconsistent(database: Database, user: uuid.UUID | None) -> list[dict[
         elif movement.state == MovementState.APPLIED:
             reason = "state is applied but applied_at is null"
         else:
-            reason = "state is pending but applied_at is set"
+            reason = f"state is {movement.state.value} but applied_at is set"
         problems.append(
             {
                 "op_id": movement.op_id,
@@ -312,19 +310,28 @@ async def run(user: uuid.UUID | None, max_age_minutes: int) -> tuple[int, dict[s
     finally:
         await database.dispose()
 
-    if not sums and not overdue and not pending:
-        # Nothing has ever been recorded. Either the ledger starts at this deploy and has
-        # not begun, or nothing is writing it — and this command cannot tell those apart,
-        # which is exactly what "unmeasured" is for rather than a green result.
-        return EXIT_UNMEASURED, {
-            "error": (
-                "The movement ledger holds no rows at all, so there is nothing to reconcile "
-                "the mirrors against. The ledger starts at the deploy that introduced it "
-                "with history as-is; if this deployment has been live and busy, that is a "
-                "finding of its own and this is how it is reported."
-            ),
-            "max_age_minutes": max_age_minutes,
-        }
+    if not sums and not overdue and not pending and not contradictions:
+        # Nothing has landed and nothing is waiting to; a refusal moved nothing, so it is not
+        # something to reconcile against. Either the ledger starts at this deploy and has not
+        # begun, or nothing is writing it — and this command cannot tell those apart, which
+        # is exactly what "unmeasured" is for rather than a green result. A contradiction is
+        # never folded in here: a `refused` row can carry one, and it is a finding whatever
+        # else the ledger holds.
+        if user is None:
+            error = (
+                "The movement ledger holds no applied or pending movement, so there is "
+                "nothing to reconcile the mirrors against. The ledger starts at the deploy "
+                "that introduced it with history as-is; if this deployment has been live and "
+                "busy, that is a finding of its own and this is how it is reported."
+            )
+        else:
+            error = (
+                "The movement ledger holds no applied or pending movement for this account, "
+                "so there is nothing to reconcile its mirrors against. The ledger starts at "
+                "the deploy that introduced it with history as-is, so an account nothing has "
+                "moved for since then has none."
+            )
+        return EXIT_UNMEASURED, {"error": error, "max_age_minutes": max_age_minutes}
 
     diverged = bool(overdue or contradictions)
     return (EXIT_DIVERGED if diverged else EXIT_OK), {
