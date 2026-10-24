@@ -100,6 +100,20 @@ Neither is a credential in any sense; a person's name is not a secret the way a 
 
 _SEGMENT_SPLIT: Final = re.compile(r"[^a-z0-9]+")
 
+NON_CREDENTIAL_FIELDS: Final[frozenset[str]] = frozenset({"session_id", "token_count"})
+"""Whole field names that prefix-match a marker but do not denote a credential.
+
+Matched against the **entire name**, not a segment: `session` and `token` stay in
+`CREDENTIAL_FIELD_MARKERS`, so `stripe_checkout_session_id` and `access_token` are still
+redacted, and only these two names are exempt.
+
+Both are §25.4 archive columns whose redaction made the archive say less than it must.
+`council_takes.session_id` is the council session an answer belongs to — a UUID naming the
+account's own artifact, and the join an investigation into a council run needs.
+`corpus_chunks.token_count` is a length, the counterpart of `content_chars`, and the same
+singular/plural distinction `NON_CREDENTIAL_SEGMENTS` draws for `usage_input_tokens`.
+"""
+
 CONTENT_FIELD_NAMES: Final[frozenset[str]] = frozenset(
     {
         "abstract",
@@ -156,7 +170,10 @@ def field_name(name: object) -> str:
 
 def is_credential_field(name: object) -> bool:
     """Whether a structured field's name says its value is a credential."""
-    segments = [segment for segment in _SEGMENT_SPLIT.split(field_name(name).lower()) if segment]
+    lowered = field_name(name).lower()
+    if lowered in NON_CREDENTIAL_FIELDS:
+        return False
+    segments = [segment for segment in _SEGMENT_SPLIT.split(lowered) if segment]
     return any(
         segment not in NON_CREDENTIAL_SEGMENTS
         and any(segment.startswith(marker) for marker in CREDENTIAL_FIELD_MARKERS)

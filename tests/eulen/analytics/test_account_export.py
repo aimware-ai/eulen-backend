@@ -307,6 +307,63 @@ async def test_messages_written_in_another_students_shared_thread_are_the_subjec
     assert "What is enthalpy?" in exported, "their own threads are still whole"
 
 
+async def test_another_members_words_in_the_subjects_shared_thread_are_not(
+    session: AsyncSession,
+) -> None:
+    """The other direction, and the one that leaked.
+
+    Once a thread is shared (§16.5) the subject's own thread holds other members' turns and
+    the answers produced for them. Those are theirs — `Message.author_user_id` records the
+    participant whose action wrote the row, and the archive of the thread's owner is not
+    the archive of everyone in it. `thread_id in subject_threads` on its own put another
+    student's `content`, `reasoning_content` and `deleted_at` in this account's record.
+    """
+    subject_id = await seed(session)
+    member = User(email="member@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(member)
+    await session.flush()
+
+    shared = Thread(user_id=subject_id, title="Shared", shared_thread_id=uuid.uuid4())
+    session.add(shared)
+    await session.flush()
+    session.add_all(
+        [
+            Message(
+                thread_id=shared.id,
+                role=MessageRole.USER,
+                author_user_id=subject_id,
+                content="The subject's own words",
+                branch_root_id=uuid.uuid4(),
+                sequence=1,
+            ),
+            Message(
+                thread_id=shared.id,
+                role=MessageRole.USER,
+                author_user_id=member.id,
+                content="Another member's private words",
+                branch_root_id=uuid.uuid4(),
+                sequence=2,
+            ),
+            Message(
+                thread_id=shared.id,
+                role=MessageRole.ASSISTANT,
+                author_user_id=member.id,
+                content="An answer produced for the member's turn",
+                branch_root_id=uuid.uuid4(),
+                sequence=3,
+            ),
+        ]
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    exported = {row["content"] for row in rows(files["messages.jsonl"])}
+
+    assert "The subject's own words" in exported
+    assert "Another member's private words" not in exported
+    assert "An answer produced for the member's turn" not in exported
+
+
 async def test_what_the_subject_queued_is_theirs_even_if_it_never_became_a_message(
     session: AsyncSession,
 ) -> None:
@@ -415,27 +472,24 @@ async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
 
 
 async def test_the_archive_is_deterministic_for_unchanged_data(session: AsyncSession) -> None:
-    """Two exports of unchanged data produce identical bytes.
+    """Two exports of unchanged data produce identical bytes, manifest included.
 
     Which matters because §32.22 content-addresses what is stored: a nondeterministic
     archive would store a new object on every re-run of an investigation that changed
     nothing.
+
+    The comparison is over **every** entry, and that is the assertion that has teeth: the
+    manifest once carried `assembled_at`, so the archive differed on a re-run by the
+    instant of the run rather than by anything about the account. A test that skipped the
+    manifest, as this one did, could not see that. Nothing in the manifest is about the
+    run; when it was assembled is on the audit row.
     """
     user_id = await seed(session)
 
     first = await account_export.assemble(session, user_id)
     second = await account_export.assemble(session, user_id)
 
-    # The manifests differ only by their assembly instant, which is a fact about the run
-    # rather than about the account — so the comparison is over the table sections.
-    def tables(archive: account_export.Archive) -> dict[str, bytes]:
-        return {
-            name: payload
-            for name, payload in entries(archive.as_zip()).items()
-            if name != account_export.MANIFEST_NAME
-        }
-
-    assert tables(first) == tables(second)
+    assert first.as_zip() == second.as_zip()
 
 
 # --------------------------------------------------------------- credential exclusion ---
@@ -757,6 +811,40 @@ def test_the_archive_lands_under_its_own_short_lived_prefix() -> None:
     retention = RETENTION[StoragePrefix.ACCOUNT_EXPORT]
     assert retention is not None
     assert retention.days == 7
+
+
+def test_an_archive_is_offered_until_its_retention_runs_out() -> None:
+    """The row outlives the object it names, so the row alone cannot say whether a link
+    still leads anywhere (§4.3, §25.4).
+
+    The bucket deletes the archive after seven days and keeps the audit row, which is the
+    right way round — the trail is the durable part. What a surface has to decide is
+    narrower: whether there is still an object to point at. Deciding it a margin ahead of
+    the bucket's own rule keeps a link from being offered for an object about to vanish.
+    """
+    from eulen.analytics.models import AccountExport
+
+    completed = datetime(2026, 10, 1, tzinfo=UTC)
+    row = AccountExport(
+        subject_user_id=uuid.uuid4(),
+        requested_by="ops@aimware",
+        reason="investigation",
+        status=AccountExportStatus.READY,
+        storage_key=StoragePrefix.ACCOUNT_EXPORT.value + "archive.zip",
+        completed_at=completed,
+        created_at=completed,
+    )
+
+    assert account_export.expiry_of(row) == (
+        completed + timedelta(days=7) - account_export.EXPIRY_MARGIN
+    )
+    assert not account_export.is_expired(row, completed + timedelta(days=6))
+    assert account_export.is_expired(row, completed + timedelta(days=7))
+
+    # Before a run and after one that failed: nothing was stored, so nothing can expire,
+    # and the surfaces answer from `storage_key` being null instead.
+    row.storage_key = None
+    assert not account_export.is_expired(row, completed + timedelta(days=30))
 
 
 def test_the_audit_table_is_not_user_scoped() -> None:

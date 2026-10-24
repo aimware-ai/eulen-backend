@@ -40,7 +40,7 @@ def redactor() -> Redactor:
         "passwd",
         "authorization",
         "access_token",
-        "session_id",
+        "stripe_checkout_session_id",
         "signature",
         "sentry_dsn",
         "cookie",
@@ -153,6 +153,22 @@ def test_token_counts_and_lookalikes_are_not_treated_as_credentials(name: str) -
 def test_the_singular_token_is_still_a_credential() -> None:
     assert is_credential_field("access_token")
     assert is_credential_field("refresh_token")
+
+
+def test_a_session_column_and_a_token_count_are_not_credentials() -> None:
+    """Both are §25.4 archive columns, and redacting them made the archive unusable.
+
+    `council_takes.session_id` is the council session an answer belongs to — the join an
+    investigation into a council run needs, and a UUID naming the account's own artifact.
+    `corpus_chunks.token_count` is a length, the counterpart of `content_chars`.
+
+    The exemption is by whole name rather than by segment, which is what keeps
+    `stripe_checkout_session_id` redacted: `session` is still a marker everywhere else.
+    """
+    assert not is_credential_field("session_id")
+    assert not is_credential_field("token_count")
+    assert is_credential_field("stripe_checkout_session_id")
+    assert is_credential_field("session_token")
 
 
 def test_sequences_are_walked(redactor: Redactor) -> None:

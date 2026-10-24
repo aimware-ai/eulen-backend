@@ -70,12 +70,12 @@ import uuid
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Final
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
@@ -108,6 +108,7 @@ from eulen.billing.models import OveragePurchase, SeatFallbackCharge, SeatFallba
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
+from eulen.data.objects import RETENTION as _BUCKET_RETENTION
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -141,10 +142,47 @@ from eulen.workspace.models import (
 logger = logging.getLogger(__name__)
 
 MANIFEST_NAME: Final = "manifest.json"
-"""The archive's index: what it holds, who ran it, and the object-storage keys it
-references rather than contains (§25.4)."""
+"""The archive's index: what it holds and the object-storage keys it references rather than
+contains (§25.4). Who asked for it, and why, is the `account_exports` section — the audit row
+is written before the export runs and is carried as a table like any other record."""
 
 ARCHIVE_CONTENT_TYPE: Final = "application/zip"
+
+_configured_retention = _BUCKET_RETENTION[StoragePrefix.ACCOUNT_EXPORT]
+if _configured_retention is None:  # pragma: no cover - a change to the table, caught at import
+    raise RuntimeError("account exports are regenerable artifacts and expire (§4.3)")
+_RETENTION: Final[timedelta] = _configured_retention
+
+EXPIRY_MARGIN: Final = timedelta(hours=1)
+"""How much sooner than the bucket's rule the row declares its archive gone. The bucket's
+expiry is evaluated asynchronously and never before an object comes of age, and this margin
+covers clock skew between this process and the store — the same rule `workspace.exports`
+applies to `exp/`, for the same reason: a download link must not be offered in the last hour
+of an object's life, when it may already be gone by the time somebody clicks it."""
+
+
+def expiry_of(export: AccountExport) -> datetime:
+    """When the archive `export` names stops being offered for download (§4.3, §25.4)."""
+    return (export.completed_at or export.created_at) + _RETENTION - EXPIRY_MARGIN
+
+
+def is_expired(export: AccountExport, now: datetime) -> bool:
+    """Whether an assembled archive's retention has run out, by its own record.
+
+    The audit row outlives the artifact — it is the durable part of §25.4's export, and the
+    archive is not — so this answers only whether there is still something to fetch.
+
+    **The clock is enough here, where `workspace.exports.settle` also asks the store.** A
+    user export can end `ready` with nothing stored — a render that produced no object — which
+    no amount of arithmetic would catch. This archive's key is written only by the run that
+    stored it, so a non-null key means an object existed at `completed_at`, and the bucket's
+    rule can only remove it at or after its age reaches the retention. Asking the store would
+    add a request per row to an operator's audit listing to learn what the row already knows.
+    """
+    if export.storage_key is None:
+        return False
+    return expiry_of(export) <= now
+
 
 EXCLUDED_COLUMNS: Final[frozenset[str]] = frozenset({"embedding", "search_vector"})
 """Non-credential columns kept out of the archive by name.
@@ -363,13 +401,23 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
     happens.
     """
     subject_threads = select(Thread.id).where(Thread.user_id == subject_user_id).scalar_subquery()
-    # The subject's messages are those in their own threads **and** those they wrote in threads
-    # other students shared with them through a study group (§16.5) — the second half is where
-    # their turns there live, and without it the `generations` below would reference messages the
-    # archive does not contain. Other participants' words in those threads are theirs, and stay
-    # out, as they do everywhere else in this function.
+    # The subject's messages are the ones they wrote — in their own threads **and** in threads
+    # other students shared with them through a study group (§16.5) — plus the null-author rows
+    # of those threads, which predate sharing and so are the creator's own.
+    #
+    # **Not every message in their own threads.** A thread the subject shared with a group
+    # holds other members' words too, and those are theirs: exporting `thread_id in
+    # subject_threads` on its own would put another student's `content`, `reasoning_content`
+    # and `deleted_at` in this account's archive. `author_user_id` is null only on rows
+    # written before threads could be shared, when the creator was the only possible author
+    # (`Message.author_user_id` records that reading), so the second half takes exactly those
+    # rows and nothing of anyone else's.
+    #
+    # The two halves are also what keeps `message_citations` and `message_attachments`
+    # scoped: both hang off `subject_messages`.
     subjects_messages = or_(
-        Message.thread_id.in_(subject_threads), Message.author_user_id == subject_user_id
+        Message.author_user_id == subject_user_id,
+        and_(Message.thread_id.in_(subject_threads), Message.author_user_id.is_(None)),
     )
     subject_messages = select(Message.id).where(subjects_messages).scalar_subquery()
     subject_documents = (
@@ -648,10 +696,14 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
         subject_user_id=subject_user_id,
         subject_deleted=subject.deleted_at is not None,
         manifest={
+            # **Nothing here is about the run.** `assembled_at` lived in this manifest and was
+            # the one thing that made two exports of unchanged data differ; §32.22
+            # content-addresses what is stored, so a re-run that changed nothing must reach
+            # the same object. When this archive was assembled is on the audit row
+            # (`account_exports.completed_at`), which is where an investigation reads it.
             "subject_user_id": str(subject_user_id),
             # §25.4's fifth control, in the archive itself as well as on the audit row.
             "subject_deleted": subject.deleted_at is not None,
-            "assembled_at": datetime.now(UTC).isoformat(),
             "tables": {table.name: len(table.rows) for table in tables},
             # §25.4: a manifest of object-storage keys "rather than the objects
             # themselves". The archive references them; an operator with bucket access
@@ -809,14 +861,17 @@ async def listing(
 __all__ = [
     "ARCHIVE_CONTENT_TYPE",
     "EXCLUDED_COLUMNS",
+    "EXPIRY_MARGIN",
     "MANIFEST_NAME",
     "OUT_OF_SCOPE",
     "Archive",
     "SubjectNotFoundError",
     "TableExtract",
     "assemble",
+    "expiry_of",
     "extracts",
     "fail",
+    "is_expired",
     "listing",
     "request",
     "row_of",

@@ -432,7 +432,12 @@ async def test_a_failed_span_is_recorded_so_the_rate_can_be_monitored(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
 ) -> None:
     """§25.3 monitors the verification failure rate, and a table holding only successes
-    would report zero forever."""
+    would report zero forever.
+
+    **Both attempts count.** The first answer's quotation is the failure that caused the
+    regeneration; keeping only the corrected answer's rows would record the recovery and
+    hide the evidence, which is the one thing the rate exists to catch.
+    """
     runtime = install(
         api_app,
         responding(
@@ -454,7 +459,10 @@ async def test_a_failed_span_is_recorded_so_the_rate_can_be_monitored(
     )
 
     stored = await _citations(runtime)
-    assert any(citation.verified for citation in stored)
+    assert sorted((citation.quote, citation.verified) for citation in stored) == [
+        ("not in the passage", False),
+        ("separates the chromosomes", True),
+    ]
 
 
 @pytest.mark.parametrize(

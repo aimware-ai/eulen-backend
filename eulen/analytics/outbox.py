@@ -38,6 +38,7 @@ from typing import Any, Final
 
 from sqlalchemy import Integer, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -177,7 +178,7 @@ class Outbox:
         data: dict[str, Any],
         *,
         event_id: str | None = None,
-    ) -> OutboundEvent:
+    ) -> OutboundEvent | None:
         """Queue one event for Track A. Does not commit.
 
         `event_id` is minted here unless the caller supplies one. A caller supplies it
@@ -185,27 +186,50 @@ class Outbox:
         rollup keyed on its window, say — because that is what makes *producing* the
         event idempotent as well as delivering it. Everything else gets a UUID, which is
         globally unique and carries no meaning a future reader could come to depend on.
+
+        **A supplied id that is already recorded is a no-op and returns `None`.** The
+        insert is `ON CONFLICT DO NOTHING`, so re-producing an event whose natural key
+        already exists — the retry of a rollup pass, say — leaves the existing row
+        untouched instead of raising. Raising would be the wrong answer twice over: an
+        `IntegrityError` poisons the caller's transaction, including the work it still
+        has to do, and `worker.retrying` would fail the job the same way on every
+        attempt until its retries were exhausted. `None` is what lets a caller that
+        publishes a side effect alongside the event tell "this is new" from "this already
+        happened"; callers that cannot act on the difference may ignore it.
         """
         identifier = event_id if event_id is not None else str(uuid.uuid4())
-        event = OutboundEvent(
-            event_id=identifier,
-            event_type=event_type.value,
-            occurred_at=occurred_at,
-            payload={
-                "schema_version": SCHEMA_VERSION,
-                "event_id": identifier,
-                "event_type": event_type.value,
-                # ISO-8601 rather than a `datetime`: the payload is JSON on the wire, and
-                # serialising it at send time would mean the bytes that get signed depend
-                # on the sender's serializer rather than on what was recorded here.
-                "occurred_at": occurred_at.isoformat(),
-                "data": data,
-            },
-            status=DeliveryStatus.PENDING.value,
-            next_attempt_at=occurred_at,
-        )
-        self._session.add(event)
-        await self._session.flush()
+        inserted = (
+            await self._session.execute(
+                pg_insert(OutboundEvent)
+                .values(
+                    event_id=identifier,
+                    event_type=event_type.value,
+                    occurred_at=occurred_at,
+                    payload={
+                        "schema_version": SCHEMA_VERSION,
+                        "event_id": identifier,
+                        "event_type": event_type.value,
+                        # ISO-8601 rather than a `datetime`: the payload is JSON on the
+                        # wire, and serialising it at send time would mean the bytes that
+                        # get signed depend on the sender's serializer rather than on
+                        # what was recorded here.
+                        "occurred_at": occurred_at.isoformat(),
+                        "data": data,
+                    },
+                    status=DeliveryStatus.PENDING.value,
+                    next_attempt_at=occurred_at,
+                )
+                .on_conflict_do_nothing()
+                .returning(OutboundEvent.event_id)
+            )
+        ).scalar_one_or_none()
+        if inserted is None:
+            logger.info(
+                "Outbound event already recorded",
+                extra={"event_id": identifier, "event_type": event_type.value},
+            )
+            return None
+        event = await self._session.get_one(OutboundEvent, identifier)
         logger.info(
             "Outbound event recorded",
             extra={"event_id": identifier, "event_type": event_type.value},

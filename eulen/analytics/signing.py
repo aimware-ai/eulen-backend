@@ -98,7 +98,14 @@ def verify(secret: str | None, header: str | None, body: bytes, *, now: int | No
         return False
 
     expected = hmac.new(secret.encode("utf-8"), f"{timestamp}.".encode() + body, sha256).hexdigest()
-    return any(hmac.compare_digest(expected, candidate) for candidate in provided)
+    # Compared as bytes, not text. `compare_digest` raises `TypeError` on two strings that
+    # are not ASCII-only, and a `v1=` value is whatever a caller wrote in the header — so a
+    # malformed signature would be a 500 on an unauthenticated request rather than the one
+    # `False` this function promises for every failure.
+    expected_bytes = expected.encode("ascii")
+    return any(
+        hmac.compare_digest(expected_bytes, candidate.encode("utf-8")) for candidate in provided
+    )
 
 
 __all__ = ["SIGNATURE_HEADER", "TOLERANCE_SECONDS", "signature_header", "verify"]

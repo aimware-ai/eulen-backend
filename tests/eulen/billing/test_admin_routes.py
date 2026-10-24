@@ -37,7 +37,8 @@ from eulen.accounts.institutions import (
 )
 from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.data.engine import Database
-from tests.conftest import admin_signature
+from eulen.security import signed_requests
+from tests.conftest import ADMIN_API_SECRET, admin_signature
 from tests.eulen.accounts.institution_terms import signed_contract
 
 PROVISION = "/internal/v1/admin/institutions"
@@ -149,6 +150,30 @@ async def test_a_malformed_signature_header_is_refused(api: httpx2.AsyncClient) 
     )
 
     assert response.status_code == 401
+
+
+def test_a_non_ascii_signature_is_refused_rather_than_raising() -> None:
+    """The scheme's own failure rule, at the input that used to break it (§23.2).
+
+    `hmac.compare_digest` raises `TypeError` on two non-ASCII `str`s, and the `v1=` value is
+    whatever an unauthenticated caller wrote in the header — a byte string HTTP happily
+    carries. An exception is a 500 out of a verification routine that promises one outcome
+    for every failure, on the one surface that mints paid subscriptions without a payment.
+    Operator verification lives in `signed_requests.verify_operator` since #31, which signs
+    the method and path as well as the body.
+    """
+    now = int(time.time())
+
+    assert (
+        signed_requests.verify_operator(
+            ADMIN_API_SECRET,
+            f"t={now},v1=héllo",
+            method="POST",
+            target=PROVISION,
+            body=b"{}",
+        )
+        is False
+    )
 
 
 async def test_the_quote_is_signed_too(api: httpx2.AsyncClient) -> None:

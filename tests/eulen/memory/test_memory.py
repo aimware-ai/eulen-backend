@@ -14,6 +14,7 @@ at-least-once job safe to retry (§24.3).
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,6 +24,7 @@ from sqlalchemy import select
 
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.service import ProfileEdit, apply_profile_edit
+from eulen.analytics import streams
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole
 from eulen.data.engine import Database
@@ -782,6 +784,64 @@ async def test_the_judges_revision_is_logged_as_the_systems_and_a_panel_edit_as_
         ("edited", service.ACTOR_SYSTEM),
         ("edited", service.ACTOR_STUDENT),
     ]
+
+
+async def test_the_memory_stream_append_waits_for_the_transaction_to_commit(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The append used to be awaited inside the write, and `add` holds the student's row
+    lock to the end of that transaction (§11.5, §32.77).
+
+    So a Tinybird POST — up to `INGEST_TIMEOUT` of a third party's latency — kept the
+    student's row locked and the transaction open. Registered on the after-commit seam, the
+    transaction covers the row it changes and nothing more.
+    """
+    from tests.eulen.analytics.test_streams import built, capturing
+
+    transport, seen = capturing()
+    streams.register_streams(built(transport))
+    try:
+        async with database.session() as session:
+            await service.add(
+                session,
+                student,
+                content="prefers worked examples",
+                category=MemoryCategory.PREFERENCE,
+                source_turn_id=None,
+            )
+            assert seen == [], "registered, not sent, while the row lock is still held"
+
+        assert [datasource for datasource, _ in seen] == ["eulen_memory_events"]
+        [row] = [json.loads(line) for line in seen[0][1].splitlines()]
+        assert (row["action"], row["actor"]) == ("created", service.ACTOR_STUDENT)
+    finally:
+        streams.register_streams(None)
+
+
+async def test_a_rolled_back_memory_write_is_not_logged(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The other half of after-commit: an event describing a fact that was never stored
+    would report a transition that did not happen (§11.6)."""
+    from tests.eulen.analytics.test_streams import built, capturing
+
+    transport, seen = capturing()
+    streams.register_streams(built(transport))
+    try:
+        with pytest.raises(RuntimeError):
+            async with database.session() as session:
+                await service.add(
+                    session,
+                    student,
+                    content="prefers worked examples",
+                    category=MemoryCategory.PREFERENCE,
+                    source_turn_id=None,
+                )
+                raise RuntimeError("the write was abandoned")
+
+        assert seen == []
+    finally:
+        streams.register_streams(None)
 
 
 async def test_changing_only_what_a_fact_depends_on_keeps_its_words_and_its_embedding(
