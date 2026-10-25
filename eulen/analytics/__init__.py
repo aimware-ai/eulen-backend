@@ -72,7 +72,6 @@ from eulen.analytics.signing import (
     SIGNATURE_HEADER,
     TOLERANCE_SECONDS,
     signature_header,
-    verify,
 )
 from eulen.analytics.streams import (
     AnalyticsStreams,
@@ -130,5 +129,4 @@ __all__ = [
     "retry_delay",
     "signature_header",
     "unit_for",
-    "verify",
 ]
