@@ -2074,6 +2074,24 @@ class AppSettings(BaseSettings):
     """HMAC-SHA256 key for `X-Aimware-Signature`, and the credential authenticating the
     §23.4 reconciliation endpoint. Required in production."""
 
+    analytics_reconciliation_rate_limit_per_minute: int = Field(default=120, gt=0)
+    """§23.4's "machine-only, rate-limited", made true: how many reconciliation reads one
+    caller may make in a minute.
+
+    Deliberately generous. §23.4 makes this endpoint Track A's nightly backstop, so the
+    limit exists to bound a stuck client rather than to shape a legitimate pagination walk —
+    a page is at most `MAX_PAGE` envelopes, and a month of a quiet product is a few dozen
+    pages. A tighter number would refuse the backstop and prove nothing, because the reader
+    is a machine holding the shared secret rather than an anonymous caller."""
+
+    analytics_account_export_rate_limit_per_minute: int = Field(default=30, gt=0)
+    """§25.4's export surface, limited on its own window.
+
+    Tighter than the reconciliation read because the work is incomparable: a read returns
+    stored envelopes, while a dispatch assembles and stores a complete account record. A
+    separate counter means a stuck reconciliation loop cannot spend the export surface's
+    allowance, which is what one shared bucket would allow."""
+
     # ----------------------------------------------------- transport (§21.7) — P12 ---
 
     cors_allowed_origins: tuple[str, ...] = ()

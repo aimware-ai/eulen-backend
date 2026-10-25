@@ -18,17 +18,21 @@ import hmac
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
 from fastapi import FastAPI
 
+from config import Environment, load_settings
 from eulen.analytics.outbox import EventType, Outbox
 from eulen.analytics.router import ADMIN_SIGNATURE_HEADER
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE
 from eulen.analytics.runtime import AnalyticsRuntime
 from eulen.analytics.signing import SIGNATURE_HEADER
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+from eulen.security.ratelimit import RateLimiter
 from tests.conftest import ADMIN_API_SECRET, admin_signature
 
 TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
@@ -36,17 +40,27 @@ EVENTS = "/internal/v1/events"
 EXPORTS = "/internal/v1/exports/accounts"
 
 
-def signed(secret: str, body: bytes = b"") -> str:
-    """§23.2's header, built here rather than imported.
+def signed(secret: str, *, url: httpx2.URL, method: str = "GET", body: bytes = b"") -> str:
+    """The bound request signature, built here rather than imported.
 
-    Written out for the reason `test_sender.py`'s receiver is: reusing Eulen's own signer
-    would make the route pass if both halves were wrong in the same way.
+    `f"{t}.{METHOD} {target}." + body`, where `target` is the path and the raw query string
+    exactly as `httpx2` will send them (§23.4, `eulen.security.signed_requests`). Written out
+    for the reason `test_sender.py`'s receiver is: reusing Eulen's own signer would make the
+    route pass if both halves were wrong in the same way.
     """
     issued = int(time.time())
+    target = url.raw_path.decode("ascii")
     digest = hmac.new(
-        secret.encode("utf-8"), f"{issued}.".encode() + body, hashlib.sha256
+        secret.encode("utf-8"),
+        f"{issued}.{method.upper()} {target}.".encode() + body,
+        hashlib.sha256,
     ).hexdigest()
     return f"t={issued},v1={digest}"
+
+
+def reading(**params: str) -> httpx2.URL:
+    """The reconciliation URL a test will request, and sign."""
+    return httpx2.URL(EVENTS, params={**window(), **params})
 
 
 @pytest.fixture
@@ -71,6 +85,40 @@ async def internal(internal_app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
         transport=httpx2.ASGITransport(app=internal_app), base_url="http://testserver"
     ) as client:
         yield client
+
+
+@pytest.fixture
+async def clean_windows(internal_app: FastAPI) -> AsyncIterator[None]:
+    """Empty both surfaces' counters before and after a test.
+
+    The counters live in the shared Redis under fixed keys — one per credential and surface
+    — so a test that spends a window would leave the next one starting mid-window and make
+    the assertions depend on test order.
+    """
+    connection = internal_app.state.redis
+    keys = [
+        namespaced_key(KeyRole.CACHE, "ratelimit", "analytics", identity, surface)
+        for identity, surface in (("track_a", "reconciliation"), ("operator", "account_export"))
+    ]
+    for key in keys:
+        await connection.client.delete(key)
+    yield
+    for key in keys:
+        await connection.client.delete(key)
+
+
+def analytics_of(app: FastAPI) -> AnalyticsRuntime:
+    """The runtime `create_app` assembled, for a test that has to change one field of it."""
+    runtime = getattr(app.state, ANALYTICS_STATE)
+    assert isinstance(runtime, AnalyticsRuntime)
+    return runtime
+
+
+def with_limits(app: FastAPI, *, reads: int) -> AnalyticsRuntime:
+    """The assembled runtime with a tighter read window, for a test that must reach it."""
+    swapped = replace(analytics_of(app), reconciliation_rate_limit_per_minute=reads)
+    setattr(app.state, ANALYTICS_STATE, swapped)
+    return swapped
 
 
 async def queue_events(app: FastAPI, count: int) -> list[dict[str, object]]:
@@ -112,8 +160,9 @@ async def test_it_refuses_a_signature_from_the_wrong_secret(
     internal: httpx2.AsyncClient,
 ) -> None:
     """The operator secret is not Track A's, and neither opens the other's surface."""
+    url = reading()
     response = await internal.get(
-        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+        url, headers={SIGNATURE_HEADER: signed(ADMIN_API_SECRET, url=url)}
     )
 
     assert response.status_code == 401
@@ -126,9 +175,8 @@ async def test_it_returns_the_stored_envelopes_verbatim(
     summary"."""
     stored = await queue_events(internal_app, 3)
 
-    response = await internal.get(
-        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
-    )
+    url = reading()
+    response = await internal.get(url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)})
 
     assert response.status_code == 200
     assert response.json()["events"] == stored
@@ -152,9 +200,8 @@ async def test_every_event_is_returned_whatever_its_delivery_status(
         await session.execute(update(OutboundEvent).values(status=DeliveryStatus.FAILED.value))
         await session.commit()
 
-    response = await internal.get(
-        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
-    )
+    url = reading()
+    response = await internal.get(url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)})
 
     assert len(response.json()["events"]) == 2
 
@@ -165,21 +212,22 @@ async def test_the_cursor_resumes_without_skipping_or_repeating(
     """Cursor-based, as §26.3 requires everywhere — and over `(occurred_at, event_id)`,
     because two events written in one transaction share an instant."""
     stored = await queue_events(internal_app, 5)
-    headers = {SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
-
-    first = (await internal.get(EVENTS, params={**window(), "limit": 2}, headers=headers)).json()
-    second = (
+    first_url = reading(limit="2")
+    first = (
         await internal.get(
-            EVENTS,
-            params={**window(), "limit": 2, "cursor": first["next_cursor"]},
-            headers=headers,
+            first_url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=first_url)}
         )
     ).json()
+    second_url = reading(limit="2", cursor=first["next_cursor"])
+    second = (
+        await internal.get(
+            second_url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=second_url)}
+        )
+    ).json()
+    third_url = reading(limit="2", cursor=second["next_cursor"])
     third = (
         await internal.get(
-            EVENTS,
-            params={**window(), "limit": 2, "cursor": second["next_cursor"]},
-            headers=headers,
+            third_url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=third_url)}
         )
     ).json()
 
@@ -192,11 +240,8 @@ async def test_a_malformed_cursor_is_a_validation_error_rather_than_a_500(
     internal: httpx2.AsyncClient,
 ) -> None:
     """A client bug, answered as one."""
-    response = await internal.get(
-        EVENTS,
-        params={**window(), "cursor": "not-a-cursor"},
-        headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)},
-    )
+    url = reading(cursor="not-a-cursor")
+    response = await internal.get(url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)})
 
     assert response.status_code == 422
 
@@ -209,9 +254,8 @@ async def test_an_unconfigured_track_a_refuses_every_read(
     The suite's own application carries no Track A secret, which is the state §29.3
     describes: the one integration with no live counterparty.
     """
-    response = await api.get(
-        EVENTS, params=window(), headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET)}
-    )
+    url = reading()
+    response = await api.get(url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)})
 
     assert response.status_code == 401
 
@@ -504,3 +548,155 @@ def test_a_cursor_round_trips_and_a_foreign_one_does_not() -> None:
     assert Cursor.decode(original.encode()) == original
     assert Cursor.decode("!!!not-base64!!!") is None
     assert Cursor.decode("") is None
+
+
+# ------------------------------------------- the signature covers the whole request ---
+
+
+async def test_a_captured_signature_is_not_a_signature_for_another_range(
+    internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """#42's defect, stated as a request: a `GET` signed for one range read any range.
+
+    The material was §23.2's body-only form (`f"{t}."`), and a `GET` has no body, so every
+    signed read was interchangeable with every other for the life of its five-minute
+    tolerance. A reconciliation read discloses every event in a window Eulen emitted, so the
+    captured header was a read of any month the attacker asked for.
+    """
+    original = reading()
+    header = {SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=original)}
+
+    altered = reading(since="2026-01-01T00:00:00Z", until="2026-02-01T00:00:00Z")
+    assert (await internal.get(altered, headers=header)).status_code == 401
+    # One query parameter is enough to be a different request.
+    assert (await internal.get(reading(limit="1"), headers=header)).status_code == 401
+    # And the request it was made for still is.
+    assert (await internal.get(original, headers=header)).status_code == 200
+
+
+async def test_a_signature_made_for_another_method_is_refused(
+    internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """The method is inside the material, so a header cannot be moved between verbs."""
+    url = reading()
+    made_for_post = {SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url, method="POST")}
+
+    assert (await internal.get(url, headers=made_for_post)).status_code == 401
+    assert (
+        await internal.get(url, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)})
+    ).status_code == 200
+
+
+async def test_a_body_signed_for_a_post_does_not_open_a_read(
+    internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """§23.2's body-only form, which this endpoint used to accept, is now the wrong header."""
+    issued = int(time.time())
+    digest = hmac.new(
+        TRACK_A_SECRET.encode("utf-8"), f"{issued}.".encode(), hashlib.sha256
+    ).hexdigest()
+    body_only = f"t={issued},v1={digest}"
+
+    assert (await internal.get(reading(), headers={SIGNATURE_HEADER: body_only})).status_code == 401
+
+
+# ------------------------------------------------------------- the rate limiter ---
+
+
+async def test_the_read_is_refused_after_the_configured_number_in_a_minute(
+    internal_app: FastAPI, internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """§23.4's "machine-only, rate-limited", and a refusal that says when to come back."""
+    with_limits(internal_app, reads=2)
+
+    assert (await internal.get(reading(), headers=_signed_reading())).status_code == 200
+    assert (await internal.get(reading(), headers=_signed_reading())).status_code == 200
+
+    refused = await internal.get(reading(), headers=_signed_reading())
+    assert refused.status_code == 429
+    assert refused.headers["Retry-After"].isdigit()
+
+
+async def test_an_unsigned_flood_cannot_spend_the_window_a_real_caller_needs(
+    internal_app: FastAPI, internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """Authentication runs first: a flood without the secret earns `401` and spends nothing.
+
+    With the limit at one, a single unauthenticated request reaching the counter would
+    refuse the legitimate caller behind it.
+    """
+    with_limits(internal_app, reads=1)
+
+    for _ in range(5):
+        assert (await internal.get(reading())).status_code == 401
+
+    assert (await internal.get(reading(), headers=_signed_reading())).status_code == 200
+
+
+async def test_the_export_surface_has_a_window_of_its_own(
+    internal_app: FastAPI, internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """One bucket for both would let a stuck reconciliation loop spend the export allowance."""
+    replaced = replace(
+        analytics_of(internal_app),
+        reconciliation_rate_limit_per_minute=1,
+        account_export_rate_limit_per_minute=1,
+    )
+    setattr(internal_app.state, ANALYTICS_STATE, replaced)
+
+    first = reading()
+    assert (
+        await internal.get(first, headers={SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=first)})
+    ).status_code == 200
+    assert (await internal.get(reading(), headers=_signed_reading())).status_code == 429
+
+    subject = uuid.uuid4()
+    listing = f"{EXPORTS}?subject_user_id={subject}"
+    response = await internal.get(
+        listing,
+        headers={
+            ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=listing),
+        },
+    )
+    assert response.status_code == 200
+
+
+async def test_a_limiter_that_cannot_run_refuses_rather_than_serving_unbounded(
+    internal_app: FastAPI, internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """No limiter is no limit, unless the surface refuses (founder, 2026-10-25)."""
+    setattr(internal_app.state, ANALYTICS_STATE, replace(analytics_of(internal_app), limiter=None))
+
+    response = await internal.get(reading(), headers=_signed_reading())
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"]
+
+
+async def test_an_unreachable_redis_refuses_rather_than_serving_unbounded(
+    internal_app: FastAPI, internal: httpx2.AsyncClient, clean_windows: None
+) -> None:
+    """The real limiter over a broker that is not there — the `503`, not an exception.
+
+    Port 1 is reserved and never served, so this fails to connect rather than reaching
+    something unexpected.
+    """
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"redis_url": "redis://127.0.0.1:1/0"}
+    )
+    setattr(
+        internal_app.state,
+        ANALYTICS_STATE,
+        replace(analytics_of(internal_app), limiter=RateLimiter(RedisConnection(settings))),
+    )
+
+    response = await internal.get(reading(), headers=_signed_reading())
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"]
+
+
+def _signed_reading(**params: str) -> dict[str, str]:
+    """A signature for the read this test is about to make."""
+    url = reading(**params)
+    return {SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)}

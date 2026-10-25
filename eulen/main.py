@@ -301,6 +301,7 @@ def _build_lifespan(
                     secret=settings.track_a_shared_secret,
                 ),
                 queue,
+                RateLimiter(redis),
             ),
         )
 

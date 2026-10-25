@@ -26,6 +26,7 @@ from eulen.analytics.sender import OutboxSender
 from eulen.analytics.streams import AnalyticsStreams
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
+from eulen.security.ratelimit import RateLimiter
 
 STATE_ATTRIBUTE: Final = "analytics"
 """Where the runtime lives on `app.state`."""
@@ -51,6 +52,23 @@ class AnalyticsRuntime:
     queue: ArqRedis | None = None
     """Where an account export is dispatched, or `None` where no broker is reachable."""
 
+    limiter: RateLimiter | None = None
+    """§23.4's "machine-only, rate-limited", enforced by the same limiter the rest of the API
+    uses (`eulen.security.ratelimit`).
+
+    `None` only where the application has no Redis connection at all, which is the state a
+    local checkout starts in. A surface with no limiter refuses rather than serving unbounded
+    — an unavailable control is never an open one (§32.44, §21.1) — which is the same posture
+    an absent secret already gets."""
+
+    reconciliation_rate_limit_per_minute: int = 120
+    """How many reconciliation reads one caller may make in a minute (`config.base`), read
+    here rather than off `settings` so the number a route enforces is the one this process
+    was built with."""
+
+    account_export_rate_limit_per_minute: int = 30
+    """The export surface's own window, for `reconciliation_rate_limit_per_minute`'s reason."""
+
 
 def runtime_of(request: Request) -> AnalyticsRuntime:
     runtime = getattr(request.app.state, STATE_ATTRIBUTE, None)
@@ -69,6 +87,7 @@ def build_analytics_runtime(
     streams: AnalyticsStreams,
     sender: OutboxSender,
     queue: ArqRedis | None,
+    limiter: RateLimiter | None,
 ) -> AnalyticsRuntime:
     """Assemble §23's collaborators from the settings surface."""
     return AnalyticsRuntime(
@@ -79,6 +98,13 @@ def build_analytics_runtime(
         track_a_secret=settings.track_a_shared_secret,
         admin_secret=settings.admin_api_secret,
         queue=queue,
+        limiter=limiter,
+        reconciliation_rate_limit_per_minute=(
+            settings.analytics_reconciliation_rate_limit_per_minute
+        ),
+        account_export_rate_limit_per_minute=(
+            settings.analytics_account_export_rate_limit_per_minute
+        ),
     )
 
 

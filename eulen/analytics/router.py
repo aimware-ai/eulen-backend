@@ -19,17 +19,27 @@ operator credential §19.6's provisioning surface already uses, because its coun
 an Aimware operator. Sharing one secret would hand Track A the ability to assemble a
 student's complete record.
 
-**Both are signed requests rather than bearer tokens**, in §23.2's published scheme:
-HMAC-SHA256 over `f"{t}." + raw body bytes`, hex-encoded lowercase, 300-second tolerance,
-constant-time comparison. §23.4 is explicit — "as a signed request, not a bearer token in
-a query string" — and reusing the published scheme means one implementation to get right.
+**Both are signed requests rather than bearer tokens**, and both sign the whole request:
+`f"{t}.{METHOD} {target}." + raw body bytes` (`eulen.security.signed_requests`), where
+`target` is the path and its raw query string. §23.4 is explicit — "as a signed request, not
+a bearer token in a query string".
+
+**The reconciliation read signs the whole request too** (founder, 2026-10-25). It used
+§23.2's body-only material, and a `GET` has no body: the material was `f"{t}."`, so any
+signed read was a valid read of *any* range for the rest of its five-minute tolerance. The
+same capture now gets one request. This is a deliberate, coordinated change to what Track A's
+client must sign — `EULEN_BACKEND_ARCHITECTURE.md` §23.4 records it as decided, and the two
+sides ship together; there is no window in which the body-only form is accepted.
 
 **Absent secret means unavailable, never open** (§32.44, §21.1). A deployment with no
 Track A secret refuses every reconciliation read; a deployment with no admin secret
 refuses every export.
 
-**Rate-limited** (§23.4). These are machine surfaces with no student behind them, so the
-limit is generous and exists to bound a stuck client rather than to shape traffic.
+**Rate-limited, per credential and per surface** (§23.4). These are machine surfaces with no
+student behind them, so the limit is generous and exists to bound a stuck client rather than
+to shape traffic. The counter is `eulen.security.ratelimit.RateLimiter`'s — Redis-backed and
+atomic, so two replicas cannot each admit the same allowance — and a limiter that cannot run
+refuses with `503` rather than serving unbounded.
 """
 
 from __future__ import annotations
@@ -46,13 +56,14 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import literal, select, tuple_
 
+from eulen.accounts import errors
 from eulen.analytics import account_export
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.analytics.outbox import OutboundEvent
 from eulen.analytics.runtime import AnalyticsRuntime, runtime_of
 from eulen.analytics.sender import envelopes
-from eulen.analytics.signing import SIGNATURE_HEADER, verify
-from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.analytics.signing import SIGNATURE_HEADER
+from eulen.data.redis import BROKER_UNAVAILABLE, RedisNotConfiguredError
 from eulen.security.signed_requests import (
     OPERATOR_SIGNATURE_HEADER,
     request_target,
@@ -61,6 +72,13 @@ from eulen.security.signed_requests import (
 from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
+
+LIMITER_UNAVAILABLE: Final[tuple[type[Exception], ...]] = (
+    *BROKER_UNAVAILABLE,
+    RedisNotConfiguredError,
+)
+"""What "the limiter cannot run" is: a broker that is unreachable, or one this deployment never
+configured. Both refuse (§32.44, §21.1) rather than serving the surface unbounded."""
 
 router = APIRouter(prefix="/internal/v1", tags=["internal"], include_in_schema=False)
 
@@ -83,26 +101,85 @@ everywhere for exactly that reason.
 async def _body(request: Request) -> bytes:
     """The raw request bytes the signature covers.
 
-    Empty for a `GET`, which is correct and not a weakness: the timestamp inside the
-    signed material is what makes a captured request expire, and the secret is what proves
-    the caller is Track A. The scheme is §23.2's, applied unchanged.
+    Empty for a `GET`, which is why the method and target are signed beside it: the body
+    alone identifies nothing (`signed_requests`).
     """
     return await request.body()
+
+
+async def _count_against_the_limit(
+    runtime: AnalyticsRuntime, *, identity: str, surface: str, limit: int
+) -> None:
+    """Count one request against `surface`'s per-minute window, or refuse it (§23.4).
+
+    **Authentication runs first**, so a caller with no credential spends no allowance and
+    learns nothing from a `429` it cannot earn — and a flood of unsigned requests cannot
+    exhaust the window a legitimate caller shares.
+
+    **A limiter that cannot run refuses.** Redis being unreachable — or unconfigured, which a
+    local checkout is — is a reason to stop limiting, and a surface that stops limiting when its
+    control is down is a surface with no limit (§32.44, §21.1). `503` with `Retry-After` is the
+    honest answer: Track A's reconciliation is nightly and retried, and a backstop that is
+    briefly unavailable is not a backstop that has been bypassed.
+    """
+    limiter = runtime.limiter
+    if limiter is None:
+        raise _unavailable()
+    try:
+        decision = await limiter.check(
+            "analytics",
+            identity,
+            surface,
+            limit=limit,
+            window=timedelta(minutes=1),
+            # The surface is what an operator needs to read; the credential is not logged with
+            # it, so the line says *which* surface was hammered rather than *who* hammered it.
+            label=f"analytics:{surface}",
+        )
+    except LIMITER_UNAVAILABLE:
+        logger.warning("Internal rate limiter unavailable; refusing", exc_info=True)
+        raise _unavailable() from None
+    if not decision.allowed:
+        raise errors.rate_limited(decision.retry_after_seconds)
+
+
+def _unavailable() -> HTTPException:
+    """The refusal a running limiter would have produced, for one that cannot run."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "5"}
+    )
 
 
 async def require_track_a(
     request: Request,
     signature: Annotated[str | None, Header(alias=SIGNATURE_HEADER)] = None,
 ) -> None:
-    """Refuse anything not signed with Track A's shared secret (§23.4).
+    """Refuse anything not signed with Track A's shared secret over this exact request (§23.4).
 
     A **dependency**, so it resolves before FastAPI validates query parameters — an
     unsigned caller learns nothing about the endpoint's shape from a `422`.
+
+    The signed material is the method, the path and its raw query, then the body
+    (`signed_requests.verify_operator`). Body-only material would leave `GET
+    /internal/v1/events?since=…` signatures interchangeable: a captured header, valid for
+    five minutes, read any range a caller asked for.
     """
     runtime = runtime_of(request)
-    if not verify(runtime.track_a_secret, signature, await _body(request)):
+    if not verify_operator(
+        runtime.track_a_secret,
+        signature,
+        method=request.method,
+        target=request_target(request),
+        body=await _body(request),
+    ):
         logger.warning("Reconciliation request refused")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    await _count_against_the_limit(
+        runtime,
+        identity="track_a",
+        surface="reconciliation",
+        limit=runtime.reconciliation_rate_limit_per_minute,
+    )
 
 
 async def require_operator(
@@ -123,6 +200,12 @@ async def require_operator(
     ):
         logger.warning("Account-export request refused")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    await _count_against_the_limit(
+        runtime,
+        identity="operator",
+        surface="account_export",
+        limit=runtime.account_export_rate_limit_per_minute,
+    )
 
 
 TrackARequest = Depends(require_track_a)
