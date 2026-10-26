@@ -60,7 +60,19 @@ dependencies = [
     "instructor>=1.15",
     "json-repair>=0.63",
     "pgvector>=0.5.0",
-    "tiktoken>=0.14.0",
+    # The estimator's tokenizer (§8.7, §9.3), and a ceiling rather than an open floor
+    # because what sits on top of it is **measured, not derived**. `o200k_base` is a
+    # stand-in for the served model's vocabulary; the per-script ratio, the reconciliation
+    # tolerance and the divergence thresholds were all fitted against this encoding's
+    # counts (`eval/thinking/script_ratio.json`), and the encoding itself is pinned by blob
+    # URL and SHA-256 taken from `tiktoken`'s own `openai_public.py`
+    # (`tests/eulen/inference/test_tokens.py`). A minor release may move the encoding, its
+    # rank file or how those bytes are counted, which would change every one of those
+    # numbers without changing anything they were measured on — so the ceiling makes a
+    # tokenizer upgrade a deliberate re-measurement rather than a bot bump that lands
+    # quietly. A re-measurement has to reproduce the constants in
+    # `eulen/inference/tokens.py` against `eval/thinking/script_ratio.json`.
+    "tiktoken>=0.14.0,<0.15",
     # Retrieval (§10.5, §27). The cross-encoder rerank stage — "top ~40 → top k" — behind
     # one library so the model identifier stays a configuration value rather than a
     # dependency choice (§30.3). **The production stage is a hosted GPU route**

@@ -476,7 +476,11 @@ passages in front of it invalidated all of it on every grounded turn, and did so
 turns whose history was longest.
 
 Measured over the 766 settled turns in `primary` and `holdout`: **grounded turns cached
-9.6% of their input, ungrounded turns 34.6%.**
+9.6% of their input, ungrounded turns 34.5%.**
+
+*Recomputed 2026-10-26 from the committed rows: 129,280 of 1,352,904 cached input tokens on
+grounded turns (9.56%) and 272,384 of 788,964 on ungrounded ones (34.52%). This line first
+said 34.6%, which no rounding of those rows produces.*
 
 ### 11.2 The fix, and the A/B that measures it
 
