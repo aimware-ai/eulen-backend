@@ -36,7 +36,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
 
-from sqlalchemy import Index, Integer, text
+from sqlalchemy import Index, Integer, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -132,6 +132,19 @@ class OutboundEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(nullable=False)
     """When the state change happened — not when it was written, and not when it is
     sent. It is part of the signed envelope, so it must survive a retry unchanged."""
+
+    created_at: Mapped[datetime] = mapped_column(
+        server_default=func.clock_timestamp(),
+        nullable=False,
+    )
+    """When the row was inserted — the recorded axis of §23.4's reconciliation read.
+
+    **`clock_timestamp()`, unlike every other table's `now()`** (`Base.created_at`). `now()`
+    is the instant the transaction began, so an event recorded after a lock wait or other work
+    would carry an instant from before its own insert, and a sweep that had passed that instant
+    would never look again. A row also may not commit more than the deadline after this instant
+    (`outbound_events_commit_deadline`, migration 0055), which is what makes "visible no later
+    than `created_at` plus the deadline" true."""
 
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     """The complete envelope: `schema_version`, `event_id`, `event_type`, `occurred_at`

@@ -15,10 +15,12 @@ be deployed when it goes out.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.analytics.outbox import (
@@ -297,3 +299,140 @@ async def test_the_type_column_accepts_a_value_the_schema_does_not_enumerate(
     await session.flush()
 
     assert (await session.get(OutboundEvent, "hand-written")) is not None
+
+
+# ------------------------------------------- the recorded axis's bounds (§23.4, 0055) ---
+
+
+async def _commit_deadline(database: Database) -> timedelta:
+    """The deadline the database enforces, read from the trigger rather than copied here.
+
+    A constant in this file would be a second statement of a number the migration owns, and
+    the two could drift without any test noticing. The trigger carries its own argument.
+    """
+    async with database.session() as session:
+        definition = (
+            await session.execute(
+                text(
+                    "SELECT pg_get_triggerdef(oid) FROM pg_trigger "
+                    "WHERE tgname = 'outbound_events_commit_deadline'"
+                )
+            )
+        ).scalar_one()
+    found = re.search(r"outbound_events_commit_deadline\(\s*'?(\d+)'?\s*\)", definition)
+    assert found is not None, definition
+    return timedelta(seconds=int(found.group(1)))
+
+
+def _recorded(event_id: str, *, created_at: datetime) -> OutboundEvent:
+    """A row with an explicit `created_at`, which is how a test forges an old insert."""
+    occurred = datetime.now(UTC)
+    return OutboundEvent(
+        event_id=event_id,
+        event_type=EventType.USER_REGISTERED.value,
+        occurred_at=occurred,
+        payload={},
+        status=DeliveryStatus.PENDING.value,
+        next_attempt_at=occurred,
+        created_at=created_at,
+    )
+
+
+async def test_created_at_is_the_instant_of_the_insert_not_of_the_transaction(
+    session: AsyncSession,
+) -> None:
+    """`now()` is the transaction's start; a writer that waits before it records its event
+    would carry an instant from before its own insert, and a sweep already past that instant
+    would never look again. `clock_timestamp()` is the insert's own."""
+    began = (await session.execute(text("SELECT now()"))).scalar_one()
+    await session.execute(text("SELECT pg_sleep(1)"))
+
+    event = await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
+
+    assert event is not None
+    assert event.created_at - began >= timedelta(seconds=1)
+
+
+async def test_the_schema_defaults_created_at_to_the_statement_clock(
+    session: AsyncSession,
+) -> None:
+    """Asserted on the database, because Alembic does not compare server defaults and the
+    migration-against-model check would pass whatever the default were."""
+    default = (
+        await session.execute(
+            text(
+                "SELECT column_default FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'outbound_events' "
+                "AND column_name = 'created_at'"
+            )
+        )
+    ).scalar_one()
+
+    assert default == "clock_timestamp()"
+
+
+async def test_a_row_cannot_commit_after_the_deadline_and_takes_its_transaction_with_it(
+    database: Database,
+) -> None:
+    """The bound that makes "visible no later than `created_at` plus the deadline" true.
+
+    The stale row is forged by writing its `created_at` in the past, which exercises the
+    production trigger without waiting out the deadline. The refusal must fail the whole
+    transaction: the event and the state change it announces fail together (§23.3), so a fresh
+    row written beside it is gone too — a late event is never emitted without its cause or the
+    other way round.
+    """
+    deadline = await _commit_deadline(database)
+    now = datetime.now(UTC)
+
+    with pytest.raises(DBAPIError, match="before its transaction committed"):
+        async with database.session() as session:
+            session.add(_recorded("stale", created_at=now - deadline - timedelta(seconds=60)))
+            session.add(_recorded("fresh-beside-it", created_at=now))
+            await session.flush()
+
+    async with database.session() as session:
+        assert await _all(session) == []
+
+
+async def test_a_row_inside_the_deadline_commits(database: Database) -> None:
+    """The guard refuses lateness, not age: a row inserted a minute inside the deadline is
+    the slow-but-legitimate transaction the margin exists for."""
+    deadline = await _commit_deadline(database)
+
+    async with database.session() as session:
+        session.add(
+            _recorded(
+                "slow-but-in-time",
+                created_at=datetime.now(UTC) - deadline + timedelta(seconds=60),
+            )
+        )
+
+    async with database.session() as session:
+        assert [event.event_id for event in await _all(session)] == ["slow-but-in-time"]
+
+
+async def test_a_retry_of_an_old_event_is_not_refused(database: Database) -> None:
+    """A producer that re-records a natural-key event after the deadline — the retry of a
+    rollup — inserts nothing (`ON CONFLICT DO NOTHING`), so the trigger has no row to refuse.
+    Without that, the retry the outbox exists to make safe would fail its own job."""
+    deadline = await _commit_deadline(database)
+    async with database.session() as session:
+        first = await Outbox(session).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {}, event_id="health:window"
+        )
+    assert first is not None
+    # An UPDATE, not an INSERT: it is how this test ages a row that was committed in time.
+    async with database.session() as session:
+        await session.execute(
+            update(OutboundEvent)
+            .where(OutboundEvent.event_id == "health:window")
+            .values(created_at=datetime.now(UTC) - deadline - timedelta(hours=1))
+        )
+
+    async with database.session() as session:
+        again = await Outbox(session).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {}, event_id="health:window"
+        )
+
+    assert again is None

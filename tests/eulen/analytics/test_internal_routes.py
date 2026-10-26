@@ -666,11 +666,11 @@ async def test_the_recorded_window_includes_its_lower_bound_and_excludes_its_upp
 async def test_a_created_at_tie_across_a_page_boundary_skips_nothing(
     internal: httpx2.AsyncClient, internal_app: FastAPI
 ) -> None:
-    """Events written in one transaction share their recorded instant — the tie
-    `(created_at, event_id)` exists to break. A page boundary inside the tie must neither
-    drop a row nor repeat one."""
+    """Events can share a recorded instant — two inserts landing in one microsecond — and
+    that tie is what `(created_at, event_id)` exists to break. A page boundary inside the tie
+    must neither drop a row nor repeat one."""
     stored = await queue_events(internal_app, 5)
-    # One transaction's `now()`, made explicit.
+    # A collision is too rare to wait for, so the shared instant is made explicit.
     await stamp_recorded_at(internal_app, datetime(2026, 9, 5, 12, tzinfo=UTC), stored)
 
     first = (

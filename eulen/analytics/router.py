@@ -13,9 +13,9 @@ reads `created_at` — when the row was recorded, which is the axis the reconcil
 needs: a late-inserted event whose occurrence predates a window already swept is invisible
 to `occurred_at` for that window forever. Both axes filter, order and page on
 `(column, event_id)`, a cursor carries its axis and is refused on the other, and
-`read_events`' docstring records what "recorded" does and does not buy — insertion time
-assigned at transaction start, so the residual is bounded by transaction duration and a
-client re-sweeps an overlap.
+`read_events`' docstring records what "recorded" means and the bound the database enforces
+on it — insertion time, and a row never commits more than a fixed deadline after it, so a
+client that re-reads a longer overlap than that cannot miss a row.
 
 **`POST /internal/v1/exports/accounts` is §25.4's platform-side export** (§32.69).
 Internal-only, service-authenticated, audited before it runs, and not part of the `/v1`
@@ -245,9 +245,9 @@ class Axis(StrEnum):
 class Cursor:
     """Where a reconciliation page resumes, and on which axis.
 
-    `(at, event_id)` rather than `at` alone: two events recorded in the same transaction
-    share an instant, and a cursor on the instant alone would either skip one or return it
-    twice depending on which side of the comparison it fell.
+    `(at, event_id)` rather than `at` alone: two events can share an instant, and a cursor on
+    the instant alone would either skip one or return it twice depending on which side of the
+    comparison it fell.
 
     **The axis rides inside the token** (`o|…` / `r|…`), so a walk can never be resumed on
     the wrong axis by accident — the route refuses a cursor on any axis but its own, and a
@@ -331,21 +331,22 @@ async def read_events(
     retry that landed after the sweep — is invisible to `since`/`until` for that window
     forever: the sweep has moved on. `recorded_since`/`recorded_until` finds it, because it
     asks when Eulen *recorded* the event rather than when the event happened. Both axes
-    filter, order and page on `(column, event_id)`: two events written in one transaction
-    share the axis instant, so `event_id` is the tie-break that keeps a page boundary from
-    dropping one.
+    filter, order and page on `(column, event_id)`: two events can share an instant (a
+    microsecond on the recorded axis, whatever the writer passed on the occurred one), so
+    `event_id` is the tie-break that keeps a page boundary from dropping one.
 
-    **What the recorded axis is not: a complete answer to late-arriving rows.** `created_at`
-    is `now()`, which Postgres assigns at *transaction start* — a row from a transaction
-    that stayed open past a reader's checkpoint becomes visible carrying an instant older
-    than the checkpoint, and a sweep that starts at the checkpoint never sees it. The
-    residual is bounded by **transaction duration plus clock skew**, not closed by this
-    axis, so a client re-sweeps an overlap of at least its worst expected transaction
-    duration and dedupes on `event_id`, and a deployment that wants the residual gone
-    bounds transaction duration itself. The application's engine sets no
-    `statement_timeout`, `idle_in_transaction_session_timeout` or `transaction_timeout`
-    (`eulen.data.engine`); what the server or role sets is outside this repository, and
-    bounding it is a founder decision rather than an accident of this read.
+    **What "recorded" means, and what the database guarantees about it.** `created_at` is
+    `clock_timestamp()`: the instant the `INSERT` ran, not the instant its transaction began,
+    so time a transaction spent before recording its event cannot age the row. A row can still
+    become visible after the instant it carries — by the time between its insert and its
+    commit — so a deferred constraint trigger (`outbound_events_commit_deadline`, migration
+    0055) refuses to commit a row more than 300 seconds old, failing the event and the state
+    change it announces together. Every row is therefore visible no later than `created_at` +
+    300 s + commit latency, and **a client whose next sweep starts further behind the last
+    one's upper bound than that, plus the clock skew between it and the database, cannot miss
+    a row** (Track A re-reads an hour). It dedupes on `event_id`, because that overlap
+    returns rows twice. Left over: commit latency after the trigger runs, that skew, and a
+    session that runs `SET CONSTRAINTS ... IMMEDIATE`, which the application never does.
 
     **A cursor carries its axis** and is refused on the other: a walk resumed on the wrong
     axis would be a silently misread page, which is worse than a `422`.
