@@ -7,6 +7,16 @@ is the whole requirement: reconciliation compares envelopes, so a differently-sh
 summary is a source that cannot be reconciled against. Nothing here maps, renames or
 filters a field — `sender.envelopes` is one line for exactly that reason.
 
+**The read takes exactly one time pair, and the pair names the axis.** `since`/`until`
+reads `occurred_at` — when the state change happened. `recorded_since`/`recorded_until`
+reads `created_at` — when the row was recorded, which is the axis the reconciliation sweep
+needs: a late-inserted event whose occurrence predates a window already swept is invisible
+to `occurred_at` for that window forever. Both axes filter, order and page on
+`(column, event_id)`, a cursor carries its axis and is refused on the other, and
+`read_events`' docstring records what "recorded" does and does not buy — insertion time
+assigned at transaction start, so the residual is bounded by transaction duration and a
+client re-sweeps an overlap.
+
 **`POST /internal/v1/exports/accounts` is §25.4's platform-side export** (§32.69).
 Internal-only, service-authenticated, audited before it runs, and not part of the `/v1`
 surface at all. It is never reachable with a student JWT because it is not on the surface
@@ -50,6 +60,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -215,20 +226,41 @@ OperatorRequest = Depends(require_operator)
 # ----------------------------------------------------------------- reconciliation ---
 
 
-@dataclass(frozen=True, slots=True)
-class Cursor:
-    """Where a reconciliation page resumes.
+class Axis(StrEnum):
+    """Which time axis a reconciliation read filters, orders and pages on.
 
-    `(occurred_at, event_id)` rather than `occurred_at` alone: two events recorded in the
-    same transaction share an instant, and a cursor on the instant alone would either skip
-    one or return it twice depending on which side of the comparison it fell.
+    Two axes, because `occurred_at` alone cannot answer "what has Eulen recorded since this
+    sweep" — a late-inserted event whose occurrence predates a swept window is invisible to
+    that window forever (§23.4).
     """
 
-    occurred_at: datetime
+    OCCURRED = "o"
+    """`occurred_at` — when the state change happened (`since`/`until`)."""
+
+    RECORDED = "r"
+    """`created_at` — when the row was recorded (`recorded_since`/`recorded_until`)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Cursor:
+    """Where a reconciliation page resumes, and on which axis.
+
+    `(at, event_id)` rather than `at` alone: two events recorded in the same transaction
+    share an instant, and a cursor on the instant alone would either skip one or return it
+    twice depending on which side of the comparison it fell.
+
+    **The axis rides inside the token** (`o|…` / `r|…`), so a walk can never be resumed on
+    the wrong axis by accident — the route refuses a cursor on any axis but its own, and a
+    token from before cursors carried an axis is an occurred-axis cursor: that was the only
+    axis there was.
+    """
+
+    at: datetime
     event_id: str
+    axis: Axis
 
     def encode(self) -> str:
-        raw = f"{self.occurred_at.isoformat()}|{self.event_id}".encode()
+        raw = f"{self.axis.value}|{self.at.isoformat()}|{self.event_id}".encode()
         return base64.urlsafe_b64encode(raw).decode("ascii")
 
     @staticmethod
@@ -241,10 +273,18 @@ class Cursor:
         """
         try:
             raw = base64.urlsafe_b64decode(value.encode("ascii")).decode("utf-8")
-            instant, _, identifier = raw.partition("|")
+            head, _, rest = raw.partition("|")
+            if head in (Axis.OCCURRED.value, Axis.RECORDED.value):
+                instant, _, identifier = rest.partition("|")
+                axis = Axis(head)
+            else:
+                # An untagged token predates the axes, and an occurred-axis cursor is the
+                # only thing it can be — so a walk that predates this change keeps walking.
+                instant, identifier = head, rest
+                axis = Axis.OCCURRED
             if not identifier:
                 return None
-            return Cursor(occurred_at=datetime.fromisoformat(instant), event_id=identifier)
+            return Cursor(at=datetime.fromisoformat(instant), event_id=identifier, axis=axis)
         except (binascii.Error, UnicodeDecodeError, ValueError):
             return None
 
@@ -265,8 +305,10 @@ class EventPage(BaseModel):
 @router.get("/events", summary="Outbox envelopes for reconciliation", dependencies=[TrackARequest])
 async def read_events(
     request: Request,
-    since: datetime,
-    until: datetime,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    recorded_since: datetime | None = None,
+    recorded_until: datetime | None = None,
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_PAGE, ge=1, le=MAX_PAGE),
 ) -> EventPage:
@@ -276,36 +318,100 @@ async def read_events(
     A have received", and an endpoint that returned only the rows Eulen believes it
     delivered would agree with Eulen's own bookkeeping by construction — which is exactly
     the failure a backstop exists to catch.
+
+    **Exactly one complete time pair, and it names the axis.** `(since, until)` filters on
+    `occurred_at` — when the state change happened. `(recorded_since, recorded_until)`
+    filters on `created_at` — when the row was recorded. Half-open on the upper bound, as
+    `until` always was. A partial pair is half a request, and both pairs at once is a
+    request nobody can answer without guessing which axis the caller meant, so either is
+    `422` — as is a read with no pair at all.
+
+    **The recorded axis exists because `occurred_at` cannot see backwards.** An event whose
+    occurrence predates a window that has already been swept — a backlog caught up late, a
+    retry that landed after the sweep — is invisible to `since`/`until` for that window
+    forever: the sweep has moved on. `recorded_since`/`recorded_until` finds it, because it
+    asks when Eulen *recorded* the event rather than when the event happened. Both axes
+    filter, order and page on `(column, event_id)`: two events written in one transaction
+    share the axis instant, so `event_id` is the tie-break that keeps a page boundary from
+    dropping one.
+
+    **What the recorded axis is not: a complete answer to late-arriving rows.** `created_at`
+    is `now()`, which Postgres assigns at *transaction start* — a row from a transaction
+    that stayed open past a reader's checkpoint becomes visible carrying an instant older
+    than the checkpoint, and a sweep that starts at the checkpoint never sees it. The
+    residual is bounded by **transaction duration plus clock skew**, not closed by this
+    axis, so a client re-sweeps an overlap of at least its worst expected transaction
+    duration and dedupes on `event_id`, and a deployment that wants the residual gone
+    bounds transaction duration itself. The application's engine sets no
+    `statement_timeout`, `idle_in_transaction_session_timeout` or `transaction_timeout`
+    (`eulen.data.engine`); what the server or role sets is outside this repository, and
+    bounding it is a founder decision rather than an accident of this read.
+
+    **A cursor carries its axis** and is refused on the other: a walk resumed on the wrong
+    axis would be a silently misread page, which is worse than a `422`.
     """
     runtime = runtime_of(request)
+    if (
+        since is not None
+        and until is not None
+        and recorded_since is None
+        and recorded_until is None
+    ):
+        axis, low, high = Axis.OCCURRED, since, until
+    elif (
+        recorded_since is not None
+        and recorded_until is not None
+        and since is None
+        and until is None
+    ):
+        axis, low, high = Axis.RECORDED, recorded_since, recorded_until
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Provide exactly one complete time pair: "
+                "(since, until) or (recorded_since, recorded_until)."
+            ),
+        )
+
     parsed = Cursor.decode(cursor) if cursor is not None else None
     if cursor is not None and parsed is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Malformed cursor."
         )
+    if parsed is not None and parsed.axis is not axis:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cursor belongs to the other time axis.",
+        )
 
+    column = OutboundEvent.occurred_at if axis is Axis.OCCURRED else OutboundEvent.created_at
     statement = (
         select(OutboundEvent)
-        .where(OutboundEvent.occurred_at >= since)
-        .where(OutboundEvent.occurred_at < until)
-        .order_by(OutboundEvent.occurred_at, OutboundEvent.event_id)
+        .where(column >= low)
+        .where(column < high)
+        .order_by(column, OutboundEvent.event_id)
         .limit(limit)
     )
     if parsed is not None:
         # A row-value comparison, which Postgres supports natively and which is the only
-        # correct way to resume a two-column ordering: `occurred_at > x OR (occurred_at =
-        # x AND event_id > y)` is the same predicate written out, and the version people
-        # write by hand is the one that drops a row on the boundary.
+        # correct way to resume a two-column ordering: `at > x OR (at = x AND event_id >
+        # y)` is the same predicate written out, and the version people write by hand is
+        # the one that drops a row on the boundary.
         statement = statement.where(
-            tuple_(OutboundEvent.occurred_at, OutboundEvent.event_id)
-            > tuple_(literal(parsed.occurred_at), literal(parsed.event_id))
+            tuple_(column, OutboundEvent.event_id)
+            > tuple_(literal(parsed.at), literal(parsed.event_id))
         )
 
     async with runtime.database.session() as session:
         rows = list((await session.execute(statement)).scalars().all())
         page = envelopes(rows)
         last = (
-            Cursor(occurred_at=rows[-1].occurred_at, event_id=rows[-1].event_id).encode()
+            Cursor(
+                at=rows[-1].occurred_at if axis is Axis.OCCURRED else rows[-1].created_at,
+                event_id=rows[-1].event_id,
+                axis=axis,
+            ).encode()
             if len(rows) == limit
             else None
         )
@@ -476,4 +582,11 @@ def default_window(now: datetime) -> tuple[datetime, datetime]:
     return end - timedelta(days=1), end
 
 
-__all__ = ["ADMIN_SIGNATURE_HEADER", "RUN_ACCOUNT_EXPORT", "Cursor", "default_window", "router"]
+__all__ = [
+    "ADMIN_SIGNATURE_HEADER",
+    "RUN_ACCOUNT_EXPORT",
+    "Axis",
+    "Cursor",
+    "default_window",
+    "router",
+]

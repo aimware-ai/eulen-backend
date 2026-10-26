@@ -36,7 +36,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
 
-from sqlalchemy import Integer, text
+from sqlalchemy import Index, Integer, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,6 +106,13 @@ class OutboundEvent(Base):
     """
 
     __tablename__ = "outbound_events"
+
+    __table_args__ = (
+        # §23.4's recorded axis filters, orders and pages on `(created_at, event_id)`, and
+        # this composite is that read's access path (migration 0055). The occurred axis
+        # deliberately carries no index of its own; see that migration's note.
+        Index("ix_outbound_events_created_at_event_id", "created_at", "event_id"),
+    )
 
     event_id: Mapped[str] = mapped_column(primary_key=True)
     """Track A's idempotency key, reused verbatim on every retry (§23.3).
