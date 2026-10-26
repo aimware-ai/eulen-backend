@@ -833,7 +833,7 @@ degradation an invalid specification gets, and one a client needs no new behavio
 **[DECIDED — founders, 2026-10-24]**: this ceiling is retained, the constant stays `Final` and
 independent of `document_content_max_bytes` — the two bound different resources — and
 degradation stays greedy in fence order, with a refused chart carrying no charge against the
-budget. Recorded as §32.101 in `EULEN_BACKEND_ARCHITECTURE.md`, together with the conditions
+budget. Recorded as §32.102 in `EULEN_BACKEND_ARCHITECTURE.md`, together with the conditions
 under which a founder would revisit it."""
 
 
