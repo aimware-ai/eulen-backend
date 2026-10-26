@@ -70,8 +70,8 @@ dependencies = [
     # rank file or how those bytes are counted, which would change every one of those
     # numbers without changing anything they were measured on — so the ceiling makes a
     # tokenizer upgrade a deliberate re-measurement rather than a bot bump that lands
-    # quietly. The estimator module docstring records the cross-validation a re-measurement
-    # has to reproduce.
+    # quietly. A re-measurement has to reproduce the constants in
+    # `eulen/inference/tokens.py` against `eval/thinking/script_ratio.json`.
     "tiktoken>=0.14.0,<0.15",
     # Retrieval (§10.5, §27). The cross-encoder rerank stage — "top ~40 → top k" — behind
     # one library so the model identifier stays a configuration value rather than a
