@@ -21,6 +21,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import httpx2
 import pytest
@@ -840,6 +841,108 @@ async def test_a_cursor_from_before_the_axes_still_resumes_an_occurred_walk(
 
     assert resumed.json()["events"] == [stored[2]]
     assert refused.status_code == 422
+
+
+# -------------------------------------------- what Track A's real client sends ---
+
+# The literal request targets `aimware.reporting.eulen_client` builds, captured from Track A's
+# own `_request_page` at aimware-backend 50a8a79 (2026-10-26) rather than composed here. A
+# request built by this suite's helpers proves the route accepts what the suite writes; these
+# prove it accepts what the other repository writes — its parameter order, its `%3A` colons and
+# `%3D` cursor padding, its microsecond bounds, and its fixed `limit=500`.
+TRACK_A_FIRST_PAGE = (
+    "/internal/v1/events?recorded_since=2026-09-01T00%3A00%3A00Z"
+    "&recorded_until=2026-09-02T00%3A00%3A00Z&limit=500"
+)
+TRACK_A_MICROSECOND_BOUNDS = (
+    "/internal/v1/events?recorded_since=2026-09-01T00%3A00%3A00.000005Z"
+    "&recorded_until=2026-09-02T23%3A59%3A59.999999Z&limit=500"
+)
+
+
+def as_track_a_sends(target: str) -> tuple[httpx2.URL, dict[str, str]]:
+    """The URL and signature for `target` exactly as Track A's client would send them.
+
+    Asserts the bytes `httpx2` will put on the wire are Track A's, because a client that
+    re-encoded the query would sign and send something Track A never did.
+    """
+    url = httpx2.URL(target)
+    assert url.raw_path.decode("ascii") == target
+    return url, {SIGNATURE_HEADER: signed(TRACK_A_SECRET, url=url)}
+
+
+async def test_track_as_first_page_request_is_served_on_the_recorded_axis(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """Track A's literal first page: a row recorded exactly at `recorded_since` is in, a row
+    at `recorded_until` is out, and the order is the recorded one — through the database."""
+    stored = await queue_events(internal_app, 3)
+    await stamp_recorded_at(internal_app, datetime(2026, 9, 1, tzinfo=UTC), [stored[0]])
+    await stamp_recorded_at(internal_app, datetime(2026, 9, 1, 12, tzinfo=UTC), [stored[1]])
+    await stamp_recorded_at(internal_app, datetime(2026, 9, 2, tzinfo=UTC), [stored[2]])
+
+    url, headers = as_track_a_sends(TRACK_A_FIRST_PAGE)
+    response = await internal.get(url, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"events": [stored[0], stored[1]], "next_cursor": None}
+
+
+async def test_track_as_microsecond_bounds_are_honoured_to_the_microsecond(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """Track A sends its window's bounds with microseconds, and Postgres keeps microseconds.
+    A row one microsecond before `recorded_since` is out, the row at it is in, and the row at
+    `recorded_until` is out while the one before it is in — so a sweep can advance its window
+    to its old upper bound without repeating or dropping the boundary row."""
+    stored = await queue_events(internal_app, 4)
+    for payload, when in zip(
+        stored,
+        (
+            datetime(2026, 9, 1, 0, 0, 0, 4, tzinfo=UTC),
+            datetime(2026, 9, 1, 0, 0, 0, 5, tzinfo=UTC),
+            datetime(2026, 9, 2, 23, 59, 59, 999998, tzinfo=UTC),
+            datetime(2026, 9, 2, 23, 59, 59, 999999, tzinfo=UTC),
+        ),
+        strict=True,
+    ):
+        await stamp_recorded_at(internal_app, when, [payload])
+
+    url, headers = as_track_a_sends(TRACK_A_MICROSECOND_BOUNDS)
+    response = await internal.get(url, headers=headers)
+
+    assert response.json()["events"] == [stored[1], stored[2]]
+
+
+async def test_track_as_cursor_encoding_resumes_the_walk(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """Track A percent-encodes the cursor it was handed, so the `=` padding arrives as `%3D`.
+    The token must decode back to the position it named, or a multi-page walk would repeat
+    its first page or drop the rest."""
+    stored = await queue_events(internal_app, 3)
+    for index, payload in enumerate(stored):
+        await stamp_recorded_at(
+            internal_app, datetime(2026, 9, 1, 12, tzinfo=UTC) + timedelta(seconds=index), [payload]
+        )
+    walk = {"recorded_since": "2026-09-01T00:00:00Z", "recorded_until": "2026-09-02T00:00:00Z"}
+    first = (
+        await internal.get(
+            reading_recorded(limit="2", **walk), headers=_signed_recorded(limit="2", **walk)
+        )
+    ).json()
+    assert first["next_cursor"] is not None and first["next_cursor"].endswith("=")
+
+    resumed_target = (
+        "/internal/v1/events?recorded_since=2026-09-01T00%3A00%3A00Z"
+        "&recorded_until=2026-09-02T00%3A00%3A00Z"
+        f"&cursor={quote(first['next_cursor'], safe='')}&limit=500"
+    )
+    url, headers = as_track_a_sends(resumed_target)
+    response = await internal.get(url, headers=headers)
+
+    assert first["events"] == stored[:2]
+    assert response.json() == {"events": [stored[2]], "next_cursor": None}
 
 
 # ------------------------------------------- the signature covers the whole request ---
