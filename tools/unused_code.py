@@ -15,8 +15,8 @@ that anyone calls it) and stayed. §8.9 is therefore enforced here, on `vulture`
 **What the rule reports, and what it deliberately leaves alone.** Findings are restricted to
 the four kinds §8.9 names as code: `class`, `function`, `method` and `property`. Vulture's
 `variable` and `attribute` findings are not reported, and that is a measurement rather than
-a preference. Over this repository's four production roots at 60% confidence it reports 261
-variables and 49 attributes, and the reasons are structural:
+a preference. Both classes were read through when this rule was written — at 60% confidence,
+over this repository's four production roots — and the reasons are structural:
 
 - **A variable** is a name assigned and not read in the scope it was assigned in, which is
   `ruff`'s `F841` and already fails the build. Vulture's own `variable` class also carries
@@ -31,12 +31,12 @@ variables and 49 attributes, and the reasons are structural:
   flag, or an `x.attr += 1` counter read back through a JSON key
   (`record.queued_events` → `turn.get("queued_events")`).
 
-  Each of those 49 sites was read while this rule was written. 48 are writes of exactly the
-  kinds above; the one that was not — `ResearchBudget.refused_this_round`, written in three
-  refusal branches, reset every round, and read only by its own test — was deleted under
-  §8.9 rather than listed here. So the class is excluded from the gate *and* the exclusion is
-  checked rather than assumed: everything vulture reports as a variable or an attribute is
-  either a defect `ruff` already fails on or a name a library reads.
+  Each of those sites was read while this rule was written. All but one are writes of exactly
+  the kinds above; the one that was not — `ResearchBudget.refused_this_round`, written in
+  three refusal branches, reset every round, and read only by its own test — was deleted
+  under §8.9 rather than listed here. So the class is excluded from the gate *and* the
+  exclusion is checked rather than assumed: everything vulture reports as a variable or an
+  attribute is either a defect `ruff` already fails on or a name a library reads.
 
 **The allow-list is data, and it is narrow.** `ALLOWANCES` names the things vulture cannot
 see: framework hooks and names reached by a string. Every entry fixes one path, one name and
