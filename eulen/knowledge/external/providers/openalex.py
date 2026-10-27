@@ -38,7 +38,6 @@ spacing or punctuation would produce text no quotation could match.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -52,12 +51,13 @@ from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
+    descend,
     get_json,
     int_field,
+    paper_candidate,
     text_field,
 )
 from eulen.knowledge.external.query import QueryPlan, Rung, render
-from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.text import ARABIC_SUBTAG
 
 NAME: Final = "openalex"
@@ -222,17 +222,17 @@ class OpenAlexProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            candidates = await self._rung(
-                plan, policy=policy, rung=rung, language=language, limit=limit, timeout=remaining
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
+            return await self._rung(
+                plan,
+                policy=policy,
+                rung=rung,
+                language=language,
+                limit=limit,
+                timeout=remaining,
             )
-            if candidates:
-                return candidates
-        return ()
+
+        return await descend(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self,
@@ -418,21 +418,15 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         # record with no span grounds nothing.
         return None
     signals = _signals(item)
-    canonical = signals.key
-    if canonical is None:
-        return None
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=text_field(item, "display_name", "title") or canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=text_field(item, "display_name", "title"),
+        abstract=abstract,
         # The *declared* language, carried so the rung can resolve it against the text
         # above (§10.7.1). Never trusted here — this module's job is to ask, and
         # `language.LanguageResolver`'s is to resolve it from the text.
         language=text_field(item, "language") or language,
-        kind=DocumentKind.PAPER,
         url=text_field(item, "doi") or text_field(item, "id"),
-        signals=signals,
-        external_ids=dict(signals.external_ids),
     )
 
 

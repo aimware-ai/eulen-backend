@@ -44,7 +44,6 @@ non-observation and quietly rank a legitimate journal down.
 
 from __future__ import annotations
 
-import time
 from typing import Any, Final
 from urllib.parse import quote
 
@@ -56,12 +55,13 @@ from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
+    descend,
     get_json,
     int_field,
+    paper_candidate,
     text_field,
 )
-from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.external.query import QueryPlan, Rung
 
 NAME: Final = "doaj"
 ARTICLES_ENDPOINT: Final = "https://doaj.org/api/search/articles"
@@ -141,23 +141,18 @@ class DoajProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             if not members:
-                continue
-            candidates = await self._rung(
+                return ()
+            return await self._rung(
                 _expression(members, rung.operator),
                 language=language,
                 limit=limit,
                 timeout=remaining,
             )
-            if candidates:
-                return candidates
-        return ()
+
+        return await descend(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, expression: str, *, language: str, limit: int, timeout: float
@@ -262,9 +257,6 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         in_doaj=True,
         year=int_field(bibjson, "year"),
     )
-    canonical = signals.key
-    if canonical is None:
-        return None
 
     journal = bibjson.get("journal")
     declared = ""
@@ -274,17 +266,14 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
             first = languages[0]
             declared = first.strip() if isinstance(first, str) else ""
 
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=text_field(bibjson, "title") or canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=text_field(bibjson, "title"),
+        abstract=abstract,
         # The journal's declared language — a proxy for the article's, which is exactly why
         # §10.7.1 makes local re-verification mandatory rather than optional.
         language=declared or language,
-        kind=DocumentKind.PAPER,
         url=_link(bibjson) or (f"https://doi.org/{doi}" if doi else ""),
-        signals=signals,
-        external_ids=dict(external),
     )
 
 

@@ -56,10 +56,10 @@ from eulen.knowledge.external.providers import (
     clean_abstract,
     get_json,
     int_field,
+    paper_candidate,
     text_field,
 )
 from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import DocumentKind
 
 NAME: Final = "semanticscholar"
 SEARCH_ENDPOINT: Final = "https://api.semanticscholar.org/graph/v1/paper/search"
@@ -188,23 +188,17 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
     if not abstract:
         return None
     signals = _signals(item)
-    canonical = signals.key
-    if canonical is None:
-        return None
     paper_id = signals.external_ids.get("s2", "")
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=text_field(item, "title") or canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=text_field(item, "title"),
+        abstract=abstract,
         language=language,
-        kind=DocumentKind.PAPER,
         url=(
             f"https://doi.org/{signals.doi}"
             if signals.doi
             else (f"https://www.semanticscholar.org/paper/{paper_id}" if paper_id else "")
         ),
-        signals=signals,
-        external_ids=dict(signals.external_ids),
     )
 
 
