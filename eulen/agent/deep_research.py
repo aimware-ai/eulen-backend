@@ -512,16 +512,9 @@ async def _close_cancelled(
     run.stop_reason = DeepResearchStopReason.CANCELLED
     run.finished_at = at
     runs.surrender(run)
-    held = reservation
-    if held is None and run.reservation_id is not None:
-        held = await reservation_for(session, run.reservation_id)
-    if held is not None:
-        if recorded or await metering.student_spend(session, held.id) > 0:
-            await metering.settle(session, subscription, reservation=held, calls=recorded, at=at)
-        else:
-            # Nothing was done, so nothing is charged and the whole hold goes back — a release,
-            # as a run that never started has always been.
-            await metering.release(session, subscription, reservation=held, at=at)
+    await runs.settle_or_release(
+        metering, session, run, subscription, at=at, reservation=reservation, recorded=recorded
+    )
 
 
 @dataclass(slots=True)
