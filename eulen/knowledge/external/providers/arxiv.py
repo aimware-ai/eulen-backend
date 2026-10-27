@@ -53,15 +53,6 @@ QUERY_ENDPOINT: Final = "https://export.arxiv.org/api/query"
 MAX_RESULTS: Final = 50
 """Results one arXiv query asks for, well inside its documented slicing limit."""
 
-SECONDS_BETWEEN_REQUESTS: Final = 3.0
-"""arXiv's documented politeness delay, and the reason this is the slowest provider here.
-
-"In cases where the API needs to be called multiple times in a row, we encourage you to play
-nice and incorporate a 3 second delay in your code." A provider that costs three seconds per
-call is a provider worth not calling at all when its corpus cannot answer — which is what the
-Arabic routing now does.
-"""
-
 _ATOM: Final = "{http://www.w3.org/2005/Atom}"
 _ARXIV: Final = "{http://arxiv.org/schemas/atom}"
 

@@ -123,8 +123,6 @@ ARMS: Final[tuple[Arm, ...]] = (
 )
 """The four arms, in the order the decomposition reads them."""
 
-ARM_BY_NAME: Final[dict[str, Arm]] = {arm.name: arm for arm in ARMS}
-
 COMPARISONS: Final[tuple[tuple[str, str], ...]] = (
     ("L1", "L0"),
     ("L2", "L0"),

@@ -62,12 +62,6 @@ over-limit `p` on this endpoint is answered with `403` — verified live. A page
 tuning parameter here, it is a request the endpoint either accepts or refuses.
 """
 
-RATE_PER_MINUTE: Final = 100.0
-"""Springer's documented Basic-plan rate for the Open Access API, in requests per minute."""
-
-DAILY_CALLS_MAXIMUM: Final = 500
-"""Springer's documented Basic-plan daily quota, per API key."""
-
 NO_DATA_MARKER: Final = "No data was found"
 """What Springer's body says when a query matched nothing.
 

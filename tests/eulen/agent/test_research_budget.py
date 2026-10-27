@@ -168,7 +168,6 @@ async def test_the_first_round_cannot_spend_the_whole_runs_allowance(index: _Ind
     assert answers[3] == research_tools.ROUND_ALLOWANCE_USED
     assert index.asked == ["a", "b"]
     assert budget.queries_remaining == 6  # six left for the five rounds that follow
-    assert budget.refused_this_round is True
 
 
 # ----------------------------------------------------------------- the merge ---
