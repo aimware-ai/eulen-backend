@@ -56,8 +56,17 @@ from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.sources import SourceKind
 from tools import clients
 from tools import free_stack_plans_v1 as plans
-from tools.free_stack_ablation import as_candidate
-from tools.free_stack_retrieval import LIMIT, RELEVANT_AT, load_queries, to_works
+from tools.free_stack_retrieval import (
+    LIMIT,
+    RELEVANT_AT,
+    append_grades,
+    arm_works,
+    as_candidate,
+    graded_pairs,
+    load_grades,
+    load_queries,
+    to_works,
+)
 from tools.paper_retrieval_comparison import Limiter, Work, grade_batch, paired
 from tools.paths import REPOSITORY_ROOT
 from tools.spend import DevelopmentSpend, usage_from
@@ -398,12 +407,7 @@ async def grade() -> int:
             for work in works:
                 bucket.setdefault(work["key"], work)
 
-    done: set[tuple[str, str]] = set()
-    if GRADES_PATH.exists():
-        for line in GRADES_PATH.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                stored = json.loads(line)
-                done.add((stored["query_id"], stored["key"]))
+    done = graded_pairs(GRADES_PATH)
 
     client = clients.model(settings)
     rng = random.Random(SEED)
@@ -423,20 +427,7 @@ async def grade() -> int:
                     marks, usage = await grade_batch(client, settings, queries[query_id], batch)
                     if usage is not None:
                         await spend.record(usage)
-                    for work, mark in zip(batch, marks, strict=True):
-                        handle.write(
-                            json.dumps(
-                                {
-                                    "query_id": query_id,
-                                    "key": work.key,
-                                    "grade": mark,
-                                    "title": work.title[:200],
-                                },
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        )
-                        added += 1
+                    added += append_grades(handle, query_id, batch, marks)
                 print(f"{query_id} graded {len(pending)}", flush=True)  # noqa: T201
     print(f"added {added} grades")  # noqa: T201
     print(json.dumps(spend.report(), ensure_ascii=False))  # noqa: T201
@@ -444,11 +435,7 @@ async def grade() -> int:
 
 
 def report() -> int:
-    grades: dict[tuple[str, str], int] = {}
-    for line in GRADES_PATH.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            stored = json.loads(line)
-            grades[(stored["query_id"], stored["key"])] = stored["grade"]
+    grades = load_grades(GRADES_PATH)
 
     translated: dict[str, list[Work]] = {}
     per_provider: dict[str, dict[str, int]] = {}
@@ -469,13 +456,7 @@ def report() -> int:
         for name in payload["failures"]:
             failures[name] = failures.get(name, 0) + 1
 
-    baseline: dict[str, list[Work]] = {}
-    for line in CAMPAIGN_RAW.read_text(encoding="utf-8").splitlines()[1:]:
-        if not line.strip():
-            continue
-        payload = json.loads(line)
-        if payload["arm"] == "after" and payload["language"] == ARABIC:
-            baseline[payload["query_id"]] = [Work(**work) for work in payload["works"]]
+    baseline = arm_works(CAMPAIGN_RAW, arm="after", language=ARABIC)
 
     ids = sorted(set(baseline) & set(translated))
     result: dict[str, Any] = {

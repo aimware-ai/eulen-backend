@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import itertools
-import json
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -617,12 +616,6 @@ def build(split_: data.Split) -> dict[str, Any]:
 DEVIATIONS: Final = REPOSITORY_ROOT / "eval/papers/FREE_STACK_ENRICHMENT_DEVIATIONS.md"
 
 
-def write(document: Mapping[str, Any], path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return path
-
-
 def output_path(split_: data.Split) -> Path:
     return OUTPUT_DIRECTORY / f"enrichment-{split_.value}.json"
 
@@ -640,7 +633,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{variant}: {','.join(configs)}")  # noqa: T201 — this is a CLI
         return 0
     split_ = data.Split(arguments.split)
-    print(f"wrote {write(build(split_), output_path(split_))}")  # noqa: T201
+    print(f"wrote {topology.write(build(split_), output_path(split_))}")  # noqa: T201
     return 0
 
 

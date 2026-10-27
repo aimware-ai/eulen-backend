@@ -21,6 +21,8 @@ from rerankers.documents import Document
 from rerankers.results import RankedResults, Result
 
 from tools import free_stack_rerank_bounded as bounded
+from tools.free_stack_ablation import ndcg_returned, precision_at_10
+from tools.free_stack_retrieval import load_grades
 from tools.paper_retrieval_comparison import Work
 
 
@@ -59,7 +61,7 @@ def test_the_bounded_sample_is_measured_around_the_model(
     monkeypatch.setattr(bounded, "OUT", tmp_path / "rerank.json")
     monkeypatch.setattr(bounded, "SAMPLE", 3)
     OracleRanker.instances.clear()
-    marks = bounded.marks()
+    marks = load_grades(bounded.GRADES)
     _TEXT_GRADES.clear()
 
     def remember(works: list[Work], query_id: str) -> None:
@@ -67,13 +69,13 @@ def test_the_bounded_sample_is_measured_around_the_model(
             text = work.abstract or work.title or "(no text)"
             _TEXT_GRADES[text] = max(_TEXT_GRADES.get(text, 0), marks.get((query_id, work.key), 0))
 
-    real_precision = bounded.precision
+    real_precision = precision_at_10
 
     def spying_precision(works: list[Work], table: dict[tuple[str, str], int], q: str) -> float:
         remember(works, q)
         return real_precision(works, table, q)
 
-    monkeypatch.setattr(bounded, "precision", spying_precision)
+    monkeypatch.setattr(bounded, "precision_at_10", spying_precision)
 
     assert bounded.main() == 0
 
@@ -118,5 +120,5 @@ def test_ndcg_of_nothing_relevant_is_zero() -> None:
         venue="",
         language="en",
     )
-    assert bounded.ndcg([work], {}, "en-01") == 0.0
-    assert bounded.precision([], {}, "en-01") == 0.0
+    assert ndcg_returned([work], {}, "en-01") == 0.0
+    assert precision_at_10([], {}, "en-01") == 0.0

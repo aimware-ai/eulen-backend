@@ -18,13 +18,18 @@ routing table already names, and the reason to try Crossref alone is that it mea
 from __future__ import annotations
 
 import json
-import math
 import random
 import statistics
 from typing import Any, cast
 
-from tools.free_stack_ablation import as_candidate
-from tools.free_stack_retrieval import RELEVANT_AT, to_works
+from tools.free_stack_ablation import ndcg_returned, precision_at_10
+from tools.free_stack_retrieval import (
+    arm_works,
+    as_candidate,
+    load_grades,
+    per_provider_lists,
+    to_works,
+)
 from tools.paper_retrieval_comparison import Work, paired
 from tools.paths import REPOSITORY_ROOT
 
@@ -43,54 +48,17 @@ SUBSETS = (
 )
 
 
-def grades() -> dict[tuple[str, str], int]:
-    marks: dict[tuple[str, str], int] = {}
-    for line in GRADES.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            stored = json.loads(line)
-            marks[(stored["query_id"], stored["key"])] = stored["grade"]
-    return marks
-
-
-def precision(works: list[Work], marks: dict[tuple[str, str], int], query_id: str) -> float:
-    if not works:
-        return 0.0
-    return sum(1 for work in works if marks.get((query_id, work.key), -1) >= RELEVANT_AT) / len(
-        works
-    )
-
-
-def ndcg(works: list[Work], marks: dict[tuple[str, str], int], query_id: str) -> float:
-    gains = [max(0, marks.get((query_id, work.key), 0)) for work in works]
-    dcg = sum((2**gain - 1) / math.log2(rank + 2) for rank, gain in enumerate(gains))
-    ideal = sorted(gains, reverse=True)
-    idcg = sum((2**gain - 1) / math.log2(rank + 2) for rank, gain in enumerate(ideal))
-    return dcg / idcg if idcg else 0.0
-
-
 def main() -> int:
     from eulen.knowledge.external.fusion import fuse
 
-    marks = grades()
+    marks = load_grades(GRADES)
 
-    baseline: dict[str, list[Work]] = {}
-    for line in CAMPAIGN.read_text(encoding="utf-8").splitlines()[1:]:
-        if not line.strip():
-            continue
-        payload = json.loads(line)
-        if payload["arm"] == "after" and payload["language"] == "ar":
-            baseline[payload["query_id"]] = [Work(**work) for work in payload["works"]]
-
-    recorded: dict[str, dict[str, list[dict[str, object]]]] = {}
-    for line in TRANSLATED.read_text(encoding="utf-8").splitlines()[1:]:
-        if not line.strip():
-            continue
-        payload = json.loads(line)
-        recorded[payload["query_id"]] = dict(payload["per_provider"].items())
+    baseline = arm_works(CAMPAIGN, arm="after", language="ar")
+    recorded = per_provider_lists(TRANSLATED)
 
     ids = sorted(set(baseline) & set(recorded))
-    before_p = [precision(baseline[q][:DEPTH], marks, q) for q in ids]
-    before_n = [ndcg(baseline[q][:DEPTH], marks, q) for q in ids]
+    before_p = [precision_at_10(baseline[q][:DEPTH], marks, q) for q in ids]
+    before_n = [ndcg_returned(baseline[q][:DEPTH], marks, q) for q in ids]
     print(f"queries={len(ids)}")  # noqa: T201
     print(  # noqa: T201
         f"baseline (current Arabic route): P@10={statistics.mean(before_p):.4f} "
@@ -126,8 +94,8 @@ def main() -> int:
                 after_n.append(0.0)
                 continue
             fused = to_works(fuse(ranked, weights=dict.fromkeys(ranked, 1.0)))[:DEPTH]
-            after_p.append(precision(fused, marks, query_id))
-            after_n.append(ndcg(fused, marks, query_id))
+            after_p.append(precision_at_10(fused, marks, query_id))
+            after_n.append(ndcg_returned(fused, marks, query_id))
 
         entry: dict[str, object] = {
             "providers": list(names),

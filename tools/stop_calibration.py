@@ -214,11 +214,7 @@ def load_labels(directory: Path) -> dict[str, Any]:
     These historical single-judge development labels automatically retained curator sources.
     They are preserved for the exploratory replay, not accepted as independently valid gold.
     """
-    path = directory / STOP_LABELS_FILE
-    if not path.exists():
-        return {"cases": {}}
-    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    return stored
+    return _cases_document(directory / STOP_LABELS_FILE)
 
 
 def load_clauses(directory: Path) -> dict[str, Any]:
@@ -227,16 +223,16 @@ def load_clauses(directory: Path) -> dict[str, Any]:
     Historical development clauses retain curator assumptions. New independently reviewed
     clauses come from `tools.stop_adjudication`; acceptance cannot use this legacy set.
     """
-    path = directory / STOP_CLAUSES_FILE
-    if not path.exists():
-        return {"cases": {}}
-    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    return stored
+    return _cases_document(directory / STOP_CLAUSES_FILE)
 
 
 def load_adjudications(directory: Path) -> dict[str, Any]:
     """The committed adjudication of the judge's verdicts, or an empty one when absent."""
-    path = directory / STOP_ADJUDICATIONS_FILE
+    return _cases_document(directory / STOP_ADJUDICATIONS_FILE)
+
+
+def _cases_document(path: Path) -> dict[str, Any]:
+    """A committed `{"cases": ...}` document, or an empty one when `path` does not exist."""
     if not path.exists():
         return {"cases": {}}
     stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))

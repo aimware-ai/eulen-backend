@@ -69,7 +69,6 @@ import httpx2
 from config import load_settings
 from eulen.analytics.activity import Activity
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.providers import ProviderRejectedError
 from eulen.knowledge.external.providers.doaj import ARTICLES_ENDPOINT, DoajProvider
@@ -77,10 +76,9 @@ from eulen.knowledge.external.providers.doaj import NAME as DOAJ
 from eulen.knowledge.external.providers.doaj import _expression as doaj_expression
 from eulen.knowledge.external.query import Rung, build
 from eulen.knowledge.external.throttle import DEFAULT_USER_AGENT
-from eulen.knowledge.models import DocumentKind
 from tools import clients
 from tools.free_stack_plans_v1 import plans_for
-from tools.free_stack_retrieval import LIMIT, to_works
+from tools.free_stack_retrieval import LIMIT, as_candidate, to_works
 from tools.paper_retrieval_comparison import (
     GRADE_BATCH,
     Limiter,
@@ -586,24 +584,6 @@ def read_campaign() -> list[CampaignRow]:
             )
         )
     return rows
-
-
-def as_candidate(work: Work) -> ExternalCandidate:
-    """A stored `Work` back as the candidate `fusion.fuse` consumes.
-
-    Used so the composed arm is ordered by the production fuser rather than by a second
-    implementation of reciprocal-rank fusion written for this tool. The identity is carried
-    through untouched — `work.key` becomes `canonical_id` — so `key_of` re-derives exactly what
-    the campaign derived from the same record, which is what `reconstruction_matches` checks.
-    """
-    return ExternalCandidate(
-        canonical_id=work.key,
-        title=work.title,
-        text=work.abstract,
-        language=work.language,
-        kind=DocumentKind.PAPER,
-        url=work.url,
-    )
 
 
 def fuse_works(
