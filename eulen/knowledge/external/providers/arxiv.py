@@ -40,7 +40,7 @@ from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     MAX_ABSTRACT_CHARACTERS,
-    descend,
+    descend_rungs,
     get_text,
     paper_candidate,
     parse_xml,
@@ -120,7 +120,7 @@ class ArxivProvider:
                 timeout=remaining,
             )
 
-        return await descend(rungs, timeout=timeout, consult=consult)
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, search_query: str, *, language: str, limit: int, timeout: float

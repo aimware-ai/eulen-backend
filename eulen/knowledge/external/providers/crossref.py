@@ -40,7 +40,7 @@ from eulen.knowledge.external.preprints import registrant_is_preprint
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
-    descend,
+    descend_rungs,
     get_json,
     int_field,
     paper_candidate,
@@ -187,7 +187,7 @@ class CrossrefProvider:
                 _terms(members), language=language, limit=limit, timeout=remaining
             )
 
-        return await descend(rungs, timeout=timeout, consult=consult)
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, terms: str, *, language: str, limit: int, timeout: float

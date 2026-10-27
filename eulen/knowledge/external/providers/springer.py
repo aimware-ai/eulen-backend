@@ -35,7 +35,7 @@ from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
-    descend,
+    descend_rungs,
     get_json,
     paper_candidate,
     text_field,
@@ -130,7 +130,7 @@ class SpringerProvider:
                 timeout=remaining,
             )
 
-        return await descend(rungs, timeout=timeout, consult=consult)
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, query: str, *, language: str, limit: int, timeout: float

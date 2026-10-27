@@ -554,13 +554,17 @@ def paper_candidate(
     )
 
 
-async def descend(
+async def descend_rungs(
     rungs: Sequence[Rung],
     *,
     timeout: float,
     consult: Callable[[Rung, float], Awaitable[tuple[ExternalCandidate, ...]]],
 ) -> tuple[ExternalCandidate, ...]:
-    """Walk the plan's ladder until a rung answers, spending one shared deadline (§10.7).
+    """Walk one provider's query rungs until one answers, on one shared deadline (§10.7).
+
+    **This is not `retrieval.descend`.** That function walks §10.1.1's hierarchy of *source
+    kinds*, each of which reaches a provider; this one walks the queries a single provider is
+    asked, after `plans.select` has chosen it. The names differ because the ladders do.
 
     **The ladder is the stack's common shape, not a provider's choice**: ask the
     highest-precision question the analysis can build, and ask a wider one only if that found
@@ -593,7 +597,7 @@ __all__ = [
     "ProviderRateLimitedError",
     "ProviderRejectedError",
     "clean_abstract",
-    "descend",
+    "descend_rungs",
     "get_json",
     "get_text",
     "int_field",
