@@ -144,3 +144,62 @@ def test_an_embedded_newline_cannot_forge_a_ris_tag_line() -> None:
     tag_lines = [line for line in lines if line.startswith("AU  - ")]
     assert tag_lines == []
     assert "TI  - Real Title AU  - Someone Else" in lines
+
+
+def _thesis(item_type: str, **raw: object) -> bibliography.Citable:
+    return bibliography.citable_from(
+        _library_item(kind=LibraryItemKind.REFERENCE_IMPORT),
+        _record(item_type=item_type, venue="University of Jordan", raw_metadata=raw),
+    )
+
+
+def test_a_masters_thesis_exports_as_one() -> None:
+    """Every source collapses to one `thesis` type, and every thesis left as `@phdthesis`."""
+    for citable in (
+        _thesis("mastersthesis", ENTRYTYPE="mastersthesis"),
+        _thesis("thesis", thesisType="Master's Thesis"),
+        _thesis("THES", type_of_work="MSc thesis"),
+        _thesis("Thesis", work_type="M.A. thesis"),
+        _thesis("thesis", thesisType="رسالة ماجستير"),
+    ):
+        bibtex = bibliography.to_bibtex(citable)
+        assert bibtex.startswith("@mastersthesis{"), bibtex
+        assert "school = {University of Jordan}" in bibtex
+        assert "type = " not in bibtex
+
+
+def test_a_doctoral_thesis_exports_as_one() -> None:
+    for citable in (
+        _thesis("phdthesis", ENTRYTYPE="phdthesis"),
+        _thesis("thesis", thesisType="PhD dissertation"),
+        _thesis("thesis", thesisType="Doctoral thesis"),
+    ):
+        bibtex = bibliography.to_bibtex(citable)
+        assert bibtex.startswith("@phdthesis{"), bibtex
+        assert "type = " not in bibtex
+
+
+def test_a_thesis_whose_degree_is_unknown_claims_no_doctorate() -> None:
+    """`type` replaces the "PhD thesis" a style would otherwise print."""
+    unstated = bibliography.to_bibtex(_thesis("thesis"))
+    other = bibliography.to_bibtex(_thesis("thesis", thesisType="Bachelor's thesis"))
+
+    assert unstated.startswith("@phdthesis{")
+    assert "type = {Thesis}" in unstated
+    assert "type = {Bachelor's thesis}" in other
+
+
+def test_a_bibtex_thesis_reads_its_degree_from_its_type_field_only() -> None:
+    """A BibTeX record's own fields are BibTeX's; Mendeley's `type` is a document type."""
+    bibtex = bibliography.to_bibtex(_thesis("thesis", ENTRYTYPE="thesis", type="mathesis"))
+    mendeley = bibliography.to_bibtex(_thesis("thesis", type="thesis"))
+
+    assert bibtex.startswith("@mastersthesis{")
+    assert "type = {Thesis}" in mendeley
+
+
+def test_a_thesis_degree_is_exported_to_ris() -> None:
+    ris = bibliography.to_ris(_thesis("thesis", thesisType="Master's Thesis"))
+
+    assert "TY  - THES" in ris
+    assert "M3  - Master's Thesis" in ris

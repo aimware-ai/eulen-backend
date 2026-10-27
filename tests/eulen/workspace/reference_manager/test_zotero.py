@@ -105,10 +105,11 @@ async def test_fetch_items_converts_zotero_items_into_imported_entries() -> None
         access_token="at", access_token_secret="ats", user_id="123", username="student"
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        entries = await zotero.fetch_items(
+        fetched = await zotero.fetch_items(
             http, client_id="c", client_secret="s", credentials=credentials, max_entries=100
         )
 
+    entries = fetched.entries
     assert len(entries) == 1
     entry = entries[0]
     assert entry.title == "The Structure of Scientific Revolutions"
@@ -141,11 +142,12 @@ async def test_fetch_items_stops_at_max_entries_across_pages() -> None:
         access_token="at", access_token_secret="ats", user_id="123", username="student"
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        entries = await zotero.fetch_items(
+        fetched = await zotero.fetch_items(
             http, client_id="c", client_secret="s", credentials=credentials, max_entries=5
         )
 
-    assert len(entries) == 5
+    assert len(fetched.entries) == 5
+    assert fetched.resume_at == 5
 
 
 # ------------------------------------------------------- Zotero's rate limiting rules ---
@@ -178,9 +180,13 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return waits
 
 
-async def _import(
-    answers: list[httpx2.Response], *, max_entries: int = 100, seen: list[str] | None = None
-) -> tuple[object, ...]:
+async def _fetch(
+    answers: list[httpx2.Response],
+    *,
+    max_entries: int = 100,
+    start: int = 0,
+    seen: list[str] | None = None,
+) -> zotero.Fetched:
     queue = list(answers)
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -195,7 +201,14 @@ async def _import(
             client_secret="s",
             credentials=CREDENTIALS,
             max_entries=max_entries,
+            start=start,
         )
+
+
+async def _import(
+    answers: list[httpx2.Response], *, max_entries: int = 100, seen: list[str] | None = None
+) -> tuple[object, ...]:
+    return (await _fetch(answers, max_entries=max_entries, seen=seen)).entries
 
 
 async def test_a_429_is_waited_out_for_the_seconds_retry_after_states(slept: list[float]) -> None:
@@ -290,16 +303,20 @@ async def test_a_wait_longer_than_a_sync_may_sleep_is_handed_back_not_slept(
     assert slept == []
 
 
-async def test_a_backoff_longer_than_a_sync_may_sleep_is_handed_back_after_the_page(
+async def test_a_backoff_longer_than_a_sync_may_sleep_ends_the_run_and_keeps_its_page(
     slept: list[float],
 ) -> None:
-    with pytest.raises(zotero.ZoteroRateLimitedError) as asked:
-        await _import(
-            [httpx2.Response(200, json=_items(0, 100), headers={"Backoff": "120"})],
-            max_entries=500,
-        )
+    """The page already read is the run's result, with where to resume and how long to wait —
+    it used to be thrown away with the exception, and every retry began again at page one."""
+    fetched = await _fetch(
+        [httpx2.Response(200, json=_items(0, 100), headers={"Backoff": "120"})],
+        max_entries=500,
+    )
 
-    assert asked.value.retry_after_seconds == 120.0
+    assert len(fetched.entries) == 100
+    assert fetched.resume_at == 100
+    assert fetched.wait_seconds == 120.0
+    assert slept == []
 
 
 async def test_repeated_refusals_stop_the_run_instead_of_hammering(slept: list[float]) -> None:
@@ -318,10 +335,13 @@ async def test_the_total_a_sync_sleeps_is_bounded(slept: list[float]) -> None:
         for offset in range(0, 500, 100)
     ]
 
-    with pytest.raises(zotero.ZoteroRateLimitedError):
-        await _import(pages, max_entries=1000)
+    fetched = await _fetch(pages, max_entries=1000)
 
     assert sum(slept) <= zotero.MAX_TOTAL_WAIT_SECONDS
+    # Three pauses fit the allowance and the fourth does not: four pages read, all of them kept.
+    assert len(fetched.entries) == 400
+    assert fetched.resume_at == 400
+    assert fetched.wait_seconds == 50.0
 
 
 async def test_any_other_failure_is_still_a_plain_error_with_no_retry(
@@ -332,6 +352,171 @@ async def test_any_other_failure_is_still_a_plain_error_with_no_retry(
 
     assert not isinstance(failed.value, zotero.ZoteroRateLimitedError)
     assert slept == []
+
+
+# -------------------------------------------------- a library larger than one run reads ---
+
+
+async def test_a_run_reads_from_where_the_last_one_stopped_in_a_stable_order() -> None:
+    """Oldest-added first, from `start`: a run beginning at the first item again, every time,
+    never read anything past the ceiling."""
+    urls: list[str] = []
+
+    fetched = await _fetch([httpx2.Response(200, json=_items(200, 3))], start=200, seen=urls)
+
+    query = _oauth_query(urls[0])
+    assert query["start"] == "200"
+    assert query["sort"] == "dateAdded"
+    assert query["direction"] == "asc"
+    assert [entry.vendor_item_id for entry in fetched.entries] == ["K200", "K201", "K202"]
+    assert fetched.resume_at is None
+
+
+async def test_a_library_of_exactly_one_runs_size_is_read_to_its_end() -> None:
+    """Zotero's `Total-Results` says nothing remains, so no further run is promised."""
+    fetched = await _fetch(
+        [httpx2.Response(200, json=_items(0, 5), headers={"Total-Results": "5"})],
+        max_entries=5,
+    )
+
+    assert len(fetched.entries) == 5
+    assert fetched.resume_at is None
+
+
+async def test_a_library_larger_than_one_run_says_where_the_next_begins() -> None:
+    fetched = await _fetch(
+        [httpx2.Response(200, json=_items(0, 5), headers={"Total-Results": "12"})],
+        max_entries=5,
+    )
+
+    assert fetched.resume_at == 5
+
+
+async def test_a_refusal_after_pages_were_read_keeps_them(slept: list[float]) -> None:
+    fetched = await _fetch(
+        [
+            httpx2.Response(200, json=_items(0, 100)),
+            httpx2.Response(429, headers={"Retry-After": "600"}),
+        ],
+        max_entries=500,
+    )
+
+    assert len(fetched.entries) == 100
+    assert fetched.resume_at == 100
+    assert fetched.wait_seconds == 600.0
+
+
+# ------------------------------------------------------------- what an item maps to ---
+
+
+def test_only_the_primary_creators_are_authors() -> None:
+    """An edited book's editors and a translation's translator are not its authors."""
+    entry = zotero._from_zotero_item(
+        {
+            "key": "K1",
+            "data": {
+                "itemType": "book",
+                "title": "Collected Essays",
+                "creators": [
+                    {"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"},
+                    {"creatorType": "editor", "firstName": "Grace", "lastName": "Hopper"},
+                    {"creatorType": "translator", "firstName": "Alan", "lastName": "Turing"},
+                ],
+            },
+        }
+    )
+
+    assert [author.family for author in entry.authors] == ["Lovelace"]
+    assert len(entry.raw["creators"]) == 3
+
+
+def test_an_edited_volume_has_no_authors_rather_than_its_editors() -> None:
+    entry = zotero._from_zotero_item(
+        {
+            "key": "K1",
+            "data": {
+                "itemType": "book",
+                "title": "A Handbook",
+                "creators": [{"creatorType": "editor", "firstName": "G", "lastName": "Hopper"}],
+            },
+        }
+    )
+
+    assert entry.authors == ()
+
+
+def test_a_type_whose_maker_is_not_an_author_keeps_its_own_primary_creator() -> None:
+    entry = zotero._from_zotero_item(
+        {
+            "key": "K1",
+            "data": {
+                "itemType": "film",
+                "title": "A Film",
+                "creators": [
+                    {"creatorType": "director", "firstName": "Ann", "lastName": "Director"},
+                    {"creatorType": "producer", "firstName": "Pat", "lastName": "Producer"},
+                ],
+            },
+        }
+    )
+
+    assert [author.family for author in entry.authors] == ["Director"]
+
+
+@pytest.mark.parametrize(
+    ("item_type", "field", "value"),
+    [
+        ("journalArticle", "publicationTitle", "Journal of Cells"),
+        ("bookSection", "bookTitle", "A Companion"),
+        ("conferencePaper", "proceedingsTitle", "Proceedings of X"),
+        ("book", "publisher", "Academic Press"),
+        ("thesis", "university", "University of Jordan"),
+        ("report", "institution", "NASA"),
+        ("webpage", "websiteTitle", "A Site"),
+    ],
+)
+def test_the_venue_is_read_from_the_field_the_item_type_keeps_it_in(
+    item_type: str, field: str, value: str
+) -> None:
+    entry = zotero._from_zotero_item(
+        {"key": "K1", "data": {"itemType": item_type, "title": "T", field: value}}
+    )
+
+    assert entry.venue == value
+
+
+@pytest.mark.parametrize(
+    ("date", "year"),
+    [
+        ("2019", 2019),
+        ("2021-05-01", 2021),
+        ("5/1/2019", 2019),
+        ("01/05/2019", 2019),
+        ("May 1, 2019", 2019),
+        ("12 March 2020", 2020),
+        ("May 2019", 2019),
+        ("n.d.", None),
+        ("", None),
+    ],
+)
+def test_the_year_is_read_from_a_free_text_date(date: str, year: int | None) -> None:
+    entry = zotero._from_zotero_item(
+        {"key": "K1", "data": {"itemType": "book", "title": "T", "date": date}}
+    )
+
+    assert entry.year == year
+
+
+def test_zoteros_own_parsed_date_is_preferred() -> None:
+    entry = zotero._from_zotero_item(
+        {
+            "key": "K1",
+            "data": {"itemType": "book", "title": "T", "date": "Spring term, 98"},
+            "meta": {"parsedDate": "1998-03"},
+        }
+    )
+
+    assert entry.year == 1998
 
 
 # ----------------------------------------------------- a refused key, and revocation ---

@@ -66,9 +66,10 @@ class SyncOutcome(StrEnum):
 
     OK = "ok"
     TRUNCATED = "truncated"
-    """The sync wrote what it read, but stopped at `reference_manager_import_max_entries`: more
-    entries remain than one run imports. Said so, rather than showing a short library as if it
-    were the whole of the student's own (§16.1)."""
+    """The sync is part-way through: a run wrote `reference_manager_import_max_entries`, more of
+    the library remains, and the next run is already queued to read it. Said so, rather than
+    showing a short library as if it were the whole of the student's own (§16.1); `ok` follows
+    once the last run reaches the library's end."""
 
     RATE_LIMITED = "rate_limited"
     """The vendor asked us to wait. The sync is retried; this is what the student sees meanwhile."""
@@ -78,6 +79,11 @@ class SyncOutcome(StrEnum):
 
     PROVIDER_ERROR = "provider_error"
     """The vendor failed or could not be reached. The sync is retried."""
+
+    TOKENS_UNREADABLE = "tokens_unreadable"
+    """The stored tokens cannot be opened by this deployment — the key that sealed them is not
+    in its ring. A deployment fact, not a lapsed grant: the connection stays `connected`, the
+    student is not told to reconnect, and the next sync after the key is restored works."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,12 +117,20 @@ async def find(
     vendor: ReferenceManagerVendor,
     *,
     for_update: bool = False,
+    refresh: bool = False,
 ) -> ReferenceManagerConnection | None:
+    """The student's connection to `vendor`, or `None`.
+
+    `refresh` overwrites a copy this session already holds with what the row holds now, which a
+    read taken under a lock needs: without it the session hands back the copy it read before.
+    """
     statement = select(ReferenceManagerConnection).where(
         ReferenceManagerConnection.user_id == user_id, ReferenceManagerConnection.vendor == vendor
     )
     if for_update:
         statement = statement.with_for_update()
+    if refresh:
+        statement = statement.execution_options(populate_existing=True)
     return (await session.execute(statement)).scalars().first()
 
 
@@ -236,22 +250,37 @@ async def load(
     **Heals as it reads**: a plain legacy value, or one sealed under a key that is no longer the
     primary, is sealed under the current one before this returns. That is why a row can never
     stay plain after the application has touched it, whatever the migration did or did not reach.
+
+    **A heal writes under the row's lock.** It writes back the tokens it read, so read without
+    one it could overwrite tokens another transaction stored in between — a Mendeley refresh
+    that rotated the refresh token — and bring the spent one back. Where the caller did not lock,
+    the row is locked and read again first, and healed from what it then holds.
     """
     connection = await find(session, user_id, vendor, for_update=for_update)
     if connection is None:
         return None
     tokens = open_tokens(box, connection)
-    if box is not None and any(
+    if box is not None and _needs_healing(box, connection):
+        if not for_update:
+            connection = await find(session, user_id, vendor, for_update=True, refresh=True)
+            if connection is None:
+                return None
+            tokens = open_tokens(box, connection)
+        if _needs_healing(box, connection):
+            _store(box, connection, tokens)
+            await session.flush()
+    return connection, tokens
+
+
+def _needs_healing(box: SecretBox, connection: ReferenceManagerConnection) -> bool:
+    return any(
         value is not None and box.needs_rotation(value)
         for value in (
             connection.access_token,
             connection.access_token_secret,
             connection.refresh_token,
         )
-    ):
-        _store(box, connection, tokens)
-        await session.flush()
-    return connection, tokens
+    )
 
 
 async def replace_tokens(
@@ -290,15 +319,24 @@ async def record_sync(
     skipped: int | None = None,
 ) -> None:
     """Leave the sync's outcome where the student can read it. A no-op for a connection that
-    has since been removed."""
+    has since been removed.
+
+    The counts are those of a sync that wrote something: one that finished or is part-way
+    through (`ok`, `truncated`), and one paused by the vendor after writing what it had read
+    (`rate_limited` with counts) — so the student sees what is already in their Library rather
+    than the last sync's numbers.
+    """
     connection = await find(session, user_id, vendor)
     if connection is None:
         return
     connection.last_sync_at = now
     connection.last_sync_outcome = outcome.value
-    if outcome in (SyncOutcome.OK, SyncOutcome.TRUNCATED):
+    if outcome in (SyncOutcome.OK, SyncOutcome.TRUNCATED) or (
+        outcome is SyncOutcome.RATE_LIMITED and imported is not None
+    ):
         connection.last_sync_imported = imported
         connection.last_sync_skipped = skipped
+    if outcome in (SyncOutcome.OK, SyncOutcome.TRUNCATED):
         connection.status = ConnectionStatus.CONNECTED.value
     elif outcome is SyncOutcome.UNAUTHORIZED:
         connection.status = ConnectionStatus.REAUTHORIZATION_REQUIRED.value

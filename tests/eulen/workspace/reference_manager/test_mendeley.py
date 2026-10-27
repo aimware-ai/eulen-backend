@@ -67,10 +67,11 @@ async def test_fetch_documents_converts_mendeley_documents_into_imported_entries
 
     credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        entries = await mendeley.fetch_documents(http, credentials=credentials, max_entries=100)
+        fetched = await mendeley.fetch_documents(http, credentials=credentials, max_entries=100)
 
-    assert len(entries) == 1
-    entry = entries[0]
+    assert len(fetched.entries) == 1
+    assert fetched.resume_marker is None
+    entry = fetched.entries[0]
     assert entry.title == "The Structure of Scientific Revolutions"
     assert entry.year == 1962
     assert entry.authors[0].given == "Thomas"
@@ -90,10 +91,62 @@ async def test_fetch_documents_follows_the_link_header_marker() -> None:
 
     credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        entries = await mendeley.fetch_documents(http, credentials=credentials, max_entries=100)
+        fetched = await mendeley.fetch_documents(http, credentials=credentials, max_entries=100)
 
-    assert [entry.title for entry in entries] == ["One", "Two"]
+    assert [entry.title for entry in fetched.entries] == ["One", "Two"]
     assert calls == [None, "page2"]
+
+
+def _paged(pages: dict[str | None, httpx2.Response]) -> httpx2.MockTransport:
+    return httpx2.MockTransport(lambda request: pages[request.url.params.get("marker")])
+
+
+def _next(marker: str) -> dict[str, str]:
+    return {"link": f'<https://api.mendeley.com/documents?marker={marker}>; rel="next"'}
+
+
+async def test_a_run_that_stops_at_its_ceiling_says_where_the_next_begins() -> None:
+    transport = _paged(
+        {None: httpx2.Response(200, json=[{"id": "1", "title": "One"}], headers=_next("p2"))}
+    )
+    credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
+
+    async with httpx2.AsyncClient(transport=transport) as http:
+        fetched = await mendeley.fetch_documents(http, credentials=credentials, max_entries=1)
+
+    assert [entry.title for entry in fetched.entries] == ["One"]
+    assert fetched.resume_marker == "p2"
+
+
+async def test_a_run_resumes_from_the_marker_it_is_given() -> None:
+    transport = _paged({"p2": httpx2.Response(200, json=[{"id": "2", "title": "Two"}])})
+    credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
+
+    async with httpx2.AsyncClient(transport=transport) as http:
+        fetched = await mendeley.fetch_documents(
+            http, credentials=credentials, max_entries=10, marker="p2"
+        )
+
+    assert [entry.title for entry in fetched.entries] == ["Two"]
+    assert fetched.resume_marker is None
+
+
+@pytest.mark.parametrize("refusal", [429, 503])
+async def test_a_rate_limit_after_a_page_keeps_it_and_says_how_long_to_wait(refusal: int) -> None:
+    transport = _paged(
+        {
+            None: httpx2.Response(200, json=[{"id": "1", "title": "One"}], headers=_next("p2")),
+            "p2": httpx2.Response(refusal, headers={"retry-after": "30"}),
+        }
+    )
+    credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
+
+    async with httpx2.AsyncClient(transport=transport) as http:
+        fetched = await mendeley.fetch_documents(http, credentials=credentials, max_entries=10)
+
+    assert [entry.title for entry in fetched.entries] == ["One"]
+    assert fetched.resume_marker == "p2"
+    assert fetched.wait_seconds == 30.0
 
 
 # ----------------------------------------------------------------- token refresh ---
@@ -232,7 +285,11 @@ async def test_the_code_exchange_reads_the_access_token_lifetime_too() -> None:
 
 @pytest.mark.parametrize(
     ("status_code", "error"),
-    [(401, mendeley.MendeleyUnauthorizedError), (429, mendeley.MendeleyRateLimitedError)],
+    [
+        (401, mendeley.MendeleyUnauthorizedError),
+        (429, mendeley.MendeleyRateLimitedError),
+        (503, mendeley.MendeleyRateLimitedError),
+    ],
 )
 async def test_documents_report_a_refused_token_and_a_rate_limit_distinctly(
     status_code: int, error: type[Exception]

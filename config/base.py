@@ -1951,9 +1951,10 @@ class AppSettings(BaseSettings):
     """Ceiling on entries imported in one sync job (§16.1).
 
     A bound on how much one asynchronous job writes in one run, not a Library size
-    limit — a student with a larger Zotero collection simply needs a second sync to
-    reach the rest of it. Without a ceiling, one student's oversized library becomes an
-    unbounded job on the shared `long_running` queue (§24.1)."""
+    limit — a larger Zotero or Mendeley library, or a larger file, is written across
+    several runs, each queued by the last to carry on where it stopped. Without a
+    ceiling, one student's oversized library becomes an unbounded job on the shared
+    `long_running` queue (§24.1)."""
 
     diagram_max_characters: int = Field(default=20_000, gt=0)
     """Bound on a diagram specification's length — Mermaid or chart, in a Writer document,

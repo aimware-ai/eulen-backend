@@ -31,7 +31,7 @@ from eulen.workspace.models import (
 )
 from eulen.workspace.reference_manager import connections, zotero
 from eulen.workspace.runtime import WorkspaceRuntime
-from tests.eulen.workspace.conftest import ctx, jobs_for
+from tests.eulen.workspace.conftest import RecordingArq, ctx, jobs_for
 from tests.eulen.workspace.reference_manager.test_file_import import RIS_SAMPLE
 
 ZOTERO_PAGE = [
@@ -291,3 +291,290 @@ async def test_the_last_attempt_surfaces_the_rate_limit_instead_of_deferring_aga
 
     with pytest.raises(zotero.ZoteroRateLimitedError):
         await workspace_jobs.import_zotero(ctx(jobs, attempt=jobs.max_tries), str(owner))
+
+
+# ------------------------------------------------- a library larger than one run writes ---
+
+
+def _queued(context: dict[str, object]) -> list[tuple[tuple[object, ...], dict[str, object]]]:
+    """What a job queued through the worker's pool."""
+    arq = context["redis"]
+    assert isinstance(arq, RecordingArq)
+    return arq.enqueued
+
+
+def _zotero_library(size: int, *, refuse_from: int | None = None) -> httpx2.MockTransport:
+    """A Zotero library of `size` items that honours `start` and `limit` and states its size,
+    refusing every page from `refuse_from` on with a pause no run may sleep."""
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        start = int(request.url.params["start"])
+        limit = int(request.url.params["limit"])
+        if refuse_from is not None and start >= refuse_from:
+            return httpx2.Response(429, headers={"Retry-After": "600"})
+        items = [
+            {
+                "key": f"K{index}",
+                "data": {
+                    "itemType": "journalArticle",
+                    "title": f"Paper number {index}",
+                    "DOI": f"10.1000/run.{index}",
+                },
+            }
+            for index in range(start, min(start + limit, size))
+        ]
+        return httpx2.Response(200, json=items, headers={"Total-Results": str(size)})
+
+    return httpx2.MockTransport(respond)
+
+
+def _zotero_jobs(
+    api_app: FastAPI, workspace: WorkspaceRuntime, transport: httpx2.MockTransport, cap: int
+) -> WorkspaceJobs:
+    return _jobs(
+        api_app,
+        workspace,
+        http=httpx2.AsyncClient(transport=transport),
+        zotero_client_id="z-id",
+        zotero_client_secret="z-s",
+        reference_manager_import_max_entries=cap,
+    )
+
+
+async def test_a_sync_past_the_ceiling_continues_where_it_stopped_and_ends_ok(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """Every run used to start again at the first item, so nothing past the ceiling was ever
+    imported, however many times the student synced."""
+    await _connect(workspace, owner, "zotero")
+    jobs = _zotero_jobs(api_app, workspace, _zotero_library(3), cap=2)
+    first = {**ctx(jobs), "job_id": "first-run"}
+
+    assert await workspace_jobs.import_zotero(first, str(owner)) == "imported=2 skipped=0"
+
+    [(args, kwargs)] = _queued(first)
+    # The sync is named by its first run's job id, which every later run carries.
+    assert args == ("import_zotero", str(owner), 2, 2, 0, "first-run")
+    assert kwargs == {
+        "_job_id": "import_zotero:first-run:2",
+        "_queue_name": jobs.queue_name,
+        "_defer_by": None,
+    }
+    assert (await _connection_for(workspace, owner)).last_sync_outcome == "truncated"
+
+    second = ctx(jobs)
+    assert await workspace_jobs.import_zotero(second, *args[1:]) == "imported=3 skipped=0"
+
+    assert _queued(second) == []
+    connection = await _connection_for(workspace, owner)
+    assert (connection.last_sync_outcome, connection.last_sync_imported) == ("ok", 3)
+    async with workspace.database.session() as session:
+        titles = (
+            await session.execute(
+                select(ReferenceImportRecord.title).where(ReferenceImportRecord.user_id == owner)
+            )
+        ).scalars()
+        assert sorted(titles) == ["Paper number 0", "Paper number 1", "Paper number 2"]
+
+
+async def test_a_library_of_exactly_the_ceiling_is_not_reported_as_having_more(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    await _connect(workspace, owner, "zotero")
+    context = ctx(_zotero_jobs(api_app, workspace, _zotero_library(2), cap=2))
+
+    await workspace_jobs.import_zotero(context, str(owner))
+
+    assert _queued(context) == []
+    assert (await _connection_for(workspace, owner)).last_sync_outcome == "ok"
+
+
+async def test_a_rate_limit_after_pages_were_read_writes_them_and_defers_the_rest(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """The pages already read used to be discarded with the exception, and the retry began at
+    page one again — so a library throttled on every page never finished."""
+    await _connect(workspace, owner, "zotero")
+    context = ctx(_zotero_jobs(api_app, workspace, _zotero_library(250, refuse_from=100), cap=500))
+
+    assert await workspace_jobs.import_zotero(context, str(owner)) == "imported=100 skipped=0"
+
+    [(args, kwargs)] = _queued(context)
+    assert args[:5] == ("import_zotero", str(owner), 100, 100, 0)
+    assert kwargs["_defer_by"] == timedelta(seconds=600)
+    connection = await _connection_for(workspace, owner)
+    # What was written is shown, not the previous sync's numbers.
+    assert (connection.last_sync_outcome, connection.last_sync_imported) == ("rate_limited", 100)
+
+
+async def test_a_backoff_on_the_page_that_fills_a_run_defers_the_next(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """The next request is the next run's first, and Zotero asked for silence before it."""
+    library = _zotero_library(5)
+
+    def backing_off(request: httpx2.Request) -> httpx2.Response:
+        answer = library.handle_request(request)
+        answer.headers["Backoff"] = "45"
+        return answer
+
+    await _connect(workspace, owner, "zotero")
+    context = ctx(_zotero_jobs(api_app, workspace, httpx2.MockTransport(backing_off), cap=2))
+
+    await workspace_jobs.import_zotero(context, str(owner))
+
+    [(_, kwargs)] = _queued(context)
+    assert kwargs["_defer_by"] == timedelta(seconds=45)
+    # A pause asked for politely is not a refusal: the sync is still part-way, not limited.
+    assert (await _connection_for(workspace, owner)).last_sync_outcome == "truncated"
+
+
+async def test_a_retried_run_queues_its_successor_once(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """A run retried after it had queued the next one — its outcome failed to record — used to
+    queue a second continuation and start a second chain over the rest of the library."""
+    await _connect(workspace, owner, "zotero")
+    jobs = _zotero_jobs(api_app, workspace, _zotero_library(3), cap=2)
+    attempts = [{**ctx(jobs, attempt=attempt), "job_id": "the-sync"} for attempt in (1, 2)]
+
+    for attempt in attempts:
+        await workspace_jobs.import_zotero(attempt, str(owner))
+
+    [first], [second] = (_queued(attempt) for attempt in attempts)
+    assert first[1]["_job_id"] == second[1]["_job_id"] == "import_zotero:the-sync:2"
+
+
+async def test_a_mendeley_sync_past_the_ceiling_continues_from_its_marker(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    next_page = '<https://api.mendeley.com/documents?marker=m2>; rel="next"'
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.params.get("marker") == "m2":
+            return httpx2.Response(200, json=[{"id": "d3", "title": "Third"}])
+        documents = [{"id": "d1", "title": "First"}, {"id": "d2", "title": "Second"}]
+        return httpx2.Response(200, json=documents, headers={"link": next_page})
+
+    await _connect(workspace, owner, "mendeley")
+    jobs = _jobs(
+        api_app,
+        workspace,
+        http=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        reference_manager_import_max_entries=2,
+    )
+    first = ctx(jobs)
+
+    assert await workspace_jobs.import_mendeley(first, str(owner)) == "imported=2 skipped=0"
+    [(args, kwargs)] = _queued(first)
+    assert args[:5] == ("import_mendeley", str(owner), "m2", 2, 0)
+    assert kwargs["_job_id"] == f"import_mendeley:{args[5]}:m2"
+
+    second = ctx(jobs)
+    resumed = await workspace_jobs.import_mendeley(second, str(owner), "m2", 2, 0, str(args[5]))
+    assert resumed == "imported=3 skipped=0"
+    assert _queued(second) == []
+    assert (await _connection_for(workspace, owner)).last_sync_outcome == "ok"
+
+
+async def test_a_zotero_token_no_key_opens_is_recorded_and_the_connection_kept(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """It used to return having recorded nothing: the connection read as healthy for ever."""
+    other = SecretBox(keys={"other": b"\x02" * 32}, primary="other")
+    async with workspace.database.session() as session:
+        session.add(
+            ReferenceManagerConnection(
+                id=uuid.uuid4(),
+                user_id=owner,
+                vendor=ReferenceManagerVendor.ZOTERO,
+                access_token=other.seal(
+                    "z-access",
+                    context=connections.context_for(
+                        owner, ReferenceManagerVendor.ZOTERO, "access_token"
+                    ),
+                ),
+                external_account_id="4242",
+            )
+        )
+    jobs = _jobs(api_app, workspace, zotero_client_id="z-id", zotero_client_secret="z-s")
+
+    assert await workspace_jobs.import_zotero(ctx(jobs), str(owner)) == "tokens_unreadable"
+
+    connection = await _connection_for(workspace, owner)
+    assert (connection.status, connection.last_sync_outcome) == ("connected", "tokens_unreadable")
+    assert connection.last_sync_at is not None
+
+
+class TestAFileBeyondOneRun:
+    async def test_is_written_across_runs_and_its_object_kept_until_the_last(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        """The entries past the ceiling used to be dropped without a word."""
+        data = "".join(
+            f"TY  - JOUR\nTI  - Entry {index} {uuid.uuid4()}\nER  - \n" for index in range(3)
+        ).encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+        jobs = replace(jobs_for(api_app, stored), reference_manager_import_max_entries=2)
+        digest = sha256_digest(data)
+        first = ctx(jobs)
+
+        result = await workspace_jobs.import_reference_file(
+            first, str(owner), "library.ris", key, digest
+        )
+
+        assert result == "imported=2 skipped=0 continues_at=2"
+        assert await stored.storage.exists(key)
+        [(args, kwargs)] = _queued(first)
+        assert args == ("import_reference_file", str(owner), "library.ris", key, digest, 2, 2, 0)
+        assert kwargs["_queue_name"] == jobs.queue_name
+        assert kwargs["_job_id"] == f"import_reference_file:{key}:2"
+
+        last = await workspace_jobs.import_reference_file(ctx(jobs), *args[1:])
+
+        assert last == "imported=3 skipped=0"
+        assert not await stored.storage.exists(key)
+
+
+class TestAnUploadThatIsNotWhatWasDeclared:
+    async def test_is_refused_and_removed(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+
+        result = await workspace_jobs.import_reference_file(
+            ctx(jobs_for(api_app, stored)),
+            str(owner),
+            "library.ris",
+            key,
+            sha256_digest(b"the file that was declared"),
+        )
+
+        assert result == "digest_mismatch"
+        assert not await stored.storage.exists(key)
+        async with stored.database.session() as session:
+            written = await session.execute(
+                select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == owner)
+            )
+            assert written.scalars().first() is None
+
+    async def test_an_unrecognised_file_is_removed_too(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        """Every other outcome removed the temporary object; this one left it for a day."""
+        data = f"not a bibliography {uuid.uuid4()}".encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+
+        result = await workspace_jobs.import_reference_file(
+            ctx(jobs_for(api_app, stored)), str(owner), "library.ris", key, sha256_digest(data)
+        )
+
+        assert result == "unrecognised_file"
+        assert not await stored.storage.exists(key)

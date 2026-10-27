@@ -99,6 +99,24 @@ def canonical_type(raw: str | None) -> ItemType:
     return _TYPE_ALIASES.get(_TYPE_NORMALISER.sub("", raw.casefold()), ItemType.MISC)
 
 
+_YEAR_PATTERN: Final = re.compile(r"(?<!\d)(\d{4})(?:\d{4})?(?!\d)")
+
+
+def year_from_date(value: str | None) -> int | None:
+    """The year a vendor's date field states, or `None` where it states none.
+
+    The first run of exactly four digits, whatever surrounds it — so `2019`, `2019-05-01`,
+    `5/1/2019`, `May 1, 2019` and `12 March 2020` all give their year — or the first four of a
+    compact eight-digit date (`20190501`). Taking the first four digits of the whole string
+    instead read `5/1/2019` as 5120 and `May 1, 2019` as 1201, and a wrong year is not only
+    shown: it is half of §16.1's title+year dedup key.
+    """
+    if not value:
+        return None
+    found = _YEAR_PATTERN.search(value)
+    return int(found.group(1)) if found else None
+
+
 UNTITLED: Final = "Untitled"
 """What a record that arrived with no title is called.
 
@@ -205,4 +223,5 @@ __all__ = [
     "canonical_type",
     "normalise_doi",
     "normalise_title",
+    "year_from_date",
 ]

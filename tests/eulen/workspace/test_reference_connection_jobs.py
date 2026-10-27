@@ -346,8 +346,11 @@ async def test_a_token_sealed_under_a_key_this_process_lacks_is_unreadable_not_l
 
     assert await workspace_jobs.import_mendeley(ctx(jobs), str(owner)) == "tokens_unreadable"
 
+    # Left connected — a deployment fact, not a lapsed grant — and no longer silent: the outcome
+    # is recorded, where it used to keep the last good one for ever.
     connection, _ = await _connection(workspace, owner, MENDELEY_VENDOR)
     assert connection.status == "connected"
+    assert connection.last_sync_outcome == "tokens_unreadable"
 
 
 # ------------------------------------------------------------------------ Zotero ---

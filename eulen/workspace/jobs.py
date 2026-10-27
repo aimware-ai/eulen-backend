@@ -26,7 +26,7 @@ from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage, StoragePrefix
+from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge.external.credibility import normalise_doi
@@ -221,12 +221,81 @@ async def _record_sync(
         )
 
 
-async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
+async def _tokens_unreadable(
+    jobs: WorkspaceJobs, owner_id: uuid.UUID, vendor: ReferenceManagerVendor
+) -> str:
+    """A connection whose sealed tokens this process cannot open: recorded, and left connected.
+
+    The key that sealed them is not in this deployment's ring, so no sync can run on them.
+    Returning without a record left the connection reading its last good outcome, for ever, while
+    nothing imported. It is a deployment fact rather than a lapsed grant — a key dropped from the
+    ring, or one a rolling rotation has not reached this worker yet — so the status stays
+    `connected` and the student is not told to reconnect (`_NotConfiguredError`'s reason): once
+    the key is back, the next sync works.
+    """
+    logger.error(
+        "A reference-manager token could not be opened; is the key configured?",
+        extra={"reference_manager_vendor": vendor.value},
+    )
+    await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.TOKENS_UNREADABLE)
+    return connections.SyncOutcome.TOKENS_UNREADABLE.value
+
+
+def _chain(ctx: dict[str, Any], chain: str | None) -> str:
+    """The sync this run belongs to: the one it was handed, or — for a sync's first run — this
+    job's own id, which every retry of the job shares, so a retried first run names the same
+    sync as the attempt before it."""
+    return chain or str(ctx.get("job_id") or uuid.uuid4().hex)
+
+
+async def _continue(
+    ctx: dict[str, Any],
+    jobs: WorkspaceJobs,
+    job: str,
+    *args: object,
+    chain: str,
+    position: object,
+    defer_seconds: float,
+) -> None:
+    """Queue the next run of a sync or file import, which starts at `position`, where this one
+    stopped.
+
+    **One run writes at most `reference_manager_import_max_entries`**, the bound that keeps a
+    large library from becoming one unbounded job on the shared queue; the next run carries on
+    from the position this one reached, so the ceiling bounds a run rather than the Library. It
+    waits `defer_seconds` first where the vendor asked for a pause.
+
+    **Queued once, however often this run is retried.** The job id names the sync (`chain`, one
+    per sync, carried by every run of it) and the position, so a run retried after it queued its
+    successor — its outcome failed to record, say — finds that successor already queued instead
+    of starting a second chain over the rest of the library.
+    """
+    await ctx["redis"].enqueue_job(
+        job,
+        *args,
+        _job_id=f"{job}:{chain}:{position}",
+        _queue_name=jobs.queue_name,
+        _defer_by=timedelta(seconds=defer_seconds) if defer_seconds > 0 else None,
+    )
+
+
+async def import_zotero(
+    ctx: dict[str, Any],
+    user_id: str,
+    start: int = 0,
+    imported: int = 0,
+    skipped: int = 0,
+    chain: str | None = None,
+) -> str:
     """§16.1's Zotero sync, for a student who has already connected an account.
 
-    Ends in a state the student can see: `ok`, `rate_limited` (retried, after exactly what Zotero
-    asked), `provider_error` (retried) or `unauthorized` — Zotero refused the key, which only the
-    student can renew, so it is not retried and the connection says so.
+    Ends in a state the student can see: `ok`, `truncated` (more of the library remains, and the
+    next run is already queued to read it from `start`), `rate_limited` (retried, after exactly
+    what Zotero asked), `provider_error` (retried), `unauthorized` — Zotero refused the key, which
+    only the student can renew, so it is not retried and the connection says so — or
+    `tokens_unreadable`, where this deployment cannot open the stored key (`_tokens_unreadable`).
+    `imported` and `skipped` are the earlier runs' counts, so the one the student reads is the
+    whole sync's.
     """
     jobs = _jobs(ctx)
     if jobs.zotero_client_id is None or jobs.zotero_client_secret is None:
@@ -235,31 +304,31 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
     owner_id = uuid.UUID(user_id)
     vendor = ReferenceManagerVendor.ZOTERO
 
-    async with jobs.database.session() as session:
-        try:
+    try:
+        async with jobs.database.session() as session:
             loaded = await connections.load(session, jobs.secrets, owner_id, vendor)
-        except SecretBoxError:
-            logger.error("A Zotero token could not be opened; is the key configured?")
-            return "tokens_unreadable"
-        if loaded is None:
-            return "not_connected"
-        connection, tokens = loaded
-        if connection.status == connections.ConnectionStatus.REAUTHORIZATION_REQUIRED:
-            return connection.status
-        credentials = zotero.ZoteroCredentials(
-            access_token=tokens.access_token,
-            access_token_secret=tokens.access_token_secret or "",
-            user_id=connection.external_account_id or "",
-            username="",
-        )
+            if loaded is None:
+                return "not_connected"
+            connection, tokens = loaded
+            if connection.status == connections.ConnectionStatus.REAUTHORIZATION_REQUIRED:
+                return connection.status
+            credentials = zotero.ZoteroCredentials(
+                access_token=tokens.access_token,
+                access_token_secret=tokens.access_token_secret or "",
+                user_id=connection.external_account_id or "",
+                username="",
+            )
+    except SecretBoxError:
+        return await _tokens_unreadable(jobs, owner_id, vendor)
 
     try:
-        entries = await zotero.fetch_items(
+        fetched = await zotero.fetch_items(
             jobs.http,
             client_id=jobs.zotero_client_id,
             client_secret=jobs.zotero_client_secret,
             credentials=credentials,
             max_entries=jobs.reference_manager_import_max_entries,
+            start=start,
         )
     except zotero.ZoteroRateLimitedError as asked:
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.RATE_LIMITED)
@@ -281,12 +350,32 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
     except (zotero.ZoteroError, httpx2.HTTPError):
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
         raise
+
+    sync = _chain(ctx, chain)
+
+    async def resume(total: reference_service.ImportResult) -> None:
+        await _continue(
+            ctx,
+            jobs,
+            import_zotero.__name__,
+            user_id,
+            fetched.resume_at,
+            total.imported,
+            total.skipped_duplicates,
+            sync,
+            chain=sync,
+            position=fetched.resume_at,
+            defer_seconds=fetched.wait_seconds,
+        )
+
     return await _import_and_record(
         jobs,
         owner_id,
         vendor,
-        entries,
-        truncated=len(entries) >= jobs.reference_manager_import_max_entries,
+        fetched.entries,
+        before=reference_service.ImportResult(imported=imported, skipped_duplicates=skipped),
+        resume=None if fetched.resume_at is None else resume,
+        waiting=fetched.limited,
     )
 
 
@@ -358,7 +447,14 @@ async def _mendeley_credentials(
         return fresh
 
 
-async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
+async def import_mendeley(
+    ctx: dict[str, Any],
+    user_id: str,
+    marker: str | None = None,
+    imported: int = 0,
+    skipped: int = 0,
+    chain: str | None = None,
+) -> str:
     """§16.1's Mendeley sync, for a student who has already connected an account.
 
     **Mendeley's access tokens last an hour**, so a sync a day after the connection used to
@@ -367,22 +463,25 @@ async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
     skew); a refresh Mendeley refuses means the grant is gone, and the connection says so
     (`reauthorization_required`) instead of retrying. Transient failures are retried, and each
     leaves its outcome where the student can read it.
+
+    A library larger than one run reads on in the next, from `marker` (`import_zotero`'s reason).
     """
     jobs = _jobs(ctx)
     owner_id = uuid.UUID(user_id)
     vendor = ReferenceManagerVendor.MENDELEY
 
-    entries: tuple[ImportedEntry, ...] | None = None
+    fetched: mendeley.Fetched | None = None
     try:
         for attempt in (False, True):
             credentials = await _mendeley_credentials(jobs, owner_id, force=attempt)
             if credentials is None:
                 return "not_connected"
             try:
-                entries = await mendeley.fetch_documents(
+                fetched = await mendeley.fetch_documents(
                     jobs.http,
                     credentials=credentials,
                     max_entries=jobs.reference_manager_import_max_entries,
+                    marker=marker,
                 )
                 break
             except mendeley.MendeleyUnauthorizedError:
@@ -402,18 +501,37 @@ async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
             raise
         raise Retry(defer=timedelta(seconds=asked.retry_after_seconds)) from asked
     except SecretBoxError:
-        logger.error("A Mendeley token could not be opened; is the key configured?")
-        return "tokens_unreadable"
+        return await _tokens_unreadable(jobs, owner_id, vendor)
     except (mendeley.MendeleyError, httpx2.HTTPError):
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
         raise
-    assert entries is not None
+    assert fetched is not None
+    read = fetched
+    sync = _chain(ctx, chain)
+
+    async def resume(total: reference_service.ImportResult) -> None:
+        await _continue(
+            ctx,
+            jobs,
+            import_mendeley.__name__,
+            user_id,
+            read.resume_marker,
+            total.imported,
+            total.skipped_duplicates,
+            sync,
+            chain=sync,
+            position=read.resume_marker,
+            defer_seconds=read.wait_seconds,
+        )
+
     return await _import_and_record(
         jobs,
         owner_id,
         vendor,
-        entries,
-        truncated=len(entries) >= jobs.reference_manager_import_max_entries,
+        read.entries,
+        before=reference_service.ImportResult(imported=imported, skipped_duplicates=skipped),
+        resume=None if read.resume_marker is None else resume,
+        waiting=read.limited,
     )
 
 
@@ -423,21 +541,41 @@ async def _import_and_record(
     vendor: ReferenceManagerVendor,
     entries: tuple[ImportedEntry, ...],
     *,
-    truncated: bool,
+    before: reference_service.ImportResult,
+    resume: Callable[[reference_service.ImportResult], Awaitable[None]] | None,
+    waiting: bool,
 ) -> str:
-    """Write a vendor sync's entries and record how it ended — `truncated` where the run
-    stopped at `reference_manager_import_max_entries`, so the student is told more remain
-    rather than shown a short library as if it were the whole of theirs (§16.1)."""
+    """Write one run's entries, queue the next run where more of the library remains, and
+    record how the sync stands (§16.1).
+
+    `truncated` while more remains and the next run is already queued, so the student is told
+    more is coming rather than shown a short library as if it were the whole of theirs;
+    `rate_limited` where that next run waits out a pause the vendor asked for; `ok` once the
+    library has been read to its end. The counts are the whole sync's, earlier runs included.
+    The next run is queued before the outcome is recorded, so `truncated` never stands for a
+    continuation that does not exist.
+    """
     result = await _write_entries(jobs, owner_id, vendor, entries)
+    total = reference_service.ImportResult(
+        imported=before.imported + result.imported,
+        skipped_duplicates=before.skipped_duplicates + result.skipped_duplicates,
+    )
+    if resume is None:
+        outcome = connections.SyncOutcome.OK
+    else:
+        await resume(total)
+        outcome = (
+            connections.SyncOutcome.RATE_LIMITED if waiting else connections.SyncOutcome.TRUNCATED
+        )
     await _record_sync(
         jobs,
         owner_id,
         vendor,
-        connections.SyncOutcome.TRUNCATED if truncated else connections.SyncOutcome.OK,
-        imported=result.imported,
-        skipped=result.skipped_duplicates,
+        outcome,
+        imported=total.imported,
+        skipped=total.skipped_duplicates,
     )
-    return _summary(result)
+    return _summary(total)
 
 
 class ReferenceFileNotUploadedError(RuntimeError):
@@ -447,13 +585,29 @@ class ReferenceFileNotUploadedError(RuntimeError):
 
 
 async def import_reference_file(
-    ctx: dict[str, Any], user_id: str, filename: str, storage_key: str
+    ctx: dict[str, Any],
+    user_id: str,
+    filename: str,
+    storage_key: str,
+    sha256: str | None = None,
+    start: int = 0,
+    imported: int = 0,
+    skipped: int = 0,
 ) -> str:
     """§16.1's EndNote import — a `.ris`/`.bib`/`.xml` file uploaded the same presigned
     way an attachment is, parsed and deduplicated the same way a vendor's own API
-    response is. The temporary object is removed once it has been read, since nothing
-    else ever needs it again and `tmp/`'s own lifecycle rule would only remove it a day
-    later (§4.3)."""
+    response is.
+
+    **The bytes that landed are checked against the digest the student declared** (`sha256`),
+    as every other upload path checks its own, and refused when they differ. A job dispatched
+    before the digest was passed has `None` here and is read as it always was.
+
+    **A file larger than one run writes is written across several** (`_continue`), each from
+    the entry the last one stopped at; the ceiling bounds a run, and nothing past it is dropped.
+
+    The temporary object is removed once the last run has read it — or once it is found to be
+    no reference file, or not the file declared — since nothing else ever needs it again and
+    `tmp/`'s own lifecycle rule would only remove it a day later (§4.3)."""
     jobs = _jobs(ctx)
     owner_id = uuid.UUID(user_id)
 
@@ -464,14 +618,43 @@ async def import_reference_file(
         # the whole of the terminal state (§24.3) — raising here would record nothing more.
         return "upload_not_received"
     data = await jobs.storage.get(storage_key)
+    if sha256 is not None and sha256_digest(data) != sha256:
+        await jobs.storage.delete(storage_key)
+        return "digest_mismatch"
 
     try:
         entries = file_import.parse(filename, data)
     except file_import.UnrecognisedReferenceFileError:
+        await jobs.storage.delete(storage_key)
         return "unrecognised_file"
-    result = await _import(jobs, owner_id, ReferenceManagerVendor.ENDNOTE, entries)
+    ceiling = jobs.reference_manager_import_max_entries
+    result = await _write_entries(
+        jobs, owner_id, ReferenceManagerVendor.ENDNOTE, entries[start : start + ceiling]
+    )
+    total = reference_service.ImportResult(
+        imported=imported + result.imported,
+        skipped_duplicates=skipped + result.skipped_duplicates,
+    )
+    if start + ceiling < len(entries):
+        await _continue(
+            ctx,
+            jobs,
+            import_reference_file.__name__,
+            user_id,
+            filename,
+            storage_key,
+            sha256,
+            start + ceiling,
+            total.imported,
+            total.skipped_duplicates,
+            # The key is this upload's own (`named_key`), so it names the import exactly.
+            chain=storage_key,
+            position=start + ceiling,
+            defer_seconds=0.0,
+        )
+        return f"{_summary(total)} continues_at={start + ceiling}"
     await jobs.storage.delete(storage_key)
-    return result
+    return _summary(total)
 
 
 async def _one_import_at_a_time(session: AsyncSession, owner_id: uuid.UUID) -> None:
@@ -491,15 +674,6 @@ async def _one_import_at_a_time(session: AsyncSession, owner_id: uuid.UUID) -> N
 
 def _summary(result: reference_service.ImportResult) -> str:
     return f"imported={result.imported} skipped={result.skipped_duplicates}"
-
-
-async def _import(
-    jobs: WorkspaceJobs,
-    owner_id: uuid.UUID,
-    vendor: ReferenceManagerVendor,
-    entries: tuple[ImportedEntry, ...],
-) -> str:
-    return _summary(await _write_entries(jobs, owner_id, vendor, entries))
 
 
 async def _preprints_for(

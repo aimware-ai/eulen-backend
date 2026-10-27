@@ -546,9 +546,33 @@ class TestAFileImport:
 
         assert response.status_code == status.HTTP_201_CREATED, response.text
         assert response.json()["method"] == "PUT"
-        [(name, (owner, filename, key))] = queue.jobs
+        [(name, (owner, filename, key, digest))] = queue.jobs
         assert (name, owner, filename) == ("import_reference_file", str(student), "library.ris")
-        assert key.endswith(DIGEST)
+        assert digest == DIGEST.casefold()
+        assert key.startswith("tmp/")
+        uuid.UUID(key.removeprefix("tmp/"))
+
+    async def test_two_uploads_of_one_file_are_never_given_one_object(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """A key derived from the declared digest was shared by every student who declared it:
+        the first import deleted the object under the second, and naming another student's digest
+        let one write the bytes the other's job would import."""
+        for _ in range(2):
+            response = await api.post(
+                "/v1/reference-managers/endnote/import",
+                json={"filename": "library.ris", "bytes": 2048, "sha256": DIGEST},
+                headers=bearer(TOKEN),
+            )
+            assert response.status_code == status.HTTP_201_CREATED, response.text
+
+        [(_, first), (_, second)] = queue.jobs
+        assert first[2] != second[2]
+        assert DIGEST.casefold() not in first[2] + second[2]
 
     @pytest.mark.parametrize(
         "body",

@@ -27,7 +27,12 @@ from oauthlib.oauth1 import SIGNATURE_HMAC_SHA1, SIGNATURE_TYPE_QUERY
 from oauthlib.oauth1 import Client as OAuth1Client
 
 from eulen.knowledge.external.throttle import retry_after_delay
-from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import (
+    UNTITLED,
+    Author,
+    ImportedEntry,
+    year_from_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +191,22 @@ async def exchange_verifier(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Fetched:
+    """What one run read of a library, and where the next run starts."""
+
+    entries: tuple[ImportedEntry, ...]
+    resume_at: int | None
+    """The offset the next run reads from, or `None` where this run reached the library's end."""
+
+    wait_seconds: float = 0.0
+    """How long Zotero asked to be left alone before that next run: the refusal that stopped
+    this one, or a `Backoff` on its last page; `0` where it asked for nothing."""
+
+    limited: bool = False
+    """Whether Zotero's refusal, rather than the run's ceiling, is what ended this run."""
+
+
 async def fetch_items(
     http: httpx2.AsyncClient,
     *,
@@ -193,8 +214,23 @@ async def fetch_items(
     client_secret: str,
     credentials: ZoteroCredentials,
     max_entries: int,
-) -> tuple[ImportedEntry, ...]:
-    """Every top-level bibliographic item in this student's Zotero library (§16.1).
+    start: int = 0,
+) -> Fetched:
+    """Up to `max_entries` top-level bibliographic items of this student's Zotero library, read
+    from offset `start` (§16.1).
+
+    **One run of a sync, not the whole of it.** A library larger than one run writes is read
+    across several, each beginning where the last stopped (`Fetched.resume_at`); every run
+    starting again at the first item meant the rest of a library past the ceiling was never
+    read at all. The order is **oldest-added first** so an offset names the same item from one
+    run to the next: Zotero's default, most recently modified first, moves an item edited between
+    two runs to the front and shifts every offset after it.
+
+    **A pause Zotero asks for that this run cannot sleep through ends the run, not its work.**
+    What was read is returned with where to resume and how long to wait; the items already read
+    were discarded before, and every retry began again from the first page, so a library throttled
+    on every page could never finish. Only a run that read nothing raises
+    `ZoteroRateLimitedError` — there is nothing to keep, and the job defers itself as before.
 
     `itemType=-attachment` excludes standalone attachment items, which carry no
     bibliographic fields of their own — Zotero already models an attached PDF as a
@@ -208,7 +244,7 @@ async def fetch_items(
         resource_owner_secret=credentials.access_token_secret,
     )
     entries: list[ImportedEntry] = []
-    start = 0
+    offset = start
     waits = _Waits()
     pause = 0.0
     while len(entries) < max_entries:
@@ -217,25 +253,53 @@ async def fetch_items(
             {
                 "format": "json",
                 "itemType": "-attachment && -note",
+                "sort": "dateAdded",
+                "direction": "asc",
                 "limit": str(limit),
-                "start": str(start),
+                "start": str(offset),
             }
         )
         items_uri = f"{API_BASE_URL}/users/{credentials.user_id}/items?{query}"
-        # Zotero's `Backoff` asks for the fewest requests that keep the data consistent and then
-        # silence for the stated time. The next page is the next request this import needs, so
-        # it waits out the pause before it is made.
-        await waits.wait(pause)
-        response = await _get_signed(http, client, items_uri, waits)
+        try:
+            # Zotero's `Backoff` asks for the fewest requests that keep the data consistent and
+            # then silence for the stated time. The next page is the next request this import
+            # needs, so it waits out the pause before it is made.
+            await waits.wait(pause)
+            response = await _get_signed(http, client, items_uri, waits)
+        except ZoteroRateLimitedError as asked:
+            if not entries:
+                raise
+            return Fetched(
+                entries=tuple(entries),
+                resume_at=offset,
+                wait_seconds=asked.retry_after_seconds,
+                limited=True,
+            )
         pause = _backoff_seconds(response)
         page = response.json()
         if not isinstance(page, list) or not page:
-            break
+            return Fetched(entries=tuple(entries), resume_at=None)
+        # Never more than was asked for, so a run stays within its ceiling and the offset counts
+        # exactly what was read.
+        page = page[:limit]
         entries.extend(_from_zotero_item(item) for item in page if isinstance(item, dict))
-        if len(page) < limit:
-            break
-        start += limit
-    return tuple(entries[:max_entries])
+        offset += len(page)
+        if len(page) < limit or _read_to_end(response, offset):
+            return Fetched(entries=tuple(entries), resume_at=None)
+    # A `Backoff` on the page that filled the run still binds the next request, which is now the
+    # next run's first: it is deferred by the pause, not sent into the silence Zotero asked for.
+    return Fetched(entries=tuple(entries), resume_at=offset, wait_seconds=pause)
+
+
+def _read_to_end(response: httpx2.Response, offset: int) -> bool:
+    """Whether `offset` is past the last item, by Zotero's `Total-Results` count.
+
+    Without it a library of exactly one run's size could not be told from a longer one, and was
+    reported as having more to come when nothing did. Absent or unreadable, the next page — empty
+    or short — says so instead.
+    """
+    total = response.headers.get("total-results", "")
+    return total.isdigit() and offset >= int(total)
 
 
 class _Waits:
@@ -340,10 +404,68 @@ async def revoke_key(
     return False
 
 
+_PRIMARY_CREATOR_TYPES: Final[dict[str, str]] = {
+    "artwork": "artist",
+    "audioRecording": "performer",
+    "bill": "sponsor",
+    "computerProgram": "programmer",
+    "film": "director",
+    "hearing": "contributor",
+    "interview": "interviewee",
+    "map": "cartographer",
+    "patent": "inventor",
+    "podcast": "podcaster",
+    "presentation": "presenter",
+    "radioBroadcast": "creator",
+    "tvBroadcast": "director",
+    "videoRecording": "creator",
+}
+"""The item types whose primary creator is not `author`, per Zotero's own schema
+(`https://api.zotero.org/schema`, version 42). The primary creator is who a citation names
+as the work's maker; every other type's is `author`."""
+
+_VENUE_FIELDS: Final = (
+    # The `publicationTitle` base field, under each item type's own name for it.
+    "publicationTitle",
+    "bookTitle",
+    "proceedingsTitle",
+    "encyclopediaTitle",
+    "dictionaryTitle",
+    "websiteTitle",
+    "forumTitle",
+    "blogTitle",
+    "programTitle",
+    "sessionTitle",
+    "conferenceName",
+    # The `publisher` base field: a book's publisher, a thesis's university, a report's
+    # institution, and the rest of that family.
+    "publisher",
+    "university",
+    "institution",
+    "company",
+    "label",
+    "distributor",
+    "studio",
+    "network",
+    "repository",
+)
+"""Where an item keeps its venue, in the order it is preferred. Zotero's item JSON names a
+field by its item type's own name, so a thesis has `university` and no `publisher` and a
+conference paper `proceedingsTitle` and no `publicationTitle`; reading only the first two
+names left every book, thesis, report and conference paper without a venue."""
+
+
 def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
     data = item.get("data")
     fields = data if isinstance(data, dict) else {}
+    item_type = str(fields.get("itemType") or "")
+    primary = _PRIMARY_CREATOR_TYPES.get(item_type, "author")
     creators = fields.get("creators")
+    # **Only the item's primary creators are its authors.** Zotero lists every contributor in
+    # one array with a `creatorType` — an edited book's editors, a translation's translator, a
+    # chapter's book editors beside its author — and taking all of them made each an author of
+    # the work in the bibliography a student hands in. The rest stay in `raw`, where Zotero put
+    # them. A creator with no stated type is the primary one: that is Zotero's default.
     authors = (
         tuple(
             Author(
@@ -352,38 +474,35 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
                 literal=str(creator.get("name", "")),
             )
             for creator in creators
-            if isinstance(creator, dict)
+            if isinstance(creator, dict) and creator.get("creatorType", primary) == primary
         )
         if isinstance(creators, list)
         else ()
     )
-    date = str(fields.get("date", ""))
-    year = _year_from_date(date)
+    meta = item.get("meta")
+    # `meta.parsedDate` is Zotero's own reading of the free-text `date` (`2019-05-01`, `2019`);
+    # the text is read only where Zotero could not parse it.
+    parsed = meta.get("parsedDate") if isinstance(meta, dict) else None
+    year = year_from_date(str(parsed)) if parsed else None
+    if year is None:
+        year = year_from_date(str(fields.get("date", "")))
+    venue = next((str(fields[name]) for name in _VENUE_FIELDS if fields.get(name)), None)
     return ImportedEntry(
         title=str(fields.get("title") or UNTITLED),
         authors=authors,
         year=year,
         doi=str(fields["DOI"]) if fields.get("DOI") else None,
-        venue=str(fields.get("publicationTitle") or fields.get("bookTitle") or "") or None,
+        venue=venue,
         url=str(fields.get("url")) if fields.get("url") else None,
         abstract=str(fields["abstractNote"]) if fields.get("abstractNote") else None,
-        item_type=str(fields.get("itemType") or "") or None,
+        item_type=item_type or None,
         vendor_item_id=str(item.get("key")) if item.get("key") else None,
         raw=dict(fields),
     )
 
 
-def _year_from_date(date: str) -> int | None:
-    digits = "".join(character for character in date if character.isdigit())[:4]
-    if len(digits) != 4:
-        return None
-    try:
-        return int(digits)
-    except ValueError:
-        return None
-
-
 __all__ = [
+    "Fetched",
     "RequestToken",
     "ZoteroCredentials",
     "ZoteroError",

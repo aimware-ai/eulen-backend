@@ -141,6 +141,21 @@ def content_addressed_key(prefix: StoragePrefix, digest: str) -> str:
     return f"{prefix.value}{digest}"
 
 
+def named_key(prefix: StoragePrefix, name: str) -> str:
+    """The storage key for an object named by an identifier rather than by its content.
+
+    `name` must be a UUID the caller generated, and anything else is refused, so a key can
+    never be built from text a student chose. **For an object that belongs to one request or
+    one row**, where `content_addressed_key`'s sharing would be the defect: an object two
+    students' requests both name is one either of them can overwrite or have deleted under them.
+    """
+    try:
+        uuid.UUID(name)
+    except ValueError as error:
+        raise ValueError(f"{name!r} is not an identifier.") from error
+    return f"{prefix.value}{name}"
+
+
 class ObjectStorageNotConfiguredError(RuntimeError):
     """An object-storage call was attempted with no storage configured."""
 
@@ -308,14 +323,10 @@ class ObjectStorage:
         one's last hours, and deleting either row's object would break the other. Named by the
         row, each export has its own object and its own lifetime.
 
-        `name` is a UUID the caller generated; it is refused if it is anything else, so a key can
-        never be built from text a student chose.
+        `name` is a UUID the caller generated; it is refused if it is anything else
+        (`named_key`), so a key can never be built from text a student chose.
         """
-        try:
-            uuid.UUID(name)
-        except ValueError as error:
-            raise ValueError(f"{name!r} is not an identifier.") from error
-        key = f"{prefix.value}{name}"
+        key = named_key(prefix, name)
         await asyncio.to_thread(
             self.client.put_object,
             Bucket=self.bucket,
