@@ -460,7 +460,7 @@ async def test_a_real_queue_takes_one_continuation_per_sync_and_position(
     chain, other = f"sync-{uuid.uuid4().hex}", f"sync-{uuid.uuid4().hex}"
     ran: list[tuple[object, ...]] = []
 
-    async def import_zotero(_ctx: dict[Any, Any], *args: Any, **_kwargs: Any) -> str:
+    async def import_zotero(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> str:
         ran.append(args)
         return "ran"
 
