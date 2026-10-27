@@ -64,12 +64,6 @@ A literal rather than a setting, deliberately: NCBI's policy is that the value m
 string without re-registering would be out of policy while looking configured.
 """
 
-REQUESTS_PER_SECOND_WITHOUT_KEY: Final = 3.0
-"""NCBI's documented unauthenticated ceiling, confirmed by `X-RateLimit-Limit: 3`."""
-
-REQUESTS_PER_SECOND_WITH_KEY: Final = 10.0
-"""NCBI's documented authenticated ceiling, confirmed by `X-RateLimit-Limit: 10`."""
-
 OPEN_ACCESS_FILTER: Final = "pubmed pmc open access[filter]"
 """§10.7's restriction, as PMC's own filter term.
 

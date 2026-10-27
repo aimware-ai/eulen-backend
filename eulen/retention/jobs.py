@@ -99,9 +99,6 @@ a duplicated look, never a second recap (`recap.store`). Short enough that the l
 still lands on the Monday the recap describes the week before.
 """
 
-WEEKLY_INTERVAL: Final = timedelta(days=7)
-"""§17.3's fixed cadence: once a week, summarising the seven days prior."""
-
 RECAP_PAGE_BUDGET: Final = timedelta(minutes=30)
 """The longest one page spends on its students before it hands the rest on.
 
