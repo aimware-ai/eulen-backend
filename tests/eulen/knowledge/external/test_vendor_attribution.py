@@ -61,7 +61,7 @@ class TestTheWebSearchRung:
 
     @staticmethod
     def _source(provider: BillingSearch) -> WebSearchSource:
-        from tests.eulen.knowledge.external.test_websearch import unpaced
+        from tests.eulen.knowledge.external.conftest import unpaced
 
         return WebSearchSource(
             provider=provider,

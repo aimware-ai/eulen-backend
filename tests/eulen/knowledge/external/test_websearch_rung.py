@@ -27,7 +27,6 @@ import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
@@ -54,6 +53,7 @@ from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
 from tests.conftest import catalog_pricing
+from tests.eulen.knowledge.external.conftest import unpaced
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -180,19 +180,6 @@ def stub_policies(*, rate: float = 1.0, burst: int = 2) -> dict[str, ProviderPol
     return {**POLICIES, "brave": ProviderPolicy(vendor="brave", rate_per_second=rate, burst=burst)}
 
 
-def unpaced() -> ProviderPacer:
-    """A pacing gate that cannot refuse, for the tests that are not about pacing.
-
-    An unconfigured `RedisConnection` fails the gate open (§21.4's posture for an
-    infrastructure control), which keeps every test that predates the ceiling testing the
-    thing it was written to test.
-    """
-    return ProviderPacer(
-        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None})),
-        policies=stub_policies(),
-    )
-
-
 def rung(
     *,
     database: Database,
@@ -209,7 +196,7 @@ def rung(
         database=database,
         reranker=NoReranker(),
         metering=metering,
-        pacer=pacer or unpaced(),
+        pacer=pacer or unpaced(policies=stub_policies()),
         english_configuration="english",
         arabic_configuration="arabic",
     )

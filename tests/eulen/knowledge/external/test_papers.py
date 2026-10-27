@@ -28,8 +28,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import Environment, load_settings
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
@@ -39,12 +37,11 @@ from eulen.knowledge.external.firecrawl import (
 )
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.models import SourceRecord
-from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
-from tests.eulen.knowledge.external.conftest import RecordingCredits
+from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
 
 ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
@@ -90,18 +87,6 @@ class StubFirecrawl:
         if paper_id in self.failures:
             raise RuntimeError(f"{paper_id} could not be read")
         return self.reads.get(paper_id, PaperRead(paper=None, passages=()))
-
-
-def unpaced() -> ProviderPacer:
-    """A gate that cannot refuse: an unconfigured Redis fails §32.73's gate open.
-
-    Firecrawl is a real vendor with a real policy row, so nothing has to be declared here —
-    only the broker is absent, which is the posture §21.4 already takes for an infrastructure
-    control that cannot be consulted.
-    """
-    return ProviderPacer(
-        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
-    )
 
 
 def rung(

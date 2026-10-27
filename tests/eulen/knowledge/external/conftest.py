@@ -15,18 +15,22 @@ what `record_vendor_call` actually takes.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
 
 import pytest
 
+from config import Environment, load_settings
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import Vendor
+from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import plans
+from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +112,25 @@ def widened_plan() -> tuple[plans.ProviderPlan, ...]:
         if policy.language == "en" and policy.provider not in named
     )
     return (*plans.PRIMARY, *others)
+
+
+def unpaced(*, policies: Mapping[str, ProviderPolicy] = POLICIES) -> ProviderPacer:
+    """A pacing gate that cannot refuse, for the tests whose subject is not the ceiling.
+
+    Built on an unconfigured `RedisConnection`, which fails §32.73's gate open — §21.4's
+    posture for an infrastructure control that cannot be consulted. The gate degrades to no
+    ceiling rather than to no retrieval, so a test of the protocol, the language parameter or
+    the sweep walk never spends its assertions on pacing.
+
+    Pacing itself is exercised against a real broker in `test_pacing.py` and, for this stack,
+    in `test_websearch_rung.py`. `policies` exists for the second: that file declares its stub
+    vendor in §32.73's table, because the gate refuses a vendor it does not know. Everywhere
+    else the default table is what a provider that actually ships would meet.
+    """
+    return ProviderPacer(
+        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None})),
+        policies=policies,
+    )
 
 
 @pytest.fixture

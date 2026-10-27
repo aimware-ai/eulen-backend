@@ -21,11 +21,8 @@ from dataclasses import dataclass, field
 import httpx2
 import pytest
 
-from config import Environment, load_settings
 from config.base import WebSearchProvider
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.fetch import FetchPolicy
-from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.websearch import (
     BraveSearch,
     SearchResult,
@@ -37,7 +34,7 @@ from eulen.knowledge.external.websearch import (
 )
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
-from tests.eulen.knowledge.external.conftest import RecordingCredits
+from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
 
 POLICY = FetchPolicy(
     user_agent="Eulen/1.0 (+https://eulen.ai)", timeout_seconds=5.0, max_bytes=1_000_000
@@ -48,19 +45,6 @@ Handler = Callable[[httpx2.Request], httpx2.Response]
 
 def client(handler: Handler) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-
-
-def unpaced() -> ProviderPacer:
-    """A pacing gate that cannot refuse anything, for the tests that are not about pacing.
-
-    Built on an unconfigured `RedisConnection`, which fails the gate open (§21.4's posture for
-    an infrastructure control). This file's subjects are the protocol, the language parameter
-    and the toggle; pacing is exercised against a real broker in `test_websearch_rung.py` and
-    `test_pacing.py`.
-    """
-    return ProviderPacer(
-        RedisConnection(load_settings(Environment.TEST).model_copy(update={"redis_url": None}))
-    )
 
 
 def request(**overrides: object) -> SourceRequest:
