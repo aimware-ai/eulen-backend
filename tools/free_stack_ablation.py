@@ -54,14 +54,13 @@ import math
 import random
 import statistics
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.models import DocumentKind
 from tools import free_stack_plans_v1 as plans
 from tools.free_stack_retrieval import (
     LIMIT,
@@ -69,6 +68,8 @@ from tools.free_stack_retrieval import (
     RELEVANT_AT,
     SEED,
     Discovery,
+    as_candidate,
+    load_grades,
     to_works,
 )
 from tools.paper_retrieval_comparison import Work, paired
@@ -223,41 +224,6 @@ def load_campaign(path: Path = RAW) -> Campaign:
     return Campaign(header=header, records=records)
 
 
-def load_grades(path: Path) -> dict[tuple[str, str], int]:
-    """Every graded `(query, work)` pair, as the grader recorded it."""
-    grades: dict[tuple[str, str], int] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            stored = json.loads(line)
-            grades[(stored["query_id"], stored["key"])] = stored["grade"]
-    return grades
-
-
-def as_candidate(work: Work) -> ExternalCandidate:
-    """One recorded `Work` back as the `ExternalCandidate` `fusion.fuse` consumes.
-
-    `canonical_id` is set to the recorded `key`, which is `key_of`'s own output. That is the
-    only faithful choice: the provider's raw identifier was not recorded, and `key_of` is the
-    canonicalising step that made two providers' copies of one work one work. Re-deriving an
-    identity here would be a second identity scheme, which is exactly what the measurement
-    must not have — so the recorded key *is* the identity and `key_of` re-applied to it is a
-    no-op.
-
-    The remaining fields are carried because `fuse` merges duplicates by their longest text
-    and `to_works` reads title, text, URL and language from the survivor; leaving them empty
-    would change which copy of a shared work survives, and therefore the recorded titles a
-    reader checks the reconstruction against.
-    """
-    return ExternalCandidate(
-        canonical_id=work.key,
-        title=work.title,
-        text=work.abstract,
-        language=work.language,
-        kind=DocumentKind.PAPER,
-        url=work.url,
-    )
-
-
 def declared_weights(language: str) -> dict[str, float]:
     """The production per-provider weights `plans` declares for a language.
 
@@ -306,7 +272,7 @@ def candidate_pool(campaign: Campaign) -> dict[str, tuple[str, ...]]:
     return {query_id: tuple(keys) for query_id, keys in pool.items()}
 
 
-def precision_at_10(works: tuple[Work, ...], grades: dict[tuple[str, str], int], qid: str) -> float:
+def precision_at_10(works: Sequence[Work], grades: dict[tuple[str, str], int], qid: str) -> float:
     """Item 6's precision@10, divided by the works the arm *returned*.
 
     The registered rule, kept so this ablation's `L0` and `L3` are the published numbers rather
@@ -358,6 +324,20 @@ def ndcg_at_10(
     )[:LIMIT]
     idcg = sum(gain / math.log2(rank + 2) for rank, gain in enumerate(ideal))
     return dcg / idcg if idcg > 0 else 0.0
+
+
+def ndcg_returned(works: Sequence[Work], grades: dict[tuple[str, str], int], qid: str) -> float:
+    """nDCG over exactly the works given, normalised by those same works' best order.
+
+    The figure the offline-fused Arabic analyses report beside `precision_at_10`
+    (`free_stack_arabic_final`, `free_stack_translation_subsets`, `free_stack_rerank_bounded`).
+    No cut is applied — callers pass the page they score — and an ungraded pair gains nothing.
+    """
+    gains = [max(0, grades.get((qid, work.key), 0)) for work in works]
+    dcg = sum((2**gain - 1) / math.log2(rank + 2) for rank, gain in enumerate(gains))
+    ideal = sorted(gains, reverse=True)
+    idcg = sum((2**gain - 1) / math.log2(rank + 2) for rank, gain in enumerate(ideal))
+    return dcg / idcg if idcg else 0.0
 
 
 def interval(values: list[float]) -> dict[str, float]:

@@ -21,7 +21,7 @@ import tools.free_stack_ablation as fsa
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
-from tools.free_stack_retrieval import Discovery, to_works
+from tools.free_stack_retrieval import Discovery, as_candidate, to_works
 from tools.paper_retrieval_comparison import Work, paired
 
 SEED = 20260919
@@ -133,7 +133,7 @@ def test_fusion_is_the_production_fuse_with_the_declared_weights() -> None:
     """`L1`/`L3` must call `fusion.fuse`; a second rank-sum would be measuring this module."""
     before, _ = overlapping_query()
     ranked = {
-        name: tuple(fsa.as_candidate(item) for item in works)
+        name: tuple(as_candidate(item) for item in works)
         for name, works in before.per_provider.items()
     }
     expected = [item.key for item in to_works(fuse(ranked, weights=fsa.declared_weights("en")))]
@@ -186,7 +186,7 @@ def test_declared_weights_come_from_the_routing_table() -> None:
 
 def test_as_candidate_carries_the_recorded_key_as_its_identity() -> None:
     """The recorded `key` is `key_of`'s output, so re-applying `key_of` must be a no-op."""
-    item = fsa.as_candidate(work("doi:10.1000/a", 0))
+    item = as_candidate(work("doi:10.1000/a", 0))
     assert isinstance(item, ExternalCandidate)
     assert item.canonical_id == "doi:10.1000/a"
     assert item.kind is DocumentKind.PAPER

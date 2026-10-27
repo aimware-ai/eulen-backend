@@ -44,7 +44,7 @@ import gzip
 import json
 import random
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -512,6 +512,24 @@ async def ask_policy(
     return event, text_lines(row.id, record.candidates)
 
 
+async def _gathered(
+    jobs: Sequence[Awaitable[tuple[dict[str, Any], list[dict[str, Any]]]]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """`ask_policy` calls run together, as `(call events, text lines)` in the order asked."""
+    events: list[dict[str, Any]] = []
+    texts: list[dict[str, Any]] = []
+    for event, lines in await asyncio.gather(*jobs):
+        events.append(event)
+        texts.extend(lines)
+    return events, texts
+
+
+def _question(row: split.Query, decision: Decision) -> query.QueryPlan:
+    """The planned question for one query, in the language the router decided to ask it in."""
+    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
+    return query.build(text, language=decision.asked_language, translated=decision.translated)
+
+
 async def ask_after(
     campaign: Campaign,
     row: split.Query,
@@ -524,8 +542,7 @@ async def ask_after(
     Returns `(call events, text lines)`.
     """
     language = decision.asked_language
-    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
-    question = query.build(text, language=language, translated=decision.translated)
+    question = _question(row, decision)
     production, extras = measurement_policies(
         language, available=campaign.available, translated=bool(question.translated)
     )
@@ -535,12 +552,7 @@ async def ask_after(
         for policy in group
         if only is None or policy.provider in only
     ]
-    events: list[dict[str, Any]] = []
-    texts: list[dict[str, Any]] = []
-    for event, lines in await asyncio.gather(*jobs):
-        events.append(event)
-        texts.extend(lines)
-    return events, texts
+    return await _gathered(jobs)
 
 
 async def ask_english(
@@ -561,8 +573,7 @@ async def ask_english(
     language = decision.asked_language
     if primary(language) != "ar":
         return [], []
-    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
-    question = query.build(text, language=language, translated=decision.translated)
+    question = _question(row, decision)
     if not question.translated:
         return [], []
     jobs = [
@@ -570,12 +581,7 @@ async def ask_english(
         for policy in ENGLISH_ARM_POLICIES
         if policy.provider in campaign.available and (only is None or policy.provider in only)
     ]
-    events: list[dict[str, Any]] = []
-    texts: list[dict[str, Any]] = []
-    for event, lines in await asyncio.gather(*jobs):
-        events.append(event)
-        texts.extend(lines)
-    return events, texts
+    return await _gathered(jobs)
 
 
 async def ask_added(
@@ -596,8 +602,7 @@ async def ask_added(
     arabic = primary(language) == "ar"
     if arm == "added-ar" and not arabic:
         return [], []
-    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
-    question = query.build(text, language=language, translated=decision.translated)
+    question = _question(row, decision)
     if arm == "added-en" and arabic and not question.translated:
         return [], []
     jobs = [
@@ -605,12 +610,7 @@ async def ask_added(
         for policy in ADDED_ARM_POLICIES[arm]
         if policy.provider in campaign.available and (only is None or policy.provider in only)
     ]
-    events: list[dict[str, Any]] = []
-    texts: list[dict[str, Any]] = []
-    for event, lines in await asyncio.gather(*jobs):
-        events.append(event)
-        texts.extend(lines)
-    return events, texts
+    return await _gathered(jobs)
 
 
 async def ask_before(

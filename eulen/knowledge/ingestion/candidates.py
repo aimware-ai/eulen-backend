@@ -33,7 +33,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from eulen.inference.client import CredentialReference
-from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, normalise
+from eulen.knowledge.ingestion.ocr import rect_from_polygon
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
     PageImage,
@@ -86,36 +86,6 @@ what a published report means, so a report's `fingerprint` covers the case set a
 is version-controlled beside it — an engine is compared with other engines at one instruction,
 never across two.
 """
-
-
-def _rect(polygon: Any, image: PageImage) -> Any:
-    """One detector polygon in `corpus_chunks.bbox`'s space.
-
-    The same conversion `ocr.py` performs for the incumbent, applied here so that a chunk's
-    rectangle means the same thing whichever engine produced it (§10.4). Duplicated rather
-    than shared because these adapters are evaluation-only and must not become a reason the
-    production module changes shape.
-    """
-    try:
-        xs = [float(point[0]) for point in polygon]
-        ys = [float(point[1]) for point in polygon]
-    except (TypeError, ValueError, IndexError):
-        return None
-    if not xs or not ys:
-        return None
-    page = Page.of(media=(0.0, 0.0, float(image.width), float(image.height)))
-    try:
-        return normalise(
-            Box(
-                x0=min(xs),
-                y0=float(image.height) - max(ys),
-                x1=max(xs),
-                y1=float(image.height) - min(ys),
-            ),
-            page,
-        )
-    except DegenerateBoxError:
-        return None
 
 
 class EasyOcrEngine:
@@ -182,7 +152,7 @@ class EasyOcrEngine:
                 if not body:
                     continue
                 scores.append(float(confidence))
-                rect = _rect(polygon, image)
+                rect = rect_from_polygon(polygon, image)
                 blocks.append(
                     ParsedBlock(
                         text=body,
@@ -299,7 +269,7 @@ class PaddleOcrEngine:
             body = text.strip()
             if not body:
                 continue
-            rect = _rect(polygons[index], image) if index < len(polygons) else None
+            rect = rect_from_polygon(polygons[index], image) if index < len(polygons) else None
             blocks.append(
                 ParsedBlock(
                     text=body,

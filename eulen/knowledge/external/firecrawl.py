@@ -67,6 +67,7 @@ from firecrawl import AsyncFirecrawl
 from firecrawl.v2.types import PDFParser
 
 from eulen.knowledge.external.credibility import normalise_doi
+from eulen.knowledge.external.providers import text_field
 
 logger = logging.getLogger(__name__)
 
@@ -313,15 +314,15 @@ class FirecrawlClient:
         )
         hits: list[PaperSearchHit] = []
         for item in _sequence(raw):
-            paper_id = _field(item, "paperId", "paper_id", "id")
+            paper_id = text_field(item, "paperId", "paper_id", "id")
             if not paper_id:
                 continue
             doi, external_ids = _identity(item)
             hits.append(
                 PaperSearchHit(
                     paper_id=paper_id,
-                    title=_field(item, "title"),
-                    abstract=_field(item, "abstract"),
+                    title=text_field(item, "title"),
+                    abstract=text_field(item, "abstract"),
                     doi=doi,
                     external_ids=external_ids,
                     score=_float_field(item, "score"),
@@ -348,8 +349,8 @@ class FirecrawlClient:
         paper_object = _object_field(raw, "paper")
         metadata = (
             PaperMetadata(
-                title=_field(paper_object, "title", "paperTitle", "paper_title"),
-                abstract=_field(paper_object, "abstract"),
+                title=text_field(paper_object, "title", "paperTitle", "paper_title"),
+                abstract=text_field(paper_object, "abstract"),
                 year=_year_field(paper_object, "createdDate", "created_date"),
             )
             if paper_object is not None
@@ -357,15 +358,15 @@ class FirecrawlClient:
         )
         passages: list[PaperPassage] = []
         for item in _sequence(raw):
-            text = _field(item, "text", "passage", "content", "snippet")
+            text = text_field(item, "text", "passage", "content", "snippet")
             if not text:
                 continue
             passages.append(
                 PaperPassage(
                     paper_id=paper_id,
                     text=text,
-                    title=_field(item, "title", "paperTitle", "paper_title"),
-                    url=_field(item, "url", "pdfUrl", "pdf_url"),
+                    title=text_field(item, "title", "paperTitle", "paper_title"),
+                    url=text_field(item, "url", "pdfUrl", "pdf_url"),
                 )
             )
         return PaperRead(paper=metadata, passages=tuple(passages))
@@ -428,21 +429,12 @@ def _sequence(value: object) -> tuple[Any, ...]:
     return ()
 
 
-def _field(item: object, *names: str) -> str:
-    """One field of a raw research dict, under whichever of `names` it arrived as."""
-    for name in names:
-        value = item.get(name) if isinstance(item, dict) else getattr(item, name, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
-
-
 def _object_field(item: object, name: str) -> object | None:
-    """A nested *object* field — `read_paper`'s own `paper`, not a list.
+    """One field of a raw research dict or object, untyped — `read_paper`'s own nested
+    `paper`, say, or the number `_float_field` checks.
 
     `_sequence` answers "where is the list in this response"; this answers "where is the
-    one nested object", which `paper` needs and nothing else in this module has needed
-    before it.
+    one field", whatever it holds.
     """
     if isinstance(item, dict):
         return item.get(name)
@@ -453,7 +445,7 @@ def _float_field(item: object, name: str) -> float:
     """A numeric field, defensively. `0.0` for anything that is not actually a number —
     never a guess, and callers that need Firecrawl's own score to mean something treat
     `0.0` as "not given" rather than as a real ranking of zero."""
-    value = item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+    value = _object_field(item, name)
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
 
 
@@ -463,7 +455,7 @@ def _year_field(item: object, *names: str) -> int | None:
     Firecrawl's dates are `YYYY-MM-DD`; only the year is kept because that is the only
     grain `CredibilitySignals.year` and §10.7's recency adjustment read. `None` for
     anything shorter or non-numeric, rather than a guess."""
-    date = _field(item, *names)
+    date = text_field(item, *names)
     if len(date) >= 4 and date[:4].isdigit():
         return int(date[:4])
     return None
@@ -496,7 +488,7 @@ def _identity(item: object) -> tuple[str, dict[str, str]]:
                     break
     doi = external.pop("doi", "")
     if not doi and not external:
-        primary = _field(item, "primaryId", "primary_id")
+        primary = text_field(item, "primaryId", "primary_id")
         scheme, _, value = primary.partition(":")
         scheme, value = scheme.strip().casefold(), value.strip()
         if scheme == "doi" and value:

@@ -110,28 +110,25 @@ def script_ratio(text: str) -> float:
     Returns `0.0` for text with no letters at all, which is the honest answer: a string of
     digits is not Arabic, and it is not English either.
     """
-    arabic = 0
-    letters = 0
-    for character in text:
-        if not unicodedata.category(character).startswith("L"):
-            continue
-        letters += 1
-        if _in(ord(character), _ARABIC_BLOCKS):
-            arabic += 1
-    return arabic / letters if letters else 0.0
+    return _share(text, _ARABIC_BLOCKS)
 
 
 def latin_ratio(text: str) -> float:
     """The share of `text`'s letters that are Latin script, on the same terms as `script_ratio`."""
-    latin = 0
+    return _share(text, _LATIN_BLOCKS)
+
+
+def _share(text: str, blocks: tuple[tuple[int, int], ...]) -> float:
+    """The share of `text`'s letters, in any script, that fall inside `blocks`."""
+    inside = 0
     letters = 0
     for character in text:
         if not unicodedata.category(character).startswith("L"):
             continue
         letters += 1
-        if _in(ord(character), _LATIN_BLOCKS):
-            latin += 1
-    return latin / letters if letters else 0.0
+        if _in(ord(character), blocks):
+            inside += 1
+    return inside / letters if letters else 0.0
 
 
 def letter_count(text: str) -> int:

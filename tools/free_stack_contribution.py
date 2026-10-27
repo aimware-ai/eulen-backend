@@ -48,8 +48,6 @@ from pathlib import Path
 from typing import Any, Final
 
 from eulen.knowledge.external.fusion import fuse
-from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.models import DocumentKind
 from tools import free_stack_plans_v1 as plans
 from tools.free_stack_ndcg import (
     BOOTSTRAP_SEED,
@@ -57,6 +55,7 @@ from tools.free_stack_ndcg import (
     ndcg_fixed_depth,
     ndcg_returned_ideal,
 )
+from tools.free_stack_retrieval import as_candidate as to_candidate  # the record cites this name
 from tools.free_stack_retrieval import to_works
 from tools.paper_retrieval_comparison import RELEVANT_AT, Work, paired
 from tools.paths import REPOSITORY_ROOT, fingerprint
@@ -170,24 +169,6 @@ def load_grades(path: Path) -> dict[tuple[str, str], int]:
 def graded_pool(grades: Mapping[tuple[str, str], int], query_id: str) -> list[int]:
     """The query's graded relevances, the ideal every nDCG in this report is normalised by."""
     return [value for (qid, _key), value in grades.items() if qid == query_id and value >= 0]
-
-
-def to_candidate(work: Work) -> ExternalCandidate:
-    """A `Work` as the `ExternalCandidate` `fusion.fuse` operates on.
-
-    The canonical id is the recorded key, so grouping and the tie-break are the arm's own
-    identity and nothing else. The fields fusion reads — `text` for the longest-wins merge,
-    `url`, `signals` — are carried where the record holds them; `kind` is set to the paper kind
-    every provider in this stack produces, and never reaches the fused order.
-    """
-    return ExternalCandidate(
-        canonical_id=work.key,
-        title=work.title,
-        text=work.abstract,
-        language=work.language,
-        kind=DocumentKind.PAPER,
-        url=work.url,
-    )
 
 
 def weights_for(language: str) -> dict[str, float]:

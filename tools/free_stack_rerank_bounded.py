@@ -19,7 +19,6 @@ that one reading.
 from __future__ import annotations
 
 import json
-import math
 import random
 import statistics
 import time
@@ -27,8 +26,8 @@ from typing import Any
 
 from rerankers import Reranker as RerankerFactory
 
-from tools.free_stack_ablation import as_candidate
-from tools.free_stack_retrieval import RELEVANT_AT, load_queries, to_works
+from tools.free_stack_ablation import ndcg_returned, precision_at_10
+from tools.free_stack_retrieval import as_candidate, load_grades, load_queries, to_works
 from tools.paper_retrieval_comparison import Work, paired
 from tools.paths import REPOSITORY_ROOT
 
@@ -41,29 +40,6 @@ RAW = REPOSITORY_ROOT / "eval/papers/free-stack-raw-v1.jsonl"
 GRADES = REPOSITORY_ROOT / "eval/papers/free-stack-grades-v1.jsonl"
 OUT = REPOSITORY_ROOT / "eval/launch/free_stack_rerank.json"
 MODEL = "BAAI/bge-reranker-v2-m3"
-
-
-def marks() -> dict[tuple[str, str], int]:
-    table: dict[tuple[str, str], int] = {}
-    for line in GRADES.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            stored = json.loads(line)
-            table[(stored["query_id"], stored["key"])] = stored["grade"]
-    return table
-
-
-def precision(works: list[Work], table: dict[tuple[str, str], int], query_id: str) -> float:
-    if not works:
-        return 0.0
-    return sum(1 for w in works if table.get((query_id, w.key), -1) >= RELEVANT_AT) / len(works)
-
-
-def ndcg(works: list[Work], table: dict[tuple[str, str], int], query_id: str) -> float:
-    gains = [max(0, table.get((query_id, w.key), 0)) for w in works]
-    dcg = sum((2**g - 1) / math.log2(i + 2) for i, g in enumerate(gains))
-    ideal = sorted(gains, reverse=True)
-    idcg = sum((2**g - 1) / math.log2(i + 2) for i, g in enumerate(ideal))
-    return dcg / idcg if idcg else 0.0
 
 
 def runtime_facts() -> dict[str, Any]:
@@ -82,7 +58,7 @@ def runtime_facts() -> dict[str, Any]:
 def main() -> int:
     from eulen.knowledge.external.fusion import fuse
 
-    table = marks()
+    table = load_grades(GRADES)
     queries = {row["id"]: row for row in load_queries(0)}
     fused: dict[tuple[str, str], list[Work]] = {}
     for line in RAW.read_text(encoding="utf-8").splitlines()[1:]:
@@ -135,8 +111,8 @@ def main() -> int:
             pool = fused[("after", query_id)][:DEPTH]
             if not pool:
                 continue
-            before_p.append(precision(pool, table, query_id))
-            before_n.append(ndcg(pool, table, query_id))
+            before_p.append(precision_at_10(pool, table, query_id))
+            before_n.append(ndcg_returned(pool, table, query_id))
             payload = [w.abstract or w.title or "(no text)" for w in pool]
             began = time.perf_counter()
             result = ranker.rank(queries[query_id]["text"], payload)
@@ -158,8 +134,8 @@ def main() -> int:
                 if work not in ordered:
                     ordered.append(work)
             page = ordered[:DEPTH]
-            after_p.append(precision(page, table, query_id))
-            after_n.append(ndcg(page, table, query_id))
+            after_p.append(precision_at_10(page, table, query_id))
+            after_n.append(ndcg_returned(page, table, query_id))
 
         entry: dict[str, Any] = {
             "queries": len(before_p),

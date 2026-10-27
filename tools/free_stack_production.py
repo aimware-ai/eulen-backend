@@ -53,7 +53,6 @@ from tools.free_stack_contribution import (
     precision_fixed,
     precision_returned,
     relevance,
-    to_candidate,
 )
 from tools.free_stack_ndcg import (
     BOOTSTRAP_SEED,
@@ -61,7 +60,7 @@ from tools.free_stack_ndcg import (
     ndcg_fixed_depth,
     ndcg_returned_ideal,
 )
-from tools.free_stack_retrieval import load_queries
+from tools.free_stack_retrieval import as_candidate, load_queries
 from tools.paper_retrieval_comparison import RELEVANT_AT, Work, paired
 from tools.paths import REPOSITORY_ROOT, fingerprint
 
@@ -136,7 +135,7 @@ def fused_pairs(
     production runs and not a stand-in for it.
     """
     candidates = {
-        name: tuple(to_candidate(work) for work in works) for name, works in ranked.items()
+        name: tuple(as_candidate(work) for work in works) for name, works in ranked.items()
     }
     return tuple(
         (candidate.canonical_id, candidate.score) for candidate in fuse(candidates, weights=weights)

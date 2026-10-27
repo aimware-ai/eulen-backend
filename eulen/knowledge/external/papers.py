@@ -81,7 +81,7 @@ from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, elapsed_ms
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +239,7 @@ class PaperPassageSource:
             state=state,
             passages=passages,
             not_checked_reason=reason,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            latency_ms=elapsed_ms(started, time.monotonic()),
         )
 
     async def _consult(self, request: SourceRequest) -> tuple[ExternalCandidate, ...]:

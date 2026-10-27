@@ -57,6 +57,7 @@ import httpx2
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.passages import Passage
+from eulen.knowledge.sources import elapsed_ms
 
 Charge = Callable[[ModelCall], Awaitable[None]]
 """Where one billed rerank receipt is charged: the requesting action's ledger, normally
@@ -292,7 +293,7 @@ class HostedReranker:
             backend="hosted",
             model=self.model,
             candidates=candidates,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            latency_ms=elapsed_ms(started, time.monotonic()),
             outcome=outcome,
             input_tokens=input_tokens,
         )
@@ -627,7 +628,7 @@ class CrossEncoderReranker:
             backend="local",
             model=self._model,
             candidates=candidates,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            latency_ms=elapsed_ms(started, time.monotonic()),
             outcome=outcome,
         )
 

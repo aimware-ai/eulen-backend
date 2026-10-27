@@ -44,7 +44,8 @@ import statistics
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from pathlib import Path
+from typing import Any, Final, TextIO
 from urllib.parse import quote
 
 import httpx2
@@ -61,6 +62,7 @@ from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
+from eulen.knowledge.models import DocumentKind
 from tools import clients
 from tools import free_stack_plans_v1 as plans
 from tools.paper_retrieval_comparison import (
@@ -181,6 +183,94 @@ def to_works(candidates: tuple[ExternalCandidate, ...], *, limit: int = LIMIT) -
         if len(works) >= limit:
             break
     return works
+
+
+def as_candidate(work: Work) -> ExternalCandidate:
+    """One recorded `Work` back as the `ExternalCandidate` `fusion.fuse` consumes.
+
+    `canonical_id` is set to the recorded `key`, which is `key_of`'s own output. That is the
+    only faithful choice: the provider's raw identifier was not recorded, and `key_of` is the
+    canonicalising step that made two providers' copies of one work one work. Re-deriving an
+    identity here would be a second identity scheme, which is exactly what the measurement
+    must not have — so the recorded key *is* the identity and `key_of` re-applied to it is a
+    no-op.
+
+    The remaining fields are carried because `fuse` merges duplicates by their longest text
+    and `to_works` reads title, text, URL and language from the survivor; leaving them empty
+    would change which copy of a shared work survives, and therefore the recorded titles a
+    reader checks the reconstruction against. `kind` is the paper kind every provider in this
+    stack produces, and never reaches the fused order.
+    """
+    return ExternalCandidate(
+        canonical_id=work.key,
+        title=work.title,
+        text=work.abstract,
+        language=work.language,
+        kind=DocumentKind.PAPER,
+        url=work.url,
+    )
+
+
+def load_grades(path: Path) -> dict[tuple[str, str], int]:
+    """Every graded `(query, work)` pair, as the grader recorded it."""
+    grades: dict[tuple[str, str], int] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            stored = json.loads(line)
+            grades[(stored["query_id"], stored["key"])] = stored["grade"]
+    return grades
+
+
+def graded_pairs(path: Path) -> set[tuple[str, str]]:
+    """The `(query, work)` pairs already graded at `path` — none when nothing has been yet."""
+    done: set[tuple[str, str]] = set()
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                stored = json.loads(line)
+                done.add((stored["query_id"], stored["key"]))
+    return done
+
+
+def append_grades(handle: TextIO, query_id: str, batch: list[Work], marks: list[int]) -> int:
+    """One graded batch appended to an open grades file, a row per work; the rows written."""
+    for work, mark in zip(batch, marks, strict=True):
+        handle.write(
+            json.dumps(
+                {
+                    "query_id": query_id,
+                    "key": work.key,
+                    "grade": mark,
+                    "title": work.title[:200],
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+    return len(batch)
+
+
+def arm_works(path: Path, *, arm: str, language: str) -> dict[str, list[Work]]:
+    """One arm's merged list per query, for one language, from a campaign's raw rows."""
+    works: dict[str, list[Work]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines()[1:]:
+        if not line.strip():
+            continue
+        payload = json.loads(line)
+        if payload["arm"] == arm and payload["language"] == language:
+            works[payload["query_id"]] = [Work(**work) for work in payload["works"]]
+    return works
+
+
+def per_provider_lists(path: Path) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """Each query's recorded per-provider lists, as stored, from a campaign's raw rows."""
+    recorded: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines()[1:]:
+        if not line.strip():
+            continue
+        payload = json.loads(line)
+        recorded[payload["query_id"]] = dict(payload["per_provider"].items())
+    return recorded
 
 
 # --------------------------------------------------------------------------------------
@@ -580,12 +670,7 @@ async def grade() -> int:
             for work in provider_works:
                 pool.setdefault(work.key, work)
 
-    done: set[tuple[str, str]] = set()
-    if GRADES.exists():
-        for line in GRADES.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                stored = json.loads(line)
-                done.add((stored["query_id"], stored["key"]))
+    done = graded_pairs(GRADES)
 
     client = clients.model(settings)
     rng = random.Random(SEED)
@@ -603,20 +688,7 @@ async def grade() -> int:
                     marks, usage = await grade_batch(client, settings, queries[query_id], batch)
                     if usage is not None:
                         await spend.record(usage)
-                    for work, mark in zip(batch, marks, strict=True):
-                        handle.write(
-                            json.dumps(
-                                {
-                                    "query_id": query_id,
-                                    "key": work.key,
-                                    "grade": mark,
-                                    "title": work.title[:200],
-                                },
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        )
-                        graded += 1
+                    graded += append_grades(handle, query_id, batch, marks)
                     handle.flush()
                 print(f"graded {query_id}: {len(pending)} works", flush=True)  # noqa: T201 — CLI
     print(f"graded {graded} pairs")  # noqa: T201 — this is a CLI
@@ -638,11 +710,7 @@ def report() -> int:
                 )
             )
 
-    grades: dict[tuple[str, str], int] = {}
-    for line in GRADES.read_text("utf-8").splitlines():
-        if line.strip():
-            stored = json.loads(line)
-            grades[(stored["query_id"], stored["key"])] = stored["grade"]
+    grades = load_grades(GRADES)
 
     by_arm: dict[tuple[str, str], list[float]] = {}
     detail: dict[str, Any] = {}
