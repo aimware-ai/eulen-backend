@@ -48,10 +48,10 @@ from enum import StrEnum
 from typing import Final
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, Enum, ForeignKeyConstraint, Index, func, text
+from sqlalchemy import Boolean, ForeignKeyConstraint, Index, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, UserScopedMixin
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 MAX_FACT_LENGTH: Final = 500
 """The most characters one remembered fact may hold, whoever wrote it (§11.5).
@@ -168,16 +168,6 @@ class StudentContext:
     major_id: uuid.UUID | None = None
 
 
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
-
-
 class UserMemory(Base, UserScopedMixin):
     """§11.2's `user_memories`: one plain-language fact about one student."""
 
@@ -208,7 +198,7 @@ class UserMemory(Base, UserScopedMixin):
     """
 
     category: Mapped[MemoryCategory] = mapped_column(
-        _enum(MemoryCategory, "memory_category"), nullable=False
+        native_enum(MemoryCategory, "memory_category"), nullable=False
     )
 
     source_turn_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -225,7 +215,7 @@ class UserMemory(Base, UserScopedMixin):
     """
 
     status: Mapped[MemoryStatus] = mapped_column(
-        _enum(MemoryStatus, "memory_status"), nullable=False
+        native_enum(MemoryStatus, "memory_status"), nullable=False
     )
 
     university_id: Mapped[uuid.UUID | None] = mapped_column(default=None)

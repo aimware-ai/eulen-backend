@@ -40,12 +40,12 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Enum, ForeignKeyConstraint, Index, Integer, PrimaryKeyConstraint
+from sqlalchemy import ForeignKeyConstraint, Index, Integer, PrimaryKeyConstraint
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from eulen.data.base import Base
+from eulen.data.base import Base, native_enum
 
 
 class IngestStatus(StrEnum):
@@ -75,16 +75,6 @@ class IngestStatus(StrEnum):
 
     FAILED = "failed"
     """It will not become ready, and `error_reason` says why."""
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
 
 
 class Attachment(Base):
@@ -165,7 +155,7 @@ class Attachment(Base):
     """
 
     ingest_status: Mapped[IngestStatus] = mapped_column(
-        _enum(IngestStatus, "ingest_status"), nullable=False
+        native_enum(IngestStatus, "ingest_status"), nullable=False
     )
 
     ingest_engine: Mapped[str | None] = mapped_column(default=None)

@@ -32,7 +32,6 @@ from enum import StrEnum
 
 from sqlalchemy import (
     Boolean,
-    Enum,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -43,17 +42,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, UserScopedMixin
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
 def _credits() -> Numeric[Decimal]:
@@ -134,7 +123,7 @@ class DeepResearchRun(Base, UserScopedMixin):
     or a soft-delete touches the message it produced."""
 
     status: Mapped[DeepResearchStatus] = mapped_column(
-        _enum(DeepResearchStatus, "deep_research_status"), nullable=False
+        native_enum(DeepResearchStatus, "deep_research_status"), nullable=False
     )
 
     query: Mapped[str] = mapped_column(nullable=False)
@@ -153,7 +142,7 @@ class DeepResearchRun(Base, UserScopedMixin):
     """§12.3's stop-condition value at the last batch, or null before the first one."""
 
     stop_reason: Mapped[DeepResearchStopReason | None] = mapped_column(
-        _enum(DeepResearchStopReason, "deep_research_stop_reason"), default=None
+        native_enum(DeepResearchStopReason, "deep_research_stop_reason"), default=None
     )
 
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -256,7 +245,7 @@ class CouncilSession(Base, UserScopedMixin):
     hold covers. `jsonb` in `eulen/agent/checkpoint.py`'s message form."""
 
     status: Mapped[CouncilStatus] = mapped_column(
-        _enum(CouncilStatus, "council_status"), nullable=False
+        native_enum(CouncilStatus, "council_status"), nullable=False
     )
 
     reasoning_effort: Mapped[str] = mapped_column(nullable=False)
@@ -316,7 +305,7 @@ class CouncilTake(Base):
     session_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
     stage: Mapped[CouncilStage] = mapped_column(
-        _enum(CouncilStage, "council_stage"), nullable=False
+        native_enum(CouncilStage, "council_stage"), nullable=False
     )
 
     position: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
@@ -392,7 +381,7 @@ class ScheduledTask(Base, UserScopedMixin):
     foreign key: a task must survive that thread being soft-deleted or, for a recurring
     task created outside any conversation, never having had one at all."""
 
-    kind: Mapped[TaskKind] = mapped_column(_enum(TaskKind, "task_kind"), nullable=False)
+    kind: Mapped[TaskKind] = mapped_column(native_enum(TaskKind, "task_kind"), nullable=False)
 
     instruction: Mapped[str] = mapped_column(nullable=False)
     """The standing instruction, in the student's own words."""
@@ -401,7 +390,7 @@ class ScheduledTask(Base, UserScopedMixin):
     """A skill this task runs under, or null (§14.2)."""
 
     schedule_kind: Mapped[ScheduleKind] = mapped_column(
-        _enum(ScheduleKind, "task_schedule_kind"), nullable=False
+        native_enum(ScheduleKind, "task_schedule_kind"), nullable=False
     )
 
     rrule: Mapped[str | None] = mapped_column(default=None)
@@ -432,7 +421,9 @@ class ScheduledTask(Base, UserScopedMixin):
     moving a pending deadline task could fire it immediately; only occurrences computed after
     the migration apply the lead."""
 
-    status: Mapped[TaskStatus] = mapped_column(_enum(TaskStatus, "task_status"), nullable=False)
+    status: Mapped[TaskStatus] = mapped_column(
+        native_enum(TaskStatus, "task_status"), nullable=False
+    )
 
     last_run_at: Mapped[datetime | None] = mapped_column(default=None)
     consecutive_failures: Mapped[int] = mapped_column(
@@ -488,7 +479,7 @@ class TaskRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
     status: Mapped[TaskRunStatus] = mapped_column(
-        _enum(TaskRunStatus, "task_run_status"), nullable=False
+        native_enum(TaskRunStatus, "task_run_status"), nullable=False
     )
 
     result_ref: Mapped[str | None] = mapped_column(default=None)
@@ -561,7 +552,7 @@ class Skill(Base):
     owner_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
 
     provenance: Mapped[SkillProvenance] = mapped_column(
-        _enum(SkillProvenance, "skill_provenance"), nullable=False
+        native_enum(SkillProvenance, "skill_provenance"), nullable=False
     )
 
     name: Mapped[str] = mapped_column(nullable=False)
@@ -575,7 +566,9 @@ class Skill(Base):
     """The full instruction, loaded only on invocation (§15.3) and entering context in
     region B as ordinary user-role content (§15.2, §32.50)."""
 
-    status: Mapped[SkillStatus] = mapped_column(_enum(SkillStatus, "skill_status"), nullable=False)
+    status: Mapped[SkillStatus] = mapped_column(
+        native_enum(SkillStatus, "skill_status"), nullable=False
+    )
 
     adopted_from_skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The published skill this one was adopted from, or null (§15.4). **Provenance
@@ -615,7 +608,7 @@ class SkillPublication(Base):
     skill_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
     status: Mapped[SkillPublicationStatus] = mapped_column(
-        _enum(SkillPublicationStatus, "skill_publication_status"), nullable=False
+        native_enum(SkillPublicationStatus, "skill_publication_status"), nullable=False
     )
 
     reviewer_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -706,7 +699,9 @@ class StudyGroupMember(Base):
     group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
-    role: Mapped[GroupRole] = mapped_column(_enum(GroupRole, "study_group_role"), nullable=False)
+    role: Mapped[GroupRole] = mapped_column(
+        native_enum(GroupRole, "study_group_role"), nullable=False
+    )
 
 
 class StudyGroupInvite(Base):
@@ -738,7 +733,7 @@ class StudyGroupInvite(Base):
     pattern, reused here) — a leaked database row must not be a leaked invite."""
 
     role: Mapped[GroupRole] = mapped_column(
-        _enum(GroupRole, "study_group_invite_role"), nullable=False
+        native_enum(GroupRole, "study_group_invite_role"), nullable=False
     )
     """Which role this invite admits the redeemer at. Never `owner`: an invite creates
     a member, and ownership has no succession mechanism (see `StudyGroup`)."""
@@ -816,7 +811,7 @@ class StudyGroupReport(Base):
     """What the reporter chose to add, or null. Shown to the owner and to nobody else."""
 
     resolution: Mapped[ReportResolution | None] = mapped_column(
-        _enum(ReportResolution, "study_group_report_resolution"), default=None
+        native_enum(ReportResolution, "study_group_report_resolution"), default=None
     )
     resolved_at: Mapped[datetime | None] = mapped_column(default=None)
     """Both null while the report is open; both set, together, when the owner closes it."""
@@ -878,7 +873,7 @@ class StudyGroupEvent(Base):
 
     group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     kind: Mapped[StudyGroupEventKind] = mapped_column(
-        _enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
+        native_enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
     )
 
     actor_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
@@ -892,7 +887,7 @@ class StudyGroupEvent(Base):
     """The thread a share or unshare concerned."""
 
     role: Mapped[GroupRole | None] = mapped_column(
-        _enum(GroupRole, "study_group_role"), default=None
+        native_enum(GroupRole, "study_group_role"), default=None
     )
     """The role an invite offered or a member joined at."""
 

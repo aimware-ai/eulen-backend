@@ -35,13 +35,13 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Protocol
 
-from sqlalchemy import Enum, ForeignKeyConstraint, Index, UniqueConstraint, inspect, select, text
+from sqlalchemy import ForeignKeyConstraint, Index, UniqueConstraint, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.analytics.outbox import EventType, Outbox
-from eulen.data.base import Base, UserScopedMixin
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 logger = logging.getLogger(__name__)
 
@@ -176,22 +176,6 @@ class TransitionReason(StrEnum):
     the consent they gave (§19.6's personal-card fallback, §32.101)."""
 
 
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names.
-
-    The same helper `models.py` carries, and for the same reason: without
-    `values_callable` SQLAlchemy stores `IDLE` where §4.2 says `idle`, and the
-    difference is invisible until something reads the column with anything other than
-    this ORM.
-    """
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
-
-
 class Subscription(Base, UserScopedMixin):
     """§4.2's `subscriptions`: one row per account, holding current plan state.
 
@@ -221,16 +205,16 @@ class Subscription(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
     """The plan this account is on."""
 
     billing_interval: Mapped[BillingInterval | None] = mapped_column(
-        _enum(BillingInterval, "billing_interval"), default=None
+        native_enum(BillingInterval, "billing_interval"), default=None
     )
     """Monthly or annual, or null on a plan that is not billed (§4.2)."""
 
     status: Mapped[SubscriptionStatus] = mapped_column(
-        _enum(SubscriptionStatus, "subscription_status"), nullable=False
+        native_enum(SubscriptionStatus, "subscription_status"), nullable=False
     )
 
     stripe_customer_id: Mapped[str | None] = mapped_column(default=None)
@@ -284,14 +268,14 @@ class EntitlementSnapshot(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    from_tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
-    to_tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    from_tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
+    to_tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
 
     from_status: Mapped[SubscriptionStatus] = mapped_column(
-        _enum(SubscriptionStatus, "subscription_status"), nullable=False
+        native_enum(SubscriptionStatus, "subscription_status"), nullable=False
     )
     to_status: Mapped[SubscriptionStatus] = mapped_column(
-        _enum(SubscriptionStatus, "subscription_status"), nullable=False
+        native_enum(SubscriptionStatus, "subscription_status"), nullable=False
     )
     """Not in §4.2's column list, and not an addition to the model either: §19.5's pause
     is a *status* change that frequently leaves the tier alone — a past-due Mach
@@ -299,7 +283,7 @@ class EntitlementSnapshot(Base, UserScopedMixin):
     happened on the transition the section is actually about."""
 
     reason: Mapped[TransitionReason] = mapped_column(
-        _enum(TransitionReason, "entitlement_transition_reason"), nullable=False
+        native_enum(TransitionReason, "entitlement_transition_reason"), nullable=False
     )
 
     at: Mapped[datetime] = mapped_column(nullable=False)

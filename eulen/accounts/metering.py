@@ -38,7 +38,6 @@ from typing import Final
 
 from sqlalchemy import (
     Boolean,
-    Enum,
     ForeignKeyConstraint,
     Index,
     Numeric,
@@ -48,7 +47,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.models import ReasoningTemperature
-from eulen.data.base import Base, UserScopedMixin
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 CREDIT_PRECISION: Final = 18
 CREDIT_SCALE: Final = 6
@@ -305,16 +304,6 @@ class LineKind(StrEnum):
     """Seconds of transcribed audio, priced per second (§7.6)."""
 
 
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
-
-
 def _credits() -> Numeric[Decimal]:
     return Numeric(CREDIT_PRECISION, CREDIT_SCALE)
 
@@ -336,7 +325,7 @@ class TokenBucketMixin:
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    window: Mapped[Window] = mapped_column(_enum(Window, "credit_window"), nullable=False)
+    window: Mapped[Window] = mapped_column(native_enum(Window, "credit_window"), nullable=False)
 
     balance: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """Credits available at `last_refill_at`, before any refill since.
@@ -521,7 +510,7 @@ class BalanceMovement(Base, UserScopedMixin):
     """The operation's stable name, and the thing a replay hits. See the class docstring."""
 
     kind: Mapped[MovementKind] = mapped_column(
-        _enum(MovementKind, "balance_movement_kind"),
+        native_enum(MovementKind, "balance_movement_kind"),
         default=MovementKind.ADJUST,
         nullable=False,
     )
@@ -540,7 +529,7 @@ class BalanceMovement(Base, UserScopedMixin):
     A real foreign key rather than a name in `reference`: the apply writes the row this
     points at, and a hold whose action does not exist is a row that must not be applied."""
 
-    pool: Mapped[Pool | None] = mapped_column(_enum(Pool, "credit_pool"), nullable=True)
+    pool: Mapped[Pool | None] = mapped_column(native_enum(Pool, "credit_pool"), nullable=True)
     """Which window pair this effect lands on. Null when it lands on the overage ledger and
     no action named one: purchased credits are one balance per account, not per pool
     (§18.7), so a grant, a refund or a dispute has no pool to record. Denormalised for the
@@ -590,7 +579,7 @@ class BalanceMovement(Base, UserScopedMixin):
     """
 
     state: Mapped[MovementState] = mapped_column(
-        _enum(MovementState, "balance_movement_state"), nullable=False
+        native_enum(MovementState, "balance_movement_state"), nullable=False
     )
 
     reference: Mapped[str | None] = mapped_column(default=None)
@@ -679,14 +668,14 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     and every ledger line — is attributed to (§18.6). Minted when the hold is taken, so the
     caller holds it before any expensive work begins."""
 
-    action: Mapped[Action] = mapped_column(_enum(Action, "credit_action"), nullable=False)
-    pool: Mapped[Pool] = mapped_column(_enum(Pool, "credit_pool"), nullable=False)
+    action: Mapped[Action] = mapped_column(native_enum(Action, "credit_action"), nullable=False)
+    pool: Mapped[Pool] = mapped_column(native_enum(Pool, "credit_pool"), nullable=False)
     """Which budget this action drew. Denormalised from `ACTION_POOL` deliberately: a
     later change that moved an action between pools must not silently rewrite what an
     already-settled row means."""
 
     status: Mapped[LedgerStatus] = mapped_column(
-        _enum(LedgerStatus, "credit_ledger_status"), nullable=False
+        native_enum(LedgerStatus, "credit_ledger_status"), nullable=False
     )
 
     credit_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 9), default=None)
@@ -824,12 +813,14 @@ class LedgerLine(Base, UserScopedMixin):
     step_key: Mapped[str] = mapped_column(nullable=False)
     """This line's identity within its action — what makes a retried recording a no-op."""
 
-    kind: Mapped[LineKind] = mapped_column(_enum(LineKind, "ledger_line_kind"), nullable=False)
+    kind: Mapped[LineKind] = mapped_column(
+        native_enum(LineKind, "ledger_line_kind"), nullable=False
+    )
     attribution: Mapped[Attribution] = mapped_column(
-        _enum(Attribution, "ledger_attribution"), nullable=False
+        native_enum(Attribution, "ledger_attribution"), nullable=False
     )
     cause: Mapped[AbsorbedCause | None] = mapped_column(
-        _enum(AbsorbedCause, "absorbed_cause"), default=None
+        native_enum(AbsorbedCause, "absorbed_cause"), default=None
     )
     """Why Eulen absorbed this line; null on every student line."""
 

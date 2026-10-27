@@ -67,7 +67,6 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
-    Enum,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -79,18 +78,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from eulen.data.base import Base, UserScopedMixin
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
-
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 # --------------------------------------------------------------------------- Library ---
 
@@ -203,7 +191,7 @@ class LibraryItem(Base, UserScopedMixin):
     row would make every insert order-dependent."""
 
     kind: Mapped[LibraryItemKind] = mapped_column(
-        _enum(LibraryItemKind, "library_item_kind"), nullable=False
+        native_enum(LibraryItemKind, "library_item_kind"), nullable=False
     )
 
     title: Mapped[str] = mapped_column(nullable=False)
@@ -255,7 +243,7 @@ class LibraryItem(Base, UserScopedMixin):
     sha256: Mapped[str | None] = mapped_column(default=None)
     storage_key: Mapped[str | None] = mapped_column(default=None)
     ingest_status: Mapped[LibraryIngestStatus | None] = mapped_column(
-        _enum(LibraryIngestStatus, "library_ingest_status"), default=None
+        native_enum(LibraryIngestStatus, "library_ingest_status"), default=None
     )
     ingest_engine: Mapped[str | None] = mapped_column(default=None)
     page_count: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -301,7 +289,7 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     vendor: Mapped[ReferenceManagerVendor] = mapped_column(
-        _enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
+        native_enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
     )
     vendor_item_id: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own identifier for this record, for diagnostics and re-sync. Not
@@ -357,7 +345,7 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     vendor: Mapped[ReferenceManagerVendor] = mapped_column(
-        _enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
+        native_enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
     )
     access_token: Mapped[str] = mapped_column(nullable=False)
     """**Stored encrypted** (AES-256-GCM, `eulen/security/secretbox.py`), as are the two columns
@@ -430,7 +418,7 @@ class Document(Base, UserScopedMixin):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    kind: Mapped[EditorKind] = mapped_column(_enum(EditorKind, "editor_kind"), nullable=False)
+    kind: Mapped[EditorKind] = mapped_column(native_enum(EditorKind, "editor_kind"), nullable=False)
     title: Mapped[str] = mapped_column(nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
     """The current, structured content — never HTML, never a rendered blob (§16.2,
@@ -475,7 +463,7 @@ class DocumentRevision(Base):
     (§16.2). `created_at` alone cannot order it: two revisions written in one transaction
     share that transaction's instant exactly, which leaves "the one before this" to chance."""
     origin: Mapped[RevisionOrigin] = mapped_column(
-        _enum(RevisionOrigin, "revision_origin"), nullable=False
+        native_enum(RevisionOrigin, "revision_origin"), nullable=False
     )
     generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The assistant turn that produced this revision, or null for a user edit. Not a
@@ -600,7 +588,7 @@ class DocumentEditRequest(Base, UserScopedMixin):
     asked rather than what a later version of the target schema means."""
 
     status: Mapped[EditRequestStatus] = mapped_column(
-        _enum(EditRequestStatus, "edit_request_status"), nullable=False
+        native_enum(EditRequestStatus, "edit_request_status"), nullable=False
     )
     revision_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The revision this request produced. **Not a foreign key**, for the same reason
@@ -650,9 +638,11 @@ class CardSet(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(nullable=False)
-    kind: Mapped[CardSetKind] = mapped_column(_enum(CardSetKind, "card_set_kind"), nullable=False)
+    kind: Mapped[CardSetKind] = mapped_column(
+        native_enum(CardSetKind, "card_set_kind"), nullable=False
+    )
     created_by: Mapped[CardSetCreator] = mapped_column(
-        _enum(CardSetCreator, "card_set_creator"), nullable=False
+        native_enum(CardSetCreator, "card_set_creator"), nullable=False
     )
     source_task_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     source_skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -687,7 +677,7 @@ class Card(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     card_set_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     order_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    kind: Mapped[CardKind] = mapped_column(_enum(CardKind, "card_kind"), nullable=False)
+    kind: Mapped[CardKind] = mapped_column(native_enum(CardKind, "card_kind"), nullable=False)
     prompt: Mapped[str] = mapped_column(nullable=False)
     answer: Mapped[str] = mapped_column(nullable=False)
     choices: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
@@ -862,14 +852,14 @@ class Export(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     subject_kind: Mapped[ExportSubjectKind] = mapped_column(
-        _enum(ExportSubjectKind, "export_subject_kind"), nullable=False
+        native_enum(ExportSubjectKind, "export_subject_kind"), nullable=False
     )
     subject_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     format: Mapped[ExportFormat] = mapped_column(
-        _enum(ExportFormat, "export_format"), nullable=False
+        native_enum(ExportFormat, "export_format"), nullable=False
     )
     status: Mapped[ExportStatus] = mapped_column(
-        _enum(ExportStatus, "export_status"), nullable=False
+        native_enum(ExportStatus, "export_status"), nullable=False
     )
     storage_key: Mapped[str | None] = mapped_column(default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)

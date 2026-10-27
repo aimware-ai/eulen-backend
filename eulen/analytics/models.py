@@ -26,20 +26,10 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, Enum, Index, text
+from sqlalchemy import Boolean, Index, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
+from eulen.data.base import Base, native_enum
 
 
 class AccountExportStatus(StrEnum):
@@ -89,7 +79,7 @@ class AccountExport(Base):
     """
 
     status: Mapped[AccountExportStatus] = mapped_column(
-        _enum(AccountExportStatus, "account_export_status"),
+        native_enum(AccountExportStatus, "account_export_status"),
         nullable=False,
         server_default=text(f"'{AccountExportStatus.REQUESTED.value}'"),
     )

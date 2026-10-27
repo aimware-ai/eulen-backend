@@ -66,7 +66,6 @@ from typing import Final
 
 from sqlalchemy import (
     CheckConstraint,
-    Enum,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -94,7 +93,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.data.base import Base
+from eulen.data.base import Base, native_enum
 
 logger = logging.getLogger(__name__)
 
@@ -171,16 +170,6 @@ class SeatStatus(StrEnum):
     REDEEMED = "redeemed"
 
 
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class VolumeBand:
     """One rung of §19.6's volume-discount schedule."""
@@ -245,13 +234,13 @@ class Institution(Base):
 
     name: Mapped[str] = mapped_column(nullable=False)
 
-    tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
     """Mach or Escape — **one tier per institution, not a mix** (§19.6). Idle is
     accepted by the type and refused by `create` below, because a free seat is not a
     licence and an institution that bought nothing has nothing to provision."""
 
     billing_interval: Mapped[BillingInterval] = mapped_column(
-        _enum(BillingInterval, "billing_interval"), nullable=False
+        native_enum(BillingInterval, "billing_interval"), nullable=False
     )
     """Always annual (§19.6). Stored rather than assumed so the row states its own terms
     — an invoice reconciled against a column that is always the same value is still
@@ -271,7 +260,7 @@ class Institution(Base):
     """
 
     status: Mapped[InstitutionStatus] = mapped_column(
-        _enum(InstitutionStatus, "institution_status"), nullable=False
+        native_enum(InstitutionStatus, "institution_status"), nullable=False
     )
 
     admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None, index=True)
@@ -324,7 +313,7 @@ class InstitutionSeat(Base):
     """
 
     status: Mapped[SeatStatus] = mapped_column(
-        _enum(SeatStatus, "institution_seat_status"), nullable=False
+        native_enum(SeatStatus, "institution_seat_status"), nullable=False
     )
 
     redeemed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None, index=True)
@@ -389,16 +378,16 @@ class InstitutionEvent(Base):
     institution_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
     kind: Mapped[InstitutionEventKind] = mapped_column(
-        _enum(InstitutionEventKind, "institution_event_kind"), nullable=False
+        native_enum(InstitutionEventKind, "institution_event_kind"), nullable=False
     )
 
     from_status: Mapped[InstitutionStatus | None] = mapped_column(
-        _enum(InstitutionStatus, "institution_status"), default=None
+        native_enum(InstitutionStatus, "institution_status"), default=None
     )
     """The status before the event, or null on provisioning, which has no before."""
 
     to_status: Mapped[InstitutionStatus] = mapped_column(
-        _enum(InstitutionStatus, "institution_status"), nullable=False
+        native_enum(InstitutionStatus, "institution_status"), nullable=False
     )
     """The status once the event applied. Equal to `from_status` on a Stripe report, which
     moves nothing, and on a renewal of an institution that had not lapsed."""

@@ -33,7 +33,6 @@ from typing import Final
 
 from sqlalchemy import (
     Boolean,
-    Enum,
     ForeignKey,
     ForeignKeyConstraint,
     Text,
@@ -43,7 +42,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, UserScopedMixin
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
 class Role(StrEnum):
@@ -134,21 +133,6 @@ A default is unavoidable — some string has to be emitted before anyone has exp
 preference — and English being it reflects the authoring order §6 of `EULEN_VOICE.md`
 already records, not a judgement that Arabic is secondary.
 """
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' *values*, not their names.
-
-    `values_callable` is the whole reason this helper exists: without it SQLAlchemy
-    stores `STUDENT` where §4.2 says `student`, and the difference is invisible until
-    something reads the column with anything other than this ORM.
-    """
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
 
 
 class ReferenceEntityMixin:
@@ -266,7 +250,7 @@ class User(Base):
     (§23.2), and a test asserts it never appears in an API response.
     """
 
-    role: Mapped[Role | None] = mapped_column(_enum(Role, "user_role"), default=None)
+    role: Mapped[Role | None] = mapped_column(native_enum(Role, "user_role"), default=None)
     """§5.5's tone field. Optional and non-blocking like every other profile field."""
 
     display_name: Mapped[str | None] = mapped_column(default=None)
@@ -298,7 +282,7 @@ class User(Base):
     """
 
     preferred_language: Mapped[Language] = mapped_column(
-        _enum(Language, "user_language"),
+        native_enum(Language, "user_language"),
         server_default=text(f"'{DEFAULT_LANGUAGE.value}'"),
         nullable=False,
     )
@@ -309,7 +293,7 @@ class User(Base):
     """
 
     reasoning_default: Mapped[ReasoningTemperature] = mapped_column(
-        _enum(ReasoningTemperature, "reasoning_temperature"),
+        native_enum(ReasoningTemperature, "reasoning_temperature"),
         server_default=text(f"'{DEFAULT_REASONING_TEMPERATURE.value}'"),
         nullable=False,
     )
@@ -327,7 +311,7 @@ class User(Base):
     """
 
     council_reasoning_default: Mapped[ReasoningTemperature] = mapped_column(
-        _enum(ReasoningTemperature, "reasoning_temperature"),
+        native_enum(ReasoningTemperature, "reasoning_temperature"),
         server_default=text(f"'{DEFAULT_REASONING_TEMPERATURE.value}'"),
         nullable=False,
     )

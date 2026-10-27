@@ -57,7 +57,6 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Enum,
     Float,
     ForeignKeyConstraint,
     Index,
@@ -69,7 +68,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base
+from eulen.data.base import Base, native_enum
 
 EMBEDDING_DIMENSIONS: Final = 1024
 """The dimensionality of `corpus_chunk_embeddings.embedding` (§10.4's `vector(N)`,
@@ -289,16 +288,6 @@ class NotCheckedReason(StrEnum):
     """
 
 
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
-
-
 class CorpusDocument(Base):
     """§4.2's `corpus_documents`: one source document, whatever produced it."""
 
@@ -340,7 +329,9 @@ class CorpusDocument(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    kind: Mapped[DocumentKind] = mapped_column(_enum(DocumentKind, "document_kind"), nullable=False)
+    kind: Mapped[DocumentKind] = mapped_column(
+        native_enum(DocumentKind, "document_kind"), nullable=False
+    )
 
     title: Mapped[str] = mapped_column(nullable=False)
     """What a citation names. Non-null because a passage a student cannot attribute is a
@@ -852,7 +843,7 @@ class CorpusPageEmbedding(Base):
     models are not interchangeable."""
 
     role: Mapped[PageEmbeddingRole] = mapped_column(
-        _enum(PageEmbeddingRole, "page_embedding_role"), nullable=False
+        native_enum(PageEmbeddingRole, "page_embedding_role"), nullable=False
     )
     """Which confirmed formulation this vector is. Part of the row, not the key: a future
     formulation is a second row per `(document_id, page, model)` rather than a fourth key
@@ -1093,11 +1084,11 @@ class RetrievalEvent(Base):
     """
 
     state: Mapped[CapabilityState] = mapped_column(
-        _enum(CapabilityState, "capability_state"), nullable=False
+        native_enum(CapabilityState, "capability_state"), nullable=False
     )
 
     not_checked_reason: Mapped[NotCheckedReason | None] = mapped_column(
-        _enum(NotCheckedReason, "not_checked_reason"), default=None
+        native_enum(NotCheckedReason, "not_checked_reason"), default=None
     )
     """Why the rung was skipped. Non-null exactly when `state` is `not_checked`."""
 
