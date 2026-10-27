@@ -47,12 +47,12 @@ from eulen.knowledge.external.websearch import (
 )
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
 from tools import clients
+from tools.paper_retrieval_comparison import BOOTSTRAP, mcnemar, paired, percentile
 from tools.paths import REPOSITORY_ROOT, recorded
 from tools.scratch import harness_redis
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 from tools.websearch_provider import (
-    BOOTSTRAP,
     QUERIES,
     Budget,
     Cell,
@@ -60,10 +60,7 @@ from tools.websearch_provider import (
     Pipeline,
     RateLimiter,
     discover,
-    mcnemar,
     opaque,
-    paired,
-    percentile,
     score,
 )
 

@@ -77,7 +77,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import math
 import random
 import statistics
 import time
@@ -99,6 +98,7 @@ from eulen.knowledge.external.throttle import host_of
 from eulen.knowledge.external.websearch import MAX_FETCHES, BraveSearch, TavilySearch, WebSearch
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
 from tools import clients
+from tools.paper_retrieval_comparison import BOOTSTRAP, mcnemar, paired, percentile
 from tools.paths import REPOSITORY_ROOT, recorded
 from tools.scratch import harness_redis
 from tools.spend import DevelopmentSpend
@@ -110,13 +110,6 @@ RAW: Final = REPOSITORY_ROOT / "eval/websearch/raw-v1.jsonl"
 
 ARMS: Final = ("A_as_integrated", "B_language_hinted")
 """Arm A sends no language; arm B sends the turn's. See the module docstring."""
-
-BOOTSTRAP: Final = 10_000
-"""Resamples for the paired confidence intervals.
-
-Fixed and seeded, so two runs over the same raw evidence report the same interval. A
-bootstrap whose seed moves would make the interval unfalsifiable.
-"""
 
 SEED: Final = 20260917
 """Recorded in the report so the intervals are reproducible from the raw evidence alone."""
@@ -422,65 +415,6 @@ def score(
             is_arabic = r.arabic_ratio >= threshold
             cell.matched.append(1.0 if is_arabic == (d.language == "ar") else 0.0)
     return cells
-
-
-def paired(a: Sequence[float], b: Sequence[float], rng: random.Random) -> dict[str, float]:
-    """Mean paired difference `a - b` with a percentile bootstrap interval.
-
-    **Paired, because both providers answered the same queries.** An unpaired interval over
-    the same data would be wider for no reason other than discarding the pairing, and the
-    pre-registered power note (±0.14 at n=50 for a proportion near 0.5) is the *unpaired*
-    figure — so reporting an unpaired interval would understate what this design can see.
-    """
-    diffs = [x - y for x, y in zip(a, b, strict=True)]
-    n = len(diffs)
-    if n == 0:
-        return {"difference": float("nan"), "low": float("nan"), "high": float("nan"), "n": 0}
-    means = sorted(
-        statistics.fmean([diffs[rng.randrange(n)] for _ in range(n)]) for _ in range(BOOTSTRAP)
-    )
-    return {
-        "difference": statistics.fmean(diffs),
-        "low": means[int(0.025 * BOOTSTRAP)],
-        "high": means[int(0.975 * BOOTSTRAP) - 1],
-        "n": n,
-    }
-
-
-def mcnemar(a: Sequence[int], b: Sequence[int]) -> dict[str, Any]:
-    """Exact McNemar over the discordant pairs — the right test for paired binary outcomes.
-
-    Reported beside the bootstrap interval rather than instead of it: the interval says how
-    large the difference might be, the test says whether the pairing supports any difference
-    at all, and a decision wants both. The counts travel with the p-value because at these
-    sample sizes the discordant total is what a reader should judge the claim by.
-    """
-    only_a = sum(1 for x, y in zip(a, b, strict=True) if x and not y)
-    only_b = sum(1 for x, y in zip(a, b, strict=True) if y and not x)
-    discordant = only_a + only_b
-    if discordant == 0:
-        return {"only_a": 0, "only_b": 0, "discordant": 0, "p_value": 1.0}
-    # The exact two-sided binomial p at p=0.5, summed directly rather than pulled from a
-    # statistics package: at these counts it is a few dozen terms, and a closed-form line a
-    # reader can check beats a dependency whose version would have to be pinned for the
-    # number to stay reproducible.
-    tail = min(only_a, only_b)
-    cumulative = sum(math.comb(discordant, k) for k in range(tail + 1))
-    p_value = min(1.0, 2.0 * cumulative / (2.0**discordant))
-    return {
-        "only_a": only_a,
-        "only_b": only_b,
-        "discordant": discordant,
-        "p_value": p_value,
-    }
-
-
-def percentile(values: Sequence[float], q: float) -> float:
-    if not values:
-        return float("nan")
-    ordered = sorted(values)
-    index = min(len(ordered) - 1, max(0, round(q * (len(ordered) - 1))))
-    return ordered[index]
 
 
 async def run(args: argparse.Namespace) -> int:

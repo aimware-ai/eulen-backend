@@ -1140,12 +1140,22 @@ def paired(a: Sequence[float], b: Sequence[float], rng: random.Random) -> dict[s
 
 
 def mcnemar(a: Sequence[int], b: Sequence[int]) -> dict[str, Any]:
-    """Exact McNemar over the discordant pairs — the right test for paired binary outcomes."""
+    """Exact McNemar over the discordant pairs — the right test for paired binary outcomes.
+
+    Reported beside the bootstrap interval rather than instead of it: the interval says how
+    large the difference might be, the test says whether the pairing supports any difference
+    at all, and a decision wants both. The counts travel with the p-value because at these
+    sample sizes the discordant total is what a reader should judge the claim by.
+    """
     only_a = sum(1 for x, y in zip(a, b, strict=True) if x and not y)
     only_b = sum(1 for x, y in zip(a, b, strict=True) if y and not x)
     discordant = only_a + only_b
     if discordant == 0:
         return {"only_a": 0, "only_b": 0, "discordant": 0, "p_value": 1.0}
+    # The exact two-sided binomial p at p=0.5, summed directly rather than pulled from a
+    # statistics package: at these counts it is a few dozen terms, and a closed-form line a
+    # reader can check beats a dependency whose version would have to be pinned for the
+    # number to stay reproducible.
     tail = min(only_a, only_b)
     cumulative = sum(math.comb(discordant, k) for k in range(tail + 1))
     return {
