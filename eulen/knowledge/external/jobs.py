@@ -66,7 +66,7 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.knowledge.external.credibility import CredibilityStore, FlaggedWork
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.providers.crossref import NAME as CROSSREF
@@ -318,14 +318,7 @@ async def ensure_knowledge_schedules(database: Database, now: datetime) -> None:
     §32.40's exclusion excludes nothing — so a fresh deployment that waited a day would spend
     that day able to ground answers in withdrawn papers.
     """
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            REFRESH_RETRACTIONS,
-            now,
-            reference=REFRESH_RETRACTIONS,
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": REFRESH_RETRACTIONS})
+    await ensure_system_schedule(database, REFRESH_RETRACTIONS, now)
 
 
 __all__ = [

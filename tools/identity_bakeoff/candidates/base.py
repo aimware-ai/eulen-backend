@@ -49,8 +49,11 @@ class Unsupported(Exception):  # noqa: N818
 class Tokens:
     access_token: str
     refresh_token: str | None = None
-    id_token: str | None = None
-    expires_in: int | None = None
+
+    @classmethod
+    def from_response(cls, body: dict[str, Any]) -> Tokens:
+        """The tokens in a token-endpoint (or session) response body."""
+        return cls(access_token=str(body["access_token"]), refresh_token=body.get("refresh_token"))
 
 
 @dataclass(slots=True)

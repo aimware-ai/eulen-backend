@@ -33,9 +33,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Final
 
-from sqlalchemy import DateTime, MetaData, Text, func
+from sqlalchemy import DateTime, Enum, MetaData, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -99,3 +100,18 @@ class UserScopedMixin:
     """
 
     user_id: Mapped[uuid.UUID] = mapped_column(index=True, nullable=False)
+
+
+def native_enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' *values*, not their names.
+
+    `values_callable` is the whole reason this helper exists: without it SQLAlchemy
+    stores `STUDENT` where §4.2 says `student`, and the difference is invisible until
+    something reads the column with anything other than this ORM.
+    """
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )

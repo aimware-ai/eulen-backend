@@ -46,7 +46,6 @@ from typing import Any
 from sqlalchemy import (
     Boolean,
     Date,
-    Enum,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -57,17 +56,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, UserScopedMixin
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
 class NotificationCategory(StrEnum):
@@ -160,7 +149,7 @@ class Notification(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     category: Mapped[NotificationCategory] = mapped_column(
-        _enum(NotificationCategory, "notification_category"), nullable=False
+        native_enum(NotificationCategory, "notification_category"), nullable=False
     )
 
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
@@ -222,10 +211,10 @@ class NotificationPreference(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     category: Mapped[NotificationCategory] = mapped_column(
-        _enum(NotificationCategory, "notification_category"), nullable=False
+        native_enum(NotificationCategory, "notification_category"), nullable=False
     )
     channel: Mapped[NotificationChannel] = mapped_column(
-        _enum(NotificationChannel, "notification_channel"), nullable=False
+        native_enum(NotificationChannel, "notification_channel"), nullable=False
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     """Whether this category reaches this student on this channel.

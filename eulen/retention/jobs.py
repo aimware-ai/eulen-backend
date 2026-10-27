@@ -43,7 +43,7 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import ANSWERED, Generation
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference.client import InferenceError, answer_of
 from eulen.inference.metered import AdmissionDeadlineError, MeteredInference
 from eulen.retention import recap as recaps
@@ -629,14 +629,7 @@ async def ensure_retention_schedules(database: Database, now: datetime) -> None:
     next Monday rather than immediately: a fresh deployment has no week of history to
     summarise, and running the sweep at boot would only walk an empty eligibility query.
     """
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            GENERATE_WEEKLY_RECAPS,
-            _next_monday(now),
-            reference=GENERATE_WEEKLY_RECAPS,
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": GENERATE_WEEKLY_RECAPS})
+    await ensure_system_schedule(database, GENERATE_WEEKLY_RECAPS, _next_monday(now))
 
 
 __all__ = [

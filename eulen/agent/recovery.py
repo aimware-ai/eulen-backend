@@ -44,7 +44,7 @@ from eulen.agent.jobs import CONTEXT_AGENT, RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import CouncilSession, CouncilStatus, DeepResearchRun, DeepResearchStatus
 from eulen.agent.runtime import AgentRuntime
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -149,12 +149,7 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
 
 async def ensure_agent_schedules(database: Database, now: datetime) -> None:
     """Make sure the sweep has a pending row (§24.4), due immediately."""
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            SWEEP_AGENT_RUNS, now, reference=SWEEP_AGENT_RUNS
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": SWEEP_AGENT_RUNS})
+    await ensure_system_schedule(database, SWEEP_AGENT_RUNS, now)
 
 
 __all__ = [

@@ -15,6 +15,7 @@ experience behaviour, which would make the instance under test a different produ
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any, Final
@@ -30,7 +31,7 @@ from tools.identity_bakeoff.candidates.base import (
     SocialOutcome,
     Tokens,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, wait_http, wait_postgres
 from tools.identity_bakeoff.flows import (
     Browser,
     code_in,
@@ -112,12 +113,7 @@ class Logto(Candidate):
             memory="1g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
-            ):
-                break
-            await _sleep(1.0)
+        await wait_postgres(self._db.name, "postgres")
         started = time.monotonic()
         await self._idp.start(
             network=self.env.network,
@@ -525,7 +521,7 @@ class Logto(Candidate):
                 client_id=self._app_id,
                 code_verifier=verifier,
             )
-            return _tokens(await self._resource_tokens(body))
+            return Tokens.from_response(await self._resource_tokens(body))
         except ApiError as error:
             text = str(error).lower()
             kind = (
@@ -548,7 +544,7 @@ class Logto(Candidate):
             client_id=self._app_id,
             resource=RESOURCE,
         )
-        return _tokens(body)
+        return Tokens.from_response(body)
 
     # ------------------------------------------------------------------ social
     async def social(
@@ -629,7 +625,7 @@ class Logto(Candidate):
                 client_id=self._app_id,
                 code_verifier=verifier,
             )
-            outcome.tokens = _tokens(await self._resource_tokens(body))
+            outcome.tokens = Tokens.from_response(await self._resource_tokens(body))
             outcome.status = "tokens"
             if replay_callback:
                 try:
@@ -690,7 +686,7 @@ class Logto(Candidate):
             after = (await self.env.http.get(self.jwks_url)).json()["keys"]
             if {k["kid"] for k in after} - old:
                 break
-            await _sleep(0.5)
+            await asyncio.sleep(0.5)
         return {
             "mechanism": "Management API: POST /configs/oidc/private-keys/rotate",
             "downtime_seconds": 0.0,
@@ -732,21 +728,6 @@ class ApiError(Exception):
         self.path = path
         self.body = body
         super().__init__(f"{status} {path}: {body}")
-
-
-async def _sleep(seconds: float) -> None:
-    import asyncio
-
-    await asyncio.sleep(seconds)
-
-
-def _tokens(body: dict[str, Any]) -> Tokens:
-    return Tokens(
-        access_token=str(body["access_token"]),
-        refresh_token=body.get("refresh_token"),
-        id_token=body.get("id_token"),
-        expires_in=body.get("expires_in"),
-    )
 
 
 def _is_form(response: Any) -> bool:

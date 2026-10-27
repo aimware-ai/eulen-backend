@@ -28,6 +28,7 @@ from eulen.knowledge.external.fetch import FetchLadder, ThrottledError
 from eulen.knowledge.external.websearch import SearchResult
 from tests.tools.recorded import RecordedWeb, install
 from tools import websearch_provider as harness
+from tools.paper_retrieval_comparison import mcnemar, paired, percentile
 from tools.spend import recorder
 
 ENGLISH_PAGE = (
@@ -443,14 +444,14 @@ async def test_a_throttled_host_is_counted_rather_than_merely_skipped() -> None:
 
 
 def test_the_statistics_handle_their_edges() -> None:
-    assert harness.mcnemar([1, 0], [1, 0]) == {
+    assert mcnemar([1, 0], [1, 0]) == {
         "only_a": 0,
         "only_b": 0,
         "discordant": 0,
         "p_value": 1.0,
     }
-    assert harness.paired([], [], random.Random(1))["n"] == 0
-    assert harness.percentile([], 0.5) != harness.percentile([], 0.5)
-    assert harness.percentile([3.0, 1.0, 2.0], 0.5) == 2.0
+    assert paired([], [], random.Random(1))["n"] == 0
+    assert percentile([], 0.5) != percentile([], 0.5)
+    assert percentile([3.0, 1.0, 2.0], 0.5) == 2.0
     assert harness.opaque("https://a.example/") == harness.opaque("https://a.example/")
     assert len(harness.opaque("https://a.example/")) == len("sha256:") + 32

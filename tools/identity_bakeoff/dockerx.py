@@ -248,6 +248,18 @@ async def wait_http(
     raise TimeoutError(f"{url} not ready after {timeout:.0f}s ({last})")
 
 
+async def wait_postgres(container: str, user: str) -> None:
+    """Poll `pg_isready` in `container` once a second until it accepts, for up to a minute.
+
+    Does not raise when the minute runs out: what the caller starts next fails against the database
+    with that service's own error, which says more than a timeout here would.
+    """
+    for _ in range(60):
+        if "accepting" in await adocker("exec", container, "pg_isready", "-U", user, check=False):
+            return
+        await asyncio.sleep(1.0)
+
+
 class Sampler:
     """Samples `docker stats` for a set of containers on a fixed cadence."""
 

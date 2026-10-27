@@ -50,7 +50,6 @@ from typing import Any, Final
 
 from sqlalchemy import (
     Boolean,
-    Enum,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -63,7 +62,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import FailureCause
-from eulen.data.base import Base, UserScopedMixin
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
 class MessageRole(StrEnum):
@@ -119,16 +118,6 @@ delivered, stored and charged (founder, 2026-10-17). So it counts wherever *a me
 answered* is the question — the follow-up jobs (§11.3), the streak (§17.2), §25.3's usage
 ratios. One set, so a reader cannot forget the second member as each of them once did.
 """
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
 
 
 class Thread(Base, UserScopedMixin):
@@ -245,7 +234,9 @@ class Message(Base):
     models no "branch" entity beyond this and `branch_root_id` (§7.3).
     """
 
-    role: Mapped[MessageRole] = mapped_column(_enum(MessageRole, "message_role"), nullable=False)
+    role: Mapped[MessageRole] = mapped_column(
+        native_enum(MessageRole, "message_role"), nullable=False
+    )
 
     author_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The participant whose action wrote this message (§16.5).
@@ -488,10 +479,10 @@ class Generation(Base, UserScopedMixin):
     """
 
     status: Mapped[GenerationStatus] = mapped_column(
-        _enum(GenerationStatus, "generation_status"), nullable=False
+        native_enum(GenerationStatus, "generation_status"), nullable=False
     )
 
-    purpose: Mapped[Purpose] = mapped_column(_enum(Purpose, "model_purpose"), nullable=False)
+    purpose: Mapped[Purpose] = mapped_column(native_enum(Purpose, "model_purpose"), nullable=False)
     """§9.4's closed enum, stored so a generation is classifiable without the ledger.
 
     The same value reaches §25.2's cost ledger through the reservation. Keeping it here
@@ -614,7 +605,7 @@ class Generation(Base, UserScopedMixin):
     """
 
     failure_cause: Mapped[FailureCause | None] = mapped_column(
-        _enum(FailureCause, "failure_cause"), default=None
+        native_enum(FailureCause, "failure_cause"), default=None
     )
     """Why this generation failed, in Eulen's own vocabulary, or null (§20.5, §25.3).
 
@@ -778,13 +769,13 @@ class TurnRequest(Base):
     admits it when it starts (§16.5's no pooling)."""
 
     kind: Mapped[TurnRequestKind] = mapped_column(
-        _enum(TurnRequestKind, "turn_request_kind"), nullable=False
+        native_enum(TurnRequestKind, "turn_request_kind"), nullable=False
     )
     mode: Mapped[TurnRequestMode] = mapped_column(
-        _enum(TurnRequestMode, "turn_request_mode"), nullable=False
+        native_enum(TurnRequestMode, "turn_request_mode"), nullable=False
     )
     status: Mapped[TurnRequestStatus] = mapped_column(
-        _enum(TurnRequestStatus, "turn_request_status"), nullable=False
+        native_enum(TurnRequestStatus, "turn_request_status"), nullable=False
     )
 
     content: Mapped[str] = mapped_column(nullable=False)

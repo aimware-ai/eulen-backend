@@ -26,7 +26,7 @@ from tools.identity_bakeoff.candidates.base import (
     Tokens,
     Unsupported,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, wait_http, wait_postgres
 from tools.identity_bakeoff.flows import (
     Browser,
     FollowResult,
@@ -35,6 +35,7 @@ from tools.identity_bakeoff.flows import (
     pkce_pair,
     query_of,
     random_token,
+    with_query_param,
 )
 
 IMAGE: Final = "quay.io/keycloak/keycloak:26.8.0"
@@ -104,12 +105,7 @@ class Keycloak(Candidate):
             memory="1g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "keycloak", check=False
-            ):
-                break
-            await _sleep(1.0)
+        await wait_postgres(self._db.name, "keycloak")
         started = time.monotonic()
         await self._idp.start(
             network=self.env.network,
@@ -333,7 +329,7 @@ class Keycloak(Candidate):
         body = response.json()
         if response.status_code != 200:
             raise SignInRefused(f"token endpoint: {body}")
-        return _tokens(body)
+        return Tokens.from_response(body)
 
     def _new_browser(self) -> Browser:
         return Browser(self.env.ca_file, self.env.mock_tls_port)
@@ -490,7 +486,7 @@ class Keycloak(Candidate):
         body = response.json()
         if response.status_code != 200:
             raise SignInRefused(f"refresh refused: {body}")
-        return _tokens(body)
+        return Tokens.from_response(body)
 
     # ------------------------------------------------------------------ social
     async def social(
@@ -527,7 +523,7 @@ class Keycloak(Candidate):
                 return outcome
             callback_url = hops.stopped_at
             if tamper_state:
-                callback_url = _with_param(callback_url, "state", "forged-state")
+                callback_url = with_query_param(callback_url, "state", "forged-state")
             response = await browser.request("GET", callback_url)
             result = await browser.follow(
                 response, callback_url, stop=lambda u: u.startswith(CLIENT_REDIRECT)
@@ -660,34 +656,10 @@ def _is_captcha(entry: dict[str, Any]) -> bool:
     return "captcha" in haystack or "turnstile" in haystack
 
 
-async def _sleep(seconds: float) -> None:
-    import asyncio
-
-    await asyncio.sleep(seconds)
-
-
-def _tokens(body: dict[str, Any]) -> Tokens:
-    return Tokens(
-        access_token=str(body["access_token"]),
-        refresh_token=body.get("refresh_token"),
-        id_token=body.get("id_token"),
-        expires_in=body.get("expires_in"),
-    )
-
-
 def _absolute(base: str, action: str) -> str:
     from urllib.parse import urljoin
 
     return urljoin(base, action)
-
-
-def _with_param(url: str, key: str, value: str) -> str:
-    from urllib.parse import parse_qsl, urlsplit
-
-    parts = urlsplit(url)
-    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
-    pairs.append((key, value))
-    return parts._replace(query=urlencode(pairs)).geturl()
 
 
 def _text_of(result: FollowResult) -> str:

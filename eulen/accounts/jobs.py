@@ -49,7 +49,7 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.accounts.identity import SIGNING_ALGORITHMS
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.security.jobs import CONTEXT_DATABASE, CONTEXT_HTTP, CONTEXT_SETTINGS
 
 logger = logging.getLogger(__name__)
@@ -224,10 +224,7 @@ async def ensure_accounts_schedules(database: Database, now: datetime) -> None:
     broke the provider's keys is noticed on the dispatcher's first poll rather than a quarter of an
     hour later."""
     for kind in (SWEEP_HOLDS, WATCH_IDENTITY):
-        async with database.session() as session:
-            inserted = await DueWorkRepository(session).ensure_scheduled(kind, now, reference=kind)
-        if inserted:
-            logger.info("System schedule created", extra={"due_work_kind": kind})
+        await ensure_system_schedule(database, kind, now)
 
 
 __all__ = [

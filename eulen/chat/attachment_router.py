@@ -51,7 +51,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    PrincipalDep,
+    release_reservation,
+)
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
@@ -319,7 +323,9 @@ async def create_attachment(
             # copy of that rule is how the retry stopped working.
             answered, discovered = await _settle_existing(request, session, principal, digest)
             if answered is not None:
-                await _return_reservation(request, principal, admission.reservation.id)
+                await release_reservation(
+                    request, principal.entitlements.subscription, admission.reservation.id
+                )
                 return answered
             retrying = discovered if discovered is not None else retrying
 
@@ -468,26 +474,6 @@ async def _settle_existing(
     ), None
 
 
-async def _return_reservation(
-    request: Request, principal: ConsumingPrincipalDep, reservation_id: uuid.UUID
-) -> None:
-    """Give back a hold nothing was ingested against (§18.5).
-
-    The mirror of `_enqueue`'s failure path: a request that ends without dispatching a job has read
-    no bytes and written no vectors, so the reservation goes back in full rather than expiring as a
-    charge for work nobody did. A student who double-taps a send must not pay for two ingestions of
-    one file — and must not pay for the one that never happened either.
-    """
-    accounts = accounts_runtime_of(request)
-    async with accounts.database.session() as session:
-        await accounts.credits.release_by_id(
-            session,
-            principal.entitlements.subscription,
-            reservation_id=reservation_id,
-            at=datetime.now(UTC),
-        )
-
-
 async def _after_duplicate(
     request: Request,
     principal: ConsumingPrincipalDep,
@@ -505,7 +491,7 @@ async def _after_duplicate(
     `None` where no competing row exists, which is not this race at all but a genuine constraint
     violation; the caller re-raises rather than disguising a defect as a success.
     """
-    await _return_reservation(request, principal, reservation_id)
+    await release_reservation(request, principal.entitlements.subscription, reservation_id)
     async with runtime_of(request).database.session() as session:
         answered, _ = await _settle_existing(request, session, principal, digest)
     return answered
@@ -579,14 +565,7 @@ async def _enqueue(
         if attachment is not None and attachment.ingest_status is IngestStatus.PENDING:
             attachment.ingest_status = IngestStatus.FAILED
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
-    accounts = accounts_runtime_of(request)
-    async with accounts.database.session() as session:
-        await accounts.credits.release_by_id(
-            session,
-            principal.entitlements.subscription,
-            reservation_id=reservation_id,
-            at=datetime.now(UTC),
-        )
+    await release_reservation(request, principal.entitlements.subscription, reservation_id)
     return False
 
 

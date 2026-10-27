@@ -7,14 +7,11 @@ depend on one.
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime, timedelta
 from typing import Final
 
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
-
-logger = logging.getLogger(__name__)
+from eulen.data.scheduling import ensure_system_schedule
 
 SWEEP_EXPORTS: Final = "sweep_exports"
 """The `due_work.kind` of the export recovery sweep, and its own system-owned reference."""
@@ -41,12 +38,7 @@ async def ensure_workspace_schedules(database: Database, now: datetime) -> None:
         (SWEEP_EXPORTS, EXPORT_SWEEP_INTERVAL),
         (SWEEP_REFERENCE_CONNECTIONS, REFERENCE_CONNECTION_SWEEP_INTERVAL),
     ):
-        async with database.session() as session:
-            inserted = await DueWorkRepository(session).ensure_scheduled(
-                kind, now + interval, reference=kind
-            )
-        if inserted:
-            logger.info("System schedule created", extra={"due_work_kind": kind})
+        await ensure_system_schedule(database, kind, now + interval)
 
 
 __all__ = [

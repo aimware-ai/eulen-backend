@@ -35,14 +35,18 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import CreditService, Recorded
+from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.subscriptions import Subscription
 from eulen.agent.toolloop import StopRequestedError
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE
@@ -107,6 +111,34 @@ def surrender(run: LeasedRun) -> None:
 def holds(run: LeasedRun, token: uuid.UUID) -> bool:
     """Whether `token` is still the lease on `run`: the fence on every write an executor makes."""
     return run.lease_token == token
+
+
+async def settle_or_release(
+    metering: CreditService,
+    session: AsyncSession,
+    run: LeasedRun,
+    subscription: Subscription,
+    *,
+    at: datetime,
+    reservation: Reservation | None = None,
+    recorded: Sequence[Recorded] = (),
+) -> None:
+    """Close the hold of a run that is ending without a delivery. The caller holds the row lock.
+
+    `reservation` is the hold when the caller already has it; otherwise the run's own is read. A
+    run that performed work is charged for exactly that (§12.3); one that performed none is
+    charged nothing and its whole hold goes back — a release, as a run that never started has
+    always been.
+    """
+    held = reservation
+    if held is None and run.reservation_id is not None:
+        held = await reservation_for(session, run.reservation_id)
+    if held is None:
+        return
+    if recorded or await metering.student_spend(session, held.id) > 0:
+        await metering.settle(session, subscription, reservation=held, calls=recorded, at=at)
+    else:
+        await metering.release(session, subscription, reservation=held, at=at)
 
 
 class RunGuard:
@@ -259,5 +291,6 @@ __all__ = [
     "holds",
     "job_id",
     "lease_is_live",
+    "settle_or_release",
     "surrender",
 ]

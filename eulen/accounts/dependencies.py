@@ -304,6 +304,22 @@ def runtime_of(request: Request) -> AccountsRuntime:
     return runtime
 
 
+async def release_reservation(
+    request: Request, subscription: Subscription, reservation_id: uuid.UUID
+) -> None:
+    """Give back the whole of a hold nothing was done against (§18.5).
+
+    For a request that ends without dispatching the work it reserved for — a duplicate it lost the
+    race to, or a job no worker received — so the reservation goes back in full rather than
+    expiring as a charge for work nobody did.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await runtime.credits.release_by_id(
+            session, subscription, reservation_id=reservation_id, at=datetime.now(UTC)
+        )
+
+
 async def _provision(
     request: Request,
     runtime: AccountsRuntime,

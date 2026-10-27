@@ -40,25 +40,14 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Enum, ForeignKeyConstraint, Index, Numeric, UniqueConstraint, text
+from sqlalchemy import ForeignKeyConstraint, Index, Numeric, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.metering import CREDIT_PRECISION, CREDIT_SCALE
 from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Tier
-from eulen.data.base import Base, UserScopedMixin
-
-
-def _enum(python_type: type[StrEnum], name: str) -> Enum:
-    """A native Postgres enum storing the members' values, not their names — the helper
-    `accounts/subscriptions.py` carries, for the reason it records there."""
-    return Enum(
-        python_type,
-        name=name,
-        native_enum=True,
-        values_callable=lambda enum_type: [member.value for member in enum_type],
-    )
+from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
 class StripeEvent(Base):
@@ -237,10 +226,12 @@ class SeatFallbackConsent(Base, UserScopedMixin):
     """Which authored wording the student agreed to (`accounts.copy.SEAT_FALLBACK_CONSENT`).
     A changed wording is a new version, and the old text stays in the code it was read from."""
 
-    language: Mapped[Language] = mapped_column(_enum(Language, "user_language"), nullable=False)
+    language: Mapped[Language] = mapped_column(
+        native_enum(Language, "user_language"), nullable=False
+    )
     """The language that wording was shown in — the account's own at the time (§22.1)."""
 
-    tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
     """The tier whose monthly price the wording named: the seat's, when consent was given."""
 
     amount_minor: Mapped[int] = mapped_column(nullable=False)
@@ -316,7 +307,7 @@ class SeatFallbackCharge(Base):
     """The seat term this charge carries on from: the `paid_through` that had passed."""
 
     state: Mapped[SeatFallbackState] = mapped_column(
-        _enum(SeatFallbackState, "seat_fallback_state"), nullable=False
+        native_enum(SeatFallbackState, "seat_fallback_state"), nullable=False
     )
 
     idempotency_key: Mapped[str] = mapped_column(unique=True, nullable=False)

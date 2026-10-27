@@ -9,14 +9,12 @@ function, and a change to either means a container restart — measured, not hid
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import secrets
 import time
 import uuid
 from typing import Any, Final
-from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -33,13 +31,14 @@ from tools.identity_bakeoff.candidates.base import (
     SocialOutcome,
     Tokens,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, adocker, wait_http, wait_postgres
 from tools.identity_bakeoff.flows import (
     links_in,
     parse_page,
     pkce_pair,
     query_of,
     random_token,
+    with_query_param,
 )
 
 IMAGE: Final = "supabase/gotrue:v2.197.0"
@@ -242,12 +241,7 @@ class SupabaseAuth(Candidate):
             memory="1g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
-            ):
-                break
-            await _sleep(1.0)
+        await wait_postgres(self._db.name, "postgres")
         await self._psql(_ROLES_SQL)
         await self._psql(_HOOK_SQL)
         started = time.monotonic()
@@ -324,7 +318,7 @@ class SupabaseAuth(Candidate):
             return SignUpOutcome("refused", f"{response.status_code} {response.text[:300]}")
         body = response.json()
         if body.get("access_token"):
-            return SignUpOutcome("tokens", "session issued at sign-up", _tokens(body))
+            return SignUpOutcome("tokens", "session issued at sign-up", Tokens.from_response(body))
         return SignUpOutcome("pending_verification", f"{response.status_code} user created")
 
     async def complete_verification(self, email: str) -> None:
@@ -357,7 +351,7 @@ class SupabaseAuth(Candidate):
                 "user_not_found": "no_account",
             }.get(code, "other")
             raise SignInRefused(str(code or body.get("msg") or body), kind)
-        return _tokens(body)
+        return Tokens.from_response(body)
 
     async def refresh(self, tokens: Tokens) -> Tokens:
         response = await self.env.http.post(
@@ -374,7 +368,7 @@ class SupabaseAuth(Candidate):
                 "user_not_found": "no_account",
             }.get(code, "other")
             raise SignInRefused(str(code or body.get("msg") or body), kind)
-        return _tokens(body)
+        return Tokens.from_response(body)
 
     # ------------------------------------------------------------------ social
     async def social(
@@ -414,7 +408,7 @@ class SupabaseAuth(Candidate):
             if form_fields is not None:
                 form_fields["state"] = form_fields.get("state", "") + "x"
             else:
-                callback_url = _replace_query(callback_url, "state", "forged-state")
+                callback_url = with_query_param(callback_url, "state", "forged-state")
 
         async def hit_callback() -> Any:
             if form_fields is not None:
@@ -449,7 +443,7 @@ class SupabaseAuth(Candidate):
             outcome.detail = f"token exchange refused: {body}"
             return outcome
         outcome.status = "tokens"
-        outcome.tokens = _tokens(body)
+        outcome.tokens = Tokens.from_response(body)
         if replay_callback:
             again = await hit_callback()
             replayed = await browser.follow(
@@ -494,25 +488,6 @@ class SupabaseAuth(Candidate):
             "provider": "turnstile",
             "applies_to": "sign-up and password sign-in (the client must send a token on both)",
         }
-
-
-async def _sleep(seconds: float) -> None:
-    await asyncio.sleep(seconds)
-
-
-def _tokens(body: dict[str, Any]) -> Tokens:
-    return Tokens(
-        access_token=str(body["access_token"]),
-        refresh_token=body.get("refresh_token"),
-        expires_in=body.get("expires_in"),
-    )
-
-
-def _replace_query(url: str, key: str, value: str) -> str:
-    parts = urlsplit(url)
-    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
-    pairs.append((key, value))
-    return parts._replace(query=urlencode(pairs)).geturl()
 
 
 def _hidden_fields(response: Any) -> dict[str, str] | None:
