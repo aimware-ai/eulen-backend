@@ -7,7 +7,7 @@ Created: 2026-09-06
 Phase 12's five tables: `notifications`, `notification_preferences`, `daily_activity`,
 `recaps` (§17) and `account_exports` (§25.4).
 
-**`outbound_events` is deliberately absent.** Migration 0003 created it in full — §23.3's
+**`outbound_events` is deliberately absent.** Migration 0002 created it in full — §23.3's
 schema has not changed, and Phase 12 adds the *sender*, which is code rather than columns.
 An outbox written before its sender existed and delivered once the sender arrived is the
 whole point of the split Phase 3 recorded.

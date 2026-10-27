@@ -14,13 +14,16 @@ be deployed when it goes out.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.analytics import outbox
 from eulen.analytics.outbox import (
     SCHEMA_VERSION,
     DeliveryStatus,
@@ -297,3 +300,163 @@ async def test_the_type_column_accepts_a_value_the_schema_does_not_enumerate(
     await session.flush()
 
     assert (await session.get(OutboundEvent, "hand-written")) is not None
+
+
+# ------------------------------------------- the recorded axis's bounds (§23.4, 0055) ---
+
+
+_BOUNDED_SETTINGS = ("statement_timeout", "idle_in_transaction_session_timeout")
+"""The timeouts `Outbox.record` sets on every Postgres; `transaction_timeout` joins them on 17+."""
+
+
+async def _server_major(session: AsyncSession) -> int:
+    return int((await session.execute(text("SHOW server_version_num"))).scalar_one()) // 10_000
+
+
+async def _settings_in_ms(session: AsyncSession, names: tuple[str, ...]) -> dict[str, int]:
+    rows = await session.execute(
+        text("SELECT name, setting FROM pg_settings WHERE name = ANY(:names)"),
+        {"names": list(names)},
+    )
+    return {str(name): int(setting) for name, setting in rows.tuples()}
+
+
+@pytest.fixture
+def one_second_bound(monkeypatch: pytest.MonkeyPatch) -> timedelta:
+    """The production bound, shortened so a test can outlast it without waiting five minutes."""
+    bound = timedelta(seconds=1)
+    monkeypatch.setattr(outbox, "RECORDING_TRANSACTION_BOUND", bound)
+    return bound
+
+
+async def _cause(session: AsyncSession) -> None:
+    """A state change in the same transaction as its event, so a test can see both roll back."""
+    occurred = datetime.now(UTC)
+    session.add(
+        OutboundEvent(
+            event_id="the-state-change",
+            event_type=EventType.USER_PLAN_CHANGED.value,
+            occurred_at=occurred,
+            payload={},
+            status=DeliveryStatus.PENDING.value,
+            next_attempt_at=occurred,
+        )
+    )
+    await session.flush()
+
+
+async def test_created_at_is_the_instant_of_the_insert_not_of_the_transaction(
+    session: AsyncSession,
+) -> None:
+    """`now()` is the transaction's start; a writer that waits before it records its event
+    would carry an instant from before its own insert, and a sweep already past that instant
+    would never look again. `clock_timestamp()` is the insert's own."""
+    began = (await session.execute(text("SELECT now()"))).scalar_one()
+    await session.execute(text("SELECT pg_sleep(1)"))
+
+    event = await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
+
+    assert event is not None
+    assert event.created_at - began >= timedelta(seconds=1)
+
+
+async def test_the_schema_defaults_created_at_to_the_statement_clock(
+    session: AsyncSession,
+) -> None:
+    """Asserted on the database, because Alembic does not compare server defaults and the
+    migration-against-model check would pass whatever the default were."""
+    default = (
+        await session.execute(
+            text(
+                "SELECT column_default FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'outbound_events' "
+                "AND column_name = 'created_at'"
+            )
+        )
+    ).scalar_one()
+
+    assert default == "clock_timestamp()"
+
+
+async def test_recording_bounds_its_own_transaction_and_no_other(database: Database) -> None:
+    """The bound is Postgres's own timeouts, set `LOCAL`: in force for the transaction that
+    recorded the event, and gone for the next one on the same connection, so nothing else the
+    product runs is governed by it. `transaction_timeout` is the hard bound wherever the server
+    has it — CI's Postgres does, so there this asserts all three."""
+    expected = int(outbox.RECORDING_TRANSACTION_BOUND.total_seconds() * 1000)
+    async with database.session() as session:
+        names: tuple[str, ...] = _BOUNDED_SETTINGS
+        if await _server_major(session) >= 17:
+            names = (*names, "transaction_timeout")
+        before = await _settings_in_ms(session, names)
+        await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
+        during = await _settings_in_ms(session, names)
+        await session.commit()
+        after = await _settings_in_ms(session, names)
+
+    assert during == dict.fromkeys(names, expected)
+    assert after == before
+
+
+async def test_work_after_recording_past_the_bound_fails_with_its_cause(
+    database: Database, one_second_bound: timedelta
+) -> None:
+    """The event and the state change it announces fail together (§23.3): a transaction that
+    keeps the database busy past the bound after recording commits neither."""
+    with pytest.raises(DBAPIError):
+        async with database.session() as session:
+            await _cause(session)
+            await Outbox(session).record(EventType.USER_PLAN_CHANGED, datetime.now(UTC), {})
+            await session.execute(text("SELECT pg_sleep(:seconds)"), {"seconds": 2})
+
+    async with database.session() as session:
+        assert await _all(session) == []
+
+
+async def test_an_open_session_held_past_the_bound_fails_with_its_cause(
+    database: Database, one_second_bound: timedelta
+) -> None:
+    """The outside call made with the session open — the stall a request handler can actually
+    meet. Postgres ends the idle session, so the commit has nothing to commit on."""
+    with pytest.raises(DBAPIError):
+        async with database.session() as session:
+            await _cause(session)
+            await Outbox(session).record(EventType.USER_PLAN_CHANGED, datetime.now(UTC), {})
+            await asyncio.sleep(2)
+
+    async with database.session() as session:
+        assert await _all(session) == []
+
+
+async def test_short_statements_past_the_bound_fail_where_the_server_has_a_transaction_timeout(
+    database: Database, one_second_bound: timedelta
+) -> None:
+    """The shape the statement and idle timeouts cannot see — each statement quick, none idle,
+    the transaction long. `transaction_timeout` (Postgres 17+) is what bounds it."""
+    async with database.session() as session:
+        if await _server_major(session) < 17:
+            pytest.skip("transaction_timeout exists from Postgres 17; CI's Postgres has it.")
+
+    with pytest.raises(DBAPIError):
+        async with database.session() as session:
+            await _cause(session)
+            await Outbox(session).record(EventType.USER_PLAN_CHANGED, datetime.now(UTC), {})
+            for _ in range(15):
+                await session.execute(text("SELECT pg_sleep(:seconds)"), {"seconds": 0.2})
+
+    async with database.session() as session:
+        assert await _all(session) == []
+
+
+async def test_time_spent_before_recording_is_not_counted(
+    database: Database, one_second_bound: timedelta
+) -> None:
+    """The bound starts where the row's instant does, so a transaction that waited before it
+    recorded its event — the lock wait `clock_timestamp()` exists for — still commits."""
+    async with database.session() as session:
+        await _cause(session)
+        await session.execute(text("SELECT pg_sleep(:seconds)"), {"seconds": 2})
+        await Outbox(session).record(EventType.USER_PLAN_CHANGED, datetime.now(UTC), {})
+
+    async with database.session() as session:
+        assert len(await _all(session)) == 2
