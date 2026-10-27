@@ -34,7 +34,6 @@ statement in full, including why the alternative is a decision rather than a lin
 
 from __future__ import annotations
 
-import time
 from typing import Any, Final
 
 import httpx2
@@ -45,12 +44,13 @@ from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     MAX_ABSTRACT_CHARACTERS,
     ProviderError,
+    descend_rungs,
     get_json,
     get_text,
+    paper_candidate,
     parse_xml,
 )
-from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.external.query import QueryPlan, Rung
 
 NAME: Final = "pubmed"
 ESEARCH: Final = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
@@ -172,23 +172,18 @@ class PubMedProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             if not members:
-                continue
-            candidates = await self._rung(
+                return ()
+            return await self._rung(
                 _entrez(members, rung.operator),
                 language=language,
                 limit=limit,
                 timeout=remaining,
             )
-            if candidates:
-                return candidates
-        return ()
+
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, expression: str, *, language: str, limit: int, timeout: float
@@ -274,26 +269,20 @@ def _as_candidate(article: Any, *, language: str) -> ExternalCandidate | None:
     if pmid:
         external["pmid"] = pmid
     signals = CredibilitySignals(doi=doi, external_ids=external, year=_year(article))
-    canonical = signals.key
-    if canonical is None:
-        return None
 
     title = _text(article.find(".//article-title"))
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=title or canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=title,
+        abstract=abstract,
         # PubMed publishes no per-record language; the turn's is a placeholder that the rung's
         # `LanguageResolver` replaces with the language the abstract is written in.
         language=language,
-        kind=DocumentKind.PAPER,
         url=(
             f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmcid}/"
             if pmcid
             else (f"https://doi.org/{doi}" if doi else "")
         ),
-        signals=signals,
-        external_ids=external,
     )
 
 

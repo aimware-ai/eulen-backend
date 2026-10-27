@@ -27,7 +27,6 @@ and is not relied on for coverage. What it is relied on for is the exclusion abo
 
 from __future__ import annotations
 
-import time
 from collections.abc import Sequence
 from typing import Any, Final
 from urllib.parse import quote
@@ -41,12 +40,13 @@ from eulen.knowledge.external.preprints import registrant_is_preprint
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
+    descend_rungs,
     get_json,
     int_field,
+    paper_candidate,
     text_field,
 )
-from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.external.query import QueryPlan, Rung
 
 NAME: Final = "crossref"
 WORKS_ENDPOINT: Final = "https://api.crossref.org/works"
@@ -179,20 +179,15 @@ class CrossrefProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             if not members:
-                continue
-            candidates = await self._rung(
+                return ()
+            return await self._rung(
                 _terms(members), language=language, limit=limit, timeout=remaining
             )
-            if candidates:
-                return candidates
-        return ()
+
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, terms: str, *, language: str, limit: int, timeout: float
@@ -472,20 +467,15 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         # supplement to the stack's coverage rather than a pillar of it.
         return None
     signals = _signals(item)
-    canonical = signals.key
-    if canonical is None:
-        return None
     titles = item.get("title")
     title = titles[0] if isinstance(titles, list) and titles else ""
     content_type = text_field(item, "type")
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=title.strip() if isinstance(title, str) and title.strip() else canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=title.strip() if isinstance(title, str) and title.strip() else "",
+        abstract=abstract,
         language=text_field(item, "language") or language,
-        kind=DocumentKind.PAPER,
         url=text_field(item, "URL", "url"),
-        signals=signals,
         # Crossref is the registrant for these DOIs and it has just said what the work is.
         # Reading the type here is what makes the §22.4 decision free and in-band for every
         # work this provider returns, rather than a second round trip (§10.7's preprint rule).

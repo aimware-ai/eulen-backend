@@ -54,7 +54,6 @@ outrank another provider's real count in a merge.
 from __future__ import annotations
 
 import re
-import time
 from typing import Any, Final
 
 import httpx2
@@ -65,12 +64,13 @@ from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
+    descend_rungs,
     get_json,
     int_field,
+    paper_candidate,
     text_field,
 )
-from eulen.knowledge.external.query import QueryPlan, normalise
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.external.query import QueryPlan, Rung, normalise
 
 NAME: Final = "core"
 WORKS_ENDPOINT: Final = "https://api.core.ac.uk/v3/search/works/"
@@ -137,21 +137,14 @@ class CoreProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             expression = _expression(members, rung.operator)
             if not expression:
-                continue
-            candidates = await self._rung(
-                expression, language=language, limit=limit, timeout=remaining
-            )
-            if candidates:
-                return candidates
-        return ()
+                return ()
+            return await self._rung(expression, language=language, limit=limit, timeout=remaining)
+
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, expression: str, *, language: str, limit: int, timeout: float
@@ -234,22 +227,16 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
     if not abstract:
         return None
     signals = _identity(item)
-    canonical = signals.key
-    if canonical is None:
-        return None
     declared = item.get("language")
     declared_code = text_field(declared, "code") if isinstance(declared, dict) else ""
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=text_field(item, "title") or canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=text_field(item, "title"),
+        abstract=abstract,
         # The declared language where CORE gave one, which it mostly does not; carried so the rung
         # can resolve it against the text and never trusted here (§10.7.1).
         language=declared_code or language,
-        kind=DocumentKind.PAPER,
         url=_locator(item, signals),
-        signals=signals,
-        external_ids=dict(signals.external_ids),
     )
 
 

@@ -25,7 +25,6 @@ version of it needs a rate per vendor rather than one number for all seven provi
 from __future__ import annotations
 
 import re
-import time
 from typing import Any, Final
 
 import httpx2
@@ -36,11 +35,12 @@ from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
+    descend_rungs,
     get_json,
+    paper_candidate,
     text_field,
 )
-from eulen.knowledge.external.query import QueryPlan, render
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.external.query import QueryPlan, Rung, render
 
 _HEADING_KEY = re.compile(r"h[0-9]+", re.IGNORECASE)
 """Springer's section-heading keys: `h1`, `h2`. Matched exactly rather than by a leading `h`, so
@@ -119,23 +119,18 @@ class SpringerProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             if not members:
-                continue
-            candidates = await self._rung(
+                return ()
+            return await self._rung(
                 render(members, rung.operator),
                 language=language,
                 limit=limit,
                 timeout=remaining,
             )
-            if candidates:
-                return candidates
-        return ()
+
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, query: str, *, language: str, limit: int, timeout: float
@@ -210,21 +205,16 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         return None
     doi = normalise_doi(text_field(item, "doi", "identifier"))
     signals = CredibilitySignals(doi=doi, year=_year(item))
-    canonical = signals.key
-    if canonical is None:
-        return None
-    return ExternalCandidate(
-        canonical_id=canonical,
-        title=text_field(item, "title") or canonical,
-        text=abstract,
+    return paper_candidate(
+        signals,
+        title=text_field(item, "title"),
+        abstract=abstract,
         # Springer's `language` is a declared field on the record rather than a detection, so
         # it is more trustworthy than OpenAlex's — but it is still carried rather than
         # trusted, because the rung resolves every provider's label from its own text and an
         # exception for one of them is an exception somebody has to remember.
         language=text_field(item, "language") or language,
-        kind=DocumentKind.PAPER,
         url=_url(item) or (f"https://doi.org/{doi}" if doi else ""),
-        signals=signals,
     )
 
 

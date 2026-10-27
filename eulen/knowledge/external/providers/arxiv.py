@@ -31,7 +31,6 @@ than creating a second citable copy of the same work.
 from __future__ import annotations
 
 import re
-import time
 from typing import Any, Final
 
 import httpx2
@@ -41,11 +40,12 @@ from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
 from eulen.knowledge.external.providers import (
     MAX_ABSTRACT_CHARACTERS,
+    descend_rungs,
     get_text,
+    paper_candidate,
     parse_xml,
 )
-from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.external.query import QueryPlan, Rung
 
 NAME: Final = "arxiv"
 QUERY_ENDPOINT: Final = "https://export.arxiv.org/api/query"
@@ -109,23 +109,18 @@ class ArxivProvider:
         if not rungs:
             return ()
 
-        deadline = time.monotonic() + timeout
-        for rung in rungs:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             if not members:
-                continue
-            candidates = await self._rung(
+                return ()
+            return await self._rung(
                 _search_query(members, rung.operator),
                 language=language,
                 limit=limit,
                 timeout=remaining,
             )
-            if candidates:
-                return candidates
-        return ()
+
+        return await descend_rungs(rungs, timeout=timeout, consult=consult)
 
     async def _rung(
         self, search_query: str, *, language: str, limit: int, timeout: float
@@ -199,23 +194,16 @@ def _as_candidate(entry: Any, *, language: str) -> ExternalCandidate | None:
         external_ids={"arxiv": identifier},
         year=_published_year(entry),
     )
-    canonical = signals.key
-    if canonical is None:
-        return None
-
-    return ExternalCandidate(
-        canonical_id=canonical,
+    return paper_candidate(
+        signals,
         title=_text(entry, f"{_ATOM}title") or identifier,
-        text=abstract,
+        abstract=abstract,
         # arXiv declares no per-item language and its corpus is effectively English. The turn's
         # language is only a placeholder here: the rung's `LanguageResolver` overwrites it with
         # the language the abstract is written in, so an English preprint found for an Arabic
         # question is an English candidate, kept, and not an "Arabic" one that then fails a check.
         language=language,
-        kind=DocumentKind.PAPER,
         url=f"https://arxiv.org/abs/{identifier}",
-        signals=signals,
-        external_ids={"arxiv": identifier},
     )
 
 

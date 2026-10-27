@@ -49,14 +49,17 @@ from __future__ import annotations
 import html
 import logging
 import re
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
 
+from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan
-from eulen.knowledge.external.query import QueryPlan
+from eulen.knowledge.external.query import QueryPlan, Rung
+from eulen.knowledge.models import DocumentKind
 
 logger = logging.getLogger(__name__)
 
@@ -508,6 +511,85 @@ def int_field(payload: object, *names: str) -> int | None:
     return None
 
 
+def paper_candidate(
+    signals: CredibilitySignals,
+    *,
+    title: str,
+    abstract: str,
+    language: str,
+    url: str,
+    registrant_preprint: bool | None = None,
+) -> ExternalCandidate | None:
+    """The candidate a registry-backed provider builds from one of its own records.
+
+    **The eight providers differ in where a field is found, never in what they build.** Every
+    one of them returns a `DocumentKind.PAPER` candidate whose canonical id is `signals.key`,
+    whose quotable text is the abstract it just extracted, whose credibility fields are the
+    `signals` it just derived, and whose title falls back to the canonical id when the record
+    named nothing. Writing that once leaves each provider module doing only what is specific
+    to its vendor's response shape.
+
+    `None` when the record carried nothing to file it under: `signals.key` is `None` for a
+    record with neither a DOI nor a provider id, and a candidate with no canonical id is a row
+    nothing can cite, deduplicate or refresh.
+
+    **`external_ids` comes from `signals`, not as its own argument, because it is the same
+    fact twice** — a provider that supplied an id built its `signals` from that id. Crossref
+    and Springer supply none, so their `signals` carry none and this yields
+    `ExternalCandidate`'s own empty default.
+    """
+    canonical = signals.key
+    if canonical is None:
+        return None
+    return ExternalCandidate(
+        canonical_id=canonical,
+        title=title or canonical,
+        text=abstract,
+        language=language,
+        kind=DocumentKind.PAPER,
+        url=url,
+        signals=signals,
+        external_ids=dict(signals.external_ids),
+        registrant_preprint=registrant_preprint,
+    )
+
+
+async def descend_rungs(
+    rungs: Sequence[Rung],
+    *,
+    timeout: float,
+    consult: Callable[[Rung, float], Awaitable[tuple[ExternalCandidate, ...]]],
+) -> tuple[ExternalCandidate, ...]:
+    """Walk one provider's query rungs until one answers, on one shared deadline (§10.7).
+
+    **This is not `retrieval.descend`.** That function walks §10.1.1's hierarchy of *source
+    kinds*, each of which reaches a provider; this one walks the queries a single provider is
+    asked, after `plans.select` has chosen it. The names differ because the ladders do.
+
+    **The ladder is the stack's common shape, not a provider's choice**: ask the
+    highest-precision question the analysis can build, and ask a wider one only if that found
+    nothing. What one rung *is* — a fielded Boolean, a bare term set, a rendered expression —
+    is the vendor's own business and is what `consult` does.
+
+    **The deadline is shared, which is the part worth writing once.** `timeout` bounds the
+    whole search rather than each request, so a slow first rung cannot buy the second a fresh
+    budget; the second is offered only what the first left. A rung reached with nothing left
+    is not asked at all, which is why this breaks instead of making a zero-second call.
+
+    `consult` returns what its rung produced, and an empty result means *ask the next one* —
+    the same outcome as a rung that had no query to send.
+    """
+    deadline = time.monotonic() + timeout
+    for rung in rungs:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        candidates = await consult(rung, remaining)
+        if candidates:
+            return candidates
+    return ()
+
+
 __all__ = [
     "MAX_ABSTRACT_CHARACTERS",
     "AcademicProvider",
@@ -515,9 +597,11 @@ __all__ = [
     "ProviderRateLimitedError",
     "ProviderRejectedError",
     "clean_abstract",
+    "descend_rungs",
     "get_json",
     "get_text",
     "int_field",
+    "paper_candidate",
     "parse_xml",
     "raise_for_status",
     "text_field",
