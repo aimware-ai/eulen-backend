@@ -46,7 +46,7 @@ from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.security.jobs import CONTEXT_DATABASE
 
 logger = logging.getLogger(__name__)
@@ -318,7 +318,4 @@ async def ensure_billing_schedules(database: Database, now: datetime) -> None:
     the process was down — rather than waiting an interval to start.
     """
     for kind in (SWEEP_STRIPE_EVENTS, SWEEP_INSTITUTIONAL_SEATS):
-        async with database.session() as session:
-            inserted = await DueWorkRepository(session).ensure_scheduled(kind, now, reference=kind)
-        if inserted:
-            logger.info("System schedule created", extra={"due_work_kind": kind})
+        await ensure_system_schedule(database, kind, now)

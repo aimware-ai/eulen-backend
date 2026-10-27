@@ -54,7 +54,7 @@ from eulen.analytics.sender import DrainResult, OutboxSender
 from eulen.analytics.streams import AnalyticsStreams, UsageRollup
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference.admission import AdmissionController
 from eulen.retention import notifications
 from eulen.retention.models import NotificationCategory
@@ -672,22 +672,14 @@ async def ensure_analytics_schedules(database: Database, now: datetime) -> None:
     works at all. §25.2's reconciliation is due at the next reconcilable day instead: until
     a day has ended there is nothing to compare.
     """
-    async with database.session() as session:
-        repository = DueWorkRepository(session)
-        for kind in (
-            DELIVER_OUTBOUND_EVENTS,
-            DELIVER_MEMORY_EVENTS,
-            SNAPSHOT_HEALTH,
-            ROLL_USAGE_WINDOWS,
-        ):
-            if await repository.ensure_scheduled(kind, now, reference=kind):
-                logger.info("System schedule created", extra={"due_work_kind": kind})
-        if await repository.ensure_scheduled(
-            RECONCILE_COST_LEDGER,
-            reconciliation.next_run(now),
-            reference=RECONCILE_COST_LEDGER,
-        ):
-            logger.info("System schedule created", extra={"due_work_kind": RECONCILE_COST_LEDGER})
+    for kind in (
+        DELIVER_OUTBOUND_EVENTS,
+        DELIVER_MEMORY_EVENTS,
+        SNAPSHOT_HEALTH,
+        ROLL_USAGE_WINDOWS,
+    ):
+        await ensure_system_schedule(database, kind, now)
+    await ensure_system_schedule(database, RECONCILE_COST_LEDGER, reconciliation.next_run(now))
 
 
 __all__ = [

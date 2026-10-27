@@ -47,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base
+from eulen.data.engine import Database
 
 logger = logging.getLogger(__name__)
 
@@ -320,3 +321,18 @@ class DueWorkRepository:
             update(DueWork).where(DueWork.id == work_id).values(**values),
             execution_options={"synchronize_session": False},
         )
+
+
+async def ensure_system_schedule(database: Database, kind: str, next_run_at: datetime) -> None:
+    """Make sure the recurring system-owned row for `kind` is pending (§24.4).
+
+    What every package's startup bootstrap does for each of its recurring jobs: the row is keyed
+    on the kind itself, inserted in its own transaction, and logged only when this call created or
+    took it over — so a restart that finds the row already pending stays quiet.
+    """
+    async with database.session() as session:
+        inserted = await DueWorkRepository(session).ensure_scheduled(
+            kind, next_run_at, reference=kind
+        )
+    if inserted:
+        logger.info("System schedule created", extra={"due_work_kind": kind})

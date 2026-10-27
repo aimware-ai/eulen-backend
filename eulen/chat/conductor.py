@@ -86,7 +86,7 @@ from eulen.chat.streaming import (
 from eulen.chat.turn import Interrupt, Opened
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference import context as assembly
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import library
@@ -1404,12 +1404,7 @@ async def sweep_and_reschedule(runtime: ChatRuntime, now: datetime) -> int:
 async def ensure_chat_schedules(database: Database, now: datetime) -> None:
     """Make sure the stalled-turn sweep has a pending row (§24.4). Due immediately, so a
     restart after an incident repairs what the incident left at once."""
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            SWEEP_STALLED_TURNS, now, reference=SWEEP_STALLED_TURNS
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": SWEEP_STALLED_TURNS})
+    await ensure_system_schedule(database, SWEEP_STALLED_TURNS, now)
 
 
 # ------------------------------------------------------------------- following ---

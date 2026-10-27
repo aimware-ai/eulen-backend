@@ -31,7 +31,7 @@ import httpx2
 
 from config.base import AppSettings
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.security.email_domains import (
     DisposableDomainRepository,
     fetch_domain_list,
@@ -97,14 +97,4 @@ async def ensure_system_schedules(database: Database, now: datetime) -> None:
     a fresh deployment ran with an empty blocklist for a day, and §5.1's signal is
     cheapest to have on the first signup rather than the thousandth.
     """
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            REFRESH_DISPOSABLE_DOMAINS,
-            now,
-            reference=REFRESH_DISPOSABLE_DOMAINS,
-        )
-    if inserted:
-        logger.info(
-            "System schedule created",
-            extra={"due_work_kind": REFRESH_DISPOSABLE_DOMAINS},
-        )
+    await ensure_system_schedule(database, REFRESH_DISPOSABLE_DOMAINS, now)

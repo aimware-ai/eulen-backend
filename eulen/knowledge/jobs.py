@@ -55,7 +55,7 @@ from sqlalchemy import update
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.scheduling import DueWorkRepository
+from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.knowledge import lifecycle
 from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
 from eulen.knowledge.ingestion.upload import IngestErrorReason
@@ -243,22 +243,8 @@ async def ensure_corpus_schedules(database: Database, now: datetime) -> None:
     retrieval — already holds without it. A fresh deployment has nothing superseded at all,
     so a sweep at boot would be a table scan that could not find anything.
     """
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            SWEEP_SUPERSEDED_CHUNKS,
-            now + timedelta(days=1),
-            reference=SWEEP_SUPERSEDED_CHUNKS,
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": SWEEP_SUPERSEDED_CHUNKS})
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            SWEEP_STALLED_INGESTIONS,
-            now + STALLED_SWEEP_INTERVAL,
-            reference=SWEEP_STALLED_INGESTIONS,
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": SWEEP_STALLED_INGESTIONS})
+    await ensure_system_schedule(database, SWEEP_SUPERSEDED_CHUNKS, now + timedelta(days=1))
+    await ensure_system_schedule(database, SWEEP_STALLED_INGESTIONS, now + STALLED_SWEEP_INTERVAL)
 
 
 __all__ = [
