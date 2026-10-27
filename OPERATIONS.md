@@ -694,7 +694,7 @@ presented — those rows say so.
 | `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
-| `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
+| `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
 | `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source; nothing fails |
 
 **Two rules that apply to every row.**
@@ -1985,6 +1985,34 @@ and for a born-digital one is Docling's time plus re-embedding. A student upload
 re-read; it is ingested under the current version when it is uploaded. A refusal for pages
 nothing could read is `parse_failed` to the student, and the log line
 `An upload could not be read` carries `ingestion_failure` naming the pages.
+
+**Reference-manager continuation** (no migration; founder decision 2026-10-27) changes the
+arguments of three queued jobs. `import_zotero`, `import_mendeley` and `import_reference_file`
+now take a position, the counts so far and the sync they belong to, because a library or file
+larger than `REFERENCE_MANAGER_IMPORT_MAX_ENTRIES` is written across several runs, each queuing
+the next. `api` also hands `import_reference_file` the file's declared SHA-256. Every new
+argument has a default, so a new worker runs any job an old `api` or worker queued. The reverse
+fails: an old worker cannot accept the new arguments. **So deploy `worker-long-running` before
+`api` for this release, and roll it back after `api`.** If a job does land on an old worker
+during the overlap, it fails after its retries. An EndNote upload must then be uploaded again,
+and a sync stops at `truncated` until the student syncs again (dedup skips what was already
+written). Nothing is written wrong.
+
+Each continuation is queued under one job id per sync and position. ARQ refuses that id while
+the job waits or runs, and for `KEEP_RESULT_SECONDS` (an hour) after it finishes. That window
+outlasts every retry, so a run retried after queuing its successor never starts a second
+chain (proved against a real Redis in `test_a_real_queue_takes_one_continuation_per_sync_and_position`).
+Three limits are accepted with it, because each costs work or a delay and never a wrong record:
+
+- **A retried run counts its own writes as `skipped`.** Its first attempt wrote the entries
+  and failed afterwards; the retry finds them already there. The Library is right; only the
+  sync's `imported`/`skipped` split is off, and only after a retry.
+- **"Sync now" during a continuing sync starts a second sync beside it.** Each is its own
+  chain, so neither is refused. Dedup keeps the Library right. The vendor is asked twice, and
+  the connection's outcome follows whichever run recorded last until both end at `ok`.
+- **A Zotero item deleted between two runs of a sync shifts the offsets after it**, so up to
+  as many items as were deleted are not read by that sync. The next sync, which starts at the
+  beginning, imports them.
 
 **0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
 `study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but

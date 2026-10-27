@@ -8,11 +8,15 @@ and there is nothing on this side of the boundary that benefits from a general-p
 library's escaping and formatting choices over doing it directly.
 
 **One canonical type, whatever the vendor called it.** The raw type a vendor gave is kept on
-the record (`item_type`, `raw_metadata`), and `canonical_type` reduces it to Eulen's own
-vocabulary so a Mendeley, RIS, BibTeX or EndNote article exports as `@article`/`JOUR` rather
-than the `@misc`/`GEN` every non-Zotero source used to fall through to — and so the venue is
-written to the field its entry type expects (`journal`, `booktitle`, `publisher`, `school`),
-not always to `publisher`.
+the record (`item_type`), and `canonical_type` reduces it to Eulen's own vocabulary so a
+Mendeley, RIS, BibTeX or EndNote article exports as `@article`/`JOUR` rather than the
+`@misc`/`GEN` every non-Zotero source used to fall through to — and so the venue is written to
+the field its entry type expects (`journal`, `booktitle`, `publisher`, `school`), not always to
+`publisher`.
+
+**Export reads the record's normalised columns**, not `raw_metadata`, with one exception: a
+thesis's degree, which no column holds and which decides between `@mastersthesis` and
+`@phdthesis` (`_thesis_degree`).
 
 **Two inputs, both defensible degradations of the same shape.** A `reference_import`
 Library item has a real `ReferenceImportRecord` behind it — full author/year/venue/DOI/abstract
@@ -34,7 +38,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from eulen.workspace.models import LibraryItem, ReferenceImportRecord
-from eulen.workspace.reference_manager.entries import canonical_type
+from eulen.workspace.reference_manager.entries import ItemType, canonical_type
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +56,12 @@ class Citable:
     abstract: str | None = None
     item_type: str = "misc"
     """A canonical `ItemType` value (`entries.canonical_type`), whatever the vendor called it."""
+
+    degree: str | None = None
+    """A thesis's degree in its source's own words (`Master's Thesis`, `PhD dissertation`)."""
+
+    degree_level: str | None = None
+    """`masters` or `doctoral` where a thesis's degree is known to be one, else `None`."""
 
 
 _BIBTEX_TYPES: Final[dict[str, str]] = {
@@ -129,6 +139,8 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
     """
     if record is not None:
         authors = tuple(_author_name(author) for author in record.authors)
+        item_type = canonical_type(record.item_type)
+        degree, level = _thesis_degree(record) if item_type is ItemType.THESIS else (None, None)
         return Citable(
             key=key_for(item.id.hex, record.title),
             title=record.title,
@@ -138,9 +150,44 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
             doi=record.doi,
             url=record.url,
             abstract=record.abstract,
-            item_type=canonical_type(record.item_type).value,
+            item_type=item_type.value,
+            degree=degree,
+            degree_level=level,
         )
     return Citable(key=key_for(item.id.hex, item.title), title=item.title)
+
+
+_MASTERS_PATTERN: Final = re.compile(
+    r"master|\bmathesis\b|\bm\.?\s?(?:a|s|sc|phil|res|eng)\b|ماجستير", re.IGNORECASE
+)
+"""A master's degree as sources write it: English, biblatex's `mathesis` key, and Arabic."""
+
+_DOCTORAL_PATTERN: Final = re.compile(
+    r"ph\.?\s?d|doctor|\bd\.?\s?phil\b|\bed\.?\s?d\b|دكتوراه", re.IGNORECASE
+)
+"""A doctorate as sources write it — `phdthesis` included — in English and Arabic."""
+
+
+def _thesis_degree(record: ReferenceImportRecord) -> tuple[str | None, str | None]:
+    """A thesis's degree as its source stated it, and whether that is a master's or a doctorate.
+
+    Every source collapses to one `thesis` type (`entries.canonical_type`), so the degree lives
+    only where the source wrote it: BibTeX's own entry type (`@mastersthesis`) or `type` field,
+    Zotero's `thesisType`, RIS's `M3` and EndNote's work type. Exporting every thesis as
+    `@phdthesis` stated a doctorate the record never claimed.
+    """
+    raw = record.raw_metadata or {}
+    if "ENTRYTYPE" in raw:  # a BibTeX record, whose other fields are BibTeX's
+        stated = raw.get("type")
+    else:
+        stated = raw.get("thesisType") or raw.get("type_of_work") or raw.get("work_type")
+    degree = str(stated).strip() if stated else None
+    entry_type = (record.item_type or "").casefold()
+    if entry_type == "mastersthesis" or (degree and _MASTERS_PATTERN.search(degree)):
+        return degree, "masters"
+    if entry_type == "phdthesis" or (degree and _DOCTORAL_PATTERN.search(degree)):
+        return degree, "doctoral"
+    return degree, None
 
 
 def _author_name(author: dict[str, object]) -> str:
@@ -160,6 +207,14 @@ def key_for(identifier: str, title: str) -> str:
 def to_bibtex(citable: Citable) -> str:
     entry_type = _BIBTEX_TYPES.get(citable.item_type, "misc")
     fields: list[tuple[str, str]] = [("title", citable.title)]
+    if citable.item_type == ItemType.THESIS.value:
+        if citable.degree_level == "masters":
+            entry_type = "mastersthesis"
+        elif citable.degree_level is None:
+            # BibTeX has no thesis type that claims no degree, so a thesis whose degree is not
+            # known to be a doctorate keeps `@phdthesis` with `type`, which every standard style
+            # prints in place of "PhD thesis" — the source's own words, or just "Thesis".
+            fields.append(("type", citable.degree or "Thesis"))
     if citable.authors:
         fields.append(("author", " and ".join(citable.authors)))
     if citable.year is not None:
@@ -202,6 +257,9 @@ def to_ris(citable: Citable) -> str:
         lines.append(f"PY  - {citable.year}")
     if citable.venue:
         lines.append(f"{_RIS_VENUE_TAG.get(ris_type, 'T2')}  - {_single_line(citable.venue)}")
+    if ris_type == "THES" and citable.degree:
+        # `M3`, RIS's type of work, is where a thesis's degree goes.
+        lines.append(f"M3  - {_single_line(citable.degree)}")
     if citable.abstract:
         lines.append(f"AB  - {_single_line(citable.abstract)}")
     if citable.doi:

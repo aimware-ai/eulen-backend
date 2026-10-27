@@ -181,8 +181,28 @@ def test_a_bibtex_file_that_cannot_be_read_is_refused() -> None:
 
 @pytest.mark.parametrize(
     ("year", "expected"),
-    [("1962", 1962), ("c. 1962 (reprinted)", 1962), ("62", None), ("", None), ("²⁰²⁰", None)],
-    ids=["plain", "embedded", "too-short", "empty", "not-ascii-digits"],
+    [
+        ("1962", 1962),
+        ("c. 1962 (reprinted)", 1962),
+        ("62", None),
+        ("", None),
+        ("²⁰²⁰", None),
+        ("1962///", 1962),
+        ("5/1/2019", 2019),
+        ("20190501", 2019),
+        ("123456", None),
+    ],
+    ids=[
+        "plain",
+        "embedded",
+        "too-short",
+        "empty",
+        "not-ascii-digits",
+        "ris-slashes",
+        "month-first",
+        "compact",
+        "no-year-run",
+    ],
 )
 def test_a_year_is_four_digits_or_nothing(year: str, expected: int | None) -> None:
     """A year that cannot be read as four decimal digits is absent rather than guessed —
@@ -309,3 +329,254 @@ def test_a_record_with_no_title_is_given_the_placeholder_dedup_ignores() -> None
     [endnote] = file_import.parse_endnote_xml(b"<xml><records><record></record></records></xml>")
 
     assert ris.title == bibtex.title == endnote.title == UNTITLED
+
+
+def test_a_bibtex_title_left_empty_is_a_record_with_no_title() -> None:
+    """`title = {}` used to reach the Library as an empty title and an empty retrieval chunk."""
+    [empty] = file_import.parse_bibtex(b"@article{k, title={}, year={2020}}")
+    [blank] = file_import.parse_bibtex(b"@article{k, title={  }, year={2020}}")
+
+    assert empty.title == blank.title == UNTITLED
+
+
+def test_a_bibtex_title_keeps_its_protected_words() -> None:
+    [whole] = file_import.parse_bibtex(b"@article{k, title={{Whole Braced Title}}}")
+    [inner] = file_import.parse_bibtex(b"@article{k, title={{IEEE} Standard for {X}}}")
+
+    assert whole.title == "Whole Braced Title"
+    assert inner.title == "{IEEE} Standard for {X}"
+
+
+# ---------------------------------------------------------------------------- biblatex ---
+
+
+BIBLATEX_SAMPLE = b"""@online{site, title={A Web Page}, url={https://example.org}, date={2021}}
+@thesis{t, title={A Thesis}, institution={University of Jordan}, type={mathesis}, date={2019}}
+@article{a, title={An Article}, journaltitle={Journal of Testing}, date={2021-05-03}}
+@dataset{d, title={A Dataset}, year={2022}}
+"""
+
+
+def test_biblatex_entry_types_are_imported_not_dropped() -> None:
+    """The parser's default drops every type outside classic BibTeX's fourteen."""
+    entries = file_import.parse_bibtex(BIBLATEX_SAMPLE)
+
+    assert [entry.title for entry in entries] == [
+        "A Web Page",
+        "A Thesis",
+        "An Article",
+        "A Dataset",
+    ]
+    assert [entry.item_type for entry in entries] == ["online", "thesis", "article", "dataset"]
+
+
+def test_a_file_of_nothing_but_biblatex_types_is_read() -> None:
+    [entry] = file_import.parse_bibtex(b"@online{w, title={Only Online}}")
+
+    assert entry.title == "Only Online"
+
+
+def test_biblatex_journaltitle_and_date_are_read() -> None:
+    article = file_import.parse_bibtex(BIBLATEX_SAMPLE)[2]
+
+    assert article.venue == "Journal of Testing"
+    assert article.year == 2021
+
+
+@pytest.mark.parametrize(
+    ("entry", "venue"),
+    [
+        (b"@phdthesis{t, title={T}, school={MIT}}", "MIT"),
+        (b"@mastersthesis{t, title={T}, school={MIT}}", "MIT"),
+        (b"@techreport{r, title={T}, institution={NASA}}", "NASA"),
+        (b"@inproceedings{c, title={T}, booktitle={Proc}, publisher={ACM}}", "Proc"),
+        (b"@book{b, title={T}, publisher={Press}}", "Press"),
+    ],
+)
+def test_the_venue_is_read_from_the_field_each_entry_type_keeps_it_in(
+    entry: bytes, venue: str
+) -> None:
+    """`school` and `institution` are what Eulen's own `.bib` export writes for a thesis and a
+    report, so an exported file read back used to lose them."""
+    [parsed] = file_import.parse_bibtex(entry)
+
+    assert parsed.venue == venue
+
+
+@pytest.mark.parametrize(
+    ("field", "names"),
+    [
+        ("{Johnson and Johnson}", ["Johnson and Johnson"]),
+        ("{{World Health Organization}}", ["World Health Organization"]),
+        ("{World Health Organization}", ["World Health Organization"]),
+        ("Kuhn, Thomas and Popper, Karl", ["Kuhn, Thomas", "Popper, Karl"]),
+        ("Kuhn, Thomas and {Johnson and Johnson}", ["Kuhn, Thomas", "Johnson and Johnson"]),
+        ("Kuhn, Thomas\n  and Popper, Karl", ["Kuhn, Thomas", "Popper, Karl"]),
+        ('M{\\"u}ller, J. and Smith, A.', ['M{\\"u}ller, J.', "Smith, A."]),
+    ],
+)
+def test_bibtex_names_split_only_outside_braces(field: str, names: list[str]) -> None:
+    """A braced name is one name: a corporate author was split into `{Johnson` and `Johnson}`."""
+    data = ("@article{k, title={T}, author={" + field + "}}").encode()
+
+    [entry] = file_import.parse_bibtex(data)
+
+    assert [author.literal for author in entry.authors] == names
+
+
+# ------------------------------------------------------------------ a damaged file ---
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"@article{a, title={A}}\n@article{b, title={B}",
+        b"@article{a, title={A}\n@article{b, title={B}}\n",
+    ],
+    ids=["cut-short", "unclosed-in-the-middle"],
+)
+def test_a_bibtex_file_with_an_entry_the_parser_could_not_close_is_refused(data: bytes) -> None:
+    """The parser drops such an entry and says nothing; the rest used to import as if it were
+    the whole file."""
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="incomplete"):
+        file_import.parse_bibtex(data)
+
+
+def test_biblatex_sets_and_xdata_are_not_imported_as_references() -> None:
+    """Containers of other entries' fields, not references: read as references they became
+    records titled "Untitled"."""
+    data = (
+        b"@set{s, entryset={a,b}}\n@xdata{x, publisher={P}}\n"
+        b"@article{a, title={A}, xdata={x}}\n@article{b, title={B}}\n"
+    )
+
+    assert [entry.title for entry in file_import.parse_bibtex(data)] == ["A", "B"]
+
+
+def test_a_line_of_a_field_that_starts_like_an_entry_is_part_of_that_field() -> None:
+    data = b"@article{a, title={A},\n  abstract={Write to\n@lab{x} for the data.}}\n"
+
+    [entry] = file_import.parse_bibtex(data)
+
+    assert entry.title == "A"
+
+
+def test_an_entry_with_no_fields_does_not_make_the_file_incomplete() -> None:
+    """The parser drops it, and there was nothing in it to lose."""
+    data = b"@article{a, title={A}}\n@article{b,\n}\n"
+
+    assert [entry.title for entry in file_import.parse_bibtex(data)] == ["A"]
+
+
+def test_a_parenthesised_entry_is_read_to_its_own_close() -> None:
+    data = b"@article(a, title={A (revised)})\n@book{b, title={B}}\n"
+
+    assert [entry.title for entry in file_import.parse_bibtex(data)] == ["A (revised)", "B"]
+
+
+def test_bibtex_commands_that_are_not_entries_are_not_counted_as_lost() -> None:
+    data = b'@string{j = {J}}\n@preamble{"x"}\n@comment{c}\n@article{a, title={A}, journal=j}\n'
+
+    [entry] = file_import.parse_bibtex(data)
+
+    assert entry.venue == "J"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"TY  - JOUR\nTI  - First\nER  - \n\nTY  - JOUR\nTI  - Second\n",
+        b"TY  - JOUR\nTI  - Only\n",
+        b"TY  - JOUR\nTI  - First\nTY  - BOOK\nTI  - Second\nER  - \n",
+    ],
+    ids=["cut-short", "one-record-no-er", "er-missing-in-the-middle"],
+)
+def test_a_ris_file_with_a_record_that_never_ends_is_refused(data: bytes) -> None:
+    """`rispy` keeps a record only at its `ER`: the last of a cut-short file vanished, and one
+    missing its `ER` merged into the next."""
+    with pytest.raises(file_import.UnrecognisedReferenceFileError, match="incomplete"):
+        file_import.parse_ris(data)
+
+
+@pytest.mark.parametrize("encoding", ["UTF-8-BOM", "unicode", "x-nonsense"])
+def test_an_xml_declaration_naming_no_known_encoding_is_refused(encoding: str) -> None:
+    """The parser raises `LookupError` for it, which escaped the boundary and was retried."""
+    data = (
+        f'<?xml version="1.0" encoding="{encoding}"?>'
+        "<xml><records><record><rec-number>1</rec-number></record></records></xml>"
+    ).encode()
+
+    with pytest.raises(file_import.UnrecognisedReferenceFileError):
+        file_import.parse_endnote_xml(data)
+
+
+# ------------------------------------------------------------- EndNote's style runs ---
+
+
+MULTI_RUN_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
+<xml><records><record>
+  <rec-number>42</rec-number>
+  <ref-type name="Journal Article">17</ref-type>
+  <contributors><authors>
+    <author><style face="normal">Lovelace, </style><style face="bold">Ada</style></author>
+  </authors></contributors>
+  <titles>
+    <title>
+      <style face="normal">The role of </style>
+      <style face="italic">Escherichia coli</style>
+      <style face="normal"> in gut health</style>
+    </title>
+    <secondary-title><style face="italic">Journal of </style><style>Microbiology</style>
+    </secondary-title>
+  </titles>
+  <abstract><style>A study of </style><style face="italic">Drosophila</style>
+    <style> genetics.</style></abstract>
+</record></records></xml>
+"""
+
+
+def test_an_endnote_field_split_into_formatting_runs_is_read_whole() -> None:
+    """EndNote writes a value as one `<style>` per stretch of formatting; only the first was
+    read, so an italic species name cut a title short."""
+    [entry] = file_import.parse_endnote_xml(MULTI_RUN_XML)
+
+    assert entry.title == "The role of Escherichia coli in gut health"
+    assert entry.venue == "Journal of Microbiology"
+    assert entry.abstract == "A study of Drosophila genetics."
+    assert [author.literal for author in entry.authors] == ["Lovelace, Ada"]
+    assert entry.raw["title"] == entry.title
+
+
+def test_an_endnote_web_page_keeps_its_web_url_and_the_doi_in_it() -> None:
+    xml = (
+        b"<xml><records><record><titles><title>A page</title></titles>"
+        b"<urls><web-urls><url>https://doi.org/10.1234/web</url></web-urls></urls>"
+        b"</record></records></xml>"
+    )
+
+    [entry] = file_import.parse_endnote_xml(xml)
+
+    assert entry.url == "https://doi.org/10.1234/web"
+    assert entry.doi == "https://doi.org/10.1234/web"
+
+
+def test_two_endnote_records_that_differ_only_outside_the_old_five_fields_differ_in_raw() -> None:
+    """A record with nothing else to dedup by is recognised by `raw` alone, which held five
+    fields: two different untitled works with one `rec-number` were taken for one."""
+
+    def record(doi: str, author: str, kind: str) -> bytes:
+        return (
+            f'<xml><records><record><rec-number>1</rec-number><ref-type name="{kind}">17'
+            f"</ref-type><contributors><authors><author>{author}</author></authors>"
+            f"</contributors><electronic-resource-num>{doi}</electronic-resource-num>"
+            "</record></records></xml>"
+        ).encode()
+
+    [first] = file_import.parse_endnote_xml(record("10.1000/aaa", "Ada", "Journal Article"))
+    [second] = file_import.parse_endnote_xml(record("10.1000/bbb", "Grace", "Book"))
+
+    assert first.raw != second.raw
+    assert (
+        file_import.parse_endnote_xml(record("10.1000/aaa", "Ada", "Journal Article"))[0].raw
+        == first.raw
+    )

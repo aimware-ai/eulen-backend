@@ -335,8 +335,10 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     raw_metadata: Mapped[dict[str, Any]] = mapped_column(
         JSONB(none_as_null=True), server_default=sql_text("'{}'"), nullable=False
     )
-    """The imported record in full, for faithful BibTeX/RIS rendering. The normalised
-    columns above are what dedup and search read; this is what export reads."""
+    """The imported record in full, as its source gave it. The normalised columns above are
+    what dedup, search and BibTeX/RIS export read; export reads this only for a thesis's
+    degree, which no column holds (`bibliography._thesis_degree`), and a file import's
+    record with nothing else to dedup by is recognised by it (`service._same_record`)."""
 
 
 class ReferenceManagerConnection(Base, UserScopedMixin):
@@ -385,8 +387,9 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
 
     last_sync_at: Mapped[datetime | None] = mapped_column(default=None)
     last_sync_outcome: Mapped[str | None] = mapped_column(default=None)
-    """How the last sync ended: `ok`, `rate_limited`, `unauthorized` or `provider_error`
-    (`connections.SyncOutcome`). A typed code, for a client to write its own copy for (§26.3)."""
+    """How the last sync ended: `ok`, `truncated`, `rate_limited`, `unauthorized`,
+    `provider_error` or `tokens_unreadable` (`connections.SyncOutcome`). A typed code, for a
+    client to write its own copy for (§26.3)."""
 
     last_sync_imported: Mapped[int | None] = mapped_column(Integer, default=None)
     last_sync_skipped: Mapped[int | None] = mapped_column(Integer, default=None)

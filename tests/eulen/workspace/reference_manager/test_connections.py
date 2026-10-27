@@ -278,6 +278,39 @@ async def test_a_plain_token_from_before_encryption_is_sealed_the_next_time_it_i
     assert "plain-secret" not in str(stored)
 
 
+async def test_a_heal_writes_what_the_row_holds_now_not_what_was_read_before(
+    database: Database,
+) -> None:
+    """Healing writes the tokens back. Read without the row's lock it sealed the copy it had read
+    — so a refresh token another transaction had rotated in meanwhile was overwritten by the
+    spent one. It now locks the row and reads it again before it writes."""
+    box, user = _box("k1"), await _student(database)
+    async with database.session() as session:
+        session.add(_row(user, MENDELEY, refresh_token="spent-rt"))
+
+    async with database.session() as session:
+        stale = await connections.find(session, user, MENDELEY)
+        assert stale is not None and stale.refresh_token == "spent-rt"
+        # A Mendeley refresh elsewhere rotates the refresh token while this session holds the
+        # old copy — written plain here, so the row still needs a heal when it is read again.
+        async with database.session() as other:
+            await other.execute(
+                text(
+                    "UPDATE reference_manager_connections SET refresh_token = 'rotated-rt' "
+                    "WHERE user_id = :u AND vendor = :v"
+                ),
+                {"u": user, "v": MENDELEY.value},
+            )
+
+        loaded = await connections.load(session, box, user, MENDELEY)
+
+    assert loaded is not None and loaded[1].refresh_token == "rotated-rt"
+    async with database.session() as session:
+        reread = await connections.load(session, box, user, MENDELEY)
+    assert reread is not None and reread[1].refresh_token == "rotated-rt"
+    assert (await _stored(database, user, MENDELEY))["refresh_token"].startswith(secretbox.PREFIX)
+
+
 async def test_reading_a_token_sealed_under_an_older_key_reseals_it_under_the_current_one(
     database: Database,
 ) -> None:

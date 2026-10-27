@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
-from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.data.objects import StoragePrefix, named_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.secretbox import SecretBoxError
 from eulen.worker import queue_for
@@ -129,8 +129,8 @@ class ConnectionView(BaseModel):
     connected_at: datetime
     last_sync_at: datetime | None = None
     last_sync_outcome: str | None = None
-    """`ok`, `truncated`, `rate_limited`, `unauthorized` or `provider_error`
-    (`connections.SyncOutcome`)."""
+    """`ok`, `truncated`, `rate_limited`, `unauthorized`, `provider_error` or
+    `tokens_unreadable` (`connections.SyncOutcome`)."""
 
     last_sync_imported: int | None = None
     last_sync_skipped: int | None = None
@@ -473,8 +473,7 @@ class FileImportRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     bytes: int = Field(gt=0)
     sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
-    """Validated here rather than left to the storage key: `content_addressed_key` refuses
-    anything but a hex digest by raising, which reached a student as a `500`."""
+    """The file's SHA-256, which the import job checks the uploaded bytes against."""
 
 
 class FileImportResponse(BaseModel):
@@ -509,7 +508,14 @@ async def import_endnote_file(
         _unconfigured()
 
     digest = body.sha256.casefold()
-    key = content_addressed_key(StoragePrefix.TEMPORARY, digest)
+    # **A key of this request's own, never one derived from the declared digest.** No row
+    # records who an upload belongs to, so a content-addressed key made every student who
+    # declared one file's digest share one object: the first import deleted it under the
+    # second (which then reported `upload_not_received` for an upload that had landed), and a
+    # student who named another's digest could put their own bytes in its place. A fresh
+    # identifier is known only to this request and the job it dispatches; the job checks the
+    # bytes that landed against `digest`, as every other upload path does.
+    key = named_key(StoragePrefix.TEMPORARY, str(uuid.uuid4()))
 
     # Dispatched before an upload URL is handed out, and refused if it cannot be: the job
     # is what imports the file, so a URL with no job behind it invited an upload nothing
@@ -523,6 +529,7 @@ async def import_endnote_file(
             str(principal.user_id),
             body.filename,
             key,
+            digest,
             _queue_name=queue_for(import_reference_file.__name__).value,
         )
     except BROKER_UNAVAILABLE as error:

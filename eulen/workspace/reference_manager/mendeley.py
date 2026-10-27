@@ -163,20 +163,43 @@ def _retry_after(response: httpx2.Response) -> float:
     return delay.total_seconds() if delay is not None else 60.0
 
 
+@dataclass(frozen=True, slots=True)
+class Fetched:
+    """What one run read of a library, and where the next run starts."""
+
+    entries: tuple[ImportedEntry, ...]
+    resume_marker: str | None
+    """Mendeley's marker for the page the next run reads, or `None` where this run reached the
+    library's end."""
+
+    wait_seconds: float = 0.0
+    """How long Mendeley asked to be left alone before that next run, where it is what stopped
+    this one; `0` where the run stopped at its ceiling."""
+
+    limited: bool = False
+    """Whether Mendeley's refusal, rather than the run's ceiling, is what ended this run."""
+
+
 async def fetch_documents(
     http: httpx2.AsyncClient,
     *,
     credentials: MendeleyCredentials,
     max_entries: int,
-) -> tuple[ImportedEntry, ...]:
-    """Every document in this student's Mendeley library (§16.1).
+    marker: str | None = None,
+) -> Fetched:
+    """Up to `max_entries` documents of this student's Mendeley library, from the page `marker`
+    names — the first page where it is `None` (§16.1).
+
+    **One run of a sync, not the whole of it**, exactly as `zotero.fetch_items` is: a library
+    larger than one run writes is read across several, each from the marker the last one stopped
+    at, and a rate limit after the first page ends the run with what it read rather than throwing
+    it away. Only a run that read nothing raises `MendeleyRateLimitedError`.
 
     `view=all` asks for the fuller document representation — authors, year, DOI,
     source (journal/book) — rather than the bare-id default, which is what the
     normalised `ImportedEntry` fields below actually need.
     """
     entries: list[ImportedEntry] = []
-    marker: str | None = None
     while len(entries) < max_entries:
         limit = min(DOCUMENTS_PAGE_SIZE, max_entries - len(entries))
         params = {"limit": str(limit), "view": "all"}
@@ -192,21 +215,34 @@ async def fetch_documents(
         )
         if response.status_code == httpx2.codes.UNAUTHORIZED:
             raise MendeleyUnauthorizedError("Mendeley refused the access token")
-        if response.status_code == httpx2.codes.TOO_MANY_REQUESTS:
-            raise MendeleyRateLimitedError(_retry_after(response))
+        if response.status_code == httpx2.codes.TOO_MANY_REQUESTS or (
+            response.status_code == httpx2.codes.SERVICE_UNAVAILABLE
+            and "retry-after" in response.headers
+        ):
+            if not entries:
+                raise MendeleyRateLimitedError(_retry_after(response))
+            return Fetched(
+                entries=tuple(entries),
+                resume_marker=marker,
+                wait_seconds=_retry_after(response),
+                limited=True,
+            )
         if response.status_code != httpx2.codes.OK:
             raise MendeleyError(f"Mendeley documents call failed: {response.status_code}")
         page = response.json()
         if not isinstance(page, list) or not page:
-            break
-        entries.extend(_from_mendeley_document(item) for item in page if isinstance(item, dict))
+            return Fetched(entries=tuple(entries), resume_marker=None)
+        # Never more than was asked for, so a run stays within its ceiling.
+        entries.extend(
+            _from_mendeley_document(item) for item in page[:limit] if isinstance(item, dict)
+        )
         marker = _next_marker(response.headers.get("link", ""))
         if marker is None:
             # Mendeley's own signal that there is no next page — the definitive one,
             # since a marker-based cursor gives no other way to tell a short final page
             # from a short page in the middle of a longer result (§16.1).
-            break
-    return tuple(entries[:max_entries])
+            return Fetched(entries=tuple(entries), resume_marker=None)
+    return Fetched(entries=tuple(entries), resume_marker=marker)
 
 
 def _next_marker(link_header: str) -> str | None:
@@ -265,6 +301,7 @@ def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
 
 
 __all__ = [
+    "Fetched",
     "MendeleyCredentials",
     "MendeleyError",
     "MendeleyRateLimitedError",

@@ -18,19 +18,24 @@ a local file or exhausting memory.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
+from typing import Final
 from xml.etree.ElementTree import Element  # the shared type only; parsing goes through defusedxml
 
 import bibtexparser
 import rispy
+from bibtexparser.bparser import BibTexParser
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
+from rispy.parser import RisParser
 
 from eulen.workspace.reference_manager.entries import (
     UNTITLED,
     Author,
     ImportedEntry,
     normalise_doi,
+    year_from_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,15 +48,30 @@ class UnrecognisedReferenceFileError(ValueError):
 
 def parse_ris(data: bytes) -> tuple[ImportedEntry, ...]:
     """A `.ris` export — EndNote's, or any vendor's RIS interchange (§16.1)."""
+    # `utf-8-sig`: EndNote writes RIS with a byte-order mark, and a mark left in front of
+    # the first `TY` tag makes `rispy` read a valid export as one with no entries.
+    text = data.decode("utf-8-sig", errors="replace")
     try:
-        # `utf-8-sig`: EndNote writes RIS with a byte-order mark, and a mark left in front of
-        # the first `TY` tag makes `rispy` read a valid export as one with no entries.
-        records = rispy.loads(data.decode("utf-8-sig", errors="replace"))
+        records = rispy.loads(text)
     except Exception as error:
         raise UnrecognisedReferenceFileError(f"not a readable RIS file: {error}") from error
+    # `rispy` keeps a record only once its `ER` line is read, so a file cut short loses its last
+    # record without a word, and a record missing its `ER` swallows the one after it. Every `TY`
+    # line opens a record, so fewer records than `TY` lines is a damaged file — refused whole,
+    # rather than imported as if it were all there.
+    opened = sum(1 for line in text.split("\n") if _RIS_LINES.parse_line(line)[0] == "TY")
+    if len(records) != opened:
+        raise UnrecognisedReferenceFileError(
+            f"the RIS file is incomplete: {opened} records begin and {len(records)} end"
+        )
     if not records:
         raise UnrecognisedReferenceFileError("the RIS file contains no entries")
     return tuple(_from_ris(record) for record in records)
+
+
+_RIS_LINES: Final = RisParser()
+"""Reads one line the way `rispy.loads` does, so the record count it is checked against comes
+from the same tagging."""
 
 
 def _from_ris(record: dict[str, object]) -> ImportedEntry:
@@ -80,7 +100,7 @@ def _from_ris(record: dict[str, object]) -> ImportedEntry:
     return ImportedEntry(
         title=str(record.get("title") or record.get("primary_title") or UNTITLED),
         authors=authors,
-        year=_parse_year(str(year_raw) if year_raw is not None else None),
+        year=year_from_date(str(year_raw) if year_raw is not None else None),
         # `DO` is the DOI tag, but older EndNote exports and several publisher exports leave it
         # out and carry the identifier in `UR` (as a resolver link) or in `M3` (the "type of
         # work" tag, used as a free field).
@@ -94,27 +114,162 @@ def _from_ris(record: dict[str, object]) -> ImportedEntry:
 
 
 def parse_bibtex(data: bytes) -> tuple[ImportedEntry, ...]:
-    """A `.bib` export (§16.1)."""
+    """A `.bib` export (§16.1), BibTeX or biblatex."""
+    text = data.decode("utf-8", errors="replace")
     try:
-        library = bibtexparser.loads(data.decode("utf-8", errors="replace"))
+        # `ignore_nonstandard_types=False`: by default the parser discards every entry whose type
+        # is not one of classic BibTeX's fourteen, before it is ever returned — so biblatex's
+        # `@online`, `@thesis`, `@report`, `@dataset` and `@software`, which every Zotero (Better
+        # BibTeX) export writes, vanished, and a file of nothing else was refused as unreadable.
+        library = bibtexparser.loads(text, parser=BibTexParser(ignore_nonstandard_types=False))
     except Exception as error:
         raise UnrecognisedReferenceFileError(f"not a readable BibTeX file: {error}") from error
-    if not library.entries:
+    entries = [
+        entry
+        for entry in library.entries
+        if entry.get("ENTRYTYPE", "").casefold() not in _BIBTEX_NON_REFERENCES
+    ]
+    # The parser drops an entry it cannot close — a file cut short loses its last one, and an
+    # entry missing its closing brace takes itself out — and reports nothing. Fewer entries read
+    # than begin is a damaged file, refused whole rather than imported as if it were all there.
+    begun = _bibtex_entries_begun(text)
+    if len(entries) < begun:
+        raise UnrecognisedReferenceFileError(
+            f"the BibTeX file is incomplete: {begun} entries begin and {len(entries)} could be read"
+        )
+    if not entries:
         raise UnrecognisedReferenceFileError("the BibTeX file contains no entries")
-    return tuple(_from_bibtex(entry) for entry in library.entries)
+    return tuple(_from_bibtex(entry) for entry in entries)
+
+
+_BIBTEX_ENTRY_START: Final = re.compile(r"^[ \t]*@([A-Za-z]+)[ \t]*[{(]", re.MULTILINE)
+"""Where an entry begins: `@type{` or `@type(` at the start of a line."""
+
+_BIBTEX_NON_REFERENCES: Final = frozenset({"comment", "preamble", "string", "set", "xdata"})
+"""The `@` commands that are no reference of their own: BibTeX's comment, preamble and macro
+definitions, and biblatex's `@set` (a group of other entries) and `@xdata` (fields other entries
+inherit). Read as references, the last two became records titled "Untitled"."""
+
+
+def _bibtex_entries_begun(text: str) -> int:
+    """How many references `text` begins, each read to its own closing delimiter.
+
+    An entry is skipped whole once it is found, so an `@word{` on a line of its abstract is part
+    of that abstract and not a second entry; an entry with no field is no reference and the parser
+    rightly drops it. One that never closes makes the file incomplete.
+    """
+    begun = 0
+    position = 0
+    while (start := _BIBTEX_ENTRY_START.search(text, position)) is not None:
+        opener = start.end() - 1
+        end = _closing_delimiter(text, opener)
+        if end is None:
+            raise UnrecognisedReferenceFileError(
+                "the BibTeX file is incomplete: an entry never closes"
+            )
+        kind = start.group(1).casefold()
+        if kind not in _BIBTEX_NON_REFERENCES and "=" in text[opener + 1 : end]:
+            begun += 1
+        position = end + 1
+    return begun
+
+
+def _closing_delimiter(text: str, opener: int) -> int | None:
+    """Where the entry opened by the `{` or `(` at `opener` closes, or `None` if it never does.
+
+    Braces inside a field nest, and a `)` inside braces is text, so only the delimiter at the
+    entry's own level closes it.
+    """
+    parenthesised = text[opener] == "("
+    depth = 0
+    for index in range(opener + 1, len(text)):
+        character = text[index]
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            if depth == 0:
+                return None if parenthesised else index
+            depth -= 1
+        elif character == ")" and parenthesised and depth == 0:
+            return index
+    return None
+
+
+_AUTHOR_SEPARATOR: Final = re.compile(r"\s+and\s+", re.IGNORECASE)
+
+
+def _bibtex_names(field: str) -> tuple[Author, ...]:
+    """A BibTeX name list, split on the ` and ` that separates names, never one inside braces.
+
+    Braces are how BibTeX protects a name from being split or reordered: `{Johnson and Johnson}`
+    and `{World Health Organization}` are each one corporate author. Splitting the raw field on
+    ` and ` read the first as two people, `{Johnson` and `Johnson}`; and a name that is wholly
+    braced keeps its braces as markup, not as part of the name.
+    """
+    names: list[str] = []
+    depth = 0
+    start = 0
+    position = 0
+    while position < len(field):
+        character = field[position]
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and (separator := _AUTHOR_SEPARATOR.match(field, position)):
+            names.append(field[start:position])
+            start = position = separator.end()
+            continue
+        position += 1
+    names.append(field[start:])
+    return tuple(Author(literal=name) for raw in names if (name := _unbraced(raw.strip())))
+
+
+def _unbraced(value: str) -> str:
+    """`value` without the braces that wrap the whole of it, however many pairs there are.
+
+    Only a pair that encloses everything is markup to remove; `{IEEE} Standard` keeps its
+    braces' content and loses nothing, and `{A} and {B}` is not one braced value.
+    """
+    while value.startswith("{") and value.endswith("}") and _closes_at_end(value):
+        value = value[1:-1].strip()
+    return value
+
+
+def _closes_at_end(value: str) -> bool:
+    """Whether the brace that opens `value` is the one that closes it."""
+    depth = 0
+    for index, character in enumerate(value):
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return index == len(value) - 1
+    return False
 
 
 def _from_bibtex(entry: dict[str, str]) -> ImportedEntry:
-    author_field = entry.get("author", "")
-    authors = tuple(
-        Author(literal=name.strip()) for name in author_field.split(" and ") if name.strip()
-    )
     return ImportedEntry(
-        title=entry.get("title", UNTITLED).strip("{}"),
-        authors=authors,
-        year=_parse_year(entry.get("year")),
+        # A title the file leaves empty (`title = {}`) is a record with no title, as one with no
+        # `title` field at all is — not an empty title, which used to reach the Library and the
+        # retrieval chunk as nothing at all.
+        title=_unbraced(entry.get("title", "").strip()) or UNTITLED,
+        authors=_bibtex_names(entry.get("author", "")),
+        # biblatex writes `date` (ISO 8601) where BibTeX writes `year`.
+        year=year_from_date(entry.get("year") or entry.get("date")),
         doi=_first_doi(entry.get("doi"), entry.get("url")),
-        venue=entry.get("journal") or entry.get("booktitle") or entry.get("publisher") or None,
+        # Where each entry type keeps its venue: a journal (`journaltitle` in biblatex), the
+        # book or proceedings a part appeared in, the school a thesis was written at and the
+        # institution a report was issued by — the same fields `bibliography.to_bibtex` writes,
+        # so an exported `.bib` reads back with its venue — and a book's publisher.
+        venue=entry.get("journal")
+        or entry.get("journaltitle")
+        or entry.get("booktitle")
+        or entry.get("school")
+        or entry.get("institution")
+        or entry.get("publisher")
+        or None,
         url=entry.get("url") or None,
         abstract=entry.get("abstract") or None,
         item_type=entry.get("ENTRYTYPE") or None,
@@ -128,11 +283,13 @@ def parse_endnote_xml(data: bytes) -> tuple[ImportedEntry, ...]:
     module's docstring for why."""
     try:
         root = ElementTree.fromstring(data)
-    except (ElementTree.ParseError, DefusedXmlException) as error:
+    except (ElementTree.ParseError, DefusedXmlException, LookupError) as error:
         # A rejected external entity or an oversized entity expansion lands here too —
         # `DefusedXmlException` is what `defusedxml` raises for both, and either is
         # exactly as unreadable as a file that does not parse at all (§16.1's file-import
-        # boundary makes no distinction a caller needs between the two).
+        # boundary makes no distinction a caller needs between the two). So does an XML
+        # declaration naming an encoding no codec answers to (`encoding="UTF-8-BOM"`): the
+        # parser raises `LookupError` for it, which escaped as a failure retried five times.
         raise UnrecognisedReferenceFileError(f"not a readable EndNote XML file: {error}") from error
     records = root.findall(".//record")
     if not records:
@@ -141,50 +298,66 @@ def parse_endnote_xml(data: bytes) -> tuple[ImportedEntry, ...]:
 
 
 def _text(element: Element | None) -> str:
+    """A field's whole value.
+
+    EndNote writes a value as a run of `<style>` elements, one per stretch of formatting — a
+    title with an italic species name is three — and the spacing lives inside the runs. So the
+    value is every run joined, and the whitespace *between* elements (a pretty-printed file's
+    indentation) is not part of it. Reading only the first run kept "The role of" of "The role of
+    *Escherichia coli* in gut health", and that cut text was what the record, its retrieval chunk
+    and every export were made from. A value written without runs is read whole.
+    """
     if element is None:
         return ""
-    return "".join(element.itertext()).strip()
+    runs = element.findall("./style")
+    if not runs:
+        return "".join(element.itertext()).strip()
+    return "".join("".join(run.itertext()) for run in runs).strip()
 
 
 def _from_endnote_record(record: Element) -> ImportedEntry:
-    title = _text(record.find("./titles/title/style")) or _text(record.find("./titles/title"))
-    venue = _text(record.find("./titles/secondary-title/style")) or _text(
-        record.find("./titles/secondary-title")
-    )
-    year = _text(record.find("./dates/year/style")) or _text(record.find("./dates/year"))
-    doi = _text(record.find("./electronic-resource-num/style")) or _text(
-        record.find("./electronic-resource-num")
-    )
-    url = _text(record.find("./urls/related-urls/url/style")) or _text(
-        record.find("./urls/related-urls/url")
-    )
+    title = _text(record.find("./titles/title"))
+    venue = _text(record.find("./titles/secondary-title"))
+    year = _text(record.find("./dates/year"))
+    doi = _text(record.find("./electronic-resource-num"))
+    # `related-urls` is the record's link; a Web Page record keeps its address in `web-urls`.
+    url = _text(record.find("./urls/related-urls/url")) or _text(record.find("./urls/web-urls/url"))
     doi = _first_doi(doi, url) or ""
-    abstract = _text(record.find("./abstract/style")) or _text(record.find("./abstract"))
+    abstract = _text(record.find("./abstract"))
+    work_type = _text(record.find("./work-type"))
     item_type_element = record.find("./ref-type")
     item_type = item_type_element.get("name") if item_type_element is not None else None
     rec_number = _text(record.find("./rec-number"))
 
-    authors: list[Author] = []
-    for author_element in record.findall("./contributors/authors/author"):
-        name = _text(author_element.find("./style")) or _text(author_element)
-        if name:
-            authors.append(Author(literal=name))
+    authors = tuple(
+        Author(literal=name)
+        for author_element in record.findall("./contributors/authors/author")
+        if (name := _text(author_element))
+    )
 
     return ImportedEntry(
         title=title or UNTITLED,
-        authors=tuple(authors),
-        year=_parse_year(year),
+        authors=authors,
+        year=year_from_date(year),
         doi=doi or None,
         venue=venue or None,
         url=url or None,
         abstract=abstract or None,
         item_type=item_type,
         vendor_item_id=rec_number or None,
+        # Every field read, not a few of them: a re-uploaded record with nothing else to be
+        # recognised by is recognised by being identical (`service._same_record`), so two
+        # records that differ only in DOI, author, link or type must differ here too.
         raw={
             "rec_number": rec_number,
+            "ref_type": item_type or "",
+            "work_type": work_type,
             "title": title,
+            "authors": [author.literal for author in authors],
             "venue": venue,
             "year": year,
+            "doi": doi,
+            "url": url,
             "abstract": abstract,
         },
     )
@@ -234,18 +407,6 @@ def _as_list(value: object) -> Sequence[str]:
     if isinstance(value, Sequence):
         return tuple(str(item) for item in value)
     return ()
-
-
-def _parse_year(value: str | None) -> int | None:
-    if not value:
-        return None
-    digits = "".join(character for character in value if character.isdigit())[:4]
-    if len(digits) != 4:
-        return None
-    try:
-        return int(digits)
-    except ValueError:
-        return None
 
 
 __all__ = [
