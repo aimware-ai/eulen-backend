@@ -50,7 +50,7 @@ from tools.identity_bakeoff.candidates.supabase import (
     PORT,
     SupabaseAuth,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, adocker, wait_http, wait_postgres
 
 ROOT: Final = Path(__file__).resolve().parents[3]
 DOCKERFILE: Final = ROOT / "vendors" / "supabase_auth" / "image" / "Dockerfile"
@@ -171,12 +171,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
         )
         self.containers.append(self._db)
         database_started = time.monotonic()
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
-            ):
-                break
-            await asyncio.sleep(1.0)
+        await wait_postgres(self._db.name, "postgres")
         boot["database_ready_seconds"] = round(time.monotonic() - database_started, 2)
 
         # Deliberately no `_psql(_ROLES_SQL)` and no `_psql(_HOOK_SQL)`: applying those is the

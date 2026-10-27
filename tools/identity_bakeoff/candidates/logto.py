@@ -31,7 +31,7 @@ from tools.identity_bakeoff.candidates.base import (
     SocialOutcome,
     Tokens,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, wait_http, wait_postgres
 from tools.identity_bakeoff.flows import (
     Browser,
     code_in,
@@ -113,12 +113,7 @@ class Logto(Candidate):
             memory="1g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
-            ):
-                break
-            await asyncio.sleep(1.0)
+        await wait_postgres(self._db.name, "postgres")
         started = time.monotonic()
         await self._idp.start(
             network=self.env.network,

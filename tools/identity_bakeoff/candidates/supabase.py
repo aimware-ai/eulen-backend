@@ -9,7 +9,6 @@ function, and a change to either means a container restart — measured, not hid
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import secrets
@@ -32,7 +31,7 @@ from tools.identity_bakeoff.candidates.base import (
     SocialOutcome,
     Tokens,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, adocker, wait_http, wait_postgres
 from tools.identity_bakeoff.flows import (
     links_in,
     parse_page,
@@ -242,12 +241,7 @@ class SupabaseAuth(Candidate):
             memory="1g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
-            ):
-                break
-            await asyncio.sleep(1.0)
+        await wait_postgres(self._db.name, "postgres")
         await self._psql(_ROLES_SQL)
         await self._psql(_HOOK_SQL)
         started = time.monotonic()

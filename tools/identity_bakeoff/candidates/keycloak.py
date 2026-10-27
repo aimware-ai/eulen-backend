@@ -10,7 +10,6 @@ rather than skipping what Keycloak cannot do natively.
 
 from __future__ import annotations
 
-import asyncio
 import time
 from typing import Any, Final
 from urllib.parse import urlencode
@@ -27,7 +26,7 @@ from tools.identity_bakeoff.candidates.base import (
     Tokens,
     Unsupported,
 )
-from tools.identity_bakeoff.dockerx import Container, adocker, wait_http
+from tools.identity_bakeoff.dockerx import Container, wait_http, wait_postgres
 from tools.identity_bakeoff.flows import (
     Browser,
     FollowResult,
@@ -106,12 +105,7 @@ class Keycloak(Candidate):
             memory="1g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "keycloak", check=False
-            ):
-                break
-            await asyncio.sleep(1.0)
+        await wait_postgres(self._db.name, "keycloak")
         started = time.monotonic()
         await self._idp.start(
             network=self.env.network,
