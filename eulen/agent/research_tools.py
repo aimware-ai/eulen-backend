@@ -227,9 +227,6 @@ class ResearchBudget:
     """How many searches this round actually ran — what tells a batch that searched and found
     nothing new from one that was never able to search."""
 
-    refused_this_round: bool = False
-    """Whether a search was refused this round for want of allowance."""
-
     def begin_round(self, round_number: int, rounds_left: int) -> None:
         """Open a round with its fair share of what the run has left (see the module docs)."""
         left = max(1, rounds_left)
@@ -242,7 +239,6 @@ class ResearchBudget:
         )
         self.round_characters_remaining = self.round_characters
         self.searches_this_round = 0
-        self.refused_this_round = False
 
     @property
     def exhausted(self) -> bool:
@@ -397,13 +393,10 @@ async def run_searches(
         if not query:
             answers[index] = EMPTY_QUERY_NOTICE
         elif budget.queries_remaining <= 0:
-            budget.refused_this_round = True
             answers[index] = QUERY_BUDGET_EXHAUSTED
         elif budget.results_remaining <= 0:
-            budget.refused_this_round = True
             answers[index] = RESULT_BUDGET_EXHAUSTED
         elif budget.round_queries_remaining <= 0 or budget.round_results_remaining <= 0:
-            budget.refused_this_round = True
             answers[index] = ROUND_ALLOWANCE_USED
         else:
             budget.queries_remaining -= 1
