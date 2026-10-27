@@ -16,6 +16,9 @@ from typing import Any
 
 import httpx2
 import pytest
+from arq.connections import RedisSettings, create_pool
+from arq.constants import job_key_prefix, result_key_prefix
+from arq.worker import Worker, func
 from fastapi import FastAPI
 from sqlalchemy import select
 
@@ -443,6 +446,75 @@ async def test_a_retried_run_queues_its_successor_once(
 
     [first], [second] = (_queued(attempt) for attempt in attempts)
     assert first[1]["_job_id"] == second[1]["_job_id"] == "import_zotero:the-sync:2"
+
+
+async def test_a_real_queue_takes_one_continuation_per_sync_and_position(
+    api_app: FastAPI, workspace: WorkspaceRuntime, redis_url: str
+) -> None:
+    """What the shared job id buys, proved against ARQ itself rather than a recording double:
+    a second continuation for the same sync and position is refused while the first is queued,
+    and still refused once a real worker has run it — for as long as its result is kept, which
+    outlasts every retry of the run that queued it. Another sync, or another position, is not."""
+    queue_name = f"{jobs_for(api_app, workspace).queue_name}:test:{uuid.uuid4().hex}"
+    jobs = replace(jobs_for(api_app, workspace), queue_name=queue_name)
+    chain, other = f"sync-{uuid.uuid4().hex}", f"sync-{uuid.uuid4().hex}"
+    ran: list[tuple[object, ...]] = []
+
+    async def import_zotero(_ctx: dict[Any, Any], *args: Any, **_kwargs: Any) -> str:
+        ran.append(args)
+        return "ran"
+
+    async def queue(sync: str, position: int) -> None:
+        await workspace_jobs._continue(
+            context,
+            jobs,
+            "import_zotero",
+            "owner",
+            position,
+            0,
+            0,
+            sync,
+            chain=sync,
+            position=position,
+            defer_seconds=0.0,
+        )
+
+    settings = RedisSettings.from_dsn(redis_url)
+    pool = await create_pool(settings, default_queue_name=queue_name)
+    context = {**ctx(jobs), "redis": pool}
+    ids = [f"import_zotero:{chain}:2", f"import_zotero:{chain}:4", f"import_zotero:{other}:2"]
+    try:
+        await queue(chain, 2)
+        await queue(chain, 2)  # the same run, retried while its successor waits
+        await queue(chain, 4)
+        await queue(other, 2)
+        queued = sorted(job.job_id or "" for job in await pool.queued_jobs(queue_name=queue_name))
+        assert queued == sorted(ids)
+
+        worker = Worker(
+            functions=[func(import_zotero, name="import_zotero")],
+            queue_name=queue_name,
+            redis_settings=settings,
+            burst=True,
+            poll_delay=0.05,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+        assert sorted(ran) == sorted(
+            [("owner", 2, 0, 0, chain), ("owner", 4, 0, 0, chain), ("owner", 2, 0, 0, other)]
+        )
+
+        await queue(chain, 2)  # the run retried after its successor finished
+        assert await pool.queued_jobs(queue_name=queue_name) == []
+    finally:
+        await pool.delete(
+            queue_name,
+            *(job_key_prefix + job_id for job_id in ids),
+            *(result_key_prefix + job_id for job_id in ids),
+        )
+        await pool.aclose()
 
 
 async def test_a_mendeley_sync_past_the_ceiling_continues_from_its_marker(

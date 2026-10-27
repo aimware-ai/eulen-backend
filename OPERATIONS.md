@@ -1974,6 +1974,22 @@ during the overlap, it fails after its retries. An EndNote upload must then be u
 and a sync stops at `truncated` until the student syncs again (dedup skips what was already
 written). Nothing is written wrong.
 
+Each continuation is queued under one job id per sync and position. ARQ refuses that id while
+the job waits or runs, and for `KEEP_RESULT_SECONDS` (an hour) after it finishes. That window
+outlasts every retry, so a run retried after queuing its successor never starts a second
+chain (proved against a real Redis in `test_a_real_queue_takes_one_continuation_per_sync_and_position`).
+Three limits are accepted with it, because each costs work or a delay and never a wrong record:
+
+- **A retried run counts its own writes as `skipped`.** Its first attempt wrote the entries
+  and failed afterwards; the retry finds them already there. The Library is right; only the
+  sync's `imported`/`skipped` split is off, and only after a retry.
+- **"Sync now" during a continuing sync starts a second sync beside it.** Each is its own
+  chain, so neither is refused. Dedup keeps the Library right. The vendor is asked twice, and
+  the connection's outcome follows whichever run recorded last until both end at `ok`.
+- **A Zotero item deleted between two runs of a sync shifts the offsets after it**, so up to
+  as many items as were deleted are not read by that sync. The next sync, which starts at the
+  beginning, imports them.
+
 **0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
 `study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but
 unread. Two limits ship with it, `STUDY_GROUP_MAX_OWNED` (10 live groups per account) and
