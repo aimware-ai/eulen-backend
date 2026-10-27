@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlsplit
 
 import httpx2
 
@@ -276,6 +276,14 @@ def query_of(url: str) -> dict[str, str]:
     merged = parse_qs(parts.query)
     merged.update(parse_qs(parts.fragment))
     return {key: values[0] for key, values in merged.items()}
+
+
+def with_query_param(url: str, key: str, value: str) -> str:
+    """`url` with its query parameter `key` set to `value`, replacing any it already had."""
+    parts = urlsplit(url)
+    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
+    pairs.append((key, value))
+    return parts._replace(query=urlencode(pairs)).geturl()
 
 
 class Mailpit:
