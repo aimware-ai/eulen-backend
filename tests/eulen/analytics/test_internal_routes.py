@@ -163,9 +163,9 @@ async def stamp_recorded_at(
 ) -> None:
     """Give queued rows one `created_at`, for a test that must query a known recorded instant.
 
-    `Outbox.record` leaves `created_at` to the database's `now()` — the real behaviour, and
-    the axis's whole semantics — so a test sets the clock afterwards rather than faking the
-    write. A subset stamps only those rows, which is how one test puts two populations in
+    `Outbox.record` leaves `created_at` to the database's `clock_timestamp()` — the real
+    behaviour, and the axis's whole semantics — so a test sets the clock afterwards rather than
+    faking the write. A subset stamps only those rows, which is how one test puts two populations in
     one table.
     """
     from sqlalchemy import update

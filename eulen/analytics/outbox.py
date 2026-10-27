@@ -32,11 +32,11 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 
-from sqlalchemy import Index, Integer, func, text
+from sqlalchemy import Index, Integer, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,6 +53,18 @@ Carried in the payload rather than inferred at send time: an outbox row written 
 one contract version and delivered after a deploy that adopted the next must be
 delivered as what it was, not as what the sender now speaks.
 """
+
+RECORDING_TRANSACTION_BOUND: Final = timedelta(seconds=300)
+"""How long a transaction may stay open after it starts recording an event (§23.4).
+
+The recorded axis promises that a row is visible no later than its `created_at` plus this
+bound, and Track A's one-hour re-read (`aimware.reporting.reconciliation._EULEN_WINDOW_OVERLAP`)
+relies on that promise, so the bound must stay well below the re-read. Every writer records
+its event in a transaction that commits within seconds.
+"""
+
+_TRANSACTION_TIMEOUT_SINCE: Final = (17,)
+"""The first Postgres major version with `transaction_timeout`."""
 
 
 class EventType(StrEnum):
@@ -142,9 +154,9 @@ class OutboundEvent(Base):
     **`clock_timestamp()`, unlike every other table's `now()`** (`Base.created_at`). `now()`
     is the instant the transaction began, so an event recorded after a lock wait or other work
     would carry an instant from before its own insert, and a sweep that had passed that instant
-    would never look again. A row also may not commit more than the deadline after this instant
-    (`outbound_events_commit_deadline`, migration 0055), which is what makes "visible no later
-    than `created_at` plus the deadline" true."""
+    would never look again. The transaction that writes the row is also bounded from just
+    before this instant (`Outbox.record`, `RECORDING_TRANSACTION_BOUND`), which is what makes
+    "visible no later than `created_at` plus the bound" true."""
 
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     """The complete envelope: `schema_version`, `event_id`, `event_type`, `occurred_at`
@@ -216,7 +228,19 @@ class Outbox:
         attempt until its retries were exhausted. `None` is what lets a caller that
         publishes a side effect alongside the event tell "this is new" from "this already
         happened"; callers that cannot act on the difference may ignore it.
+
+        **The rest of the caller's transaction is bounded by `RECORDING_TRANSACTION_BOUND`**
+        (§23.4), set as Postgres's own timeouts with `set_config(..., true)` — `SET LOCAL`, so
+        they end with this transaction and govern no other. `transaction_timeout` (Postgres
+        17+) is the hard bound, timed from here, which is before the insert stamps
+        `created_at`. `statement_timeout` and `idle_in_transaction_session_timeout` hold on
+        every version and stop the two stalls a recording transaction can actually hit, a lock
+        wait and an outside call made with the session open; before 17 they are the whole
+        bound, and a long run of short statements is not covered. A timeout fails the
+        transaction, the state change with its event — `transaction_timeout` and the idle
+        timeout by ending the session, so the caller sees a closed connection.
         """
+        await self._bound_the_transaction()
         identifier = event_id if event_id is not None else str(uuid.uuid4())
         inserted = (
             await self._session.execute(
@@ -255,3 +279,12 @@ class Outbox:
             extra={"event_id": identifier, "event_type": event_type.value},
         )
         return event
+
+    async def _bound_the_transaction(self) -> None:
+        """Set `RECORDING_TRANSACTION_BOUND` as this transaction's timeouts, in one round trip."""
+        names = ["statement_timeout", "idle_in_transaction_session_timeout"]
+        version = (await self._session.connection()).dialect.server_version_info or ()
+        if version >= _TRANSACTION_TIMEOUT_SINCE:
+            names.append("transaction_timeout")
+        bound = f"{int(RECORDING_TRANSACTION_BOUND.total_seconds() * 1000)}ms"
+        await self._session.execute(select(*(func.set_config(name, bound, True) for name in names)))

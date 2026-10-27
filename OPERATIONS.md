@@ -431,28 +431,29 @@ FROM outbound_events GROUP BY status;
 `GET /internal/v1/events` and picks up anything the drain missed, so an outbox outage is a
 delay rather than a loss.
 
-### A write fails with "recorded more than 300 seconds before its transaction committed"
+### A write that recorded an outbound event fails on a Postgres timeout
 
-Symptom: a registration, a plan change, a seat redemption or a scheduled rollup fails with a
-database error reading `outbound event <id> was recorded more than 300 seconds before its
-transaction committed`.
+Symptom: a registration, a plan change, a seat redemption or a scheduled rollup fails with
+`canceling statement due to statement timeout`, or its connection is closed under it with
+`terminating connection due to transaction timeout` or `terminating connection due to
+idle-in-transaction timeout` in the Postgres log.
 
-This is a guard working, not an outbox fault. Migration 0055's deferred trigger
-(`outbound_events_commit_deadline`) refuses to commit a row more than 300 seconds after its
-`INSERT`, and the **whole transaction rolls back** — the state change and its event together,
-so nothing is half-applied. It is what lets Track A's reconciliation trust a one-hour re-read
-(§23.4, §32.64).
+This is a guard working, not an outbox fault. `Outbox.record` bounds the rest of its
+transaction to `RECORDING_TRANSACTION_BOUND` (300 seconds) with Postgres's own timeouts, set
+`LOCAL` to that transaction (`transaction_timeout` from Postgres 17), and the **whole
+transaction rolls back** — the state change and its event together, so nothing is
+half-applied. It is what lets Track A's reconciliation trust a one-hour re-read (§23.4,
+§32.64).
 
 - The outbox is not slow; something *after* the `Outbox.record` call held the transaction
   open — a lock wait, or an outside call made while the session was open. Find the code path
   from the event's type, and record the event last, after the slow work.
 - A retry is safe. The user repeats the action; a job is retried by the worker, and a
   natural-key event that was recorded before is a no-op (`ON CONFLICT DO NOTHING`).
-- **Do not raise the deadline to make the error go away.** It has to stay well below Track A's
-  re-read (`aimware.reporting.reconciliation._EULEN_WINDOW_OVERLAP`, one hour), and that
-  repository pins the relationship in a test. The deadline is the argument of the trigger
-  (`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname =
-  'outbound_events_commit_deadline'`), and changing it is a migration plus a Track A change.
+- **Do not raise the bound to make the error go away.** It has to stay well below Track A's
+  re-read (`aimware.reporting.reconciliation._EULEN_WINDOW_OVERLAP`, one hour). No test in
+  either repository checks the two against each other, so a change to either one is checked
+  against the other by hand. The bound is `eulen.analytics.outbox.RECORDING_TRANSACTION_BOUND`.
 
 ### The inference provider is failing
 

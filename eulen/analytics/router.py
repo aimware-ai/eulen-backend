@@ -14,8 +14,9 @@ needs: a late-inserted event whose occurrence predates a window already swept is
 to `occurred_at` for that window forever. Both axes filter, order and page on
 `(column, event_id)`, a cursor carries its axis and is refused on the other, and
 `read_events`' docstring records what "recorded" means and the bound the database enforces
-on it — insertion time, and a row never commits more than a fixed deadline after it, so a
-client that re-reads a longer overlap than that cannot miss a row.
+on it — insertion time, and the recording transaction's timeouts keep a row from committing
+more than a fixed bound after it, so a client that re-reads a longer overlap than that cannot
+miss a row.
 
 **`POST /internal/v1/exports/accounts` is §25.4's platform-side export** (§32.69).
 Internal-only, service-authenticated, audited before it runs, and not part of the `/v1`
@@ -339,14 +340,15 @@ async def read_events(
     `clock_timestamp()`: the instant the `INSERT` ran, not the instant its transaction began,
     so time a transaction spent before recording its event cannot age the row. A row can still
     become visible after the instant it carries — by the time between its insert and its
-    commit — so a deferred constraint trigger (`outbound_events_commit_deadline`, migration
-    0055) refuses to commit a row more than 300 seconds old, failing the event and the state
-    change it announces together. Every row is therefore visible no later than `created_at` +
-    300 s + commit latency, and **a client whose next sweep starts further behind the last
-    one's upper bound than that, plus the clock skew between it and the database, cannot miss
-    a row** (Track A re-reads an hour). It dedupes on `event_id`, because that overlap
-    returns rows twice. Left over: commit latency after the trigger runs, that skew, and a
-    session that runs `SET CONSTRAINTS ... IMMEDIATE`, which the application never does.
+    commit — so `Outbox.record` bounds the rest of the recording transaction with Postgres's
+    own timeouts (`RECORDING_TRANSACTION_BOUND`, 300 s), failing the event and the state change
+    it announces together. On Postgres 17+ `transaction_timeout` makes every row visible no
+    later than `created_at` + 300 s + commit latency, and **a client whose next sweep starts
+    further behind the last one's upper bound than that, plus the clock skew between it and
+    the database, cannot miss a row** (Track A re-reads an hour). It dedupes on `event_id`,
+    because that overlap returns rows twice. Left over: commit latency, that skew, and — before
+    Postgres 17, where only the statement and idle timeouts exist — a transaction that runs
+    short statements for longer than the re-read after recording, which no writer does.
 
     **A cursor carries its axis** and is refused on the other: a walk resumed on the wrong
     axis would be a silently misread page, which is worse than a `422`.
