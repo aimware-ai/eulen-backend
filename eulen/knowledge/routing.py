@@ -79,7 +79,7 @@ from eulen.inference.metered import Turn
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message
 from eulen.knowledge.external.language import LanguageResolver
-from eulen.knowledge.sources import SourceKind
+from eulen.knowledge.sources import SourceKind, elapsed_ms
 
 logger = logging.getLogger(__name__)
 
@@ -498,7 +498,7 @@ class Router:
         logger.info(
             "Routing classified",
             extra={
-                "router_latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+                "router_latency_ms": elapsed_ms(started, time.monotonic()),
                 "router_needs_retrieval": decision.needs_retrieval,
                 "router_retrieval_terms": len(decision.retrieval_terms),
                 "router_retrieval_phrases": len(decision.retrieval_phrases),

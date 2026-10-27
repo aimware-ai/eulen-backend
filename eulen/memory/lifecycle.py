@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -392,13 +392,15 @@ async def apply(
         return Outcome(action=MemoryAction.ADD, memory=memory)
 
     if judgement.action is MemoryAction.UPDATE and judgement.content:
-        shown = by_id.get(judgement.target_id) if judgement.target_id else None
-        if shown is None:
-            logger.info("Memory update named no existing fact; treated as a no-op")
-            return Outcome(action=MemoryAction.NOOP)
-        target = await _as_shown(session, user_id, shown)
+        target = await _named_target(
+            session,
+            user_id,
+            judgement,
+            by_id,
+            missing="Memory update named no existing fact; treated as a no-op",
+            changed="Memory update's fact changed since the judge read it; treated as a no-op",
+        )
         if target is None:
-            logger.info("Memory update's fact changed since the judge read it; treated as a no-op")
             return Outcome(action=MemoryAction.NOOP)
         # Absent, the fact keeps what it depended on; a judge that says otherwise is
         # re-filing it under the context the student is in now. Either way the new words
@@ -421,20 +423,44 @@ async def apply(
         )
 
     if judgement.action is MemoryAction.DELETE:
-        shown = by_id.get(judgement.target_id) if judgement.target_id else None
-        if shown is None:
-            logger.info("Memory supersession named no existing fact; treated as a no-op")
-            return Outcome(action=MemoryAction.NOOP)
-        target = await _as_shown(session, user_id, shown)
-        if target is None:
-            logger.info(
+        target = await _named_target(
+            session,
+            user_id,
+            judgement,
+            by_id,
+            missing="Memory supersession named no existing fact; treated as a no-op",
+            changed=(
                 "Memory supersession's fact changed since the judge read it; treated as a no-op"
-            )
+            ),
+        )
+        if target is None:
             return Outcome(action=MemoryAction.NOOP)
         # A model's judgement is never a hard delete (§4.6, §11.3).
         return Outcome(action=MemoryAction.DELETE, memory=await service.supersede(session, target))
 
     return Outcome(action=MemoryAction.NOOP)
+
+
+async def _named_target(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    judgement: MemoryJudgement,
+    by_id: Mapping[uuid.UUID, UserMemory],
+    *,
+    missing: str,
+    changed: str,
+) -> UserMemory | None:
+    """The fact an update or a supersession names, locked as `_as_shown` finds it — or `None`,
+    logged as `missing` where the judge named no fact it was shown and as `changed` where that
+    fact is no longer the one it saw."""
+    shown = by_id.get(judgement.target_id) if judgement.target_id else None
+    if shown is None:
+        logger.info(missing)
+        return None
+    target = await _as_shown(session, user_id, shown)
+    if target is None:
+        logger.info(changed)
+    return target
 
 
 async def _as_shown(

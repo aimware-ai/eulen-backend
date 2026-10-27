@@ -132,7 +132,7 @@ from eulen.knowledge.external.providers import (
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, elapsed_ms
 
 logger = logging.getLogger(__name__)
 
@@ -455,7 +455,7 @@ class AcademicSource:
             state=state,
             passages=passages,
             not_checked_reason=reason,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            latency_ms=elapsed_ms(started, time.monotonic()),
         )
 
     def _enabled(self, provider: AcademicProvider) -> bool:
@@ -802,7 +802,7 @@ class AcademicSource:
             background=request.background,
             authenticated=provider.name in self._authenticated,
         ) as decision:
-            timing.wait_ms = (timing.wait_ms or 0) + _elapsed(started)
+            timing.wait_ms = (timing.wait_ms or 0) + elapsed_ms(started, time.monotonic())
             if not decision.allowed:
                 return (), _ProviderOutcome(
                     source=policy.source,
@@ -831,7 +831,7 @@ class AcademicSource:
                 # Closed before the spend write below, so `call_ms` is the vendor's time and
                 # nothing of Eulen's — and set on the exception paths too, because a provider
                 # that took four seconds to fail is a slow vendor as much as one that answered.
-                timing.call_ms = (timing.call_ms or 0) + _elapsed(called)
+                timing.call_ms = (timing.call_ms or 0) + elapsed_ms(called, time.monotonic())
             await self._record_vendor_call(provider.name, request)
             return candidates, _ProviderOutcome(
                 source=policy.source,
@@ -914,10 +914,6 @@ class AcademicSource:
         if self._arabic_rerank_ceiling is not None and primary(language) == "ar":
             return self._arabic_rerank_ceiling
         return self._rerank_ceiling
-
-
-def _elapsed(started: float) -> int:
-    return max(0, int((time.monotonic() - started) * 1000))
 
 
 __all__ = ["AcademicSource"]

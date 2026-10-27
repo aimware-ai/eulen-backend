@@ -289,6 +289,16 @@ class SourceOutcome:
         return len(self.passages)
 
 
+def elapsed_ms(started: float, now: float) -> int:
+    """Whole milliseconds from `started` to `now`, two `time.monotonic()` readings — a rung's
+    `latency_ms`.
+
+    `now` is the caller's reading rather than this module's, so a module whose clock a test
+    drives (`test_academic_latency`) keeps measuring with that clock.
+    """
+    return max(0, int((now - started) * 1000))
+
+
 @runtime_checkable
 class Source(Protocol):
     """One rung of the hierarchy, as the descent sees it.
@@ -633,6 +643,7 @@ __all__ = [
     "UnknownSourceError",
     "default_rung",
     "disclosure_for",
+    "elapsed_ms",
     "preprint_disclosure",
     "principal",
     "selected",

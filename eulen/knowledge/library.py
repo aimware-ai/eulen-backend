@@ -59,7 +59,7 @@ from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.silos import Silo
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, elapsed_ms
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +242,7 @@ class CorpusSource:
             rung=0,
             state=state,
             passages=passages,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            latency_ms=elapsed_ms(started, time.monotonic()),
         )
 
     async def _consult(
@@ -727,7 +727,7 @@ class VisualPageSource:
                 rung=0,
                 state=CapabilityState.OK,
                 passages=passages,
-                latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+                latency_ms=elapsed_ms(started, time.monotonic()),
             )
 
         logger.info(

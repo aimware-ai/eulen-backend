@@ -163,7 +163,13 @@ from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, principal
+from eulen.knowledge.sources import (
+    SourceKind,
+    SourceOutcome,
+    SourceRequest,
+    elapsed_ms,
+    principal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -717,7 +723,7 @@ class WebSearchSource:
             rung=0,
             state=state,
             passages=passages,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            latency_ms=elapsed_ms(started, time.monotonic()),
         )
 
     async def _permitted(self, request: SourceRequest) -> NotCheckedReason | None:
