@@ -416,7 +416,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "card_attempts",
         # Phase 12 — §17's retention surfaces, and §25.4's audit table.
         #
-        # `outbound_events` is deliberately absent from this group: migration 0003 created
+        # `outbound_events` is deliberately absent from this group: migration 0002 created
         # it in full, because §23.3 requires the row to be written in the transaction that
         # caused it and Phase 3 was where the first cause lived. Phase 12 added the
         # *sender*, which is code rather than columns.
