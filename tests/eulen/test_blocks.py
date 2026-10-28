@@ -1,0 +1,382 @@
+"""The block manifests, their registry and the startup check (`EULEN_MODULAR_MONOLITH.md` §5).
+
+Two halves. The first holds the mechanism to its rules with manifests built here: enablement is
+configuration and availability is proven, a kernel cannot be disabled, mount and seed order is
+registry order, and the worker's static registry must agree with the manifests. The second holds
+`eulen/registry.py` to the source tree, which is what makes a manifest a statement about the code
+rather than a list beside it: every router, seeder and job in the tree is declared exactly once by
+the block that defines it, every metered action has exactly one owner, the manifests' prompts are
+exactly the modules that declare their model-visible text, and every claimed setting is read by its
+block and by no other.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import pkgutil
+import tomllib
+from collections import Counter
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from fastapi import APIRouter
+
+import eulen
+from config import Environment, load_settings
+from config.base import AppSettings
+from eulen.accounts.metering import Action
+from eulen.analytics.vendors import Vendor
+from eulen.blocks import (
+    BlockKind,
+    BlockManifest,
+    BlockState,
+    JobRegistryMismatchError,
+    KernelEnablementError,
+    UnavailableBlocksError,
+    assess,
+    mounted_routes,
+    require_available,
+    require_registered,
+    seeders,
+)
+from eulen.data.engine import Database
+from eulen.main import create_app
+from eulen.registry import KERNEL, MANIFESTS
+from eulen.worker import QUEUE_FUNCTIONS
+from tests.conftest import REPOSITORY_ROOT
+from tools import model_experience
+
+KERNEL_PACKAGES = ("accounts", "inference", "security", "data", "observability")
+"""The packages the kernel manifest's declarations may come from (§3.1)."""
+
+PROCESS_ROLES = ("main", "worker", "scheduler")
+"""The top-level modules that build every block's runtime, and so read its settings for it."""
+
+
+def _never(_settings: AppSettings) -> bool:
+    return False
+
+
+async def _job(_ctx: dict[str, Any]) -> None:
+    return None
+
+
+async def _other_job(_ctx: dict[str, Any]) -> None:
+    return None
+
+
+async def _seed(_database: Database, _now: datetime) -> None:
+    return None
+
+
+async def _other_seed(_database: Database, _now: datetime) -> None:
+    return None
+
+
+# The mechanism.
+
+
+def test_a_kernel_manifest_cannot_be_disabled() -> None:
+    with pytest.raises(KernelEnablementError, match="cannot be disabled"):
+        BlockManifest(name="kernel", kind=BlockKind.KERNEL, enabled=_never)
+
+
+def test_an_enabled_block_whose_modules_are_installed_is_available(
+    settings: AppSettings,
+) -> None:
+    found = assess(BlockManifest(name="present", requires=("json", "email.message")), settings)
+
+    assert found.state is BlockState.AVAILABLE
+    assert found.missing == ()
+
+
+def test_configuration_enabling_a_block_does_not_make_it_available(
+    settings: AppSettings,
+) -> None:
+    """Enabled, and missing a module — including one whose parent package is itself absent."""
+    found = assess(
+        BlockManifest(name="absent", requires=("json", "eulen_no_such_module", "no_parent.child")),
+        settings,
+    )
+
+    assert found.state is BlockState.UNAVAILABLE
+    assert found.missing == ("eulen_no_such_module", "no_parent.child")
+
+
+def test_a_disabled_block_is_neither_assessed_for_modules_nor_served(
+    settings: AppSettings,
+) -> None:
+    router = APIRouter()
+    disabled = BlockManifest(
+        name="off",
+        enabled=_never,
+        routes=(router,),
+        schedules=(_seed,),
+        requires=("eulen_no_such_module",),
+    )
+
+    assert assess(disabled, settings).state is BlockState.DISABLED
+    served = require_available((disabled,), settings)
+    assert served == ()
+    assert mounted_routes(served) == ()
+    assert seeders(served) == ()
+
+
+def test_the_startup_check_refuses_to_start_naming_every_unavailable_block(
+    settings: AppSettings,
+) -> None:
+    blocks = (
+        BlockManifest(name="first", requires=("eulen_missing_one",)),
+        BlockManifest(name="fine"),
+        BlockManifest(name="second", requires=("eulen_missing_two",)),
+    )
+
+    with pytest.raises(UnavailableBlocksError) as raised:
+        require_available(blocks, settings)
+
+    assert [found.block for found in raised.value.unavailable] == ["first", "second"]
+    assert "first (missing eulen_missing_one)" in str(raised.value)
+    assert "second (missing eulen_missing_two)" in str(raised.value)
+
+
+def test_the_startup_check_returns_the_enabled_blocks_in_registry_order(
+    settings: AppSettings,
+) -> None:
+    blocks = (
+        BlockManifest(name="a"),
+        BlockManifest(name="b", enabled=_never),
+        BlockManifest(name="c"),
+    )
+
+    assert [block.name for block in require_available(blocks, settings)] == ["a", "c"]
+
+
+def test_published_routers_mount_before_any_internal_one() -> None:
+    a_public, a_internal, b_public, b_internal = (APIRouter() for _ in range(4))
+    blocks = (
+        BlockManifest(name="a", routes=(a_public,), internal_routes=(a_internal,)),
+        BlockManifest(name="b", routes=(b_public,), internal_routes=(b_internal,)),
+    )
+
+    assert mounted_routes(blocks) == (a_public, b_public, a_internal, b_internal)
+
+
+def test_seeders_run_in_registry_order() -> None:
+    blocks = (BlockManifest(name="a", schedules=(_seed,)), BlockManifest(name="b"))
+    later = BlockManifest(name="c", schedules=(_other_seed,))
+
+    assert seeders((*blocks, later)) == (_seed, _other_seed)
+
+
+def test_the_worker_refuses_a_job_no_block_declares() -> None:
+    with pytest.raises(JobRegistryMismatchError, match="registered but no block declares it"):
+        require_registered((), (), (_job,))
+
+
+def test_the_worker_refuses_a_declared_job_no_queue_registers() -> None:
+    block = BlockManifest(name="a", jobs=(_job,))
+
+    with pytest.raises(JobRegistryMismatchError, match="declared but registered on no queue"):
+        require_registered((block,), (block,), ())
+
+
+def test_the_worker_refuses_to_register_a_disabled_blocks_job() -> None:
+    """The queue registry is static, so a disabled block's job would still run: refused."""
+    on = BlockManifest(name="on", jobs=(_job,))
+    off = BlockManifest(name="off", jobs=(_other_job,), enabled=_never)
+
+    with pytest.raises(JobRegistryMismatchError, match="belongs to a disabled block") as raised:
+        require_registered((on, off), (on,), (_job, _other_job))
+    assert len(raised.value.problems) == 1
+
+
+# The registry, held to the source tree.
+
+
+def _modules() -> Iterator[ModuleType]:
+    for found in pkgutil.walk_packages(eulen.__path__, f"{eulen.__name__}."):
+        if ".migrations" not in found.name:
+            yield importlib.import_module(found.name)
+
+
+MODULES = tuple(_modules())
+
+
+def _owner(module: str) -> str:
+    """The block a module belongs to: its package under `eulen/`, or `kernel`."""
+    package = module.split(".")[1]
+    return "kernel" if package in KERNEL_PACKAGES else package
+
+
+def _routers() -> dict[int, tuple[APIRouter, set[str]]]:
+    """Every router any module holds, with the modules that hold it — less the registry, the API
+    entry point and the manifests, which hold them only to mount them."""
+    holders: dict[int, tuple[APIRouter, set[str]]] = {}
+    for module in MODULES:
+        if module.__name__ in ("eulen.registry", "eulen.main") or module.__name__.endswith(
+            ".manifest"
+        ):
+            continue
+        for value in vars(module).values():
+            if isinstance(value, APIRouter):
+                holders.setdefault(id(value), (value, set()))[1].add(module.__name__)
+    return holders
+
+
+def test_the_registry_names_each_block_once_with_the_kernel_first() -> None:
+    names = [manifest.name for manifest in MANIFESTS]
+
+    assert len(names) == len(set(names))
+    assert MANIFESTS[0] is KERNEL
+    assert [m.kind for m in MANIFESTS].count(BlockKind.KERNEL) == 1
+    for manifest in MANIFESTS[1:]:
+        assert (REPOSITORY_ROOT / "eulen" / manifest.name / "manifest.py").exists()
+
+
+def test_the_api_mounts_exactly_the_registry_in_order() -> None:
+    app = create_app(load_settings(Environment.TEST))
+    mounted = [route.original_router for route in app.routes if hasattr(route, "original_router")]
+
+    assert mounted == list(mounted_routes(MANIFESTS))
+
+
+def test_every_router_in_the_tree_is_mounted_once_by_the_block_that_defines_it() -> None:
+    declared = mounted_routes(MANIFESTS)
+    assert len({id(router) for router in declared}) == len(declared)
+
+    owners = {
+        id(router): manifest.name
+        for manifest in MANIFESTS
+        for router in (*manifest.routes, *manifest.internal_routes)
+    }
+    holders = _routers()
+    assert set(holders) == set(owners), "a router no manifest mounts is a route nothing serves"
+    for key, (_router, modules) in holders.items():
+        assert {_owner(module) for module in modules} == {owners[key]}, sorted(modules)
+
+
+def test_every_seeder_in_the_tree_is_run_once_by_the_block_that_defines_it() -> None:
+    """A seeder no manifest lists is recurring work that never gets its first row."""
+    defined = {
+        value
+        for module in MODULES
+        for name, value in vars(module).items()
+        if name.startswith("ensure_")
+        and name.endswith("_schedules")
+        and getattr(value, "__module__", None) == module.__name__
+    }
+    declared = seeders(MANIFESTS)
+
+    assert len(set(declared)) == len(declared)
+    assert set(declared) == defined
+    for manifest in MANIFESTS:
+        for seeder in manifest.schedules:
+            assert _owner(seeder.__module__) == manifest.name, seeder.__qualname__
+
+
+def test_the_worker_registers_exactly_the_declared_jobs_once_each() -> None:
+    declared = [job for manifest in MANIFESTS for job in manifest.jobs]
+    registered = [job for jobs in QUEUE_FUNCTIONS.values() for job in jobs]
+
+    assert len(set(declared)) == len(declared)
+    assert len(set(registered)) == len(registered)
+    require_registered(MANIFESTS, MANIFESTS, registered)
+    for manifest in MANIFESTS:
+        for job in manifest.jobs:
+            assert _owner(job.__module__) == manifest.name, job.__qualname__
+
+
+def test_the_startup_check_passes_for_every_block_under_every_profile() -> None:
+    for environment in (Environment.LOCAL, Environment.TEST):
+        assert require_available(MANIFESTS, load_settings(environment)) == MANIFESTS
+
+
+def test_every_metered_action_belongs_to_exactly_one_block() -> None:
+    claimed = Counter(action for manifest in MANIFESTS for action in manifest.actions)
+
+    assert claimed == Counter(set(Action))
+
+
+def test_every_vendor_a_block_bills_is_a_catalogued_unit() -> None:
+    units = {vendor.value for vendor in Vendor}
+
+    for manifest in MANIFESTS:
+        assert manifest.vendors <= units, manifest.name
+
+
+def _declaring_modules() -> set[str]:
+    """Every module under `eulen/` whose docstring carries a `## Model Experience` block."""
+    return {
+        path.relative_to(REPOSITORY_ROOT).as_posix()
+        for path in (REPOSITORY_ROOT / "eulen").rglob("*.py")
+        if any(
+            line.strip() == model_experience.HEADING
+            for line in (model_experience.module_docstring(path) or "").splitlines()
+        )
+    }
+
+
+def test_the_manifests_list_exactly_the_model_visible_modules() -> None:
+    """Each block's `prompts` is the modules of its own that declare what they put in front of the
+    model. Together they cover `[tool.eulen.model_experience].paths` and more: seven declaring
+    modules are not listed there, because listing one enters the hold record's fingerprint
+    (`EULEN_MODULAR_MONOLITH.md` §7, D9)."""
+    configured = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    paths = configured["tool"]["eulen"]["model_experience"]["paths"]
+    declared = [prompt for manifest in MANIFESTS for prompt in manifest.prompts]
+
+    assert len(declared) == len(set(declared))
+    assert set(declared) == _declaring_modules()
+    assert set(paths) <= set(declared)
+    for manifest in MANIFESTS:
+        for prompt in manifest.prompts:
+            module = ".".join(Path(prompt).with_suffix("").parts)
+            assert _owner(module) == manifest.name, prompt
+
+
+def test_tool_names_are_unique_across_blocks() -> None:
+    names = [tool.name for manifest in MANIFESTS for tool in manifest.tools]
+
+    assert len(names) == len(set(names))
+
+
+def _references() -> dict[str, set[str]]:
+    """Every attribute name and string constant each package's code uses — the two ways a setting
+    is read (`settings.field`, or by name as `accounts/pricing/bounds.py` does). Comments and
+    prose are invisible to the AST, so a docstring naming a field is not a read."""
+    found: dict[str, set[str]] = {}
+    for path in (REPOSITORY_ROOT / "eulen").rglob("*.py"):
+        if "migrations" in path.parts:
+            continue
+        owner = path.relative_to(REPOSITORY_ROOT / "eulen").parts[0].removesuffix(".py")
+        names = found.setdefault(owner, set())
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                names.add(node.value)
+    return found
+
+
+def test_every_claimed_setting_is_its_blocks_alone() -> None:
+    """A field a block claims exists, is claimed once, is read by that block or by the process
+    roles that build it, and is read by no other package — the log redactor excepted, which names
+    the settings that carry credentials in a URL (`observability/logging.py`). A field no block
+    claims is the kernel's."""
+    fields = set(AppSettings.model_fields)
+    claimed = Counter(field for manifest in MANIFESTS for field in manifest.settings)
+    references = _references()
+
+    assert set(claimed) <= fields, sorted(set(claimed) - fields)
+    assert all(count == 1 for count in claimed.values()), claimed.most_common(3)
+    for manifest in MANIFESTS[1:]:
+        builders = {manifest.name, *PROCESS_ROLES}
+        for field in manifest.settings:
+            readers = {owner for owner, names in references.items() if field in names}
+            assert readers & builders, f"{field} is claimed by {manifest.name} and read nowhere"
+            assert readers <= builders | {"observability"}, (field, sorted(readers - builders))

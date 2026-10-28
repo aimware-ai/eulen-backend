@@ -1,0 +1,81 @@
+"""The block registry: every manifest the process roles serve, by explicit import
+(`EULEN_MODULAR_MONOLITH.md` §5.2).
+
+`eulen/main.py` mounts `MANIFESTS`' routes, `eulen/scheduler.py` runs their seeders and
+`eulen/worker.py` holds its queue registry to their jobs, and each first runs the startup check
+(`eulen.blocks.require_available`). A block that is not imported here does not exist in any
+process; adding one is a line here and a manifest in its own package, and `lint-imports` gives the
+new package its place in the layers before anything can mount it.
+
+**Order is mount order.** The kernel comes first, so `/health` and the session, capabilities and
+institution routes mount ahead of every block, then the blocks in the order the API has always
+mounted them: published routes in this order, then internal ones in this order
+(`eulen.blocks.mounted_routes`). It decides nothing else — each seeder inserts only its own rows and
+the worker keys jobs by name.
+
+**The kernel's manifest lives here rather than in a kernel package**, because the manifest type
+sits above the kernel it describes: it names the kernel's tool declarations and metered actions, so
+a kernel package importing it would import upward (`[tool.importlinter]`'s `layers`).
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from eulen.accounts.capabilities import router as capabilities_router
+from eulen.accounts.institution_admin import router as institution_router
+from eulen.accounts.jobs import ensure_accounts_schedules, sweep_holds, watch_identity_provider
+from eulen.accounts.router import router as session_router
+from eulen.agent.manifest import MANIFEST as AGENT
+from eulen.analytics.manifest import MANIFEST as ANALYTICS
+from eulen.billing.manifest import MANIFEST as BILLING
+from eulen.blocks import BlockKind, BlockManifest
+from eulen.chat.manifest import MANIFEST as CHAT
+from eulen.knowledge.manifest import MANIFEST as KNOWLEDGE
+from eulen.memory.manifest import MANIFEST as MEMORY
+from eulen.observability.router import router as health_router
+from eulen.retention.manifest import MANIFEST as RETENTION
+from eulen.security.jobs import ensure_system_schedules, refresh_disposable_domains
+from eulen.workspace.manifest import MANIFEST as WORKSPACE
+
+KERNEL: Final = BlockManifest(
+    name="kernel",
+    kind=BlockKind.KERNEL,
+    # The health probes sit outside `/v1` because they are the platform's, not the product's
+    # (§25.5); the session, capabilities and institution routes are the authorization boundary's.
+    routes=(health_router, session_router, capabilities_router, institution_router),
+    jobs=(refresh_disposable_domains, sweep_holds, watch_identity_provider),
+    schedules=(
+        # §5.1's disposable-domain refresh, due immediately, so a fresh deployment's first signup
+        # already meets a blocklist.
+        ensure_system_schedules,
+        # §18.5's hold sweep, due immediately: it returns expired turn retentions and releases the
+        # holds a dead process stranded, so a restart after an incident gives students back the
+        # credits the incident locked. The identity-provider watch is seeded beside it, due
+        # immediately too, so a deploy that broke the provider's keys is seen on the first poll.
+        ensure_accounts_schedules,
+    ),
+    prompts=(
+        "eulen/inference/context.py",
+        "eulen/inference/prompt.py",
+        "eulen/inference/structured.py",
+        "eulen/inference/tools.py",
+        "eulen/inference/wire.py",
+    ),
+)
+"""Context assembly and the one metered provider path, metering, identity and entitlement, and the
+platform beneath them (§3.1). Fixed: it cannot be disabled, and it owns every setting no block
+claims."""
+
+MANIFESTS: Final[tuple[BlockManifest, ...]] = (
+    KERNEL,
+    CHAT,
+    MEMORY,
+    BILLING,
+    AGENT,
+    WORKSPACE,
+    RETENTION,
+    ANALYTICS,
+    KNOWLEDGE,
+)
+"""Every block, in mount order."""

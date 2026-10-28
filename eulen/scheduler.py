@@ -55,20 +55,12 @@ from arq.connections import ArqRedis
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
-from eulen.accounts.jobs import ensure_accounts_schedules
-from eulen.agent.recovery import ensure_agent_schedules
-from eulen.analytics.jobs import ensure_analytics_schedules
-from eulen.billing.jobs import ensure_billing_schedules
-from eulen.chat.conductor import ensure_chat_schedules
+from eulen.blocks import require_available, seeders
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
-from eulen.knowledge.external.jobs import ensure_knowledge_schedules
-from eulen.knowledge.jobs import ensure_corpus_schedules
 from eulen.observability import configure_observability
-from eulen.retention.jobs import ensure_retention_schedules
-from eulen.security.jobs import ensure_system_schedules
+from eulen.registry import MANIFESTS
 from eulen.worker import JobQueue, redis_settings
-from eulen.workspace.schedules import ensure_workspace_schedules
 
 logger = logging.getLogger(__name__)
 
@@ -264,47 +256,20 @@ def dispatcher_identity() -> str:
 async def serve(settings: AppSettings) -> None:
     """Run the dispatcher until the process is asked to stop.
 
-    Recurring platform maintenance is seeded before the loop starts (§24.4). It is
-    idempotent, so two replicas racing at boot insert one row between them, and it is a
-    self-heal as much as a bootstrap: a recurring row lost to a job that exhausted its
-    retries comes back on the next restart rather than staying gone.
+    Recurring platform maintenance is seeded before the loop starts (§24.4), by every enabled
+    block's seeders in registry order (`eulen/registry.py`); each manifest says why its rows are
+    due when they are. Seeding is idempotent, so two replicas racing at boot insert one row
+    between them, and it is a self-heal as much as a bootstrap: a recurring row lost to a job
+    that exhausted its retries comes back on the next restart rather than staying gone. A
+    schedule has to exist before anything is due, which is why the scheduler seeds it rather
+    than the worker that runs it — a sweeper that only scheduled its own successor would never
+    have a first run.
     """
+    blocks = require_available(MANIFESTS, settings)
     database = Database(settings)
     seeded_at = datetime.now(UTC)
-    await ensure_system_schedules(database, seeded_at)
-    # §19.2's webhook sweeper. Seeded here rather than by the worker that runs it,
-    # because the schedule has to exist before anything is due — a sweeper that only
-    # scheduled its own successor would never have a first run.
-    await ensure_billing_schedules(database, seeded_at)
-    # §32.40's retraction sweep. Seeded due immediately, because until the first sweep runs
-    # `source_records` holds no retractions and the exclusion excludes nothing — a fresh
-    # deployment that waited a day would spend that day able to ground answers in withdrawn
-    # papers.
-    await ensure_knowledge_schedules(database, seeded_at)
-    # The superseded-chunk retention sweep, seeded due in a day rather than immediately: a
-    # fresh deployment has nothing superseded, and nothing is wrong while it has not run.
-    await ensure_corpus_schedules(database, seeded_at)
-    # The export recovery sweep, due in one interval: a fresh deployment has nothing to recover.
-    await ensure_workspace_schedules(database, seeded_at)
-    # §23.3's outbox drain, §25.3's metrics and §4.5's usage rollups, all due immediately:
-    # an outbox holding pending rows should drain on the first poll after a deploy rather
-    # than half a minute later, and a fresh deployment's first health snapshot is the one
-    # that proves the pipeline works at all.
-    await ensure_analytics_schedules(database, seeded_at)
-    # §17.3's weekly recap sweep, due at the coming Monday rather than immediately: a
-    # fresh deployment has no week of history to summarise.
-    await ensure_retention_schedules(database, seeded_at)
-    # §7.9's stalled-turn sweep, due immediately: a restart after an incident repairs the
-    # threads the incident left stuck before anyone has to notice them.
-    await ensure_chat_schedules(database, seeded_at)
-    # §18.5's hold sweep, due immediately: returns expired turn retentions and releases the
-    # holds a dead process stranded, so a restart after an incident gives students back the
-    # credits the incident locked.
-    await ensure_accounts_schedules(database, seeded_at)
-    # The agent-run recovery sweep, due immediately for the same reason: a restart after an
-    # incident finds the Deep Research runs and Council sessions the incident orphaned before
-    # their students have to notice them.
-    await ensure_agent_schedules(database, seeded_at)
+    for seed in seeders(blocks):
+        await seed(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 

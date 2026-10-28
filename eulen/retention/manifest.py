@@ -1,0 +1,25 @@
+"""The retention block's manifest (`EULEN_MODULAR_MONOLITH.md` §5).
+
+The Dashboard, the streak, the weekly recap and notifications (§17). The recap is the one call here
+that puts text in front of the model, and its cost is the platform's rather than a student's
+(§18.9 Group A), so this block holds no metered action.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from eulen.blocks import BlockManifest
+from eulen.retention.jobs import ensure_retention_schedules, generate_weekly_recaps, record_activity
+from eulen.retention.router import router as retention_router
+
+MANIFEST: Final = BlockManifest(
+    name="retention",
+    routes=(retention_router,),
+    jobs=(record_activity, generate_weekly_recaps),
+    # §17.3's weekly recap sweep, due at the coming Monday rather than immediately: a fresh
+    # deployment has no week of history to summarise.
+    schedules=(ensure_retention_schedules,),
+    settings=frozenset({"email_api_key", "email_from_address"}),
+    prompts=("eulen/retention/recap.py",),
+)

@@ -1149,8 +1149,8 @@ DEP004 = [
 #    modules named in its `ignore_imports`, which are exactly the modules other packages
 #    imported when the contracts were written (2026-10-28). A surface can shrink freely; it
 #    grows only by an edit here, in the pull request that needs it, where a reviewer reads it.
-#    The process roles are allowed importers of everything, because composing every package
-#    is what they are for.
+#    The process roles and the block registry they read are allowed importers of everything,
+#    because composing every package is what they are for.
 # 3. **Interchangeability** — `independence` over the implementations at one extension point
 #    (§3.3), so no provider, parser, engine or renderer reaches another.
 #
@@ -1185,11 +1185,16 @@ layers = [
     # the worker's queue registry, which is why `worker` sits beneath them.
     "main | scheduler",
     "worker",
+    # Every block's manifest by explicit import (§5.2), read by all three process roles.
+    "registry",
     # The feature blocks above the conversation layer, independent of one another.
     "agent | workspace | retention | billing | analytics",
     "chat",
     "memory",
     "knowledge",
+    # The manifest type every block declares itself with (§5.1). Beneath every block, so each
+    # can import it; above the kernel, whose tool declarations and metered actions it names.
+    "blocks",
     # The kernel (§3.1): fixed code, never pluggable. Context assembly and the one metered
     # provider path; metering, identity and entitlement; transport and abuse controls; then
     # the two cross-cutting packages `tests/eulen/test_package_layout.py` already holds.
@@ -1384,7 +1389,13 @@ id = "data-surface"
 name = "eulen.data is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.data"]
-allowed_importers = ["eulen.data", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.data",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.data.base",
     "eulen.** -> eulen.data.engine",
@@ -1399,7 +1410,13 @@ id = "observability-surface"
 name = "eulen.observability is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.observability"]
-allowed_importers = ["eulen.observability", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.observability",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.observability",
     "eulen.** -> eulen.observability.health",
@@ -1411,7 +1428,13 @@ id = "security-surface"
 name = "eulen.security is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.security"]
-allowed_importers = ["eulen.security", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.security",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.security.abuse",
     "eulen.** -> eulen.security.email_domains",
@@ -1427,7 +1450,13 @@ id = "accounts-surface"
 name = "eulen.accounts is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.accounts"]
-allowed_importers = ["eulen.accounts", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.accounts",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.accounts.buckets",
     "eulen.** -> eulen.accounts.copy",
@@ -1456,7 +1485,13 @@ id = "inference-surface"
 name = "eulen.inference is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.inference"]
-allowed_importers = ["eulen.inference", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.inference",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.inference.admission",
     "eulen.** -> eulen.inference.client",
@@ -1477,7 +1512,13 @@ id = "knowledge-surface"
 name = "eulen.knowledge is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.knowledge"]
-allowed_importers = ["eulen.knowledge", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.knowledge",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.knowledge.citations",
     "eulen.** -> eulen.knowledge.corpus",
@@ -1518,7 +1559,13 @@ id = "memory-surface"
 name = "eulen.memory is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.memory"]
-allowed_importers = ["eulen.memory", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.memory",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.memory.lifecycle",
     "eulen.** -> eulen.memory.models",
@@ -1530,7 +1577,13 @@ id = "chat-surface"
 name = "eulen.chat is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.chat"]
-allowed_importers = ["eulen.chat", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.chat",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.chat.attachments",
     "eulen.** -> eulen.chat.conductor",
@@ -1549,7 +1602,13 @@ id = "agent-surface"
 name = "eulen.agent is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.agent"]
-allowed_importers = ["eulen.agent", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.agent",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.agent.models",
     "eulen.** -> eulen.agent.skills",
@@ -1560,7 +1619,13 @@ id = "workspace-surface"
 name = "eulen.workspace is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.workspace"]
-allowed_importers = ["eulen.workspace", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.workspace",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.workspace.card_generation",
     "eulen.** -> eulen.workspace.cards",
@@ -1575,7 +1640,13 @@ id = "retention-surface"
 name = "eulen.retention is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.retention"]
-allowed_importers = ["eulen.retention", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.retention",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.retention.models",
     "eulen.** -> eulen.retention.notifications",
@@ -1587,7 +1658,13 @@ id = "billing-surface"
 name = "eulen.billing is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.billing"]
-allowed_importers = ["eulen.billing", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.billing",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.billing.admin",
     "eulen.** -> eulen.billing.models",
@@ -1598,7 +1675,13 @@ id = "analytics-surface"
 name = "eulen.analytics is reached only through its public modules"
 type = "protected"
 protected_modules = ["eulen.analytics"]
-allowed_importers = ["eulen.analytics", "eulen.main", "eulen.scheduler", "eulen.worker"]
+allowed_importers = [
+    "eulen.analytics",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
 ignore_imports = [
     "eulen.** -> eulen.analytics.activity",
     "eulen.** -> eulen.analytics.memory_outbox",

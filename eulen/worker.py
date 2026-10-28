@@ -85,6 +85,7 @@ from eulen.billing.jobs import (
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
+from eulen.blocks import require_available, require_registered
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
@@ -131,6 +132,7 @@ from eulen.knowledge.jobs import (
 )
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
+from eulen.registry import MANIFESTS
 from eulen.retention.jobs import (
     CONTEXT_RETENTION,
     RetentionJobs,
@@ -1038,7 +1040,12 @@ def worker_settings() -> AppSettings:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """`python -m eulen.worker <queue>` (§30.1)."""
+    """`python -m eulen.worker <queue>` (§30.1).
+
+    The startup check runs before any queue is served: every enabled block must be able to run
+    here (`eulen.blocks.require_available`), and `QUEUE_FUNCTIONS` must register exactly the jobs
+    the blocks declare and none of a disabled block's (`eulen.blocks.require_registered`).
+    """
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 1:
         raise UnknownQueueError(" ".join(arguments))
@@ -1051,6 +1058,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     settings = worker_settings()
     configure_observability(settings)
+    require_registered(
+        MANIFESTS,
+        require_available(MANIFESTS, settings),
+        (job for jobs in QUEUE_FUNCTIONS.values() for job in jobs),
+    )
     logger.info(
         "Worker starting",
         extra={"work_queue": queue.name.lower(), "served_queues": [q.name.lower() for q in queues]},

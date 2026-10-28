@@ -12,9 +12,11 @@ afterwards — a route, a middleware, a dependency, a third-party library initia
 itself — emits through the structured, redacted handler from its first line rather than
 through Python's default one (§25.1, §21.7).
 
-Route registration is deliberately thin here. §26's `/v1` surface arrives one phase at a
-time and each phase mounts its own router; the health routes sit outside `/v1` because
-they are platform probes rather than product API.
+Route registration is not done here at all. Each block declares its routers in its manifest
+and `eulen/registry.py` lists the blocks, so this module mounts whatever the registry holds, in
+its order, once `eulen.blocks.require_available` has proven every enabled block can run in this
+image (`EULEN_MODULAR_MONOLITH.md` §5); the health routes sit outside `/v1` because they are
+platform probes rather than product API.
 
 **The authorization boundary is assembled here, once per process** (§5.3). The identity
 provider, the Turnstile verifier, the rate limiter and the credit engine are built in the
@@ -48,35 +50,26 @@ from fastapi import FastAPI
 
 from config import get_settings
 from config.base import AppSettings
-from eulen.accounts import router as session_router
 from eulen.accounts.buckets import BucketEngine
-from eulen.accounts.capabilities import router as capabilities_router
 from eulen.accounts.credits import CreditService
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
-from eulen.accounts.institution_admin import router as institution_router
 from eulen.accounts.service import compose_departures, register_departure
 from eulen.agent import study_groups
-from eulen.agent.router import internal_router as agent_internal_router
-from eulen.agent.router import router as agent_router
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
 from eulen.agent.runtime import build_agent_runtime
-from eulen.analytics.router import router as analytics_internal_router
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
 from eulen.analytics.runtime import build_analytics_runtime
 from eulen.analytics.sender import OutboxSender
 from eulen.analytics.streams import build_streams, register_streams
 from eulen.analytics.tinybird import build_cost_ledger_stream
-from eulen.billing.admin import router as admin_router
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
-from eulen.billing.router import router as billing_router
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
-from eulen.chat.attachment_router import router as attachment_router
-from eulen.chat.router import router as chat_router
+from eulen.blocks import mounted_routes, require_available
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream
@@ -90,26 +83,18 @@ from eulen.inference.runtime import (
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
 from eulen.knowledge.runtime import build_knowledge_runtime
-from eulen.memory.router import router as memory_router
 from eulen.observability import CorrelationIdMiddleware, configure_observability
-from eulen.observability.router import router as health_router
+from eulen.registry import MANIFESTS
 from eulen.retention.mail import build_mailer
-from eulen.retention.router import router as retention_router
 from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_notifier, build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.security.body_limit import BodyLimitMiddleware
 from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
-from eulen.workspace.cards_router import router as cards_router
-from eulen.workspace.diagrams_router import router as diagrams_router
-from eulen.workspace.export_router import router as export_router
-from eulen.workspace.library_router import router as library_router
 from eulen.workspace.reference_manager import connections as reference_connections
-from eulen.workspace.reference_manager_router import router as reference_manager_router
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
 from eulen.workspace.runtime import build_secret_box, build_workspace_runtime
-from eulen.workspace.writer_router import router as writer_router
 
 logger = logging.getLogger(__name__)
 
@@ -426,29 +411,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.add_middleware(SecurityHeadersMiddleware)
     cors_middleware(app, resolved.cors_allowed_origins)
     app.add_exception_handler(ApiError, handle_api_error)
-    app.include_router(health_router)
-    app.include_router(session_router)
-    app.include_router(capabilities_router)
-    app.include_router(institution_router)
-    app.include_router(chat_router)
-    app.include_router(attachment_router)
-    app.include_router(memory_router)
-    app.include_router(billing_router)
-    app.include_router(agent_router)
-    app.include_router(library_router)
-    app.include_router(writer_router)
-    app.include_router(cards_router)
-    app.include_router(export_router)
-    app.include_router(diagrams_router)
-    app.include_router(reference_manager_router)
-    app.include_router(retention_router)
-    # Outside `/v1` and out of the published schema: machine-only administrative
-    # operations, authenticated by signed request rather than by bearer token (§19.6).
-    app.include_router(admin_router)
-    app.include_router(agent_internal_router)
-    # §23.4's reconciliation counterpart and §25.4's account export — the same posture,
-    # and two different credentials for two different counterparties.
-    app.include_router(analytics_internal_router)
+    # Every block's routers, the kernel's first (`eulen/registry.py`): the published ones, then
+    # the machine-only ones outside `/v1` and the schema, authenticated by signed request rather
+    # than bearer token (§19.6). The startup check runs first, so a block configuration enables
+    # but this image cannot run stops the process here rather than on its first request.
+    for router in mounted_routes(require_available(MANIFESTS, resolved)):
+        app.include_router(router)
 
     logger.info(
         "Application configured",
