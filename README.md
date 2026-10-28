@@ -707,6 +707,14 @@ The process roles that are not the API sit beside them as top-level modules:
 `eulen/main.py` (`api`), `eulen/worker.py` (`worker`) and `eulen/scheduler.py`
 (`scheduler`).
 
+Each feature package declares what it contributes — routes, jobs, schedules,
+settings, model-visible text, metered actions — in its own `manifest.py`.
+`eulen/registry.py` imports every manifest by name, and all three roles serve
+what it lists once `eulen/blocks.py`'s startup check has proven each enabled
+block can run. `[tool.importlinter]` in `pyproject.toml` holds the boundaries
+between packages, with every known violation listed and only ever shrinking;
+`EULEN_MODULAR_MONOLITH.md` is the map, the boundaries and the plan.
+
 `config/` holds settings and never domain code: four profile modules
 (`base` / `local` / `test` / `production`) declaring every environment
 variable the backend reads, with provider-agnostic names and a blank value
