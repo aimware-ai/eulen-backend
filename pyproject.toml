@@ -665,6 +665,19 @@ constraint-dependencies = [
 # group's suite runs in CI on every push. Retire this the moment `docling-slim` admits 13 —
 # `uv lock --upgrade-package docling-slim` and delete the block.
 override-dependencies = ["pillow>=13.0.0"]
+#
+# **No `exclude-newer` dependency cooldown, deliberately** (decided 2026-10-28). A cooldown is
+# an established supply-chain control, and uv supports it as a relative value since 0.9.17
+# (CI pins 0.11.21; verified). But it gates every resolution, security fixes included: re-locking
+# this tree with `exclude-newer = "7 days"` downgraded pypdf 6.21.2 -> 6.21.1, brotli 1.2.1 ->
+# 1.2.0 and virtualenv 21.14.13 -> 21.14.12, bringing back six published advisories
+# (GHSA-6c7f-9265-g8fw, GHSA-gmh7-3g9r-mjh5, GHSA-jr96-gvgh-j3r4, GHSA-9v8h-qqgm-4m35,
+# PYSEC-2026-4322, GHSA-cx6f-vjhg-g3cc), and pillow 13.0.0 above shipped the same day as the
+# Critical advisory it fixes. The cooldown lives where it cannot block a fix instead:
+# `.github/dependabot.yml` holds every *version* proposal for seven days, and Dependabot's
+# security updates bypass it by design. A person upgrading by hand applies it per run —
+# `uv lock --upgrade-package <name> --exclude-newer "7 days"` — and drops the flag, or exempts
+# the package with `--exclude-newer-package <name>=false`, when the release is the fix.
 
 [build-system]
 requires = ["hatchling"]
