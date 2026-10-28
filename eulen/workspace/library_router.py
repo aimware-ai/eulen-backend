@@ -34,7 +34,6 @@ from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import IngestErrorReason
-from eulen.worker import queue_for
 from eulen.workspace import library, pagination
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.reference_export import (
@@ -408,13 +407,13 @@ async def _enqueue(
     succeeds, and the item's own state is what says what happened (§7.7's visible state).
     """
     runtime = runtime_of(request)
-    if runtime.queue is not None:
+    if runtime.queue is not None and runtime.queue_of is not None:
         try:
             await runtime.queue.enqueue_job(
                 INGEST_LIBRARY_ITEM_JOB,
                 str(item_id),
                 str(reservation_id),
-                _queue_name=queue_for(INGEST_LIBRARY_ITEM_JOB).value,
+                _queue_name=runtime.queue_of(INGEST_LIBRARY_ITEM_JOB),
             )
             return True
         except BROKER_UNAVAILABLE:

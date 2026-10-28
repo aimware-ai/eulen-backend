@@ -81,7 +81,6 @@ from eulen.security.signed_requests import (
     request_target,
     verify_operator,
 )
-from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -521,10 +520,10 @@ async def request_account_export(request: Request, body: ExportRequest) -> Expor
     # handler -- is the one thing this endpoint must not do. That holds whether the broker
     # was never reached at startup or fails on this dispatch, so both answer the same way.
     dispatched = False
-    if runtime.queue is not None:
+    if runtime.queue is not None and runtime.queue_of is not None:
         try:
             await runtime.queue.enqueue_job(
-                RUN_ACCOUNT_EXPORT, str(export_id), _queue_name=queue_for(RUN_ACCOUNT_EXPORT).value
+                RUN_ACCOUNT_EXPORT, str(export_id), _queue_name=runtime.queue_of(RUN_ACCOUNT_EXPORT)
             )
             dispatched = True
         except BROKER_UNAVAILABLE:

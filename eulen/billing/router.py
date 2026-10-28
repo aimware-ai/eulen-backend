@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final
 
@@ -85,7 +86,6 @@ from eulen.billing.service import (
 )
 from eulen.billing.stripe_gateway import SIGNATURE_HEADER, Price, StripeUnavailableError
 from eulen.security.abuse import attributable_address
-from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
@@ -727,11 +727,13 @@ async def receive_webhook(request: Request) -> Response:
         logger.info("Stripe event redelivered", extra={"stripe_event_id": event.id})
 
     if stored:
-        await _dispatch(runtime.queue, event.id)
+        await _dispatch(runtime.queue, runtime.queue_of, event.id)
     return Response(status_code=status.HTTP_200_OK)
 
 
-async def _dispatch(queue: ArqRedis | None, event_id: str) -> None:
+async def _dispatch(
+    queue: ArqRedis | None, queue_of: Callable[[str], str] | None, event_id: str
+) -> None:
     """Hand a persisted event to a worker (§19.2).
 
     **A failed dispatch is logged and swallowed, never surfaced.** The row is already
@@ -740,14 +742,14 @@ async def _dispatch(queue: ArqRedis | None, event_id: str) -> None:
     redeliver an event that is safely stored, which is the opposite of what persisting
     first bought.
     """
-    if queue is None:
+    if queue is None or queue_of is None:
         return
     try:
         await queue.enqueue_job(
             PROCESS_STRIPE_EVENT,
             event_id,
             _job_id=f"stripe:{event_id}",
-            _queue_name=queue_for(PROCESS_STRIPE_EVENT).value,
+            _queue_name=queue_of(PROCESS_STRIPE_EVENT),
         )
     except Exception:
         logger.warning(

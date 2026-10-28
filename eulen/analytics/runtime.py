@@ -15,6 +15,7 @@ Track A the ability to extract a student's complete record.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -52,6 +53,11 @@ class AnalyticsRuntime:
     queue: ArqRedis | None = None
     """Where an account export is dispatched, or `None` where no broker is reachable."""
 
+    queue_of: Callable[[str], str] | None = None
+    """Which queue a job is registered on — `eulen.worker.queue_of`, injected for the reason
+    `ChatRuntime.queue_of` gives: the worker registers this package's jobs, so importing its
+    registry here would be a cycle (`EULEN_MODULAR_MONOLITH.md` §4.3, B1)."""
+
     limiter: RateLimiter | None = None
     """§23.4's "machine-only, rate-limited", enforced by the same limiter the rest of the API
     uses (`eulen.security.ratelimit`).
@@ -87,6 +93,7 @@ def build_analytics_runtime(
     streams: AnalyticsStreams,
     sender: OutboxSender,
     queue: ArqRedis | None,
+    queue_of: Callable[[str], str] | None,
     limiter: RateLimiter | None,
 ) -> AnalyticsRuntime:
     """Assemble §23's collaborators from the settings surface."""
@@ -98,6 +105,7 @@ def build_analytics_runtime(
         track_a_secret=settings.track_a_shared_secret,
         admin_secret=settings.admin_api_secret,
         queue=queue,
+        queue_of=queue_of,
         limiter=limiter,
         reconciliation_rate_limit_per_minute=(
             settings.analytics_reconciliation_rate_limit_per_minute

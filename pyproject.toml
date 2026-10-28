@@ -1200,15 +1200,9 @@ layers = [
     "observability",
 ]
 ignore_imports = [
-    # B1 — six routers import `eulen.worker` for `queue_for`, a block reaching up into a process
-    # role. They read the resolver their runtime is given instead, as `ChatRuntime.queue_of`
-    # already does.
-    "eulen.analytics.router -> eulen.worker",
-    "eulen.billing.router -> eulen.worker",
-    "eulen.chat.attachment_router -> eulen.worker",
-    "eulen.workspace.export_router -> eulen.worker",
-    "eulen.workspace.library_router -> eulen.worker",
-    "eulen.workspace.reference_manager_router -> eulen.worker",
+    # B1, six routers importing `eulen.worker`, is resolved (§4.3); the catalogue keeps its
+    # numbering so every other reference to it stays stable.
+    #
     # B2 — `Vendor` and `VendorUnit` are the price catalogue's vocabulary, not analytics': every
     # catalogued vendor rate is priced in them (`accounts/pricing/catalog.toml`). They move into
     # `accounts.pricing`, and these sixteen imports become kernel imports.

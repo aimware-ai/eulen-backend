@@ -10,6 +10,7 @@ gateway with one pointed at a recorded fixture without reaching into any handler
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from arq import ArqRedis
@@ -37,6 +38,12 @@ class BillingRuntime:
     what was never dispatched. Making this required would turn a Redis outage into lost
     entitlement changes, which is precisely what persisting first exists to prevent.
     """
+
+    queue_of: Callable[[str], str] | None = None
+    """Which queue a job is registered on — `eulen.worker.queue_of`, injected for the reason
+    `ChatRuntime.queue_of` gives: the worker registers this package's jobs, so importing its
+    registry here would be a cycle (`EULEN_MODULAR_MONOLITH.md` §4.3, B1). `None` in the worker,
+    whose runtime dispatches nothing (`queue` is `None` there too)."""
 
 
 def billing_runtime(request: Request) -> BillingRuntime:

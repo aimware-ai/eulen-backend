@@ -72,7 +72,6 @@ from eulen.knowledge.ingestion.registry import (
     by_mime,
 )
 from eulen.knowledge.ingestion.upload import IngestErrorReason
-from eulen.worker import queue_for
 from eulen.workspace.reference_export import (
     ReferenceFormat,
     ReferenceList,
@@ -539,14 +538,14 @@ async def _enqueue(
     `not_dispatched` and the reservation returned in full.
     """
     runtime = runtime_of(request)
-    if runtime.queue is not None:
+    if runtime.queue is not None and runtime.queue_of is not None:
         try:
             await runtime.queue.enqueue_job(
                 INGEST_ATTACHMENT_JOB,
                 str(attachment_id),
                 str(reservation_id),
                 language,
-                _queue_name=queue_for(INGEST_ATTACHMENT_JOB).value,
+                _queue_name=runtime.queue_of(INGEST_ATTACHMENT_JOB),
             )
             return True
         except BROKER_UNAVAILABLE:

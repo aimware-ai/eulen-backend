@@ -21,7 +21,6 @@ from pydantic import BaseModel, ConfigDict
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
 from eulen.data.redis import BROKER_UNAVAILABLE
-from eulen.worker import queue_for
 from eulen.workspace import exports
 from eulen.workspace.models import Export, ExportFormat, ExportStatus, ExportSubjectKind
 from eulen.workspace.runtime import runtime_of
@@ -76,12 +75,12 @@ async def _dispatch(request: Request, export_id: uuid.UUID) -> bool:
     why this answers `202` either way rather than an error the student can do nothing about.
     """
     runtime = runtime_of(request)
-    if runtime.queue is None:
+    if runtime.queue is None or runtime.queue_of is None:
         logger.warning("No job queue is reachable; the export stays pending for the sweep")
         return False
     try:
         await runtime.queue.enqueue_job(
-            RENDER_EXPORT_JOB, str(export_id), _queue_name=queue_for(RENDER_EXPORT_JOB).value
+            RENDER_EXPORT_JOB, str(export_id), _queue_name=runtime.queue_of(RENDER_EXPORT_JOB)
         )
     except BROKER_UNAVAILABLE:
         logger.warning("Export render could not be enqueued; the sweep will", exc_info=True)

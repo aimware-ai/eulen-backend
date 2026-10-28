@@ -33,7 +33,6 @@ from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
 from eulen.data.objects import StoragePrefix, named_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.secretbox import SecretBoxError
-from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
 from eulen.workspace.models import ReferenceManagerVendor
 from eulen.workspace.reference_manager import connections, mendeley, zotero
@@ -422,11 +421,11 @@ async def _dispatch_import(request: Request, job: str, owner: str) -> bool:
     when it is.
     """
     runtime = runtime_of(request)
-    if runtime.queue is None:
+    if runtime.queue is None or runtime.queue_of is None:
         logger.warning("No job queue is reachable; the import was not dispatched")
         return False
     try:
-        await runtime.queue.enqueue_job(job, owner, _queue_name=queue_for(job).value)
+        await runtime.queue.enqueue_job(job, owner, _queue_name=runtime.queue_of(job))
     except BROKER_UNAVAILABLE:
         logger.warning("Reference-manager import could not be enqueued", exc_info=True)
         return False
@@ -520,7 +519,7 @@ async def import_endnote_file(
     # Dispatched before an upload URL is handed out, and refused if it cannot be: the job
     # is what imports the file, so a URL with no job behind it invited an upload nothing
     # would ever read — answered `201`, and silently dropped.
-    if runtime.queue is None:
+    if runtime.queue is None or runtime.queue_of is None:
         logger.warning("No job queue is reachable; the reference-file import was refused")
         raise errors.provider_unavailable()
     try:
@@ -530,7 +529,7 @@ async def import_endnote_file(
             body.filename,
             key,
             digest,
-            _queue_name=queue_for(import_reference_file.__name__).value,
+            _queue_name=runtime.queue_of(import_reference_file.__name__),
         )
     except BROKER_UNAVAILABLE as error:
         logger.warning("Reference-file import could not be enqueued", exc_info=True)

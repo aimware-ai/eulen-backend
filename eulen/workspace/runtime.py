@@ -8,6 +8,7 @@ or reload a parser on the busiest routes in the product.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -78,6 +79,11 @@ class WorkspaceRuntime:
     """Where Library ingestion, reference-manager import and export-render jobs are
     dispatched, or `None` where no broker is reachable (§24.2)."""
 
+    queue_of: Callable[[str], str] | None = None
+    """Which queue a job is registered on — `eulen.worker.queue_of`, injected for the reason
+    `ChatRuntime.queue_of` gives: the worker registers this package's jobs, so importing its
+    registry here would be a cycle (`EULEN_MODULAR_MONOLITH.md` §4.3, B1)."""
+
     secrets: SecretBox | None = None
     """What a student's Zotero and Mendeley tokens are encrypted with. `None` means the vendors
     are unavailable — a connection is refused, never stored in the clear (§32.44)."""
@@ -126,6 +132,7 @@ def build_workspace_runtime(
     ingestion: IngestionRuntime,
     redis: RedisConnection,
     queue: ArqRedis | None,
+    queue_of: Callable[[str], str] | None,
     metering: CreditService,
     http: httpx2.AsyncClient,
 ) -> WorkspaceRuntime:
@@ -171,6 +178,7 @@ def build_workspace_runtime(
         http=http,
         claims=Claims(redis),
         queue=queue,
+        queue_of=queue_of,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,
         zotero_redirect_uri=settings.zotero_redirect_uri,

@@ -209,6 +209,7 @@ def _build_lifespan(
                 gateway=gateway,
                 processor=EventProcessor(gateway, build_overage_rate(settings), metering.movements),
                 queue=queue,
+                queue_of=queue_of,
             ),
         )
 
@@ -267,7 +268,16 @@ def _build_lifespan(
             app.state,
             WORKSPACE_STATE_ATTRIBUTE,
             build_workspace_runtime(
-                settings, database, storage, inference, ingestion, redis, queue, metering, http
+                settings,
+                database,
+                storage,
+                inference,
+                ingestion,
+                redis,
+                queue,
+                queue_of,
+                metering,
+                http,
             ),
         )
 
@@ -301,6 +311,7 @@ def _build_lifespan(
                     secret=settings.track_a_shared_secret,
                 ),
                 queue,
+                queue_of,
                 RateLimiter(redis),
             ),
         )
