@@ -285,6 +285,20 @@ def test_a_script_the_line_was_not_measured_on_is_priced_at_its_arabic_end() -> 
     assert tokens._script_share("Photosynthèse élémentaire") == 0.0
 
 
+def test_a_letter_outside_both_tables_is_priced_at_the_arabic_end() -> None:
+    """Only `LATIN_BLOCKS` decides a price, so a block `ARABIC_BLOCKS` omits costs nothing.
+
+    Arabic Extended-B is not listed and is still priced as Arabic; a PDF ligature and a
+    fullwidth letter are Latin script that was never measured, and take the conservative end.
+    Latin Extended-C and -D were added to the Latin end and are priced there.
+    """
+    arabic_extended_b = "".join(chr(point) for point in range(0x0870, 0x0888))
+    assert tokens._script_share(arabic_extended_b) == 1.0
+    assert tokens._script_share("ﬁﬂ") == 1.0
+    assert tokens._script_share("Ｆｕｌｌｗｉｄｔｈ") == 1.0  # noqa: RUF001 - fullwidth is the case
+    assert tokens._script_share("ⱥⱡꜧꞃ") == 0.0
+
+
 def test_vocalised_arabic_is_not_discounted() -> None:
     """Vocalisation is charged, not forgiven, and the direction is the safe one.
 

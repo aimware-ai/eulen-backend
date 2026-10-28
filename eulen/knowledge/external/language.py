@@ -83,6 +83,18 @@ _LATIN_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
     (0x00C0, 0x024F),  # Latin-1 Supplement letters through Latin Extended-B
     (0x1E00, 0x1EFF),  # Latin Extended Additional
 )
+"""The Unicode blocks counted as Latin script — the letters an English label rests on.
+
+**Narrower than `inference.tokens.LATIN_BLOCKS` on purpose.** That table also holds Latin
+Extended-C and -D, because pricing a letter at the measured Latin end is the cheaper error
+there; here a letter outside the table only lowers the Latin share, and a sample that falls
+below `LATIN_MAJORITY` keeps its declared label rather than being relabelled — the
+abstention this resolver already makes for any script it cannot judge. Those blocks hold
+phonetic, Africanist and medievalist letters rather than the scholarly English this label
+exists for, so widening the table would change only a sample made mostly of them — and
+would turn that abstention into an English label. A ligature (`ﬁ`) or a fullwidth letter is
+outside this table too, and costs the share only its own letters.
+"""
 
 MINIMUM_SAMPLE_LETTERS: Final = 12
 """The fewest letters a sample must hold before its ratio means anything.

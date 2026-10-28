@@ -202,7 +202,19 @@ ARABIC_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
     (0xFB50, 0xFDFF),  # Arabic Presentation Forms-A
     (0xFE70, 0xFEFF),  # Arabic Presentation Forms-B
 )
-"""The code-point ranges `_script_share` counts as Arabic script."""
+"""The code-point ranges `_script_share` counts as Arabic script.
+
+**Deliberately not the same table as `knowledge.external.language`'s, and not a defect.**
+That module *detects* a script; this one *prices* one, and only `LATIN_BLOCKS` decides a
+price here: a letter outside it is priced at the Arabic end whether or not it is listed
+above. So the Arabic Extended-B block (`U+0870`–`U+089F`), which the detector lists and this
+table does not, is priced exactly as it would be if it were added — verified over every
+letter Unicode 15.1 defines, where swapping in the detector's Arabic table moves the price of
+none. Conversely `LATIN_BLOCKS` holds Latin Extended-C and -D, which the detector leaves out;
+each table's gaps fall on its own safe side (here an over-count, there an abstention that
+keeps the declared label). `tests/eulen/knowledge/external/test_language.py` pins the two
+relations that make the difference harmless: whatever the detector reads as Arabic is priced
+at the Arabic end, and whatever it reads as Latin at the Latin end."""
 
 SCRIPT_RATIO_BASE: Final = 1.0191
 SCRIPT_RATIO_ARABIC: Final = 0.0946
