@@ -612,6 +612,15 @@ dev = [
     # configuration below is what makes its answer reproducible on any machine.
     # Licence: MIT.
     "deptry>=0.24",
+    # The block boundaries (`EULEN_MODULAR_MONOLITH.md` §4), held mechanically by
+    # `[tool.importlinter]` below and run in CI's lint job as `lint-imports`. `ruff`'s `TID`
+    # bans relative imports and nothing more; `tests/eulen/test_package_layout.py` holds the two
+    # cross-cutting packages by reading each file's own import statements. Neither can say that
+    # one package reaches another *through* a third, nor list the edges that already break a
+    # boundary so that a new one fails while the known ones are worked off. It brings `grimp`,
+    # the graph builder; both 2026-09-04 releases, the newest outside the seven-day cooldown
+    # (grimp 3.18 was two days old). Licences: BSD-2-Clause and BSD-3-Clause.
+    "import-linter>=2.15",
 ]
 
 # The CPU-only PyTorch wheel index (§10.3, §30.1). `explicit = true` means nothing is
@@ -1127,4 +1136,480 @@ DEP004 = [
     # alternative — relocating the modules under `tools/` — is a move of
     # shipped-shaped code that this change has no reason to make.
     "ragas",
+]
+
+# ---------------------------------------------------------------------------
+# `import-linter`'s contracts (`EULEN_MODULAR_MONOLITH.md` §4): the block boundaries, held
+# mechanically and run in CI's lint job as `lint-imports`. Three kinds, each answering one
+# question about the graph `grimp` builds from `eulen/` and `config/`:
+#
+# 1. **Direction** — one `layers` contract over the whole of `eulen/`, `exhaustive`, so a new
+#    top-level package or module fails until it is given a place.
+# 2. **Surface** — one `protected` contract per package. Another package may import only the
+#    modules named in its `ignore_imports`, which are exactly the modules other packages
+#    imported when the contracts were written (2026-10-28). A surface can shrink freely; it
+#    grows only by an edit here, in the pull request that needs it, where a reviewer reads it.
+#    The process roles are allowed importers of everything, because composing every package
+#    is what they are for.
+# 3. **Interchangeability** — `independence` over the implementations at one extension point
+#    (§3.3), so no provider, parser, engine or renderer reaches another.
+#
+# **The baseline is the `ignore_imports` of the `layers` contract and of the two independence
+# contracts that carry one, and nothing else.** Every entry is one direct import that breaks
+# the target architecture today, grouped by the module that has to move or be put behind a
+# port (§4.3's catalogue, B1–B12). An entry is removed in the change that resolves it and never
+# added to: `unmatched_ignore_imports_alerting` stays at its default, `error`, so an entry that
+# stops matching an import fails the run and the baseline can only shrink — the shape
+# `tools/unused_code.py`'s allowances and `tools/licences.py`'s entries already have.
+#
+# Imports under `if TYPE_CHECKING:` count (`exclude_type_checking_imports` is left `false`): a
+# type is a dependency, and `mypy --strict` is what reads it.
+[tool.importlinter]
+root_packages = ["eulen", "config"]
+
+[[tool.importlinter.contracts]]
+id = "config"
+name = "config holds settings and imports no application code"
+type = "forbidden"
+source_modules = ["config"]
+forbidden_modules = ["eulen"]
+
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "Every package imports only downward"
+type = "layers"
+containers = ["eulen"]
+exhaustive = true
+layers = [
+    # The process roles (§30.1). Nothing imports an entry point; `main` and `scheduler` take
+    # the worker's queue registry, which is why `worker` sits beneath them.
+    "main | scheduler",
+    "worker",
+    # The feature blocks above the conversation layer, independent of one another.
+    "agent | workspace | retention | billing | analytics",
+    "chat",
+    "memory",
+    "knowledge",
+    # The kernel (§3.1): fixed code, never pluggable. Context assembly and the one metered
+    # provider path; metering, identity and entitlement; transport and abuse controls; then
+    # the two cross-cutting packages `tests/eulen/test_package_layout.py` already holds.
+    "inference",
+    "accounts",
+    "security",
+    "data",
+    "observability",
+]
+ignore_imports = [
+    # B1 — six routers import `eulen.worker` for `queue_for`, a block reaching up into a process
+    # role. They read the resolver their runtime is given instead, as `ChatRuntime.queue_of`
+    # already does.
+    "eulen.analytics.router -> eulen.worker",
+    "eulen.billing.router -> eulen.worker",
+    "eulen.chat.attachment_router -> eulen.worker",
+    "eulen.workspace.export_router -> eulen.worker",
+    "eulen.workspace.library_router -> eulen.worker",
+    "eulen.workspace.reference_manager_router -> eulen.worker",
+    # B2 — `Vendor` and `VendorUnit` are the price catalogue's vocabulary, not analytics': every
+    # catalogued vendor rate is priced in them (`accounts/pricing/catalog.toml`). They move into
+    # `accounts.pricing`, and these sixteen imports become kernel imports.
+    "eulen.accounts.capabilities -> eulen.analytics.vendors",
+    "eulen.accounts.credits -> eulen.analytics.vendors",
+    "eulen.accounts.pricing.catalog -> eulen.analytics.vendors",
+    "eulen.accounts.pricing.meter -> eulen.analytics.vendors",
+    "eulen.agent.monitoring -> eulen.analytics.vendors",
+    "eulen.agent.router -> eulen.analytics.vendors",
+    "eulen.agent.tasks -> eulen.analytics.vendors",
+    "eulen.knowledge.charging -> eulen.analytics.vendors",
+    "eulen.knowledge.external.academic -> eulen.analytics.vendors",
+    "eulen.knowledge.external.fetch -> eulen.analytics.vendors",
+    "eulen.knowledge.external.jobs -> eulen.analytics.vendors",
+    "eulen.knowledge.external.pacing -> eulen.analytics.vendors",
+    "eulen.knowledge.external.websearch -> eulen.analytics.vendors",
+    "eulen.knowledge.ingestion.metering -> eulen.analytics.vendors",
+    "eulen.knowledge.ingestion.runtime -> eulen.analytics.vendors",
+    "eulen.knowledge.runtime -> eulen.analytics.vendors",
+    # B3 — the transactional outbox and the stream sinks are the event port every block emits
+    # through (§23.3, §4.5), so they belong beneath every block. They move into the kernel;
+    # `analytics` keeps delivery, reconciliation and the account export.
+    "eulen.accounts.credits -> eulen.analytics.activity",
+    "eulen.accounts.credits -> eulen.analytics.tinybird",
+    "eulen.accounts.service -> eulen.analytics.outbox",
+    "eulen.accounts.subscriptions -> eulen.analytics.outbox",
+    "eulen.billing.router -> eulen.analytics.outbox",
+    "eulen.knowledge.events -> eulen.analytics.streams",
+    "eulen.knowledge.ingest -> eulen.analytics.tinybird",
+    "eulen.knowledge.reembed -> eulen.analytics.tinybird",
+    "eulen.memory.service -> eulen.analytics.memory_outbox",
+    # B4 — §17.4's deliverer and its `Notification` row are raised into by Council, agent tasks,
+    # seat billing and the usage disclosure: a shared service, not the retention surface. It
+    # moves beneath the feature tier; `retention` keeps the Dashboard, the streak and the recap.
+    # The two `recap` imports are the week arithmetic, which goes with it.
+    "eulen.agent.council -> eulen.retention.models",
+    "eulen.agent.council -> eulen.retention.notifications",
+    "eulen.agent.deep_research -> eulen.retention.models",
+    "eulen.agent.deep_research -> eulen.retention.notifications",
+    "eulen.agent.runtime -> eulen.retention.notifications",
+    "eulen.agent.tasks -> eulen.retention.models",
+    "eulen.agent.tasks -> eulen.retention.notifications",
+    "eulen.agent.tasks -> eulen.retention.recap",
+    "eulen.analytics.account_export -> eulen.retention.models",
+    "eulen.analytics.jobs -> eulen.retention.models",
+    "eulen.analytics.jobs -> eulen.retention.notifications",
+    "eulen.billing.seats -> eulen.retention.models",
+    "eulen.billing.seats -> eulen.retention.notifications",
+    "eulen.workspace.exports -> eulen.retention.recap",
+    # B5 — §16.4.1's diagram rendering is reached by a chat turn, an agent run and the workspace
+    # alike, so it is an extension point beneath `chat`, not a workspace module (§3.3). The
+    # reference formats and pagination are shared helpers that go with it. `agent.tasks`
+    # building card sets and `knowledge.jobs` reading Library rows are the workspace's public
+    # operations to expose, not its tables to share.
+    "eulen.agent.router -> eulen.workspace.diagrams",
+    "eulen.agent.router -> eulen.workspace.pagination",
+    "eulen.agent.schemas -> eulen.workspace.diagrams",
+    "eulen.agent.tasks -> eulen.workspace.card_generation",
+    "eulen.agent.tasks -> eulen.workspace.cards",
+    "eulen.agent.tasks -> eulen.workspace.models",
+    "eulen.analytics.account_export -> eulen.workspace.models",
+    "eulen.chat.attachment_router -> eulen.workspace.reference_export",
+    "eulen.chat.router -> eulen.workspace.diagrams",
+    "eulen.chat.schemas -> eulen.workspace.diagrams",
+    "eulen.chat.streaming -> eulen.workspace.diagrams",
+    "eulen.chat.turn -> eulen.workspace.diagrams",
+    "eulen.knowledge.jobs -> eulen.workspace.models",
+    # B6 — other blocks read `agent`'s tables and its skill catalogue directly. The catalogue a
+    # turn offers is a lower-layer read; the Dashboard, the recap, the exports and the account
+    # export read agent runs through `agent`'s own query interface.
+    "eulen.analytics.account_export -> eulen.agent.models",
+    "eulen.chat.conductor -> eulen.agent.skills",
+    "eulen.chat.router -> eulen.agent.skills",
+    "eulen.retention.dashboard -> eulen.agent.models",
+    "eulen.retention.recap -> eulen.agent.models",
+    "eulen.workspace.exports -> eulen.agent.models",
+    # B7 — `memory` and `knowledge` reach up into `chat`: memory reads a turn's messages and the
+    # memory panel answers through chat's runtime; the attachment ingestion job and the
+    # superseded-chunk sweep live in `knowledge` but act on chat's rows. `chat` passes what they
+    # need down, or the job moves to the block that owns the row.
+    "eulen.knowledge.ingestion.jobs -> eulen.chat.ingestion",
+    "eulen.knowledge.jobs -> eulen.chat.attachments",
+    "eulen.memory.lifecycle -> eulen.chat.models",
+    "eulen.memory.router -> eulen.chat.runtime",
+    "eulen.memory.router -> eulen.chat.schemas",
+    # B8 — `knowledge` reaches up into `memory`: the re-embed sweep re-embeds remembered facts,
+    # and §10.13's offline memory harness lives under `knowledge/evaluation/`. The sweep's memory
+    # half moves to `memory`; where the harness lives is an open decision (§7).
+    "eulen.knowledge.evaluation.memory -> eulen.memory.lifecycle",
+    "eulen.knowledge.evaluation.memory -> eulen.memory.models",
+    "eulen.knowledge.evaluation.memory -> eulen.memory.service",
+    "eulen.knowledge.reembed -> eulen.memory.models",
+    "eulen.knowledge.reembed -> eulen.memory.service",
+    # B9 — `agent.router` verifies a skill review with billing's signed-request model, and the
+    # account export reads billing's rows. Signed administrative requests are a kernel concern
+    # (`security.signed_requests` already verifies them); the export reads through billing.
+    "eulen.agent.router -> eulen.billing.admin",
+    "eulen.analytics.account_export -> eulen.billing.models",
+    # B10 — the hold table prices each dial at its wire effort, so metering imports the
+    # inference layer above it (lazily, inside a function, to dodge the cycle `bounds.py`
+    # names). The effort vocabulary moves beneath both.
+    "eulen.accounts.pricing.holds -> eulen.inference.reasoning",
+]
+
+# The extension points (§3.3). Each contract names the implementations at one point; none of
+# them may reach another, so any one can be added, replaced or withdrawn without touching its
+# siblings. The shared contract of each point — its `Protocol`, its helpers — is outside the
+# list and importable by all of them.
+
+[[tool.importlinter.contracts]]
+id = "academic-providers"
+name = "Academic providers are interchangeable (`AcademicProvider`)"
+type = "independence"
+modules = ["eulen.knowledge.external.providers.*"]
+
+[[tool.importlinter.contracts]]
+id = "retrieval-sources"
+name = "Retrieval sources are interchangeable (`Source`)"
+type = "independence"
+modules = [
+    "eulen.knowledge.library",
+    "eulen.knowledge.external.academic",
+    "eulen.knowledge.external.papers",
+    "eulen.knowledge.external.websearch",
+]
+
+[[tool.importlinter.contracts]]
+id = "reference-managers"
+name = "Reference-manager vendors are interchangeable"
+type = "independence"
+modules = [
+    "eulen.workspace.reference_manager.mendeley",
+    "eulen.workspace.reference_manager.zotero",
+]
+
+[[tool.importlinter.contracts]]
+id = "document-engines"
+name = "Document parsers and OCR engines are interchangeable (`DocumentParser`, `OcrEngine`)"
+type = "independence"
+modules = [
+    "eulen.knowledge.ingestion.azure_ocr",
+    "eulen.knowledge.ingestion.grobid",
+    "eulen.knowledge.ingestion.ocr",
+    "eulen.knowledge.ingestion.plain",
+    "eulen.knowledge.ingestion.structural",
+    "eulen.knowledge.ingestion.transcribe",
+]
+ignore_imports = [
+    # B11 — `ocr.py` holds the local engine *and* what every engine shares: page rendering
+    # (`render_pages`, `single_image`) and the pixel-to-fraction conversion (`rect_from_polygon`).
+    # The hosted engine converts with it, and the plain-text parser reaches it through the
+    # sniffer's registry, whose decoders render with it. The shared half moves beside the
+    # protocol, and both edges go.
+    "eulen.knowledge.ingestion.azure_ocr -> eulen.knowledge.ingestion.ocr",
+    "eulen.knowledge.ingestion.decoders -> eulen.knowledge.ingestion.ocr",
+]
+
+[[tool.importlinter.contracts]]
+id = "export-renderers"
+name = "Export renderers are interchangeable"
+type = "independence"
+modules = [
+    "eulen.workspace.export.docx_export",
+    "eulen.workspace.export.pdf_export",
+    "eulen.workspace.export.pptx_export",
+    "eulen.workspace.export.xlsx_export",
+]
+ignore_imports = [
+    # B12 — the slide renderer takes two units from the document renderer (`EMU_PER_CSS_PIXEL`,
+    # `MONOSPACE`). They move to the shared module beside `bidi.py` and `metadata.py`.
+    "eulen.workspace.export.pptx_export -> eulen.workspace.export.docx_export",
+]
+
+# The surfaces. Generated from the import graph on 2026-10-28 and edited by hand since: each
+# `ignore_imports` entry names one module other packages may import.
+
+[[tool.importlinter.contracts]]
+id = "data-surface"
+name = "eulen.data is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.data"]
+allowed_importers = ["eulen.data", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.data.base",
+    "eulen.** -> eulen.data.engine",
+    "eulen.** -> eulen.data.locks",
+    "eulen.** -> eulen.data.objects",
+    "eulen.** -> eulen.data.redis",
+    "eulen.** -> eulen.data.scheduling",
+]
+
+[[tool.importlinter.contracts]]
+id = "observability-surface"
+name = "eulen.observability is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.observability"]
+allowed_importers = ["eulen.observability", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.observability",
+    "eulen.** -> eulen.observability.health",
+    "eulen.** -> eulen.observability.redaction",
+]
+
+[[tool.importlinter.contracts]]
+id = "security-surface"
+name = "eulen.security is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.security"]
+allowed_importers = ["eulen.security", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.security.abuse",
+    "eulen.** -> eulen.security.email_domains",
+    "eulen.** -> eulen.security.jobs",
+    "eulen.** -> eulen.security.ratelimit",
+    "eulen.** -> eulen.security.secretbox",
+    "eulen.** -> eulen.security.signed_requests",
+    "eulen.** -> eulen.security.turnstile",
+]
+
+[[tool.importlinter.contracts]]
+id = "accounts-surface"
+name = "eulen.accounts is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.accounts"]
+allowed_importers = ["eulen.accounts", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.accounts.buckets",
+    "eulen.** -> eulen.accounts.copy",
+    "eulen.** -> eulen.accounts.credits",
+    "eulen.** -> eulen.accounts.dependencies",
+    "eulen.** -> eulen.accounts.entitlements",
+    "eulen.** -> eulen.accounts.errors",
+    "eulen.** -> eulen.accounts.fuse",
+    "eulen.** -> eulen.accounts.institutions",
+    "eulen.** -> eulen.accounts.ledger",
+    "eulen.** -> eulen.accounts.metering",
+    "eulen.** -> eulen.accounts.models",
+    "eulen.** -> eulen.accounts.movements",
+    "eulen.** -> eulen.accounts.pricing.bounds",
+    "eulen.** -> eulen.accounts.pricing.catalog",
+    "eulen.** -> eulen.accounts.pricing.routes",
+    "eulen.** -> eulen.accounts.pricing.units",
+    "eulen.** -> eulen.accounts.reference",
+    "eulen.** -> eulen.accounts.service",
+    "eulen.** -> eulen.accounts.storage",
+    "eulen.** -> eulen.accounts.subscriptions",
+]
+
+[[tool.importlinter.contracts]]
+id = "inference-surface"
+name = "eulen.inference is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.inference"]
+allowed_importers = ["eulen.inference", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.inference.admission",
+    "eulen.** -> eulen.inference.client",
+    "eulen.** -> eulen.inference.context",
+    "eulen.** -> eulen.inference.metered",
+    "eulen.** -> eulen.inference.prompt",
+    "eulen.** -> eulen.inference.reasoning",
+    "eulen.** -> eulen.inference.runtime",
+    "eulen.** -> eulen.inference.structured",
+    "eulen.** -> eulen.inference.tokens",
+    "eulen.** -> eulen.inference.tools",
+    "eulen.** -> eulen.inference.visual_embedding",
+    "eulen.** -> eulen.inference.wire",
+]
+
+[[tool.importlinter.contracts]]
+id = "knowledge-surface"
+name = "eulen.knowledge is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.knowledge"]
+allowed_importers = ["eulen.knowledge", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.knowledge.citations",
+    "eulen.** -> eulen.knowledge.corpus",
+    "eulen.** -> eulen.knowledge.events",
+    "eulen.** -> eulen.knowledge.external.boundary",
+    "eulen.** -> eulen.knowledge.external.credibility",
+    "eulen.** -> eulen.knowledge.external.fetch",
+    "eulen.** -> eulen.knowledge.external.firecrawl",
+    "eulen.** -> eulen.knowledge.external.guard",
+    "eulen.** -> eulen.knowledge.external.preprint_resolution",
+    "eulen.** -> eulen.knowledge.external.preprints",
+    "eulen.** -> eulen.knowledge.external.sanitize",
+    "eulen.** -> eulen.knowledge.external.throttle",
+    "eulen.** -> eulen.knowledge.ingest",
+    "eulen.** -> eulen.knowledge.ingestion.grobid",
+    "eulen.** -> eulen.knowledge.ingestion.metering",
+    "eulen.** -> eulen.knowledge.ingestion.ocr",
+    "eulen.** -> eulen.knowledge.ingestion.pipeline",
+    "eulen.** -> eulen.knowledge.ingestion.registry",
+    "eulen.** -> eulen.knowledge.ingestion.runtime",
+    "eulen.** -> eulen.knowledge.ingestion.upload",
+    "eulen.** -> eulen.knowledge.library",
+    "eulen.** -> eulen.knowledge.lifecycle",
+    "eulen.** -> eulen.knowledge.models",
+    "eulen.** -> eulen.knowledge.passages",
+    "eulen.** -> eulen.knowledge.ranking",
+    "eulen.** -> eulen.knowledge.retrieval",
+    "eulen.** -> eulen.knowledge.routing",
+    "eulen.** -> eulen.knowledge.runtime",
+    "eulen.** -> eulen.knowledge.scope",
+    "eulen.** -> eulen.knowledge.silos",
+    "eulen.** -> eulen.knowledge.sources",
+    "eulen.** -> eulen.knowledge.text",
+]
+
+[[tool.importlinter.contracts]]
+id = "memory-surface"
+name = "eulen.memory is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.memory"]
+allowed_importers = ["eulen.memory", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.memory.lifecycle",
+    "eulen.** -> eulen.memory.models",
+    "eulen.** -> eulen.memory.service",
+]
+
+[[tool.importlinter.contracts]]
+id = "chat-surface"
+name = "eulen.chat is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.chat"]
+allowed_importers = ["eulen.chat", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.chat.attachments",
+    "eulen.** -> eulen.chat.conductor",
+    "eulen.** -> eulen.chat.ingestion",
+    "eulen.** -> eulen.chat.models",
+    "eulen.** -> eulen.chat.router",
+    "eulen.** -> eulen.chat.runtime",
+    "eulen.** -> eulen.chat.schemas",
+    "eulen.** -> eulen.chat.service",
+    "eulen.** -> eulen.chat.streaming",
+    "eulen.** -> eulen.chat.turn",
+]
+
+[[tool.importlinter.contracts]]
+id = "agent-surface"
+name = "eulen.agent is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.agent"]
+allowed_importers = ["eulen.agent", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.agent.models",
+    "eulen.** -> eulen.agent.skills",
+]
+
+[[tool.importlinter.contracts]]
+id = "workspace-surface"
+name = "eulen.workspace is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.workspace"]
+allowed_importers = ["eulen.workspace", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.workspace.card_generation",
+    "eulen.** -> eulen.workspace.cards",
+    "eulen.** -> eulen.workspace.diagrams",
+    "eulen.** -> eulen.workspace.models",
+    "eulen.** -> eulen.workspace.pagination",
+    "eulen.** -> eulen.workspace.reference_export",
+]
+
+[[tool.importlinter.contracts]]
+id = "retention-surface"
+name = "eulen.retention is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.retention"]
+allowed_importers = ["eulen.retention", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.retention.models",
+    "eulen.** -> eulen.retention.notifications",
+    "eulen.** -> eulen.retention.recap",
+]
+
+[[tool.importlinter.contracts]]
+id = "billing-surface"
+name = "eulen.billing is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.billing"]
+allowed_importers = ["eulen.billing", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.billing.admin",
+    "eulen.** -> eulen.billing.models",
+]
+
+[[tool.importlinter.contracts]]
+id = "analytics-surface"
+name = "eulen.analytics is reached only through its public modules"
+type = "protected"
+protected_modules = ["eulen.analytics"]
+allowed_importers = ["eulen.analytics", "eulen.main", "eulen.scheduler", "eulen.worker"]
+ignore_imports = [
+    "eulen.** -> eulen.analytics.activity",
+    "eulen.** -> eulen.analytics.memory_outbox",
+    "eulen.** -> eulen.analytics.outbox",
+    "eulen.** -> eulen.analytics.streams",
+    "eulen.** -> eulen.analytics.tinybird",
+    "eulen.** -> eulen.analytics.vendors",
 ]

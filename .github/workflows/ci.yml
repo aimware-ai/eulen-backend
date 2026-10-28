@@ -412,6 +412,14 @@ jobs:
       - name: Unused code
         run: uv run --frozen python -m tools.unused_code
 
+      # The block boundaries (`EULEN_MODULAR_MONOLITH.md` §4): which way each package may
+      # import, which of its modules other packages may reach, and that the implementations at
+      # one extension point never reach each other — `[tool.importlinter]` in `pyproject.toml`.
+      # The known violations are that table's `ignore_imports`, and one that stops matching an
+      # import fails here, so the baseline only shrinks.
+      - name: Import contracts
+        run: uv run --frozen lint-imports
+
       # §28's "every dependency carries a licence check" as a gate rather than a sentence.
       # It reads the licence each installed distribution declares about itself, so it runs
       # here, where `uv sync --frozen --all-groups` has just installed all of them; the

@@ -90,6 +90,13 @@ repos:
         types: [python]
         pass_filenames: false
 
+      - id: import-contracts
+        name: Import contracts (block boundaries)
+        entry: uv run --frozen lint-imports
+        language: system
+        types: [python]
+        pass_filenames: false
+
       - id: agent-instructions
         name: CLAUDE.md and AGENTS.md are one document
         entry: uv run --frozen python -m tools.agent_instructions
