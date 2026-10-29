@@ -55,8 +55,8 @@ from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.retention import dashboard as dashboards
-from eulen.retention.recap import MAX_LABEL_CHARACTERS, label
 from eulen.retention.streak import local_day, resolve_zone
+from eulen.services.labels import MAX_LABEL_CHARACTERS, label
 from eulen.services.models import DailyActivity, Recap
 
 AMMAN = "Asia/Amman"

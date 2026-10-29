@@ -141,7 +141,7 @@ Each block is one package and declares itself in its own `manifest.py` (§5). Th
 | `memory` | the memory panel and lifecycle (§11) | `lifecycle`, `models`, `service` | `service`; `lifecycle` private once B7 inverts it |
 | `agent` | Deep Research, Council, tasks, skills, study groups (§12–§16.5) | `models`, `skills` | a query interface over runs for the dashboard and exports (B6), and the skill catalogue read moved below `chat` |
 | `workspace` | Library, Writer, cards, diagrams, exports, reference managers (§16) | `card_generation`, `cards`, `diagrams`, `models`, `pagination`, `reference_export` | card-set and Library operations as service functions; `diagrams` leaves as an extension point (B5) |
-| `retention` | Dashboard, streak, recap, notifications (§17) | `models`, `notifications`, `recap` | none, once notification delivery moves beneath the blocks (B4) |
+| `retention` | Dashboard, streak, recap (§17) | — (B4 moved delivery, its rows and the task-label rule beneath the blocks) | — |
 | `billing` | Stripe, overage, institutional seats (§19) | `admin`, `models` | none to other blocks, once B9 moves the signed-request model |
 | `analytics` | Track A feed, reconciliation, metrics, account export (§23, §25) | 6 modules | none, once B2 and B3 move the kernel halves out |
 
@@ -161,7 +161,7 @@ Places where implementations plug in behind a protocol the owning package define
 | Visual embedder | `VisualEmbedder` (`eulen/inference/visual_embedding.py`) | the hosted route | `visual_embedding_model` | — |
 | Export renderers | — (one module per format) | DOCX, PDF, PPTX, XLSX | always on | `export-renderers` (B12) |
 | Reference managers | — (one module per vendor) | Zotero, Mendeley | client id and secret, encryption key | `reference-managers` (kept) |
-| Mail | `Mailer` (`eulen/retention/mail.py`) | the email API | `email_api_key` | — |
+| Mail | `Mailer` (`eulen/services/mail.py`) | the email API | `email_api_key` | — |
 | Diagram rendering | — (`eulen/workspace/diagrams.py`) | the diagram browser | `diagram_render_browser_url` | B5 makes it one, reached through a port (D1) |
 
 **Config enablement and availability today.** Every "Enabled by" cell above is a configuration fact. Whether that capability is *available* is decided separately, inside each runtime builder. For example, the browser rung is reachable only when its vendor is priced, a document route only when its engine imports, and a reference manager only when an encryption key exists. That is the rule this phase generalises in §5.3. The extensions stay where they are in Phase 0. Lifting them onto the manifest's mechanism is work package WP-E (§8.2), which is where the open decision D5 bites.
@@ -172,7 +172,7 @@ A twelfth package, `eulen/services/`, holds the code two or more blocks need and
 
 **The admission rule, and it is the whole rule.** A service enters only if **two or more blocks need it** and **it needs nothing from any block**. Both halves are held by tool rather than by intention. The `layers` contract refuses an import from the tier into any block, because the tier is beneath all of them. `tests/eulen/test_services.py` reads the `services-surface` contract's `ignore_imports` and fails unless every module on that frozen surface has at least two block importers — import-linter can forbid an edge but cannot count callers, so the first half is held against the source tree. Anything else entering the tier needs the founder's approval.
 
-- **Admitted now:** §17.4's notification delivery (B4), needed by `agent`, `analytics`, `billing` and `workspace`; and §16.4.1's diagram renderer (B5), needed by `chat` and `agent`.
+- **Admitted now:** what B4 moved — §17.4's notification delivery, the notification row and its preferences, the two product-fact rows, the one `Retry-After` parser and the one task-label rule, needed by `agent`, `analytics`, `billing`, `knowledge`, `workspace` and `retention` — and §16.4.1's diagram renderer (B5), needed by `chat` and `agent`.
 - **Refused by the rule, and this is the rule working:** card sets and Library reads need `workspace`'s models, so they stay in `workspace` behind D3's injected port; `workspace.reference_export` reads `knowledge.models`. Neither may enter.
 
 **What it is built from.** The kernel — `inference`, `accounts`, `security`, `data`, `observability` — and `eulen/blocks.py`, and nothing else. It is not an extension point (§3.3): an extension point is where interchangeable implementations plug in behind a protocol, and a platform service is one implementation several blocks call. The diagram renderer is both at once — B5's port is its extension point, and the renderer behind the port is what moves here.
@@ -185,7 +185,7 @@ A twelfth package, `eulen/services/`, holds the code two or more blocks need and
 
 ### 4.1 What is enforced
 
-`[tool.importlinter]` in `pyproject.toml` holds 20 contracts, run as `lint-imports` in CI's lint job and in pre-commit:
+`[tool.importlinter]` in `pyproject.toml` holds 21 contracts, run as `lint-imports` in CI's lint job and in pre-commit:
 
 1. **`config`** (forbidden): `config/` imports nothing from `eulen/`.
 2. **`layers`** (layers, exhaustive over `eulen/`). From the top:
@@ -221,14 +221,14 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 
 ### 4.3 The violation catalogue
 
-80 direct imports at the start of Phase 0. Six were resolved in Phase 0 itself, which leaves 71 in `layers` and three in the extension-point contracts. Phase 1's first two packages resolved B2 and B3, leaving **46** in `layers`; the extension-point contracts are untouched so far. Each family is named by what has to move or be put behind a port. Counts are direct import edges.
+80 direct imports at the start of Phase 0. Six were resolved in Phase 0 itself, which leaves 71 in `layers` and three in the extension-point contracts. Phase 1's first three packages resolved B2, B3 and B4, leaving **32** in `layers`; the extension-point contracts are untouched so far. Each family is named by what has to move or be put behind a port. Counts are direct import edges.
 
 | ID | What | Edges | Fix | Work package |
 |---|---|---|---|---|
 | B1 | Six routers imported `eulen.worker` for `queue_for` | 6 → **0** | **Resolved in Phase 0**: they read `queue_of` from their runtime, as `ChatRuntime` already did | — |
 | B2 | `analytics.vendors` (`Vendor`, `VendorUnit`) is the price catalogue's unit vocabulary, imported by accounts (4), knowledge (9) and agent (3) | 16 → **0** | **Resolved in Phase 1**: the vocabulary lives in `accounts.pricing.vendors`, beneath every importer, and the manifest's `vendors` field is `frozenset[Vendor]` | — |
 | B3 | The transactional outbox and stream sinks (`outbox`, `memory_outbox`, `streams`, `tinybird`, `activity`), imported by accounts, knowledge, memory and billing | 9 → **0** | **Resolved in Phase 1**: they live in `accounts.events` — the only layer position above `accounts.pricing` and below every importer; analytics keeps delivery, reconciliation and the export | — |
-| B4 | Notification delivery and its row (`retention.notifications`, `models`, `recap`'s week arithmetic), used by agent (8), analytics (3), billing (2) and workspace (1) | 14 | **D1(b)**: delivery moves into the platform-services tier (§3.4), which imports the kernel and nothing else; `retention` keeps the Dashboard, streak and recap; the models move and the tables do not | WP-B4 |
+| B4 | Notification delivery and its row (`retention.notifications`, `models`), the `Retry-After` parser and the task-label rule, used by agent (8), analytics (3), billing (2) and workspace (1) | 14 → **0** | **Resolved in Phase 1**: they live in `eulen.services` (§3.4), which imports the kernel and nothing else; `retention` keeps the Dashboard, streak and recap, and its public surface to other blocks is empty; the models move and the tables do not | — |
 | B5 | Diagram rendering and helpers in `workspace` (`diagrams`, `pagination`, `reference_export`), used by chat (5) and agent (3); agent tasks building card sets and the corpus sweep reading Library rows (5) | 13 | **D1(b), D3(a)**: the renderer moves into the tier and becomes an extension point `chat` and `agent` reach through a port; card sets and Library reads stay in `workspace` behind D3's injected port. `pagination` (workspace + agent) may enter the tier; `reference_export` cannot, because it reads `knowledge.models` | WP-B5 |
 | B6 | `agent.models` and `agent.skills` read by chat, retention, workspace and analytics | 6 | an agent query interface; the skill catalogue read moves beneath `chat` | WP-B6 |
 | B7 | memory and knowledge reach up into chat (memory reads a turn's messages, the memory router uses chat's runtime, the attachment job and corpus sweep act on chat rows) | 5 | `chat` passes data down, or the job moves to the row's owner | WP-B7 |

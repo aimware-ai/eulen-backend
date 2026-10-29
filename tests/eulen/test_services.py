@@ -14,7 +14,8 @@ An importer is a package among §1's eleven (`test_package_layout.FUNCTIONAL_ARE
 roles and the registry compose every package and are not blocks; the tier importing itself is
 not a block needing it.
 
-The surface is empty until B4 and B5 move in, so the assertion has nothing to check yet.
+The surface fills as B4 and B5 move modules in, and each module added to the contract's
+`ignore_imports` is admitted and checked in the same commit.
 """
 
 from __future__ import annotations

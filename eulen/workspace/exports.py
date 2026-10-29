@@ -26,7 +26,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, MessageRole
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
-from eulen.retention import recap
+from eulen.services.labels import label
 from eulen.workspace.models import (
     CardSet,
     Document,
@@ -277,7 +277,7 @@ async def report(
         return Report(title=research, text=message.content, message_id=message.id)
     task = await agent_reads().task_instruction_for_result(session, result_ref=str(origin))
     if task is not None:
-        return Report(title=recap.label(task), text=message.content, message_id=message.id)
+        return Report(title=label(task), text=message.content, message_id=message.id)
     raise NotExportableError("a chat answer stays in the conversation and is not exported")
 
 

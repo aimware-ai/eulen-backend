@@ -33,6 +33,7 @@ from eulen.agent.models import (
 )
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.retention import recap as recaps
+from eulen.services.labels import MAX_LABEL_CHARACTERS
 from eulen.services.models import DailyActivity
 
 WEEK_START = date(2026, 8, 31)
@@ -616,7 +617,7 @@ async def test_a_finding_is_named_by_a_bounded_run_of_the_tasks_own_words(
     assert "Watch the reading list" in facts.task_results
     bounded = [label for label in facts.task_results if label.endswith("\u2026")]
     assert len(bounded) == 1
-    assert len(bounded[0]) == recaps.MAX_LABEL_CHARACTERS
+    assert len(bounded[0]) == MAX_LABEL_CHARACTERS
 
 
 async def test_idle_is_handed_no_task_findings_at_all(session: AsyncSession) -> None:

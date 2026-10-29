@@ -44,6 +44,7 @@ from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
+from eulen.services.labels import label
 from eulen.services.models import Recap
 
 logger = logging.getLogger(__name__)
@@ -232,7 +233,7 @@ async def _deadlines(
     return tuple(
         DeadlineCard(
             task_id=deadline.task_id,
-            instruction=recaps.label(deadline.instruction),
+            instruction=label(deadline.instruction),
             due_at=deadline.due_at,
         )
         for deadline in await agent_reads().upcoming_deadlines(
@@ -253,7 +254,7 @@ async def _monitoring(
     return tuple(
         MonitoringCard(
             task_id=result.task_id,
-            instruction=recaps.label(result.instruction),
+            instruction=label(result.instruction),
             finished_at=result.finished_at,
             result_ref=result.result_ref,
         )
