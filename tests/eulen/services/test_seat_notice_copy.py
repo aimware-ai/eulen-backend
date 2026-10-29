@@ -21,7 +21,7 @@ import pytest
 
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
 from eulen.accounts.models import Language
-from eulen.retention.copy import (
+from eulen.services.copy import (
     BILLING_UPDATE,
     SEAT_ENDING_CHARGE,
     SEAT_ENDING_PAUSE,

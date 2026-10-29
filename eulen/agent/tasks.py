@@ -84,8 +84,8 @@ from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
 from eulen.retention import recap
-from eulen.retention.notifications import Notifier
 from eulen.services.models import NotificationCategory
+from eulen.services.notifications import Notifier
 from eulen.workspace import card_generation, cards
 from eulen.workspace.models import CardSetKind
 

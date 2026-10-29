@@ -1219,17 +1219,12 @@ ignore_imports = [
     # every block emits through, and now live in `accounts.events`, beneath every importer.
     #
     # B4 — §17.4's deliverer and its `Notification` row are raised into by Council, agent tasks,
-    # seat billing and the usage disclosure: a shared service, not the retention surface. It
-    # moves beneath the feature tier; `retention` keeps the Dashboard, the streak and the recap.
-    # The rows are on the tier already (`eulen.services.models`), so the four `models` edges are
-    # resolved and the remaining ones leave with the deliverer and `recap.label`.
-    "eulen.agent.council -> eulen.retention.notifications",
-    "eulen.agent.deep_research -> eulen.retention.notifications",
-    "eulen.agent.runtime -> eulen.retention.notifications",
-    "eulen.agent.tasks -> eulen.retention.notifications",
+    # seat billing and the usage disclosure: a shared service, not the retention surface. The
+    # rows and the deliverer are both on the tier now (`eulen.services.models`,
+    # `eulen.services.notifications`), and the six edges that pointed here went with them. What
+    # remains is `recap.label`, which moves next; `retention` keeps the Dashboard, the streak and
+    # the recap.
     "eulen.agent.tasks -> eulen.retention.recap",
-    "eulen.analytics.jobs -> eulen.retention.notifications",
-    "eulen.billing.seats -> eulen.retention.notifications",
     "eulen.workspace.exports -> eulen.retention.recap",
     # B5 — §16.4.1's diagram rendering is reached by a chat turn, an agent run and the workspace
     # alike, so it is an extension point beneath `chat`, not a workspace module (§3.3). The
@@ -1491,6 +1486,12 @@ ignore_imports = [
     # reads. Written by `retention`, read by `agent`, `analytics` and `billing` — four blocks, so
     # the admission rule holds and the blocks reach them downward instead of upward.
     "eulen.** -> eulen.services.models",
+    # B4: §17.4's deliverer and the usage-window threshold that decides when it fires, raised
+    # into by `agent`, `analytics`, `billing` and `retention` itself. It cannot import `chat`,
+    # which owns the stream, so it names `NotificationPublisher` and the composition root fills
+    # it (D3(a)); `mail` and `copy` are what the second channel is made of and stay off this
+    # surface because only the tier and the process roles reach them.
+    "eulen.** -> eulen.services.notifications",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1633,7 +1634,6 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
-    "eulen.** -> eulen.retention.notifications",
     "eulen.** -> eulen.retention.recap",
 ]
 

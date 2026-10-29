@@ -18,10 +18,8 @@ from typing import Final
 from fastapi import Request
 
 from eulen.accounts.credits import CreditService
-from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
-from eulen.retention.mail import Mailer
-from eulen.retention.notifications import Notifier
+from eulen.services.notifications import Notifier
 
 STATE_ATTRIBUTE: Final = "retention"
 """Where the runtime lives on `app.state`."""
@@ -46,17 +44,6 @@ def runtime_of(request: Request) -> RetentionRuntime:
     return runtime
 
 
-def build_notifier(database: Database, stream: NotificationStream, mailer: Mailer) -> Notifier:
-    """§17.4's two-channel deliverer.
-
-    A function rather than a direct construction at each call site, because the `api`
-    process, the worker and the scheduler all need one and all three must hand it the same
-    three collaborators — a notification that reached the stream from one process and the
-    mailer from another would be two half-deliveries.
-    """
-    return Notifier(database, stream, mailer)
-
-
 def build_retention_runtime(
     database: Database, metering: CreditService, notifier: Notifier
 ) -> RetentionRuntime:
@@ -67,7 +54,6 @@ def build_retention_runtime(
 __all__ = [
     "STATE_ATTRIBUTE",
     "RetentionRuntime",
-    "build_notifier",
     "build_retention_runtime",
     "runtime_of",
 ]

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -38,9 +39,9 @@ from eulen.inference.metered import AdmissionDeadlineError
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
-from eulen.retention.notifications import Notifier
 from eulen.retention.streak import MILESTONES, local_day, resolve_zone
 from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
+from eulen.services.notifications import Notifier
 from tests.conftest import until_waiting_on_a_lock
 
 AMMAN = "Asia/Amman"
@@ -93,6 +94,11 @@ class NullStream:
     async def publish(self, user_id: str, event: object) -> object:
         return event
 
+    async def publish_notification(
+        self, user_id: str, *, notification_id: str, category: str, payload: Mapping[str, object]
+    ) -> None:
+        return None
+
 
 class NullMailer:
     is_configured = False
@@ -103,7 +109,7 @@ class NullMailer:
 
 def real_notifier(database: Database) -> Notifier:
     """The production `Notifier`, so the database's own uniqueness is what is exercised."""
-    return Notifier(database, NullStream(), NullMailer())  # type: ignore[arg-type]
+    return Notifier(database, NullStream(), NullMailer())
 
 
 class RefusingInference:

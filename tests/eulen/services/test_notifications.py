@@ -19,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 import pytest
 from babel import Locale
@@ -30,10 +31,10 @@ from eulen.accounts.copy import CountedText
 from eulen.accounts.models import Language, User
 from eulen.chat.streaming import EventKind, notification_event
 from eulen.data.engine import Database
-from eulen.retention import copy as retention_copy
-from eulen.retention import notifications
-from eulen.retention.mail import RESEND_ENDPOINT, NullMailer, ResendMailer, build_mailer
 from eulen.retention.streak import MILESTONES
+from eulen.services import copy as retention_copy
+from eulen.services import notifications
+from eulen.services.mail import RESEND_ENDPOINT, NullMailer, ResendMailer, build_mailer
 from eulen.services.models import (
     Notification,
     NotificationCategory,
@@ -227,7 +228,12 @@ def test_the_billing_copy_names_no_amount() -> None:
 
 
 class RecordingStream:
-    """A notification stream that records what was published, and can be made to fail."""
+    """A notification stream that records what was published, and can be made to fail.
+
+    Fills `eulen.services.notifications.NotificationPublisher` the way
+    `chat.streaming.NotificationStream` does: the tier hands over facts, and the event a
+    client would receive is built here.
+    """
 
     def __init__(self, *, fails: bool = False) -> None:
         self.published: list[tuple[str, object]] = []
@@ -238,6 +244,14 @@ class RecordingStream:
             raise ConnectionError("redis is unreachable")
         self.published.append((user_id, event))
         return event
+
+    async def publish_notification(
+        self, user_id: str, *, notification_id: str, category: str, payload: Mapping[str, Any]
+    ) -> None:
+        await self.publish(
+            user_id,
+            notification_event(notification_id=notification_id, category=category, payload=payload),
+        )
 
 
 class RecordingMailer:
@@ -872,7 +886,7 @@ async def test_a_rate_limited_send_is_re_asked_after_the_wait_resend_states(
     `rate_limit_exceeded` and a `retry-after`; a short wait clears it, so the email is not lost."""
     import httpx2
 
-    from eulen.retention import mail
+    from eulen.services import mail
 
     waits: list[float] = []
 
@@ -899,7 +913,7 @@ async def test_a_spent_quota_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> 
     job changes them."""
     import httpx2
 
-    from eulen.retention import mail
+    from eulen.services import mail
 
     waits: list[float] = []
 
@@ -929,7 +943,7 @@ async def test_a_rate_limit_that_persists_gives_up_after_two_retries_and_a_long_
 ) -> None:
     import httpx2
 
-    from eulen.retention import mail
+    from eulen.services import mail
 
     waits: list[float] = []
 

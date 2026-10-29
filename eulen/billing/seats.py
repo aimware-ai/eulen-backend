@@ -87,8 +87,8 @@ from eulen.billing.stripe_gateway import (
     StripeUnavailableError,
 )
 from eulen.data.engine import Database
-from eulen.retention.notifications import Notifier
 from eulen.services.models import Notification, NotificationCategory
+from eulen.services.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 

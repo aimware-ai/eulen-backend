@@ -30,27 +30,34 @@ rows in `notification_preferences` at all.
 **Ordering inside the transaction.** The row is flushed before either delivery is
 attempted, so a stream event a client receives always corresponds to a row that exists.
 The other order would let a student open a notification that had not been recorded.
+
+**On the platform tier, and reached through a port** (`EULEN_MODULAR_MONOLITH.md` §3.4,
+D1(b); D3(a)). Four blocks raise notifications — `agent`, `analytics`, `billing` and
+`retention` — so the deliverer belongs to none of them, and in `retention` it was four
+upward imports. The in-app channel is §7.5's stream, which belongs to `chat` and sits
+*above* this tier, so the deliverer names what it needs as `NotificationPublisher` and the
+composition root hands it the stream. The copy and the mailer move with it: they are what
+the second channel is made of, and no block owns them either.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
-from eulen.chat.streaming import NotificationStream, notification_event
 from eulen.data.engine import Database
-from eulen.retention import copy
-from eulen.retention.mail import Mailer
+from eulen.services import copy
+from eulen.services.mail import Mailer
 from eulen.services.models import (
     Notification,
     NotificationCategory,
@@ -217,6 +224,32 @@ async def mark_read(
     return row
 
 
+class NotificationPublisher(Protocol):
+    """§7.5's in-app channel, as this tier is allowed to see it (D3(a)).
+
+    The stream is `chat`'s — it is a module above every block — so a deliverer beneath the
+    blocks cannot import it. It asks for the one thing it needs by name, and the composition
+    root passes `chat.streaming.NotificationStream`, which fills this structurally; `main`
+    and `worker` are where `mypy --strict` proves that conformance, because neither the
+    protocol nor its implementation can import the other.
+
+    **The event's shape stays `chat`'s to decide.** Only facts travel through this port —
+    the row is already durable — and the implementation builds the stream event from them,
+    so a change to what an event carries is a change in one package.
+    """
+
+    async def publish_notification(
+        self,
+        user_id: str,
+        *,
+        notification_id: str,
+        category: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        """Queue one recorded notification for a student, or raise."""
+        ...
+
+
 class Notifier:
     """Raises §17.4's notifications on both channels.
 
@@ -226,9 +259,11 @@ class Notifier:
     callers use `raise_for`, which owns the notification's transaction itself.
     """
 
-    def __init__(self, database: Database, stream: NotificationStream, mailer: Mailer) -> None:
+    def __init__(
+        self, database: Database, publisher: NotificationPublisher, mailer: Mailer
+    ) -> None:
         self._database = database
-        self._stream = stream
+        self._publisher = publisher
         self._mailer = mailer
 
     async def raise_for(
@@ -341,13 +376,11 @@ class Notifier:
         time they open the app, which is the whole reason §17.4 requires a durable row.
         """
         try:
-            await self._stream.publish(
+            await self._publisher.publish_notification(
                 str(user_id),
-                notification_event(
-                    notification_id=str(row.id),
-                    category=row.category.value,
-                    payload=row.payload,
-                ),
+                notification_id=str(row.id),
+                category=row.category.value,
+                payload=row.payload,
             )
         except Exception:
             logger.warning(
@@ -357,9 +390,24 @@ class Notifier:
             )
 
 
+def build_notifier(
+    database: Database, publisher: NotificationPublisher, mailer: Mailer
+) -> Notifier:
+    """§17.4's two-channel deliverer.
+
+    A function rather than a direct construction at each call site, because the `api`
+    process, the worker and the scheduler all need one and all three must hand it the same
+    three collaborators — a notification that reached the stream from one process and the
+    mailer from another would be two half-deliveries.
+    """
+    return Notifier(database, publisher, mailer)
+
+
 __all__ = [
     "ChannelPreference",
+    "NotificationPublisher",
     "Notifier",
+    "build_notifier",
     "listing",
     "mark_read",
     "preferences",
