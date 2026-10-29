@@ -61,13 +61,13 @@ from pathlib import Path
 from random import Random
 from typing import Any, Final
 
-from eulen.knowledge.ingestion.ocr import render_pages, single_image
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
     OcrEngine,
     PageImage,
     ParsedDocument,
 )
+from eulen.knowledge.ingestion.render import render_pages, single_image
 from eulen.knowledge.text import ARABIC_SUBTAG
 
 logger = logging.getLogger(__name__)

@@ -17,21 +17,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent.models import (
-    CouncilSession,
-    CouncilStage,
-    CouncilTake,
-    DeepResearchRun,
-    ScheduledTask,
-    TaskRun,
-)
 from eulen.chat import service as chat_service
+from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, MessageRole
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.retention import recap
@@ -248,22 +240,20 @@ async def report(
     their own copy of the thread, which is theirs to export; a copy is recognised as the
     report it copies (`chat.service.origin`). Access is read from the student's live plan
     here, because the render job re-checks it with no request to read it from.
+
+    The three reads of `agent`'s own rows — the deliberation, the Deep Research question,
+    the task behind a result — go through `agent_reads()` (B6), which is why this module
+    is no longer allowed to name the tables. The refusal and the report's shape stay here.
     """
     if subject_kind is ExportSubjectKind.COUNCIL_SESSION:
-        council = await session.get(CouncilSession, subject_id)
-        if council is None or council.user_id != owner_id:
+        council = await agent_reads().council_deliberation(
+            session, subject_id=subject_id, owner_id=owner_id
+        )
+        if council is None:
             raise SubjectNotFoundError
-        synthesis = (
-            await session.execute(
-                select(CouncilTake.content).where(
-                    CouncilTake.session_id == subject_id,
-                    CouncilTake.stage == CouncilStage.SYNTHESIS,
-                )
-            )
-        ).scalar_one_or_none()
-        if synthesis is None:
+        if council.synthesis is None:
             raise NotExportableError("this deliberation has no synthesis yet")
-        return Report(title=council.question, text=synthesis, message_id=None)
+        return Report(title=council.question, text=council.synthesis, message_id=None)
 
     message = await session.get(Message, subject_id)
     if message is None or message.deleted_at is not None:
@@ -282,21 +272,10 @@ async def report(
         raise NotExportableError("only a report is exported, not a message a student sent")
 
     origin = chat_service.origin(message)
-    research = (
-        await session.execute(
-            select(DeepResearchRun.query).where(DeepResearchRun.message_id == origin).limit(1)
-        )
-    ).scalar_one_or_none()
+    research = await agent_reads().deep_research_question(session, origin=origin)
     if research is not None:
         return Report(title=research, text=message.content, message_id=message.id)
-    task = (
-        await session.execute(
-            select(ScheduledTask.instruction)
-            .join(TaskRun, TaskRun.task_id == ScheduledTask.id)
-            .where(TaskRun.result_ref == str(origin))
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    task = await agent_reads().task_instruction_for_result(session, result_ref=str(origin))
     if task is not None:
         return Report(title=recap.label(task), text=message.content, message_id=message.id)
     raise NotExportableError("a chat answer stays in the conversation and is not exported")

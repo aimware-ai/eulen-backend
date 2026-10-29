@@ -33,7 +33,6 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from eulen.inference.client import CredentialReference
-from eulen.knowledge.ingestion.ocr import rect_from_polygon
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
     PageImage,
@@ -41,6 +40,7 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedDocument,
     ParsedPage,
 )
+from eulen.knowledge.ingestion.render import rect_from_polygon
 from eulen.knowledge.text import ARABIC_SUBTAG
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only

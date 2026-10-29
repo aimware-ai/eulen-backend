@@ -59,6 +59,11 @@ from eulen.agent.models import (
     SkillPublicationStatus,
     SkillStatus,
 )
+
+# Defined in `chat.agent_reads` (B6): the refusal is what crosses that boundary, and a chat
+# turn catches it without importing this package. Re-exported here because this is where it
+# is raised and the module every existing caller names.
+from eulen.chat.agent_reads import SkillNotInvocableError
 from eulen.inference.wire import Message
 
 CATALOG_OPEN: str = "[skills available to invoke]"
@@ -71,16 +76,6 @@ A name is written by a student and shown in every turn's region A, so an unbound
 a catalog entry a single skill can make arbitrarily expensive. Matches the schema's own
 `max_length`, and is applied here as well because a skill adopted from a listing or seeded
 as a platform skill could otherwise arrive longer than the schema would have allowed."""
-
-
-class SkillNotInvocableError(ValueError):
-    """A skill id was given that does not exist, is dormant, or is not this
-    student's to invoke (§15.2, §15.5).
-
-    One error for all three, following §21.2's "a prober learns nothing from which
-    one they got": a skill another student owns and a skill that has gone dormant on
-    downgrade look identical from outside.
-    """
 
 
 _ACCESS_LADDER: tuple[SkillAccess, ...] = (

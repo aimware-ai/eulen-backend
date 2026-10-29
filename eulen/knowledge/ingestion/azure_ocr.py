@@ -72,7 +72,7 @@ deployment and always has been.
 only the minimum content and metadata technically necessary to execute each OCR operation may
 leave the system. What this engine sends is the page's own pixels and nothing else —
 `_request` builds the one body, there is no filename, no document title, no student identifier,
-no locale hint and no page range on it, and the bytes carry no EXIF because `ocr.single_image`
+no locale hint and no page range on it, and the bytes carry no EXIF because `render.single_image`
 rebuilds every uploaded image from its pixels (a phone capture's GPS and device model are
 document metadata the OCR operation does not need). Azure's own HTTP logging is silenced at the
 client boundary so request metadata does not enter Eulen's logs, and a failure carries a status
@@ -96,7 +96,6 @@ from urllib.parse import quote
 from eulen.inference.client import CredentialError, CredentialReference
 from eulen.knowledge.external.throttle import retry_after_delay
 from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
-from eulen.knowledge.ingestion.ocr import rect_from_polygon
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
     DocumentParseError,
@@ -105,6 +104,7 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedDocument,
     ParsedPage,
 )
+from eulen.knowledge.ingestion.render import rect_from_polygon
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only
     from azure.ai.documentintelligence import DocumentIntelligenceClient
@@ -176,7 +176,7 @@ MINIMUM_SIDE_PIXELS: Final = 50
 pixels x 10,000 pixels" (Microsoft Learn, *Document layout analysis*, input requirements for the
 2024-11-30 API, read 2026-10-06) — **each side**, not their product.
 
-Eulen's own bound on a rendered page is a pixel *count* (`ocr.MAXIMUM_RENDER_PIXELS`, 40
+Eulen's own bound on a rendered page is a pixel *count* (`render.MAXIMUM_RENDER_PIXELS`, 40
 megapixels, an allocation guard), so a long phone screenshot of 1,080 x 20,000 (21.6 MP) or a
 12,000 x 3,000 panorama passes it and was then refused by the service after the upload had been
 accepted. `_service_image` closes that gap for the bytes sent only.

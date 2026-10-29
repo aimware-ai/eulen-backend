@@ -44,8 +44,8 @@ from sqlalchemy import select
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
-from eulen.agent import skills
 from eulen.chat import conductor, service, streaming
+from eulen.chat.agent_reads import SkillNotInvocableError, agent_reads
 from eulen.chat.models import (
     Generation,
     Message,
@@ -351,14 +351,14 @@ async def _submitted(
             thread = await session.get(Thread, thread_id)
             shared = thread is not None and thread.shared_thread_id is not None
             try:
-                await skills.resolve_invocation(
+                await agent_reads().invoke_skill(
                     session,
                     user_id=principal.user_id,
                     skill_id=skill_id,
                     subscription=principal.entitlements.subscription,
                     shared=shared,
                 )
-            except skills.SkillNotInvocableError as error:
+            except SkillNotInvocableError as error:
                 raise errors.not_found() from error
     submitted = await conductor.submit(
         runtime,

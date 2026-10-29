@@ -1,19 +1,12 @@
-"""The OCR lane: rendering pages once, reading pixels, and the handwriting capability §7.6
-requires an engine to declare (§7.6, §7.7, §10.3.2, §10.3.4, §10.4, §22.1).
+"""The OCR lane's local engine: reading pixels, and the handwriting capability §7.6 requires
+an engine to declare (§7.6, §7.7, §10.3.2, §10.3.4, §10.4, §22.1).
 
-**Rendering happens once and serves two purposes.** A scanned page has to become pixels for
-an OCR engine, and §4.3's `page/` prefix retains rendered page images "for citation
-highlighting (§10.12)" — the same image. Rendering twice would double the most expensive
-non-model step in the pipeline, so `render_pages` produces both and `pipeline.py` decides
-what to keep.
-
-**Coordinates come back in image pixels and leave in fractions.** §10.4 names "reconciling
-coordinate spaces when OCR rather than native parsing produced the box" as a caveat that is
-cheap up front and expensive later; `_rect` is where it is paid. An OCR box is a polygon in
-pixels on the *rendered* page — already cropped, already rotated, top-left origin — so its
-`Page` is the image extent with no rotation, and only the vertical flip separates it from
-`geometry.Box`. Everything downstream then reads one space regardless of which engine
-produced a chunk.
+**The shared half lives in `render.py`, beside the protocol (B11).** Rendering pages and
+converting an engine's pixels into fractions are what every engine needs, so they live
+outside this module and `azure_ocr.py` reaches them there rather than through the local
+engine. `render_pages` stays importable from this module because `ingestion.ocr` is the
+frozen public surface the export writer and the offline tools already read it through; its
+definition is `render.py`'s.
 
 **Handwriting is a declared engine capability, not a route** (§7.6). A photograph of lecture
 notes and a photograph of a printed page are the same bytes with the same signature, so
@@ -45,7 +38,6 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final
 
-from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, Rect, normalise
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
     OcrEngine,
@@ -54,7 +46,12 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedDocument,
     ParsedPage,
 )
-from eulen.knowledge.pdfium import PDFIUM_LOCK
+from eulen.knowledge.ingestion.render import (
+    RENDER_DPI,
+    rect_from_polygon,
+    render_pages,
+    single_image,
+)
 from eulen.knowledge.text import ARABIC_SUBTAG
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only
@@ -63,26 +60,6 @@ if TYPE_CHECKING:  # pragma: no cover - import-time typing only
 logger = logging.getLogger(__name__)
 
 RAPIDOCR_ENGINE: Final = "rapidocr"
-
-RENDER_DPI: Final = 200
-"""The resolution a page is rendered at for OCR and for `page/` retention.
-
-200 DPI rather than 300 for what it costs, not for what it reads: a 300-DPI page is 2.25× the
-pixels, and pixels are what an OCR engine's runtime and a scanned corpus's storage are both
-linear in. A page image is also what a student sees behind a citation highlight, where 200 DPI
-is well past screen resolution.
-
-**Whether 300 DPI would be read more accurately is not known, and this value does not claim
-it would not.** This used to say that recognition accuracy on printed text is flat between
-the two. No measurement behind that sentence exists: no comparison of any engine at the two
-resolutions is in the repository or its history, and the acceptance gate (`eval/ocr/README.md`)
-scores the images of its corpus as they are, not pages rendered here. What is measured is the
-cost side — a render at this value takes about 190 ms a page (`tessera/EVALUATION.md`, E4) —
-and the service's own limit, 10,000 pixels a side (`azure_ocr.MAXIMUM_SIDE_PIXELS`), which
-neither value approaches. Raising it is a re-run of the acceptance gate over pages this
-function rendered, and it re-reads every checkpointed page, whose key is the digest of the
-exact PNG the engine was shown (`checkpoint.page_key`).
-"""
 
 TEXT_SCORE_FLOOR: Final = 0.5
 """The recognition score beneath which a detected line is not admitted as text.
@@ -93,147 +70,6 @@ low-confidence line is real ink on a real page, and the page's mean score is wha
 tier beneath that -- a detection with no recognisable content, which is noise rather than a
 doubtful reading.
 """
-
-MAXIMUM_RENDER_PIXELS: Final = 40_000_000
-"""A ceiling on one rendered page, in pixels.
-
-A malformed or hostile page can declare a `MediaBox` of arbitrary size, and rendering it at
-200 DPI would allocate a bitmap sized by the file rather than by the page. Forty megapixels
-is far past any real scan — an A0 poster at 200 DPI is about 30 — so the bound is never
-reached by a document and is always reached by an attack.
-"""
-
-
-_HEIF_REGISTERED: bool = False
-
-
-def register_heif() -> None:
-    """Teach Pillow the HEIF family, once, where the decode-only plugin is installed.
-
-    Pillow reads none of HEIC on its own, and HEIC is what an iPhone writes by default —
-    §7.6 accepts it by name. The plugin is `pi-heif` rather than `pillow-heif` because the
-    latter's wheels also bundle an HEVC *encoder* under the GPL, and decoding is the only
-    thing an ingestion path does. Where it is absent the registry withdraws the HEIC row
-    (`AcceptedType.requires`), so this is reached only by an image that can be read.
-    """
-    global _HEIF_REGISTERED
-    if _HEIF_REGISTERED:
-        return
-    try:
-        from pi_heif import register_heif_opener
-    except ImportError:
-        return
-    register_heif_opener()
-    _HEIF_REGISTERED = True
-
-
-class PageRenderError(DocumentParseError):
-    """A document's pages could not be rendered, so OCR has nothing to read."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__("render", reason)
-
-
-def render_pages(
-    data: bytes, *, pages: Sequence[int] | None = None, dpi: int = RENDER_DPI
-) -> tuple[PageImage, ...]:
-    """Rasterise a PDF's pages to PNG, under the process-wide PDFium lock.
-
-    PDFium is not thread-safe and the web path reads PDFs in threads of its own
-    (`knowledge/pdfium.py`), so this takes the same lock they do.
-    """
-    with PDFIUM_LOCK:
-        return _render_pages(data, pages=pages, dpi=dpi)
-
-
-def _render_pages(data: bytes, *, pages: Sequence[int] | None, dpi: int) -> tuple[PageImage, ...]:
-    """Rasterise a PDF's pages to PNG (§4.3's `page/`, §10.3.2's OCR route).
-
-    `pages` names the 1-based pages to render, or `None` for all of them. **Naming them is
-    what makes the born-digital branch worth taking**: a mostly born-digital textbook with a
-    photographed appendix renders the appendix and nothing else, so the OCR spend is
-    proportional to the pages that need it rather than to the book.
-
-    PNG rather than JPEG, because an OCR engine reading a JPEG artefact is reading a
-    compression decision rather than the page, and because a citation highlight is drawn over
-    an image a student will look at.
-    """
-    import pypdfium2 as pdfium
-
-    scale = dpi / 72.0
-    rendered: list[PageImage] = []
-    try:
-        document = pdfium.PdfDocument(io.BytesIO(data))
-    except Exception as error:
-        raise PageRenderError(f"the document could not be opened ({type(error).__name__})") from (
-            error
-        )
-
-    try:
-        wanted = range(1, len(document) + 1) if pages is None else pages
-        for number in wanted:
-            if not 1 <= number <= len(document):
-                continue
-            page = document[number - 1]
-            width = int(page.get_width() * scale)
-            height = int(page.get_height() * scale)
-            if width <= 0 or height <= 0 or width * height > MAXIMUM_RENDER_PIXELS:
-                logger.warning(
-                    "A page was skipped because its rendered size is not a page",
-                    extra={"ingestion_page": number},
-                )
-                continue
-            image = page.render(scale=scale).to_pil()
-            buffer = io.BytesIO()
-            image.save(buffer, format="PNG")
-            rendered.append(
-                PageImage(
-                    number=number,
-                    content=buffer.getvalue(),
-                    width=image.width,
-                    height=image.height,
-                )
-            )
-    finally:
-        document.close()
-    return tuple(rendered)
-
-
-def rect_from_polygon(polygon: Any, image: PageImage) -> Rect | None:
-    """One OCR polygon as `corpus_chunks.bbox` stores it.
-
-    An engine reports four corners in image pixels with a top-left origin. The rectangle is
-    the polygon's own bounding box — a rotated line of text is reported as a slanted
-    quadrilateral, and a highlight is a rectangle — and the vertical flip is what turns image
-    coordinates into the bottom-left space `geometry.Box` reads before `normalise` flips them
-    back. Round-tripping through `geometry` rather than dividing here is deliberate: one
-    module owns the coordinate question (§10.4).
-
-    Public because the OCR lane now has more than one production engine in it, and a second
-    copy of this conversion is the failure §10.4 names: the caveat it calls "cheap up front
-    and expensive later" is paid once, here, or it is paid separately per engine and the
-    rectangles stop meaning the same thing.
-    """
-    try:
-        xs = [float(point[0]) for point in polygon]
-        ys = [float(point[1]) for point in polygon]
-    except (TypeError, ValueError, IndexError):
-        return None
-    if not xs or not ys:
-        return None
-    page = Page.of(media=(0.0, 0.0, float(image.width), float(image.height)))
-    try:
-        return normalise(
-            Box(
-                x0=min(xs),
-                y0=float(image.height) - max(ys),
-                x1=max(xs),
-                y1=float(image.height) - min(ys),
-            ),
-            page,
-        )
-    except DegenerateBoxError:
-        return None
 
 
 class RapidOcrEngine:
@@ -396,63 +232,13 @@ class OcrParser:
         return self._engine.recognise(images, language=language)
 
 
-def single_image(data: bytes) -> PageImage:
-    """An uploaded image as the one page it is.
-
-    Re-encoded to PNG rather than passed through, and for one reason: an engine and a `page/`
-    render must see the same pixels. A HEIC that reached the engine as HEIC and a student's
-    highlight drawn over a PNG of it would be two images with two coordinate spaces, and the
-    rectangle would land in the wrong place by whatever the two decoders disagreed about.
-
-    **Orientation is applied, and metadata is dropped.** A phone capture carries its rotation
-    in EXIF, and §7.6 accepts phone captures: read without transposing, an `Orientation=6`
-    photograph reaches the engine sideways and OCR returns either nothing or confident nonsense
-    — a capture-quality failure produced by the ingestion path rather than by the capture. The
-    transpose is the one transform that is lossless and unambiguous, so it is applied here
-    (`capture.py` records the orientation tag it read). The image is then rebuilt from pixels
-    rather than saved from the decoded object, so a capture's EXIF — including a phone's GPS
-    and device model — never travels on the PNG that leaves the process for a hosted engine
-    (§21.1, and the data-minimisation decision this phase records).
-    """
-    from PIL import Image, ImageOps, UnidentifiedImageError
-
-    register_heif()
-    unreadable = (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError)
-    try:
-        opened = Image.open(io.BytesIO(data))
-    except unreadable as error:
-        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
-            error
-        )
-    # Checked on the header, before a pixel is decoded: `open` reads only the declared size,
-    # and a few kilobytes of compressed PNG can declare a bitmap of hundreds of megabytes —
-    # the same "a declared size is not an allocation instruction" rule `render_pages` holds.
-    if opened.width * opened.height > MAXIMUM_RENDER_PIXELS:
-        raise PageRenderError("the image is larger than any page")
-    try:
-        upright = ImageOps.exif_transpose(opened).convert("RGB")
-        # A fresh image, so no `info` (EXIF, GPS, device) survives onto the bytes uploaded.
-        image = Image.new("RGB", upright.size)
-        image.paste(upright)
-    except unreadable as error:
-        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
-            error
-        )
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return PageImage(number=1, content=buffer.getvalue(), width=image.width, height=image.height)
-
-
 __all__ = [
-    "MAXIMUM_RENDER_PIXELS",
     "RAPIDOCR_ENGINE",
-    "RENDER_DPI",
     "TEXT_SCORE_FLOOR",
     "OcrParser",
-    "PageRenderError",
     "RapidOcrEngine",
-    "rect_from_polygon",
-    "register_heif",
+    # Re-exported for the callers outside this package that read it through the frozen public
+    # surface (`workspace/export/pdf_export.py`, `tools/pixel_retrieval.py`); see the module
+    # docstring.
     "render_pages",
-    "single_image",
 ]

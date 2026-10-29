@@ -38,6 +38,10 @@ from typing import Any, Final
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_NOTES, EXPORT_REFERENCES
 from eulen.accounts.models import Language
+
+# Through `ingestion.ocr`, not `ingestion.render`: `ocr` is on the knowledge surface's allow
+# list and `render` deliberately is not — B11 moved the shared half into the package, where
+# the engines reach it directly, and `ocr` re-exports it for the callers that are outside.
 from eulen.knowledge.ingestion.ocr import render_pages
 from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import is_rtl
@@ -73,7 +77,7 @@ def _weasyprint_html() -> Any:
     Importing `weasyprint` sets `PIL.ImageFile.LOAD_TRUNCATED_IMAGES = True` for the whole
     process (`weasyprint/images.py`). A worker that had rendered one export would from then
     on decode a truncated upload as a partial picture rather than refusing it
-    (`knowledge/ingestion/ocr.single_image`), so the same file would be refused or half-read
+    (`knowledge/ingestion/render.single_image`), so the same file would be refused or half-read
     depending on whether an export had run first. The setting is put back as it was: every
     image this module hands WeasyPrint is one Eulen rendered itself, so strict decoding costs
     the export nothing.

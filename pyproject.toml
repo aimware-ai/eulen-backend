@@ -1254,15 +1254,11 @@ ignore_imports = [
     "eulen.chat.streaming -> eulen.workspace.diagrams",
     "eulen.chat.turn -> eulen.workspace.diagrams",
     "eulen.knowledge.jobs -> eulen.workspace.models",
-    # B6 — other blocks read `agent`'s tables and its skill catalogue directly. The catalogue a
-    # turn offers is a lower-layer read; the Dashboard, the recap, the exports and the account
-    # export read agent runs through `agent`'s own query interface.
+    # B6 — the Dashboard, the recap, the exports and the skill catalogue a turn offers read
+    # `agent` through `chat.agent_reads`' query interface. The account export is the one
+    # remaining reader of `agent`'s tables, and it stops being one when the export port
+    # passes each block's contribution through (D6), which is B9's.
     "eulen.analytics.account_export -> eulen.agent.models",
-    "eulen.chat.conductor -> eulen.agent.skills",
-    "eulen.chat.router -> eulen.agent.skills",
-    "eulen.retention.dashboard -> eulen.agent.models",
-    "eulen.retention.recap -> eulen.agent.models",
-    "eulen.workspace.exports -> eulen.agent.models",
     # B7 — `memory` and `knowledge` reach up into `chat`: memory reads a turn's messages and the
     # memory panel answers through chat's runtime; the attachment ingestion job and the
     # superseded-chunk sweep live in `knowledge` but act on chat's rows. `chat` passes what they
@@ -1285,10 +1281,6 @@ ignore_imports = [
     # (`security.signed_requests` already verifies them); the export reads through billing.
     "eulen.agent.router -> eulen.billing.admin",
     "eulen.analytics.account_export -> eulen.billing.models",
-    # B10 — the hold table prices each dial at its wire effort, so metering imports the
-    # inference layer above it (lazily, inside a function, to dodge the cycle `bounds.py`
-    # names). The effort vocabulary moves beneath both.
-    "eulen.accounts.pricing.holds -> eulen.inference.reasoning",
 ]
 
 # The extension points (§3.3). Each contract names the implementations at one point; none of
@@ -1334,15 +1326,6 @@ modules = [
     "eulen.knowledge.ingestion.structural",
     "eulen.knowledge.ingestion.transcribe",
 ]
-ignore_imports = [
-    # B11 — `ocr.py` holds the local engine *and* what every engine shares: page rendering
-    # (`render_pages`, `single_image`) and the pixel-to-fraction conversion (`rect_from_polygon`).
-    # The hosted engine converts with it, and the plain-text parser reaches it through the
-    # sniffer's registry, whose decoders render with it. The shared half moves beside the
-    # protocol, and both edges go.
-    "eulen.knowledge.ingestion.azure_ocr -> eulen.knowledge.ingestion.ocr",
-    "eulen.knowledge.ingestion.decoders -> eulen.knowledge.ingestion.ocr",
-]
 
 [[tool.importlinter.contracts]]
 id = "export-renderers"
@@ -1353,11 +1336,6 @@ modules = [
     "eulen.workspace.export.pdf_export",
     "eulen.workspace.export.pptx_export",
     "eulen.workspace.export.xlsx_export",
-]
-ignore_imports = [
-    # B12 — the slide renderer takes two units from the document renderer (`EMU_PER_CSS_PIXEL`,
-    # `MONOSPACE`). They move to the shared module beside `bidi.py` and `metadata.py`.
-    "eulen.workspace.export.pptx_export -> eulen.workspace.export.docx_export",
 ]
 
 # The surfaces. Generated from the import graph on 2026-10-28 and edited by hand since: each
@@ -1460,6 +1438,7 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.pricing.routes",
     "eulen.** -> eulen.accounts.pricing.units",
     "eulen.** -> eulen.accounts.pricing.vendors",
+    "eulen.** -> eulen.accounts.reasoning",
     "eulen.** -> eulen.accounts.reference",
     "eulen.** -> eulen.accounts.service",
     "eulen.** -> eulen.accounts.storage",
@@ -1589,6 +1568,7 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
+    "eulen.** -> eulen.chat.agent_reads",
     "eulen.** -> eulen.chat.attachments",
     "eulen.** -> eulen.chat.conductor",
     "eulen.** -> eulen.chat.ingestion",
@@ -1615,7 +1595,6 @@ allowed_importers = [
 ]
 ignore_imports = [
     "eulen.** -> eulen.agent.models",
-    "eulen.** -> eulen.agent.skills",
 ]
 
 [[tool.importlinter.contracts]]

@@ -25,8 +25,8 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference
-from eulen.knowledge.ingestion import ocr as ocr_module
 from eulen.knowledge.ingestion import pipeline as pipeline_module
+from eulen.knowledge.ingestion import render as render_module
 from eulen.knowledge.ingestion.azure_ocr import AzureDocumentIntelligenceEngine
 from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedPage
@@ -241,7 +241,7 @@ def test_the_pages_held_are_bounded_by_the_pool_and_two_batches_whatever_the_len
     peak = 0
     lock = threading.Lock()
     two_batches = threading.Event()
-    real = ocr_module.render_pages
+    real = render_module.render_pages
     engine: Pool
 
     def counting(data: bytes, **keywords: object) -> tuple[PageImage, ...]:
@@ -274,7 +274,7 @@ def test_rendering_runs_ahead_of_the_pool(monkeypatch: pytest.MonkeyPatch) -> No
     allow."""
     second_batch = threading.Event()
     calls = 0
-    real = ocr_module.render_pages
+    real = render_module.render_pages
 
     def counting(data: bytes, **keywords: object) -> tuple[PageImage, ...]:
         nonlocal calls
@@ -350,20 +350,20 @@ def test_a_page_that_will_not_render_ends_the_stream_with_the_pages_already_bill
 ) -> None:
     """The render of a later batch fails after earlier pages were billed, and the error still
     says so: the error comes out of the stream, not out of a worker."""
-    real = ocr_module.render_pages
+    real = render_module.render_pages
     calls = 0
 
     def failing_third(data: bytes, **keywords: object) -> tuple[PageImage, ...]:
         nonlocal calls
         calls += 1
         if calls == 3:
-            raise ocr_module.PageRenderError("the document could not be opened")
+            raise render_module.PageRenderError("the document could not be opened")
         return real(data, **keywords)  # type: ignore[arg-type]
 
     monkeypatch.setattr(pipeline_module, "render_pages", failing_third)
     engine = Pool(concurrency=1)
 
-    with pytest.raises(ocr_module.PageRenderError) as failure:
+    with pytest.raises(render_module.PageRenderError) as failure:
         _extract(engine, 12, batch=2)
 
     assert failure.value.billed_units == 4

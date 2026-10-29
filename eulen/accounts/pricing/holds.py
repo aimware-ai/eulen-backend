@@ -55,6 +55,7 @@ from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice
 from eulen.accounts.pricing.units import charge_credits, hold_credits
+from eulen.accounts.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 
 CALIBRATION_DIRECTORY: Final = Path(__file__).with_name("calibration")
 
@@ -266,12 +267,12 @@ def calibration_for(key: ModelKey) -> Calibration | None:
 def _ladder() -> tuple[str, Mapping[ReasoningTemperature, str]]:
     """The internal rung's wire effort, and each dial's (§9.5, §32.34).
 
-    Read from `eulen.inference.reasoning` at call time rather than at import: metering
-    imports this module, the inference package imports metering, and the ladder is a
-    founder-decided mapping that must have exactly one home rather than a copy here.
+    Read from `eulen.accounts.reasoning`, the one home of the founder-decided mapping,
+    rather than restated here: a second table would be a second place the mapping lives,
+    and the day the two disagree is the day a student's setting means something other than
+    what the ladder says. The *strings* are what this returns because a calibration record
+    fingerprints the wire values.
     """
-    from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
-
     return INTERNAL_EFFORT.value, {dial: effort.value for dial, effort in WIRE_EFFORT.items()}
 
 

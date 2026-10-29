@@ -40,16 +40,7 @@ from eulen.accounts.credits import CreditService, Usage
 from eulen.accounts.entitlements import DashboardAccess, entitlements_for
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
-from eulen.agent.models import (
-    ScheduledTask,
-    Skill,
-    SkillPublication,
-    SkillPublicationStatus,
-    StudyGroupMember,
-    TaskRun,
-    TaskRunStatus,
-    TaskStatus,
-)
+from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
@@ -202,8 +193,12 @@ async def _recent_threads(session: AsyncSession, user_id: uuid.UUID) -> tuple[Th
 
     Archived threads are excluded: a student who archived a conversation has said they do
     not want it in front of them, and a dashboard is exactly in front of them.
+
+    The groups the student is still in are `agent`'s table, read through `agent_reads()`
+    (B6); the threads themselves and the write they must have made are chat's, and stay
+    here.
     """
-    groups = select(StudyGroupMember.group_id).where(StudyGroupMember.user_id == user_id)
+    groups = await agent_reads().shared_group_ids(session, user_id=user_id)
     written = select(Message.thread_id).where(
         Message.author_user_id == user_id, Message.deleted_at.is_(None)
     )
@@ -230,54 +225,41 @@ async def _deadlines(
 ) -> tuple[DeadlineCard, ...]:
     """Deadline-driven tasks still ahead (§14.1, §17.1).
 
-    Active tasks only, and only those with a deadline in the future. A paused task's
-    deadline is not upcoming — §14.5 makes a paused task one that will not run — and a
-    deadline that has passed is history rather than a thing to prepare for.
+    The query and its rules — active only, deadline in the future — live in
+    `agent.queries` (B6), beside the table they read. This is the card shape §17.1
+    renders, with the student's own instruction labelled the way the recap labels it.
     """
-    rows = await session.execute(
-        select(ScheduledTask)
-        .where(ScheduledTask.user_id == user_id)
-        .where(ScheduledTask.status == TaskStatus.ACTIVE)
-        .where(ScheduledTask.deadline_at.is_not(None))
-        .where(ScheduledTask.deadline_at >= now)
-        .order_by(ScheduledTask.deadline_at)
-        .limit(UPCOMING_DEADLINES)
-    )
     return tuple(
         DeadlineCard(
-            task_id=task.id,
-            instruction=recaps.label(task.instruction),
-            due_at=deadline,
+            task_id=deadline.task_id,
+            instruction=recaps.label(deadline.instruction),
+            due_at=deadline.due_at,
         )
-        for task in rows.scalars().all()
-        if (deadline := task.deadline_at) is not None
+        for deadline in await agent_reads().upcoming_deadlines(
+            session, user_id=user_id, now=now, limit=UPCOMING_DEADLINES
+        )
     )
 
 
 async def _monitoring(
     session: AsyncSession, user_id: uuid.UUID, *, now: datetime
 ) -> tuple[MonitoringCard, ...]:
-    """Recent recurring-monitoring runs that surfaced something (§14.3, §17.1)."""
+    """Recent recurring-monitoring runs that surfaced something (§14.3, §17.1).
+
+    The query lives in `agent.queries` (B6); the window is this widget's own — a dashboard
+    card shows the recent past, and thirty days is what "recent" means for it.
+    """
     since = now - timedelta(days=30)
-    rows = await session.execute(
-        select(ScheduledTask, TaskRun)
-        .join(TaskRun, TaskRun.task_id == ScheduledTask.id)
-        .where(ScheduledTask.user_id == user_id)
-        .where(TaskRun.status == TaskRunStatus.SUCCEEDED)
-        .where(TaskRun.surfaced.is_(True))
-        .where(TaskRun.finished_at >= since)
-        .order_by(TaskRun.finished_at.desc())
-        .limit(MONITORING_RESULTS)
-    )
     return tuple(
         MonitoringCard(
-            task_id=task.id,
-            instruction=recaps.label(task.instruction),
-            finished_at=finished,
-            result_ref=run.result_ref,
+            task_id=result.task_id,
+            instruction=recaps.label(result.instruction),
+            finished_at=result.finished_at,
+            result_ref=result.result_ref,
         )
-        for task, run in rows.all()
-        if (finished := run.finished_at) is not None
+        for result in await agent_reads().monitored_results(
+            session, user_id=user_id, since=since, limit=MONITORING_RESULTS
+        )
     )
 
 
@@ -287,26 +269,16 @@ async def _suggested_skill(session: AsyncSession, user_id: uuid.UUID) -> SkillCa
     `None` where the library is empty or the student has adopted everything in it — a
     "suggested skill" card with nothing to suggest is a card about nothing, and §17.1's
     never-fabricate line applies to a widget as much as to the dashboard as a whole.
+
+    The query lives in `agent.queries` (B6), beside the skills tables it reads; this is
+    the card shape.
     """
-    adopted = (
-        select(Skill.adopted_from_skill_id)
-        .where(Skill.owner_user_id == user_id)
-        .where(Skill.adopted_from_skill_id.is_not(None))
-        .scalar_subquery()
-    )
-    found = await session.execute(
-        select(Skill)
-        .join(SkillPublication, SkillPublication.skill_id == Skill.id)
-        .where(SkillPublication.status == SkillPublicationStatus.LISTED)
-        .where(Skill.owner_user_id != user_id)
-        .where(Skill.id.not_in(adopted))
-        .order_by(Skill.created_at.desc())
-        .limit(1)
-    )
-    skill = found.scalars().first()
-    if skill is None:
+    suggested = await agent_reads().suggested_skill(session, user_id=user_id)
+    if suggested is None:
         return None
-    return SkillCard(skill_id=skill.id, name=skill.name, description=skill.description)
+    return SkillCard(
+        skill_id=suggested.skill_id, name=suggested.name, description=suggested.description
+    )
 
 
 async def recap_weeks(session: AsyncSession, user_id: uuid.UUID) -> Sequence[date]:
