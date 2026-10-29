@@ -1219,23 +1219,11 @@ ignore_imports = [
     # every block emits through, and now live in `accounts.events`, beneath every importer.
     #
     # B4 — §17.4's deliverer and its `Notification` row are raised into by Council, agent tasks,
-    # seat billing and the usage disclosure: a shared service, not the retention surface. It
-    # moves beneath the feature tier; `retention` keeps the Dashboard, the streak and the recap.
-    # The two `recap` imports are the week arithmetic, which goes with it.
-    "eulen.agent.council -> eulen.retention.models",
-    "eulen.agent.council -> eulen.retention.notifications",
-    "eulen.agent.deep_research -> eulen.retention.models",
-    "eulen.agent.deep_research -> eulen.retention.notifications",
-    "eulen.agent.runtime -> eulen.retention.notifications",
-    "eulen.agent.tasks -> eulen.retention.models",
-    "eulen.agent.tasks -> eulen.retention.notifications",
-    "eulen.agent.tasks -> eulen.retention.recap",
-    "eulen.analytics.account_export -> eulen.retention.models",
-    "eulen.analytics.jobs -> eulen.retention.models",
-    "eulen.analytics.jobs -> eulen.retention.notifications",
-    "eulen.billing.seats -> eulen.retention.models",
-    "eulen.billing.seats -> eulen.retention.notifications",
-    "eulen.workspace.exports -> eulen.retention.recap",
+    # seat billing and the usage disclosure: a shared service, not the retention surface. The
+    # rows and the deliverer are both on the tier now (`eulen.services.models`,
+    # `eulen.services.notifications`), `recap.label` is the tier's one truncation rule
+    # (`eulen.services.labels`), and the eight edges that pointed here went with them.
+    # `retention` keeps the Dashboard, the streak and the recap.
     # B5 — §16.4.1's diagram rendering is reached by a chat turn, an agent run and the workspace
     # alike, so it is an extension point beneath `chat`, not a workspace module (§3.3). The
     # reference formats and pagination are shared helpers that go with it. `agent.tasks`
@@ -1488,7 +1476,25 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = []
+ignore_imports = [
+    # B4: the one `Retry-After` parser, needed by `knowledge` (fetch and OCR), `workspace`
+    # (the reference managers) and `retention` (notification email), and owned by none of them.
+    "eulen.** -> eulen.services.backoff",
+    # B4: the one truncation rule that names a task, used by `agent`'s card sets and
+    # notifications, `workspace`'s exported report and `retention`'s Dashboard and recap —
+    # three blocks, so it is the tier's rather than the last block that happened to hold it.
+    "eulen.** -> eulen.services.labels",
+    # B4: the notification row, its preferences and the two product-fact rows the account export
+    # reads. Written by `retention`, read by `agent`, `analytics` and `billing` — four blocks, so
+    # the admission rule holds and the blocks reach them downward instead of upward.
+    "eulen.** -> eulen.services.models",
+    # B4: §17.4's deliverer and the usage-window threshold that decides when it fires, raised
+    # into by `agent`, `analytics`, `billing` and `retention` itself. It cannot import `chat`,
+    # which owns the stream, so it names `NotificationPublisher` and the composition root fills
+    # it (D3(a)); `mail` and `copy` are what the second channel is made of and stay off this
+    # surface because only the tier and the process roles reach them.
+    "eulen.** -> eulen.services.notifications",
+]
 
 [[tool.importlinter.contracts]]
 id = "knowledge-surface"
@@ -1514,7 +1520,6 @@ ignore_imports = [
     "eulen.** -> eulen.knowledge.external.preprint_resolution",
     "eulen.** -> eulen.knowledge.external.preprints",
     "eulen.** -> eulen.knowledge.external.sanitize",
-    "eulen.** -> eulen.knowledge.external.throttle",
     "eulen.** -> eulen.knowledge.ingest",
     "eulen.** -> eulen.knowledge.ingestion.grobid",
     "eulen.** -> eulen.knowledge.ingestion.metering",
@@ -1630,11 +1635,10 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = [
-    "eulen.** -> eulen.retention.models",
-    "eulen.** -> eulen.retention.notifications",
-    "eulen.** -> eulen.retention.recap",
-]
+# B4 — nothing outside `retention` reads the recap any more: its two readers took the
+# notification row and the task-label rule from the platform tier instead. The block's public
+# surface to other blocks is now empty, which is the interface §3.2 gives it as the target.
+ignore_imports = []
 
 [[tool.importlinter.contracts]]
 id = "billing-surface"

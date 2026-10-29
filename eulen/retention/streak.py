@@ -49,7 +49,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.chat.models import ANSWERED, Generation
-from eulen.retention.models import DailyActivity
+from eulen.services.models import DailyActivity
 
 logger = logging.getLogger(__name__)
 

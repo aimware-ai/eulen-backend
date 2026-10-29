@@ -31,7 +31,7 @@ from typing import Final, Protocol
 import httpx2
 
 from config.base import AppSettings
-from eulen.knowledge.external.throttle import retry_after_delay
+from eulen.services.backoff import retry_after_delay
 
 logger = logging.getLogger(__name__)
 

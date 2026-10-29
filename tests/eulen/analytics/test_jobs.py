@@ -639,7 +639,7 @@ async def subscribed(session: AsyncSession, tier: Tier = Tier.MACH) -> User:
 def test_a_full_window_is_not_approaching_and_an_absent_pool_never_is() -> None:
     """A share rather than an absolute (§18.1's capacities differ by tier), and a capacity
     of zero is a pool this tier does not have rather than one about to run out."""
-    from eulen.retention.notifications import APPROACHING_SHARE, approaching
+    from eulen.services.notifications import APPROACHING_SHARE, approaching
 
     assert approaching(Decimal(100), Decimal(100)) is False
     assert approaching(Decimal(100) * APPROACHING_SHARE, Decimal(100)) is True

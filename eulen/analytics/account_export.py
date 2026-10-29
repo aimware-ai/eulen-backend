@@ -118,7 +118,7 @@ from eulen.knowledge.models import (
 )
 from eulen.memory.models import UserMemory
 from eulen.observability.redaction import REDACTED, is_credential_field
-from eulen.retention.models import (
+from eulen.services.models import (
     DailyActivity,
     Notification,
     NotificationPreference,

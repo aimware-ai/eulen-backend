@@ -52,7 +52,7 @@ from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
-from eulen.retention.models import Notification, NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.agent.harness import (
     Call,

@@ -414,6 +414,27 @@ class NotificationStream:
         await client.pexpire(self.key(user_id), int(NOTIFICATION_TTL.total_seconds() * 1000))
         return Event(kind=event.kind, data=event.data, id=str(stored))
 
+    async def publish_notification(
+        self,
+        user_id: str,
+        *,
+        notification_id: str,
+        category: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        """§17.4's in-app delivery: fill `eulen.services.notifications.NotificationPublisher`.
+
+        The deliverer lives beneath the blocks and cannot import this layer, so it names
+        this method as a protocol and the composition root passes this object (D3(a)).
+        The *event* is built here rather than in the tier, because what one of these
+        carries is this module's shape to decide — the tier hands over facts and a durable
+        row that already exists.
+        """
+        await self.publish(
+            user_id,
+            notification_event(notification_id=notification_id, category=category, payload=payload),
+        )
+
     async def since(self, user_id: str, *, after: str | None) -> list[Event]:
         """Everything queued since `after`, exclusive."""
         start = f"({after}" if after else "-"

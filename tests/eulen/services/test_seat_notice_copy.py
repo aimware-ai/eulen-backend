@@ -21,13 +21,13 @@ import pytest
 
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
 from eulen.accounts.models import Language
-from eulen.retention.copy import (
+from eulen.services.copy import (
     BILLING_UPDATE,
     SEAT_ENDING_CHARGE,
     SEAT_ENDING_PAUSE,
     body,
 )
-from eulen.retention.models import NotificationCategory
+from eulen.services.models import NotificationCategory
 
 APPROVED_CONSENT_EN = (
     "If your institution doesn't renew your seat, I'll charge your saved card {price} a month "

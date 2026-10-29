@@ -147,8 +147,8 @@ from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.text import query_language
-from eulen.retention.models import Notification, NotificationCategory
-from eulen.retention.notifications import Notifier
+from eulen.services.models import Notification, NotificationCategory
+from eulen.services.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 

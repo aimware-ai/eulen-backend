@@ -72,8 +72,9 @@ from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message as WireMessage
-from eulen.retention.models import Recap
 from eulen.retention.streak import active_days, as_of, milestones_reached
+from eulen.services.labels import label
+from eulen.services.models import Recap
 
 logger = logging.getLogger(__name__)
 
@@ -262,8 +263,8 @@ async def _task_results(
     model-visible payload this module's `## Model Experience` block declares.
 
     The query — surfaced runs in the week, grouped by task — lives in `agent.queries`
-    (B6), beside the tables it reads. `label` stays here because the Dashboard cards name a
-    task the same way (§17.1), and one truncation rule keeps the two identical.
+    (B6), beside the tables it reads. The Dashboard cards name a task the same way (§17.1),
+    so `label` is the platform tier's, and one truncation rule keeps the two identical.
     """
     since, until = _window(week_start, week_end)
     return tuple(
@@ -272,21 +273,6 @@ async def _task_results(
             session, user_id=user_id, since=since, until=until, limit=MAX_TASK_RESULTS
         )
     )
-
-
-MAX_LABEL_CHARACTERS: Final = 120
-"""How much of a task's instruction names it in a recap or a notification."""
-
-
-def label(instruction: str) -> str:
-    """One task's instruction, collapsed and bounded.
-
-    Public because the Dashboard's deadline and monitoring cards name a task the same
-    way (§17.1) — one truncation rule, so a task does not read differently on a card than
-    it does in the recap that mentions it.
-    """
-    text = " ".join(instruction.split())
-    return text if len(text) <= MAX_LABEL_CHARACTERS else text[: MAX_LABEL_CHARACTERS - 1] + "…"
 
 
 def _window(week_start: date, week_end: date) -> tuple[datetime, datetime]:
@@ -448,7 +434,6 @@ async def listing(session: AsyncSession, user_id: uuid.UUID, *, limit: int = 12)
 __all__ = [
     "INSTRUCTION_AR",
     "INSTRUCTION_EN",
-    "MAX_LABEL_CHARACTERS",
     "MAX_SUMMARY_CHARACTERS",
     "MAX_TASK_RESULTS",
     "MAX_TOPICS",
@@ -456,7 +441,6 @@ __all__ = [
     "build_request",
     "clean",
     "collect",
-    "label",
     "latest",
     "listing",
     "request_messages",

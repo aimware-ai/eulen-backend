@@ -5,10 +5,10 @@ it: `require_available` proves the services blocks reach are able to run in this
 the settings they read are claimed once, by the package that reads them rather than by a block
 that no longer does.
 
-Nothing but itself, so far: WP-P creates the tier, and B4 and B5 move into it, each bringing the
-settings its own manifest claims — `email_api_key` and `email_from_address` out of `retention`
-for notification delivery, `diagram_render_browser_url` out of `workspace` for the diagram
-renderer.
+B4 moves notification delivery in, the one truncation rule that names a task on every surface
+with it, and the two settings the mailer reads, claimed here rather than by `retention`, which
+no longer reads them. B5 moves the diagram renderer in next, bringing
+`diagram_render_browser_url` out of `workspace`.
 """
 
 from __future__ import annotations
@@ -17,4 +17,8 @@ from typing import Final
 
 from eulen.blocks import BlockKind, BlockManifest
 
-MANIFEST: Final = BlockManifest(name="services", kind=BlockKind.PLATFORM)
+MANIFEST: Final = BlockManifest(
+    name="services",
+    kind=BlockKind.PLATFORM,
+    settings=frozenset({"email_api_key", "email_from_address"}),
+)

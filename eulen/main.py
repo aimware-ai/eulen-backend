@@ -87,12 +87,13 @@ from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.registry import MANIFESTS
-from eulen.retention.mail import build_mailer
 from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
-from eulen.retention.runtime import build_notifier, build_retention_runtime
+from eulen.retention.runtime import build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.security.body_limit import BodyLimitMiddleware
 from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
+from eulen.services.mail import build_mailer
+from eulen.services.notifications import build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
 from eulen.workspace.reference_manager import connections as reference_connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE

@@ -142,14 +142,14 @@ from eulen.retention.jobs import (
     page_budget,
     record_activity,
 )
-from eulen.retention.mail import build_mailer
-from eulen.retention.runtime import build_notifier
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
     CONTEXT_SETTINGS,
     refresh_disposable_domains,
 )
+from eulen.services.mail import build_mailer
+from eulen.services.notifications import build_notifier
 from eulen.workspace.diagrams import MermaidRenderer
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
@@ -836,7 +836,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     agent_notifications = NotificationStream(redis)
     # §17.4's deliverer, shared by Council, agent tasks and §17's own jobs. One object,
     # because a notification that reached the stream from one construction and the mailer
-    # from another would be two half-deliveries (`retention/runtime.py`).
+    # from another would be two half-deliveries (`services/notifications.py`).
     notifier = build_notifier(
         ctx[CONTEXT_DATABASE], agent_notifications, build_mailer(settings, ctx[CONTEXT_HTTP])
     )
@@ -934,7 +934,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
 
     # §17's two jobs. The notifier is built from the same three collaborators the `api`
     # process gives it — a notification that reached the stream from one process and the
-    # mailer from another would be two half-deliveries (`retention/runtime.py`).
+    # mailer from another would be two half-deliveries (`services/notifications.py`).
     ctx[CONTEXT_RETENTION] = RetentionJobs(
         database=ctx[CONTEXT_DATABASE],
         notifier=notifier,

@@ -10,7 +10,7 @@ across the whole set rather than in the one string somebody remembered to review
 `CountedText`, the count-bearing sibling defined beside it, is held to the same standard —
 every authored form is checked, and its category selection is `babel`'s CLDR rules rather
 than this project's (the type's docstring records why). The type's only instances today
-are §17.2's streak strings in `eulen.retention.copy`, imported rather than duplicated,
+are §17.2's streak strings in `eulen.services.copy`, imported rather than duplicated,
 because a style check that ran over nothing would be a check that cannot fail.
 
 The house-style checks are deliberately mechanical. They cannot judge whether a sentence
@@ -39,8 +39,8 @@ from eulen.accounts.copy import (
     language_from_accept,
 )
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
-from eulen.retention import copy as retention_copy
-from eulen.retention.models import NotificationCategory
+from eulen.services import copy as retention_copy
+from eulen.services.models import NotificationCategory
 
 AUTHORED: Final[dict[str, LocalisedText]] = {
     name: value for name, value in vars(copy_module).items() if isinstance(value, LocalisedText)

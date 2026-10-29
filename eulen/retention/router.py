@@ -31,14 +31,14 @@ from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.accounts.entitlements import DashboardAccess
 from eulen.retention import dashboard as dashboards
-from eulen.retention import notifications as notifier_service
-from eulen.retention.models import (
+from eulen.retention.runtime import runtime_of
+from eulen.services import notifications as notifier_service
+from eulen.services.models import (
     Notification,
     NotificationCategory,
     NotificationChannel,
     Recap,
 )
-from eulen.retention.runtime import runtime_of
 
 router = APIRouter(prefix="/v1", tags=["retention"])
 

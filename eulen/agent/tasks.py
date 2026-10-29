@@ -83,9 +83,9 @@ from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
-from eulen.retention import recap
-from eulen.retention.models import NotificationCategory
-from eulen.retention.notifications import Notifier
+from eulen.services.labels import label
+from eulen.services.models import NotificationCategory
+from eulen.services.notifications import Notifier
 from eulen.workspace import card_generation, cards
 from eulen.workspace.models import CardSetKind
 
@@ -760,7 +760,7 @@ async def run_scheduled_task(
                     thread_id=thread_id,
                     instruction=instruction,
                     skill_body=skill_body,
-                    label=recap.label(instruction),
+                    label=label(instruction),
                     user=user,
                     subscription=subscription,
                 )
@@ -783,7 +783,7 @@ async def run_scheduled_task(
                 category=NotificationCategory.AGENT_TASK_RESULT,
                 payload={
                     "task_id": str(task_id),
-                    "task": recap.label(instruction),
+                    "task": label(instruction),
                     "result_ref": None,
                     "degraded": True,
                     "paused": False,
@@ -817,7 +817,7 @@ async def run_scheduled_task(
             category=NotificationCategory.AGENT_TASK_RESULT,
             payload={
                 "task_id": str(task_id),
-                "task": recap.label(instruction),
+                "task": label(instruction),
                 "result_ref": outcome.result_ref,
                 "degraded": outcome.failure_reason is not None or advanced.reason is not None,
                 "paused": advanced.paused,

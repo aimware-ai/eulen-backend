@@ -160,9 +160,9 @@ class ProviderRateLimitedError(ProviderError):
     """A provider asked Eulen to slow down — HTTP 429, or a 5xx carrying `Retry-After`.
 
     **Carries the header rather than interpreting it.** The one parser for both permitted
-    spellings is `throttle.retry_after_delay`, and the component that owns the pacing state is
-    the one entitled to decide how long a vendor is left alone, so this type passes the raw
-    value through and decides nothing.
+    spellings is `services.backoff.retry_after_delay`, and the component that owns the pacing
+    state is the one entitled to decide how long a vendor is left alone, so this type passes the
+    raw value through and decides nothing.
     """
 
     def __init__(self, provider: str, *, status: int, retry_after: str | None) -> None:

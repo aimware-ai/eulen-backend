@@ -60,7 +60,7 @@ from eulen.knowledge.external.providers import (
     ProviderRejectedError,
 )
 from eulen.knowledge.external.query import QueryPlan
-from eulen.knowledge.external.throttle import retry_after_delay
+from eulen.services.backoff import retry_after_delay
 from tools import clients
 
 

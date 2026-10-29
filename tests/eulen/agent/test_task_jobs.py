@@ -71,7 +71,7 @@ from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
-from eulen.retention.models import Notification, NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import queue_of
 from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
 from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker

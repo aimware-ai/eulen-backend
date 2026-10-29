@@ -48,8 +48,8 @@ from eulen.inference.client import InferenceError, answer_of
 from eulen.inference.metered import AdmissionDeadlineError, MeteredInference
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
-from eulen.retention.models import DailyActivity, NotificationCategory, Recap
-from eulen.retention.notifications import Notifier
+from eulen.services.models import DailyActivity, NotificationCategory, Recap
+from eulen.services.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 

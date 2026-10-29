@@ -59,7 +59,7 @@ from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.knowledge import citations, corpus
 from eulen.knowledge.models import DocumentKind
-from eulen.retention.models import Notification, NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import (
     Provider,

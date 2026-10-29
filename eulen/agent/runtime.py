@@ -30,7 +30,7 @@ from eulen.inference.runtime import InferenceRuntime
 from eulen.inference.structured import StructuredOutput
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.retention.notifications import Notifier
+from eulen.services.notifications import Notifier
 
 STATE_ATTRIBUTE: Final = "agent"
 """Where the runtime lives on `app.state`."""

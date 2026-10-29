@@ -82,8 +82,9 @@ from eulen.knowledge.external.providers import (
     ProviderRateLimitedError,
     ProviderRejectedError,
 )
-from eulen.knowledge.external.throttle import MAX_COOLDOWN, retry_after_delay
+from eulen.knowledge.external.throttle import MAX_COOLDOWN
 from eulen.security.ratelimit import fixed_decimal
+from eulen.services.backoff import retry_after_delay
 
 logger = logging.getLogger(__name__)
 

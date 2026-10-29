@@ -21,14 +21,14 @@ from fastapi import FastAPI
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
 from eulen.accounts.dependencies import AccountsRuntime
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.retention.models import (
+from eulen.retention.streak import local_day, resolve_zone
+from eulen.services.models import (
     DailyActivity,
     Notification,
     NotificationCategory,
     NotificationChannel,
     Recap,
 )
-from eulen.retention.streak import local_day, resolve_zone
 from tests.conftest import StubIdentityProvider, bearer
 
 AMMAN = "Asia/Amman"
