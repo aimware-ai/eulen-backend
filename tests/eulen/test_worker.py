@@ -24,7 +24,7 @@ import signal
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import Any
 
 import httpx2
@@ -55,7 +55,7 @@ from eulen.billing.jobs import (
     sweep_institutional_seats,
     sweep_stripe_events,
 )
-from eulen.blocks import JobQueue
+from eulen.blocks import BlockManifest, JobQueue
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
     embed_memory,
@@ -235,7 +235,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     the deletion runs, and this finds the ones it never saw — the row first, so the credential
     stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`).
     """
-    assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
+    assert set(QUEUE_FUNCTIONS[JobQueue.SCHEDULED]) == {
         refresh_disposable_domains,
         sweep_stripe_events,
         sweep_institutional_seats,
@@ -255,7 +255,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         sweep_agent_runs,
         reconcile_cost_ledger,
         watch_identity_provider,
-    )
+    }
 
 
 def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
@@ -271,13 +271,13 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
     and it belongs here rather than in the turn because a streak must never be something a
     student waits on.
     """
-    assert QUEUE_FUNCTIONS[JobQueue.POST_TURN] == (
+    assert set(QUEUE_FUNCTIONS[JobQueue.POST_TURN]) == {
         process_stripe_event,
         extract_memory,
         generate_title,
         embed_memory,
         record_activity,
-    )
+    }
 
 
 def test_the_long_running_queue_carries_the_interactive_attachment_path() -> None:
@@ -296,7 +296,7 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
     is minutes of queries and a zip, and the one thing it must not be is a request-time
     operation.
     """
-    assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING] == (
+    assert set(QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING]) == {
         ingest_attachment,
         ingest_library_item,
         import_zotero,
@@ -304,7 +304,7 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
         import_reference_file,
         render_export,
         run_account_export,
-    )
+    }
 
 
 def test_deep_research_and_council_have_a_pool_of_their_own() -> None:
@@ -345,7 +345,9 @@ def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write(
     assert INGESTION_JOB_TIMEOUT_SECONDS > JOB_TIMEOUT_SECONDS
     registered = {
         function.name: function.timeout_s
-        for function in worker_functions(JobQueue.LONG_RUNNING, settings)
+        for function in worker_functions(
+            JobQueue.LONG_RUNNING, QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING], settings
+        )
     }
     assert registered["ingest_attachment"] == INGESTION_JOB_TIMEOUT_SECONDS
     assert registered["ingest_library_item"] == INGESTION_JOB_TIMEOUT_SECONDS
@@ -395,16 +397,60 @@ def test_starting_a_worker_for_an_empty_queue_says_why(
     """Raised here rather than left to ARQ, so the message names the queue and the
     reason instead of surfacing as a generic complaint from inside a library.
 
-    Every queue now carries work, so the guard is exercised against a registry emptied for
-    the test — which is what keeps the refusal a tested path rather than a remembered one
-    for the next phase that adds a class before it adds a job.
+    Every queue carries work, so the guard is exercised the one way a queue can still empty
+    now that a worker registers the enabled blocks' jobs alone: every block with work on it
+    disabled. That keeps the refusal a tested path rather than a remembered one.
     """
-    monkeypatch.setitem(QUEUE_FUNCTIONS, JobQueue.POST_TURN, ())
+
+    def without_post_turn_work(
+        manifests: Sequence[BlockManifest], settings: AppSettings
+    ) -> tuple[BlockManifest, ...]:
+        return tuple(
+            manifest
+            for manifest in manifests
+            if all(entry.queue is not JobQueue.POST_TURN for entry in manifest.jobs)
+        )
+
+    monkeypatch.setattr(worker_module, "require_available", without_post_turn_work)
+    monkeypatch.setattr(worker_module, "configure_observability", lambda settings: None)
 
     with pytest.raises(EmptyQueueRegistryError) as raised:
         main(["post_turn"])
 
     assert "post_turn" in str(raised.value)
+
+
+def test_a_disabled_blocks_jobs_are_not_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disabled block is absent from the worker too (founder, 2026-10-30): `main` registers
+    the enabled blocks' jobs, so `retention` switched off takes `record_activity` off the
+    post-turn queue while every other block's post-turn work is still served, and the boot
+    check passes on what is left."""
+    served: list[Mapping[JobQueue, Sequence[Any]]] = []
+
+    def without_retention(
+        manifests: Sequence[BlockManifest], settings: AppSettings
+    ) -> tuple[BlockManifest, ...]:
+        return tuple(manifest for manifest in manifests if manifest.name != "retention")
+
+    async def record(
+        queues: tuple[JobQueue, ...],
+        settings: AppSettings,
+        registry: Mapping[JobQueue, Sequence[Any]],
+    ) -> None:
+        served.append(registry)
+
+    monkeypatch.setattr(worker_module, "require_available", without_retention)
+    monkeypatch.setattr(worker_module, "configure_observability", lambda settings: None)
+    monkeypatch.setattr(worker_module, "serve", record)
+
+    assert main(["post_turn"]) == 0
+
+    [registry] = served
+    assert record_activity not in registry[JobQueue.POST_TURN]
+    assert set(registry[JobQueue.POST_TURN]) == set(QUEUE_FUNCTIONS[JobQueue.POST_TURN]) - {
+        record_activity
+    }
+    assert generate_weekly_recaps not in registry[JobQueue.SCHEDULED]
 
 
 def test_arq_refuses_a_worker_with_no_functions() -> None:
@@ -1134,7 +1180,7 @@ def test_every_job_a_worker_registers_is_wrapped_under_its_own_name(
     queue: JobQueue, settings: AppSettings
 ) -> None:
     """The name ARQ runs is the name `queue_for` dispatches by, and every one retries."""
-    registered = worker_functions(queue, settings)
+    registered = worker_functions(queue, QUEUE_FUNCTIONS[queue], settings)
 
     assert [function.name for function in registered] == [
         job.__qualname__ for job in QUEUE_FUNCTIONS[queue]
@@ -1175,8 +1221,7 @@ async def test_a_ctx_only_scheduled_job_runs_when_dispatched_with_its_row(
         ran.append(ctx)
         return "swept"
 
-    monkeypatch.setitem(QUEUE_FUNCTIONS, JobQueue.SCHEDULED, (maintenance,))
-    functions = worker_functions(JobQueue.SCHEDULED, settings)
+    functions = worker_functions(JobQueue.SCHEDULED, (maintenance,), settings)
     redis_settings_ = RedisSettings.from_dsn(redis_url)
     queue_name = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
     pool = await create_pool(redis_settings_, default_queue_name=queue_name)
@@ -1220,7 +1265,9 @@ def test_work_that_waits_for_capacity_is_bounded_by_its_hold(
     any other has the limit of its own (`JOB_TIMEOUTS`) or ARQ's worker-wide one."""
     ceiling = admitted_work_ceiling(settings).total_seconds()
     for job, function in zip(
-        QUEUE_FUNCTIONS[queue], worker_functions(queue, settings), strict=True
+        QUEUE_FUNCTIONS[queue],
+        worker_functions(queue, QUEUE_FUNCTIONS[queue], settings),
+        strict=True,
     ):
         if job in WAITS_FOR_ADMISSION:
             assert function.timeout_s == ceiling, job.__qualname__
@@ -1492,7 +1539,11 @@ def test_the_long_running_entry_point_serves_both_of_its_pools(
 ) -> None:
     served: list[tuple[JobQueue, ...]] = []
 
-    async def record(queues: tuple[JobQueue, ...], settings: AppSettings) -> None:
+    async def record(
+        queues: tuple[JobQueue, ...],
+        settings: AppSettings,
+        registry: Mapping[JobQueue, Sequence[Any]],
+    ) -> None:
         served.append(tuple(queues))
 
     monkeypatch.setattr(worker_module, "serve", record)
@@ -1607,7 +1658,7 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     monkeypatch.setattr(worker_module, "start_warm_up", lambda queues, ctx: warming)
 
     try:
-        await worker_module.serve(queues, redis_settings_)
+        await worker_module.serve(queues, redis_settings_, QUEUE_FUNCTIONS)
     finally:
         pool = seen["pool"]
         await pool.aclose()

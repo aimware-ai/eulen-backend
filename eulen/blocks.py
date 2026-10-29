@@ -30,13 +30,12 @@ applied to what is installed. Every block is always enabled today, and none requ
 imported module; the check is what a block made optional, or lifted out of an extension point,
 inherits (§5.3, §8).
 
-**A disabled block is not there.** Its routes are not mounted and its recurring work is not
-seeded. Its jobs cannot be withheld yet, because the worker's queue registry
-(`eulen.worker.QUEUE_FUNCTIONS`) is static — a queue class is a process-topology decision the
-worker owns (§24.2) — so `require_registered` refuses a worker that would register a disabled
-block's job, rather than run half a block. It also holds the registry and the manifests to one
-set of jobs, so a job declared by no block or registered on no queue stops the worker at boot,
-by name.
+**A disabled block is not there.** Its routes are not mounted, its recurring work is not
+seeded, and its jobs are not registered: each manifest names the queue class every one of its
+jobs runs on (`QueuedJob`), and a worker registers `queue_functions` of the enabled manifests
+alone (founder, 2026-10-30). `require_registered` stays as the boot check of what a worker
+registers: exactly the enabled blocks' jobs, so a job declared by no block, an enabled block's
+job registered on no queue, or a disabled block's job stops the worker at boot, by name.
 """
 
 from __future__ import annotations
@@ -47,7 +46,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from importlib.util import find_spec
-from typing import Any, assert_never
+from typing import Any, NamedTuple, assert_never
 
 from fastapi import APIRouter
 
@@ -81,11 +80,12 @@ class JobQueue(StrEnum):
     which it does not let a caller relocate; the queue names are the part that is Eulen's
     to place.
 
-    **Beneath the blocks, because a manifest is what will name one.** The class lives here
-    rather than in `eulen/worker.py` so a block's `manifest.py` can name the queue its jobs
-    run on without importing the process role above it (`EULEN_MODULAR_MONOLITH.md` WP-J).
-    Which queue a job runs on is still the worker's registry to read: `QUEUE_FUNCTIONS`
-    lives in `eulen/worker.py`, and `require_registered` holds the two together.
+    **Beneath the blocks, because a manifest names one.** The class lives here rather than in
+    `eulen/worker.py` so a block's `manifest.py` can name the queue each of its jobs runs on
+    (`QueuedJob`) without importing the process role above it (`EULEN_MODULAR_MONOLITH.md`
+    WP-J). The worker derives its registry from those declarations (`queue_functions`); which
+    queues one process serves together (`SERVED_WITH`) and how each pool is sized stay the
+    worker's.
     """
 
     INTERACTIVE = namespaced_key(KeyRole.JOB_QUEUE, "interactive")
@@ -117,6 +117,18 @@ class JobQueue(StrEnum):
 
     SCHEDULED = namespaced_key(KeyRole.JOB_QUEUE, "scheduled")
     """Work the due-work dispatcher hands over (§24.4)."""
+
+
+class QueuedJob(NamedTuple):
+    """One job a block runs, and the queue class that runs it (§24.1, §24.2).
+
+    The block declares the pair because it knows what the work is — a turn, a post-turn write,
+    an ingestion, a sweep — and that is what decides its class; the worker reads the classes
+    back out (`queue_functions`) rather than keeping a second list of every job.
+    """
+
+    job: Job
+    queue: JobQueue
 
 
 class BlockKind(StrEnum):
@@ -190,9 +202,10 @@ class BlockManifest:
     """Machine-only routers, outside `/v1` and the published schema and authenticated by signed
     request rather than bearer token (§19.6). Mounted after every block's published routes."""
 
-    jobs: tuple[Job, ...] = ()
-    """The ARQ jobs the block's work runs as. Which queue class runs each is the worker's to
-    decide (`eulen.worker.QUEUE_FUNCTIONS`, §24.2); `require_registered` holds the two together."""
+    jobs: tuple[QueuedJob, ...] = ()
+    """The ARQ jobs the block's work runs as, each with the queue class that runs it (§24.2).
+    The worker's registry is derived from these (`queue_functions`); `require_registered`
+    checks what a worker registers against them."""
 
     schedules: tuple[ScheduleSeeder, ...] = ()
     """What seeds the block's recurring work at scheduler boot (§24.4)."""
@@ -330,6 +343,20 @@ def seeders(manifests: Iterable[BlockManifest]) -> tuple[ScheduleSeeder, ...]:
     return tuple(seeder for block in manifests for seeder in block.schedules)
 
 
+def queue_functions(manifests: Iterable[BlockManifest]) -> dict[JobQueue, tuple[Job, ...]]:
+    """Which jobs each queue class runs, as the blocks declare them, in registry order (§24.2).
+
+    Every class is a key, so one no block puts work on maps to `()` — the honest statement a
+    worker for it refuses to start on. The worker reads this twice: over every manifest, for
+    the queue a dispatch is named to, and over the enabled ones, for what a process registers.
+    """
+    blocks = tuple(manifests)
+    return {
+        queue: tuple(entry.job for block in blocks for entry in block.jobs if entry.queue is queue)
+        for queue in JobQueue
+    }
+
+
 class JobRegistryMismatchError(RuntimeError):
     """The worker's queue registry and the manifests disagree about which jobs exist (§5.4)."""
 
@@ -345,22 +372,21 @@ def require_registered(
     enabled: Sequence[BlockManifest],
     registered: Iterable[Job],
 ) -> None:
-    """Refuse a worker whose registry is not exactly the manifests' jobs, or that would run a
-    disabled block's job. `registered` is every job on every queue (`QUEUE_FUNCTIONS`)."""
-    declared = {job for block in manifests for job in block.jobs}
-    served = {job for block in enabled for job in block.jobs}
+    """Refuse a worker whose registry is not exactly the enabled blocks' jobs: one no block
+    declares, an enabled block's that no queue registers, or a disabled block's, which would run
+    half a block. `registered` is every job on every queue the worker built
+    (`queue_functions` of the enabled manifests)."""
+    declared = {entry.job for block in manifests for entry in block.jobs}
+    served = {entry.job for block in enabled for entry in block.jobs}
     present = set(registered)
     problems = [
         *(
             f"{job.__qualname__} is registered but no block declares it"
             for job in present - declared
         ),
+        *(f"{job.__qualname__} is declared but registered on no queue" for job in served - present),
         *(
-            f"{job.__qualname__} is declared but registered on no queue"
-            for job in declared - present
-        ),
-        *(
-            f"{job.__qualname__} belongs to a disabled block, and the registry is static"
+            f"{job.__qualname__} belongs to a disabled block"
             for job in present & (declared - served)
         ),
     ]

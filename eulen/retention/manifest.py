@@ -11,14 +11,17 @@ from __future__ import annotations
 
 from typing import Final
 
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 from eulen.retention.jobs import ensure_retention_schedules, generate_weekly_recaps, record_activity
 from eulen.retention.router import router as retention_router
 
 MANIFEST: Final = BlockManifest(
     name="retention",
     routes=(retention_router,),
-    jobs=(record_activity, generate_weekly_recaps),
+    jobs=(
+        QueuedJob(record_activity, JobQueue.POST_TURN),
+        QueuedJob(generate_weekly_recaps, JobQueue.SCHEDULED),
+    ),
     # §17.3's weekly recap sweep, due at the coming Monday rather than immediately: a fresh
     # deployment has no week of history to summarise.
     schedules=(ensure_retention_schedules,),

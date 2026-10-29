@@ -17,13 +17,17 @@ from eulen.billing.jobs import (
     sweep_stripe_events,
 )
 from eulen.billing.router import router as billing_router
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 
 MANIFEST: Final = BlockManifest(
     name="billing",
     routes=(billing_router,),
     internal_routes=(admin_router,),
-    jobs=(process_stripe_event, sweep_stripe_events, sweep_institutional_seats),
+    jobs=(
+        QueuedJob(process_stripe_event, JobQueue.POST_TURN),
+        QueuedJob(sweep_stripe_events, JobQueue.SCHEDULED),
+        QueuedJob(sweep_institutional_seats, JobQueue.SCHEDULED),
+    ),
     # §19.2's webhook sweeper and §32.101's seat sweep. Seeded by the scheduler rather than by the
     # worker that runs them, because a schedule has to exist before anything is due — a sweeper
     # that only scheduled its own successor would never have a first run.

@@ -16,13 +16,18 @@ from eulen.agent.recovery import ensure_agent_schedules, sweep_agent_runs
 from eulen.agent.research_tools import SEARCH_TOOL_DEFINITION
 from eulen.agent.router import internal_router, router
 from eulen.agent.tasks import run_scheduled_task
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 
 MANIFEST: Final = BlockManifest(
     name="agent",
     routes=(router,),
     internal_routes=(internal_router,),
-    jobs=(run_deep_research, run_council, run_scheduled_task, sweep_agent_runs),
+    jobs=(
+        QueuedJob(run_deep_research, JobQueue.LONG_RUNNING_AGENT),
+        QueuedJob(run_council, JobQueue.LONG_RUNNING_AGENT),
+        QueuedJob(run_scheduled_task, JobQueue.SCHEDULED),
+        QueuedJob(sweep_agent_runs, JobQueue.SCHEDULED),
+    ),
     # The agent-run recovery sweep, due immediately: a restart after an incident finds the Deep
     # Research runs and Council sessions the incident orphaned before their students notice them.
     schedules=(ensure_agent_schedules,),

@@ -36,10 +36,13 @@ from eulen.blocks import (
     BlockManifest,
     BlockState,
     FixedEnablementError,
+    JobQueue,
     JobRegistryMismatchError,
+    QueuedJob,
     UnavailableBlocksError,
     assess,
     mounted_routes,
+    queue_functions,
     require_available,
     require_registered,
     seeders,
@@ -68,6 +71,10 @@ async def _job(_ctx: dict[str, Any]) -> None:
 
 
 async def _other_job(_ctx: dict[str, Any]) -> None:
+    return None
+
+
+async def _third_job(_ctx: dict[str, Any]) -> None:
     return None
 
 
@@ -182,17 +189,51 @@ def test_the_worker_refuses_a_job_no_block_declares() -> None:
         require_registered((), (), (_job,))
 
 
+def test_queue_functions_keys_every_class_and_keeps_registry_order() -> None:
+    """The worker's registry is read out of the manifests: every queue class is a key — one no
+    block puts work on maps to `()`, which is what a worker for it refuses to start on — and
+    each class's jobs are in registry order, then each block's own."""
+    first = BlockManifest(
+        name="a",
+        jobs=(QueuedJob(_job, JobQueue.POST_TURN), QueuedJob(_third_job, JobQueue.SCHEDULED)),
+    )
+    second = BlockManifest(name="b", jobs=(QueuedJob(_other_job, JobQueue.POST_TURN),))
+
+    registry = queue_functions((first, second))
+
+    assert set(registry) == set(JobQueue)
+    assert registry[JobQueue.POST_TURN] == (_job, _other_job)
+    assert registry[JobQueue.SCHEDULED] == (_third_job,)
+    assert registry[JobQueue.INTERACTIVE] == ()
+
+
+def test_a_disabled_blocks_jobs_are_absent_from_the_registry_a_worker_builds() -> None:
+    """A disabled block is not there (founder, 2026-10-30): the registry derived from the
+    enabled manifests holds none of its jobs, and the boot check passes on it."""
+    on = BlockManifest(name="on", jobs=(QueuedJob(_job, JobQueue.POST_TURN),))
+    off = BlockManifest(
+        name="off", jobs=(QueuedJob(_other_job, JobQueue.POST_TURN),), enabled=_never
+    )
+
+    registry = queue_functions((on,))
+
+    assert registry[JobQueue.POST_TURN] == (_job,)
+    require_registered((on, off), (on,), (job for jobs in registry.values() for job in jobs))
+
+
 def test_the_worker_refuses_a_declared_job_no_queue_registers() -> None:
-    block = BlockManifest(name="a", jobs=(_job,))
+    block = BlockManifest(name="a", jobs=(QueuedJob(_job, JobQueue.POST_TURN),))
 
     with pytest.raises(JobRegistryMismatchError, match="declared but registered on no queue"):
         require_registered((block,), (block,), ())
 
 
 def test_the_worker_refuses_to_register_a_disabled_blocks_job() -> None:
-    """The queue registry is static, so a disabled block's job would still run: refused."""
-    on = BlockManifest(name="on", jobs=(_job,))
-    off = BlockManifest(name="off", jobs=(_other_job,), enabled=_never)
+    """A registry carrying a disabled block's job would run half a block: refused, by name."""
+    on = BlockManifest(name="on", jobs=(QueuedJob(_job, JobQueue.POST_TURN),))
+    off = BlockManifest(
+        name="off", jobs=(QueuedJob(_other_job, JobQueue.POST_TURN),), enabled=_never
+    )
 
     with pytest.raises(JobRegistryMismatchError, match="belongs to a disabled block") as raised:
         require_registered((on, off), (on,), (_job, _other_job))
@@ -324,15 +365,15 @@ def test_the_scheduler_seeds_through_the_registry() -> None:
 
 
 def test_the_worker_registers_exactly_the_declared_jobs_once_each() -> None:
-    declared = [job for manifest in MANIFESTS for job in manifest.jobs]
+    declared = [entry.job for manifest in MANIFESTS for entry in manifest.jobs]
     registered = [job for jobs in QUEUE_FUNCTIONS.values() for job in jobs]
 
     assert len(set(declared)) == len(declared)
     assert len(set(registered)) == len(registered)
     require_registered(MANIFESTS, MANIFESTS, registered)
     for manifest in MANIFESTS:
-        for job in manifest.jobs:
-            assert _owner(job.__module__) == manifest.name, job.__qualname__
+        for entry in manifest.jobs:
+            assert _owner(entry.job.__module__) == manifest.name, entry.job.__qualname__
 
 
 def test_the_startup_check_passes_for_every_block_under_every_profile() -> None:

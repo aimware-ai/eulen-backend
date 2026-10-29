@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.metering import Action
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 from eulen.chat.attachment_router import router as attachment_router
 from eulen.chat.conductor import ensure_chat_schedules
 from eulen.chat.jobs import (
@@ -25,7 +25,13 @@ from eulen.chat.router import router as chat_router
 MANIFEST: Final = BlockManifest(
     name="chat",
     routes=(chat_router, attachment_router),
-    jobs=(run_turn, extract_memory, embed_memory, generate_title, sweep_stalled_turns),
+    jobs=(
+        QueuedJob(run_turn, JobQueue.INTERACTIVE),
+        QueuedJob(extract_memory, JobQueue.POST_TURN),
+        QueuedJob(embed_memory, JobQueue.POST_TURN),
+        QueuedJob(generate_title, JobQueue.POST_TURN),
+        QueuedJob(sweep_stalled_turns, JobQueue.SCHEDULED),
+    ),
     # §7.9's stalled-turn sweep, due immediately: a restart after an incident repairs the threads
     # the incident left stuck before anyone has to notice them.
     schedules=(ensure_chat_schedules,),

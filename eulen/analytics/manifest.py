@@ -19,18 +19,18 @@ from eulen.analytics.jobs import (
     snapshot_health,
 )
 from eulen.analytics.router import router as internal_router
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 
 MANIFEST: Final = BlockManifest(
     name="analytics",
     internal_routes=(internal_router,),
     jobs=(
-        deliver_outbound_events,
-        deliver_memory_events,
-        snapshot_health,
-        roll_usage_windows,
-        reconcile_cost_ledger,
-        run_account_export,
+        QueuedJob(deliver_outbound_events, JobQueue.SCHEDULED),
+        QueuedJob(deliver_memory_events, JobQueue.SCHEDULED),
+        QueuedJob(snapshot_health, JobQueue.SCHEDULED),
+        QueuedJob(roll_usage_windows, JobQueue.SCHEDULED),
+        QueuedJob(reconcile_cost_ledger, JobQueue.SCHEDULED),
+        QueuedJob(run_account_export, JobQueue.LONG_RUNNING),
     ),
     # §23.3's outbox drain, §25.3's metrics and §4.5's usage rollups, all due immediately: an
     # outbox holding pending rows should drain on the first poll after a deploy rather than half a
