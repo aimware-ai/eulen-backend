@@ -54,7 +54,7 @@ Measured with `grimp` over `eulen/` and `config/`: 297 modules and 1,637 import 
 | **data** |  |  |  |  |  |  |  |  |  |  |  | · | 1 |
 | **observability** |  |  |  |  |  |  |  |  |  |  |  |  | · |
 
-Columns are ordered by the target layering (§3). Everything below the diagonal is a downward import. The 71 entries in the layers baseline (§4.3) are the upward imports and the imports between siblings in the top tier.
+Columns are ordered by the target layering (§3). Everything below the diagonal is a downward import. The 71 entries the layers baseline started with (§4.3) named the upward imports and the imports between siblings in the top tier; 26 remain.
 
 **Package-level cycles today:** chat ↔ agent, chat ↔ workspace, chat ↔ memory, chat ↔ knowledge, memory ↔ knowledge, agent ↔ workspace, agent ↔ retention, and accounts ↔ analytics, which is the kernel depending on a block. All but the last trace back to a handful of misplaced modules, not to tangled domains (§4.3).
 
@@ -221,7 +221,7 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 
 ### 4.3 The violation catalogue
 
-80 direct imports at the start of Phase 0. Six were resolved in Phase 0 itself, which leaves 71 in `layers` and three in the extension-point contracts. Phase 1's first three packages resolved B2, B3 and B4, leaving **32** in `layers`; the extension-point contracts are untouched so far. Each family is named by what has to move or be put behind a port. Counts are direct import edges.
+80 direct imports at the start of Phase 0. Six were resolved in Phase 0 itself, which leaves 71 in `layers` and three in the extension-point contracts. Phase 1 has since resolved B2, B3, B4, B6, B10 and B11/B12, leaving **26** in `layers`; the extension-point contracts are now empty, because B11's hoist removed their last three. Each family is named by what has to move or be put behind a port. Counts are direct import edges.
 
 | ID | What | Edges | Fix | Work package |
 |---|---|---|---|---|
@@ -230,13 +230,13 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 | B3 | The transactional outbox and stream sinks (`outbox`, `memory_outbox`, `streams`, `tinybird`, `activity`), imported by accounts, knowledge, memory and billing | 9 → **0** | **Resolved in Phase 1**: they live in `accounts.events` — the only layer position above `accounts.pricing` and below every importer; analytics keeps delivery, reconciliation and the export | — |
 | B4 | Notification delivery and its row (`retention.notifications`, `models`), the `Retry-After` parser and the task-label rule, used by agent (8), analytics (3), billing (2) and workspace (1) | 14 → **0** | **Resolved in Phase 1**: they live in `eulen.services` (§3.4), which imports the kernel and nothing else; `retention` keeps the Dashboard, streak and recap, and its public surface to other blocks is empty; the models move and the tables do not | — |
 | B5 | Diagram rendering and helpers in `workspace` (`diagrams`, `pagination`, `reference_export`), used by chat (5) and agent (3); agent tasks building card sets and the corpus sweep reading Library rows (5) | 13 | **D1(b), D3(a)**: the renderer moves into the tier and becomes an extension point `chat` and `agent` reach through a port; card sets and Library reads stay in `workspace` behind D3's injected port. `pagination` (workspace + agent) may enter the tier; `reference_export` cannot, because it reads `knowledge.models` | WP-B5 |
-| B6 | `agent.models` and `agent.skills` read by chat, retention, workspace and analytics | 6 | an agent query interface; the skill catalogue read moves beneath `chat` | WP-B6 |
+| B6 | `agent.models` and `agent.skills` read by chat, retention, workspace and analytics | 6 → **1** | **Resolved in Phase 1, bar the export read**: `chat.agent_reads` declares the `AgentReads` port and `agent.queries.AgentQueries` fills it from the composition root, so five of the six edges are gone and the skill catalogue read moved beneath `chat`; `analytics.account_export` still reads `agent.models` until B9's export port | — |
 | B7 | memory and knowledge reach up into chat (memory reads a turn's messages, the memory router uses chat's runtime, the attachment job and corpus sweep act on chat rows) | 5 | `chat` passes data down, or the job moves to the row's owner | WP-B7 |
 | B8 | knowledge reaches up into memory (the re-embed sweep; the offline memory harness under `knowledge.evaluation`) | 5 | the re-embed sweep's memory half moves to `memory`; where the harness lives is D4 | WP-B7 |
 | B9 | `agent.router` uses billing's signed-request model; the account export reads billing rows | 2 | signed administrative requests to `security.signed_requests`; the export reads through billing | WP-B9 |
-| B10 | `accounts.pricing.holds` lazily imports `inference.reasoning` for the wire effort values | 1 | the effort vocabulary moves beneath both | WP-B10 |
-| B11 | `ocr.py` holds the local engine *and* the shared page rendering and box conversion; Azure OCR and the decoders reach it | 2 | the shared half moves beside the `OcrEngine` protocol | WP-B11 |
-| B12 | The PPTX renderer takes two units from the DOCX renderer | 1 | the units move to the shared export module | WP-B11 |
+| B10 | `accounts.pricing.holds` lazily imports `inference.reasoning` for the wire effort values | 1 → **0** | **Resolved in Phase 1**: the effort vocabulary lives in `accounts.reasoning`, beside the stored temperature it derives from, and `inference.reasoning` re-exports the five names | — |
+| B11 | `ocr.py` holds the local engine *and* the shared page rendering and box conversion; Azure OCR and the decoders reach it | 2 → **0** | **Resolved in Phase 1**: the shared half lives in `knowledge.ingestion.render`, beside the `OcrEngine` protocol and byte-identical by AST to what it replaced; `ocr.py` keeps the local engine and re-exports it, because `ingestion.ocr` is the module the knowledge surface publishes | — |
+| B12 | The PPTX renderer takes two units from the DOCX renderer | 1 → **0** | **Resolved in Phase 1**: `EMU_PER_CSS_PIXEL` and `MONOSPACE` live in `workspace.export.layout` | — |
 
 ---
 
