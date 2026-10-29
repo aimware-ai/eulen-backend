@@ -253,7 +253,8 @@ async def test_seeding_twice_inserts_one_row(session: AsyncSession, database: Da
 def test_the_job_is_registered_on_the_scheduled_queue() -> None:
     """§24.1 puts the retraction refresh in the scheduled class by name, and §24.4 gives the
     system one mechanism to dispatch it through."""
-    from eulen.worker import QUEUE_FUNCTIONS, JobQueue
+    from eulen.blocks import JobQueue
+    from eulen.worker import QUEUE_FUNCTIONS
 
     assert refresh_retractions in QUEUE_FUNCTIONS[JobQueue.SCHEDULED]
 

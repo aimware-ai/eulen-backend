@@ -34,11 +34,11 @@ from eulen.agent.models import (
     DeepResearchRun,
     DeepResearchStatus,
 )
+from eulen.blocks import JobQueue
 from eulen.chat.models import MessageCitation, MessageRole, Thread
 from eulen.data.objects import ObjectStorage
 from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
-from eulen.worker import JobQueue
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace import library
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
