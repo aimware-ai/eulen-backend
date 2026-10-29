@@ -41,6 +41,7 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.models import Language, University, User
+from eulen.blocks import JobQueue
 from eulen.chat import jobs
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message as MessageRow
@@ -60,7 +61,6 @@ from eulen.memory.models import (
 )
 from eulen.memory.runtime import STATE_ATTRIBUTE as MEMORY_STATE_ATTRIBUTE
 from eulen.memory.runtime import MemoryRuntime
-from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
 from tests.eulen.inference.conftest import (

@@ -34,6 +34,7 @@ from sqlalchemy import select
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
+from eulen.blocks import JobQueue
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.scheduler import (
@@ -48,7 +49,7 @@ from eulen.scheduler import (
     scheduler_settings,
     serve,
 )
-from eulen.worker import JobQueue, redis_settings
+from eulen.worker import redis_settings
 from tests.conftest import REPOSITORY_ROOT, schedule_due_work
 
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)

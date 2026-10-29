@@ -55,12 +55,12 @@ from arq.connections import ArqRedis
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
-from eulen.blocks import require_available, seeders
+from eulen.blocks import JobQueue, require_available, seeders
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.observability import configure_observability
 from eulen.registry import MANIFESTS
-from eulen.worker import JobQueue, redis_settings
+from eulen.worker import redis_settings
 
 logger = logging.getLogger(__name__)
 

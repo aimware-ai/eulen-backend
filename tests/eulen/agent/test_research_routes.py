@@ -35,8 +35,8 @@ from eulen.agent.models import (
     DeepResearchStopReason,
 )
 from eulen.agent.runtime import AgentRuntime
+from eulen.blocks import JobQueue
 from eulen.chat import streaming
-from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import (
     Provider,

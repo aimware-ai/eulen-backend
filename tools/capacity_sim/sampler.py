@@ -38,11 +38,11 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from eulen.blocks import JobQueue
 from eulen.chat.models import GenerationStatus
 from eulen.data.engine import normalise_database_url
 from eulen.data.redis import KeyRole, namespaced_key
 from eulen.inference.admission import DEFAULT_NAMESPACE
-from eulen.worker import JobQueue
 
 logger = logging.getLogger(__name__)
 

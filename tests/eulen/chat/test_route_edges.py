@@ -30,6 +30,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.blocks import JobQueue
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -42,7 +43,6 @@ from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
 from eulen.chat.streaming import EventKind
 from eulen.chat.turn import TurnRunner
 from eulen.knowledge.corpus import Embedded
-from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.chat.conftest import InlineQueue, answering, install, paused, summaries_of
 
