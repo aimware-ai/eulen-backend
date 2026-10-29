@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from eulen.knowledge.evaluation import relevancy
+from tools.evaluation import relevancy
 
 
 class _Llm:

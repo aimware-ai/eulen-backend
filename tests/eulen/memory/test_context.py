@@ -15,14 +15,10 @@ they lost. Neither raises, so the whole table is asserted.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from pydantic import ValidationError
 
-from eulen.chat.models import Message as MessageRow
 from eulen.memory import lifecycle, service
 from eulen.memory.models import (
     MemoryAnchor,
@@ -284,27 +280,3 @@ def test_the_judge_sees_which_facts_apply_to_every_answer() -> None:
 
     assert "[profile_fact; general; every answer] wants units in every answer" in rendered
     assert "[profile_fact; general] lives in Irbid" in rendered
-
-
-# --------------------------------------------------------- a turn from before a move ---
-
-
-def _turn_written_at(instant: datetime) -> MessageRow:
-    return cast("MessageRow", SimpleNamespace(created_at=instant))
-
-
-def test_a_turn_from_before_a_change_of_context_is_stale() -> None:
-    """Its facts would be anchored to a profile the message was not written under."""
-    written = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
-
-    assert lifecycle.stale_turn(_turn_written_at(written), written + timedelta(seconds=1))
-
-
-def test_a_turn_from_after_the_change_is_not_stale() -> None:
-    changed = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
-
-    assert not lifecycle.stale_turn(_turn_written_at(changed + timedelta(seconds=1)), changed)
-
-
-def test_a_student_who_never_changed_context_has_no_stale_turns() -> None:
-    assert not lifecycle.stale_turn(_turn_written_at(datetime(2020, 1, 1, tzinfo=UTC)), None)

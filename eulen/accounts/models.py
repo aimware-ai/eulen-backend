@@ -274,7 +274,7 @@ class User(Base):
     runs, so a student who changes university between sending a message and the job picking
     it up would have a fact from the old context anchored to the new one. A message that
     predates this instant was written under a context the profile no longer names, and its
-    facts cannot be anchored truthfully — so the job declines them (`lifecycle.stale_turn`).
+    facts cannot be anchored truthfully — so the job declines them (`chat/jobs.py::stale_turn`).
 
     Set on any change of either id, including setting one for the first time and clearing
     one; an edit that resolves to the entity already held is not a change and leaves it

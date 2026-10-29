@@ -31,7 +31,6 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
-    model_validator,
 )
 
 from eulen.chat import titles
@@ -44,7 +43,6 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.knowledge.scope import ScopeKind
-from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor
 from eulen.workspace.diagrams import InlineDiagram
 
 MAX_MESSAGE_CHARACTERS: Final = 2_000_000
@@ -437,105 +435,3 @@ class GenerationResponse(BaseModel):
     """Who stopped it, once it has stopped (§7.9)."""
 
     created_at: datetime
-
-
-class MemoryResponse(BaseModel):
-    """One remembered fact, as the panel renders it (§11.4, §11.7).
-
-    **The panel lists every fact Eulen still holds, and says which of them it is using.**
-    `applies_now` is false for a fact that depends on a university or major the student is
-    no longer in: it is kept, it is theirs to correct or delete, and it applies again if they
-    return — but it is not shown to the model while they are elsewhere. `depends_on` says
-    what it depends on and `university` and `major` name those, in the student's language, so
-    a client can group such facts and say "from when you were at …" without a second call.
-    All three describe the fact; none is a setting the client may write except through
-    `MemoryCreate` and `MemoryPatch`'s `depends_on`.
-
-    `applies_to_every_answer` says whether the fact is standing — how the student wants every
-    answer shaped — which every turn includes rather than ranks (§11.5). Eulen sets it on what
-    it learns; the student sets it on create and patch.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    id: uuid.UUID
-    content: str
-    category: str
-    created_at: datetime
-    updated_at: datetime
-    depends_on: MemoryAnchor
-    university: str | None
-    major: str | None
-    applies_now: bool
-    applies_to_every_answer: bool
-
-
-class MemoryCreate(BaseModel):
-    """`POST /v1/memories` — a fact the student wrote themselves (§26.2).
-
-    Category is deliberately not accepted. §8.5 makes `category` the precedence field, and
-    a client that could set it could file a fact as `safety_sensitive`, which is the one
-    value with a precedence implication. A student's own entry is a `preference` — what
-    they are telling Eulen is what they want it to know.
-
-    `depends_on` is what the student says the fact depends on (§11.7): Eulen decides this for
-    facts it learns from a conversation, and the student decides it for facts they write.
-    Stated, it is final; naming a university or major the profile does not yet hold is
-    refused rather than filed under nothing. Left out, the fact is tied to the present
-    university or major its words name, and to nothing otherwise (B6 D11).
-
-    `applies_to_every_answer` marks a fact about how every answer should be shaped ("always
-    answer in Arabic"), which every turn then includes (§11.5); false unless they say so.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    content: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
-    ]
-    depends_on: MemoryAnchor | None = None
-    applies_to_every_answer: bool = False
-
-
-class MemoryPatch(BaseModel):
-    """`PATCH /v1/memories/{id}` — editing a fact's text, what it depends on, whether it
-    applies to every answer, or any of them.
-
-    `depends_on` re-files the fact under the student's present university and major (or
-    under neither): a fact that no longer applies because they moved, but is still true of
-    them, is brought back with `general` or re-tied to where they are now. At least one field
-    is required, because an edit that changes nothing is a request that misunderstood the
-    route.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    content: (
-        Annotated[
-            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
-        ]
-        | None
-    ) = None
-    depends_on: MemoryAnchor | None = None
-    applies_to_every_answer: bool | None = None
-
-    @model_validator(mode="after")
-    def _names_something_to_change(self) -> MemoryPatch:
-        if (
-            self.content is None
-            and self.depends_on is None
-            and self.applies_to_every_answer is None
-        ):
-            raise ValueError(
-                "A memory edit changes its text, what it depends on, or whether it applies to "
-                "every answer."
-            )
-        return self
-
-
-class MemoryPage(BaseModel):
-    """`GET /v1/memories` — the panel's whole read (§11.4)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    memories: tuple[MemoryResponse, ...] = Field(default_factory=tuple)

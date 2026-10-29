@@ -21,10 +21,10 @@ import pytest
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import relevancy, tier2
 from tests.conftest import CATALOGUED_CHAT_MODEL
 from tools import retrieval_eval
+from tools.evaluation import gold as gold_set
+from tools.evaluation import relevancy, tier2
 from tools.scratch import ScratchDatabase
 
 

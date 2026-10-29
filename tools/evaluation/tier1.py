@@ -43,8 +43,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import Major, University
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_tools
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation.gold import GoldPair, GoldSet, SiloExpectation
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
@@ -65,6 +63,8 @@ from eulen.knowledge.sources import (
     SourceRequest,
     UnavailableSource,
 )
+from tools.evaluation import gold as gold_set
+from tools.evaluation.gold import GoldPair, GoldSet, SiloExpectation
 
 DEFAULT_K: Final = 8
 """The cut every ranking metric is measured at.

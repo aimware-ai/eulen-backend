@@ -11,10 +11,10 @@ import dataclasses
 
 import pytest
 
-from eulen.knowledge.evaluation import memory as gold_set
 from eulen.memory import service
 from eulen.memory.lifecycle import MemoryAction
 from tests.conftest import REPOSITORY_ROOT
+from tools.evaluation import memory as gold_set
 
 DIRECTORY = gold_set.default_directory(REPOSITORY_ROOT)
 

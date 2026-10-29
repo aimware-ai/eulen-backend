@@ -36,22 +36,24 @@ invalidate the cache before the shared content on every turn that produced a mem
 poisoning produces slow behavioural drift rather than the immediate anomalies single-turn
 injection causes, and ordinary injection defences do not cover it. So the rule is
 structural rather than advisory: **only the student's own authored turns are candidates.**
-`candidate_from` below accepts a `Message` and refuses any role but `user`, which means
-an assistant turn, a tool result, or anything that arrived from a fetched document cannot
-reach the extractor even by a caller's mistake.
+`chat/jobs.py::candidate_from` accepts a `Message` and refuses any role but `user`, which
+means an assistant turn, a tool result, or anything that arrived from a fetched document
+cannot reach the extractor even by a caller's mistake. That function sits beside the rows it
+reads, because what a turn is and which roles carry fetched content is the conversation
+block's to say (`EULEN_MODULAR_MONOLITH.md` B7).
 
-**Idempotent per `source_turn_id`** (§11.3). The claim is a single conditional `UPDATE`
-on `messages.memory_extracted_at`, so an at-least-once retry (§24.3) finds nothing to
-claim and does nothing. A NOOP is recorded as decisively as an ADD — without that, the
-cheapest possible outcome would be the one that re-ran forever.
+**Idempotent per `source_turn_id`** (§11.3). The claim, `chat/jobs.py::claim`, is a single
+conditional `UPDATE` on `messages.memory_extracted_at`, so an at-least-once retry (§24.3)
+finds nothing to claim and does nothing. A NOOP is recorded as decisively as an ADD —
+without that, the cheapest possible outcome would be the one that re-ran forever.
 
 **A fact is filed under the context it was learned in** (§11.7). The judge says what each
-fact depends on — nothing, the university, the major, or both — and `apply` turns that
-into the student's ids as their profile stands. It sees only the facts that apply in that
-context (`service.comparison_set`), so a new statement can never revise a record that
-belongs to a context the student has left. And it never sees a turn written before the
-student's last change of university or major (`stale_turn`): the profile the job reads is
-no longer the one the message was written under, so its facts cannot be anchored honestly.
+fact depends on — nothing, the university, the major, or both — and `apply` turns that into
+the student's ids as their profile stands. It sees only the facts that apply in that context
+(`service.comparison_set`), so a new statement can never revise a record that belongs to a
+context the student has left. And it never sees a turn written before the student's last
+change of university or major (`chat/jobs.py::stale_turn`): the profile the job reads is no
+longer the one the message was written under, so its facts cannot be anchored honestly.
 
 **Never blocking the response** (§11.3, §11.6). Nothing here runs inside a turn; the job
 is enqueued after the answer has been streamed, and a failure costs a fact rather than an
@@ -69,11 +71,8 @@ from enum import StrEnum
 from typing import Final
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.models import Message as MessageRow
-from eulen.chat.models import MessageRole
 from eulen.memory import service
 from eulen.memory.models import (
     MAX_FACT_LENGTH,
@@ -243,65 +242,6 @@ class Outcome:
     memory: UserMemory | None = None
     skipped: bool = False
     """True where the turn had already been processed, so nothing ran (§11.3)."""
-
-
-def candidate_from(message: MessageRow) -> str | None:
-    """The extractable text of a turn, or `None` where there is none (§11.8).
-
-    **The security boundary, as a function that cannot be talked out of it.** Only a
-    `user` role message is a candidate: §11.8 is explicit that content arriving from an
-    externally fetched document or a tool result is never a memory-extraction candidate,
-    and the roles that carry such content are exactly the ones refused here.
-
-    A caller cannot pass a document's text directly either, because the parameter is a
-    persisted message row rather than a string — the type is part of the boundary.
-    """
-    if message.role is not MessageRole.USER:
-        return None
-    if message.deleted_at is not None:
-        # A student who deleted a turn has withdrawn it from Eulen's view of them
-        # (§7.4), and extracting a lasting fact from it afterwards would be the one
-        # place soft delete failed to mean what it says.
-        return None
-    content = message.content.strip()
-    return content or None
-
-
-def stale_turn(message: MessageRow, context_changed_at: datetime | None) -> bool:
-    """Whether the student's university or major changed after this message was written.
-
-    Such a message was written under a context the profile no longer names, and the job that
-    reads it reads the profile as it stands now. Anchoring what it learns to that profile
-    would file a fact about the old programme under the new one, where it would be applied
-    to every answer; anchoring it to nothing would apply it everywhere. Neither is true, and
-    the honest outcome is to decline: a durable fact is one the student will say again, and a
-    wrongly filed one is applied until they notice (§11.7).
-
-    Compared on the instants alone: `context_changed_at` is set by the same transaction that
-    changes the ids, so a message stored before it is a message the change postdates.
-    """
-    return context_changed_at is not None and message.created_at < context_changed_at
-
-
-async def claim(session: AsyncSession, message_id: uuid.UUID, at: datetime) -> bool:
-    """Claim a turn for extraction, or report that it was already claimed (§11.3).
-
-    One conditional `UPDATE`, which is the whole of the idempotency guarantee: two workers
-    racing on the same turn produce one winner, and a retried job finds nothing to claim.
-    Testing and setting in separate statements would leave exactly the window that makes a
-    duplicated fact possible.
-    """
-    result = await session.execute(
-        update(MessageRow)
-        .where(MessageRow.id == message_id, MessageRow.memory_extracted_at.is_(None))
-        .values(memory_extracted_at=at)
-        .returning(MessageRow.id)
-    )
-    await session.flush()
-    # `RETURNING` rather than `rowcount`: the driver's row count is typed as optional on
-    # a generic `Result`, and a claim that cannot be read back is a claim nobody can act
-    # on. One row means this worker won it; none means somebody already had.
-    return result.scalars().first() is not None
 
 
 def render_profile(university: str | None, major: str | None) -> str:

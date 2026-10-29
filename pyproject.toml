@@ -540,7 +540,7 @@ dev = [
     # release candidate, never per pull request. It is a **development-only** dependency
     # and it transitively brings the langchain family, which §27 excludes from the
     # *application*: the exclusion is about what Eulen's request path is built on, and
-    # nothing here is importable from `eulen/`. `tests/eulen/knowledge/test_evaluation.py`
+    # nothing here is importable from `eulen/`. `tests/tools/test_evaluation.py`
     # holds that boundary against the source tree.
     "ragas>=0.4",
     # `ragas` 0.4's `llms/base.py` imports `langchain_community.chat_models.vertexai`,
@@ -1040,6 +1040,19 @@ paths = [
     # is §18.9 Group A: platform cost, one per eligible student per week, with no student
     # to charge it to, so nobody's credit balance would ever surface a regression in it.
     "eulen/retention/recap.py",
+    # D9(a): the seven modules that already carried a well-formed block but were missing from
+    # this list, so the lint did not require their blocks and the hold record's fingerprint did
+    # not cover them — although titling and compaction are part of the turn it measured. Listed
+    # in the calibration run that re-measured the record, which is the only order that works:
+    # the fingerprint is computed over exactly this list, so listing them after a measurement
+    # would make the record stale in the same commit that widened it.
+    "eulen/agent/council.py",
+    "eulen/agent/deep_research.py",
+    "eulen/agent/research_tools.py",
+    "eulen/agent/skills.py",
+    "eulen/agent/toolloop.py",
+    "eulen/chat/compaction.py",
+    "eulen/chat/titles.py",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1127,14 +1140,11 @@ DEP004 = [
     # is. It is imported by `tools/unused_code`'s second half and by nothing in `eulen/`
     # or `config/`, and it stays in `dev` for the same reason the five above do.
     "mypy",
-    # `ragas` is the one member of this list that *is* imported by shipped code —
-    # `eulen/knowledge/evaluation/relevancy.py` and `tier2.py`. It stays in `dev`
-    # because those modules are §10.4's offline quality harness: they score a
-    # retrieval arm against a labelled case set, no request path imports them, and
-    # only `tools/` and `tests/` reach them. Declaring it in a deployment group
-    # would install a metrics framework into an image that never runs it. The
-    # alternative — relocating the modules under `tools/` — is a move of
-    # shipped-shaped code that this change has no reason to make.
+    # `ragas` is imported by §10.13's offline judge — `tools/evaluation/tier2.py` and
+    # `tools/evaluation/relevancy.py` — and by nothing that ships: D4 moved the
+    # harness out of `eulen/knowledge/`, so "dev-only by decision" is a fact about
+    # location as well as about group. It stays in `dev` because a metrics framework
+    # declared in a deployment group would install into an image that never runs it.
     "ragas",
 ]
 
@@ -1247,21 +1257,9 @@ ignore_imports = [
     # remaining reader of `agent`'s tables, and it stops being one when the export port
     # passes each block's contribution through (D6), which is B9's.
     "eulen.analytics.account_export -> eulen.agent.models",
-    # B7 — `memory` and `knowledge` reach up into `chat`: memory reads a turn's messages and the
-    # memory panel answers through chat's runtime; the attachment ingestion job and the
-    # superseded-chunk sweep live in `knowledge` but act on chat's rows. `chat` passes what they
-    # need down, or the job moves to the block that owns the row.
-    "eulen.knowledge.ingestion.jobs -> eulen.chat.ingestion",
-    "eulen.knowledge.jobs -> eulen.chat.attachments",
-    "eulen.memory.lifecycle -> eulen.chat.models",
-    "eulen.memory.router -> eulen.chat.runtime",
-    "eulen.memory.router -> eulen.chat.schemas",
-    # B8 — `knowledge` reaches up into `memory`: the re-embed sweep re-embeds remembered facts,
-    # and §10.13's offline memory harness lives under `knowledge/evaluation/`. The sweep's memory
-    # half moves to `memory`; where the harness lives is an open decision (§7).
-    "eulen.knowledge.evaluation.memory -> eulen.memory.lifecycle",
-    "eulen.knowledge.evaluation.memory -> eulen.memory.models",
-    "eulen.knowledge.evaluation.memory -> eulen.memory.service",
+    # B8 — `knowledge` reaches up into `memory`: the re-embed sweep re-embeds remembered facts.
+    # The sweep's memory half moves to `memory`. §10.13's offline memory harness was the other
+    # half of this block and no longer is: D4 moved it under `tools/`, outside the layers.
     "eulen.knowledge.reembed -> eulen.memory.models",
     "eulen.knowledge.reembed -> eulen.memory.service",
     # B9 — `agent.router` verifies a skill review with billing's signed-request model, and the

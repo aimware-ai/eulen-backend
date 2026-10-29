@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1996,
+  "calls_collected": 2006,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "ee22c66d51c8539c981618ffa9f9d3d1ea791e15",
+    "commit": "052e6d40345872ffd89d2dc76de52854a0a655d6",
     "dirty": false
   },
-  "run": "40123521456",
+  "run": "40890174387",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -55,8 +55,36 @@
     },
     "modules": [
       {
+        "path": "eulen/agent/council.py",
+        "sha256": "a617f21e84a0300f666638ceebf1a29425a9b05a330281718ada1249a4d82d3e"
+      },
+      {
+        "path": "eulen/agent/deep_research.py",
+        "sha256": "af971b1191b479639ea8db7bc01470032d55b008242c43b716b0ec0c7d2ce3df"
+      },
+      {
+        "path": "eulen/agent/research_tools.py",
+        "sha256": "df62ab985a45cb79536572c73f12f54cd5ad2e6fb1da81ef7d7fa77538e2c851"
+      },
+      {
+        "path": "eulen/agent/skills.py",
+        "sha256": "dbee69edab4093977a001d5b266f24a26bd84462ebb10030257e8f66fb2ceab1"
+      },
+      {
+        "path": "eulen/agent/toolloop.py",
+        "sha256": "f9aeb275a3b7404386c7568f7bbe2914f1687e7cf3e0039669457ce15f85a14f"
+      },
+      {
         "path": "eulen/chat/attachment_context.py",
         "sha256": "23862d8dff010cf23c068bb16b7e0a4f7d43a0bed4be4c47fd2717834aca0c9d"
+      },
+      {
+        "path": "eulen/chat/compaction.py",
+        "sha256": "14197f1a206a433b059bcd401cbd025ff6a290fe389854ad013635f80ca9f9a7"
+      },
+      {
+        "path": "eulen/chat/titles.py",
+        "sha256": "dd31a3d13d89bff5ce3080021876e23e785d77f2b96bae538b17be10f3936a4d"
       },
       {
         "path": "eulen/inference/context.py",
@@ -104,11 +132,11 @@
       },
       {
         "path": "eulen/memory/lifecycle.py",
-        "sha256": "fa952b849f8fe92980438afbca0a2944700c401eb6b86ed551d09e1f8f7484b7"
+        "sha256": "fe1dd18c744624f453025376c3e1723ffb687a3b33801059a0ece1d15ba7120e"
       },
       {
         "path": "eulen/retention/recap.py",
-        "sha256": "43d6df56f8bab66c388c28baec646b2ab0bdb75e3a7e84a353d9d7a62c8e7287"
+        "sha256": "a95798ce47e4a3fd67a23c3e8cc7475ac4d5d417f6776076433bc74cc35e3e16"
       }
     ]
   },

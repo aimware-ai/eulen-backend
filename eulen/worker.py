@@ -87,7 +87,7 @@ from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
 from eulen.blocks import JobQueue, require_available, require_registered
 from eulen.chat.agent_reads import register_agent_reads
-from eulen.chat.ingestion import AttachmentIngestor
+from eulen.chat.ingestion import AttachmentIngestor, AttachmentStore
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
     embed_memory,
@@ -731,9 +731,11 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     # The stalled-ingestion sweep ends an upload nothing is working on, past the same lease the
     # stranded-hold sweep releases its credits at, so the two agree about when a job is dead.
+    # The attachment half is `chat`'s row, so it is ended through chat's store (§4.3 B7).
     ctx[CONTEXT_INGESTION_SWEEP] = IngestionSweep(
         database=ctx[CONTEXT_DATABASE],
         horizon=timedelta(seconds=settings.metering_concurrency_lease_seconds),
+        attachments=AttachmentStore(ctx[CONTEXT_DATABASE]),
     )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
     # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;

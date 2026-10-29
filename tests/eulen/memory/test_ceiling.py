@@ -27,7 +27,6 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from eulen.accounts.models import Major, User
-from eulen.chat.schemas import MemoryCreate, MemoryPatch
 from eulen.data.engine import Database
 from eulen.memory import lifecycle, service
 from eulen.memory.models import (
@@ -37,6 +36,7 @@ from eulen.memory.models import (
     StudentContext,
     UserMemory,
 )
+from eulen.memory.router import MemoryCreate, MemoryPatch
 from tests.conftest import REPOSITORY_ROOT, until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database")

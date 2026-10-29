@@ -18,9 +18,9 @@ import pytest
 
 from eulen.inference.client import InferenceRequest, Usage
 from eulen.inference.structured import StructuredOutputError, StructuredResult
-from eulen.knowledge.evaluation import memory as gold_set
 from eulen.memory.lifecycle import MemoryAction
 from tools import memory_eval
+from tools.evaluation import memory as gold_set
 
 RECORD = json.loads(memory_eval.RECORD.read_text(encoding="utf-8"))
 

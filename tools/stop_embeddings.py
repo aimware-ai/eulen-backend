@@ -49,8 +49,8 @@ from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.agent.stopcondition import unit
 from eulen.inference.runtime import build_inference_client
-from eulen.knowledge.evaluation import gold as gold_set
 from tools import clients, spend
+from tools.evaluation import gold as gold_set
 from tools.stop_evidence import journal, prior_spend, require_evaluation_route
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent

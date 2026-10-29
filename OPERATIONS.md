@@ -1413,7 +1413,7 @@ the answers it was measured over, so the 2026-10-21 agreement file was archived 
 described, and Arabic stayed refused until this one was written.
 
 **The judge changed on 2026-10-24, and the rate was measured again.** Answer relevancy became the
-fitted coverage grade (§32.45, `eulen/knowledge/evaluation/relevancy.py`), and the judge stopped
+fitted coverage grade (§32.45, `tools/evaluation/relevancy.py`), and the judge stopped
 reading an embedding model. The official pass was re-run on the same 40 rated samples, reusing the
 raters' blind scores, and every one of the 160 judgments scored. The cosine-era records are archived
 in `eval/gold/v2/validation/archive-2026-10-22-cosine/`.
@@ -1520,7 +1520,7 @@ also measures answer relevancy over every answer (`population`, the basis for
 
 The metric was not reading Arabic badly. It was **feeding itself bad inputs**, and every
 one of the four causes was measured before it was changed
-(`eulen/knowledge/evaluation/relevancy.py` carries the detail):
+(`tools/evaluation/relevancy.py` carries the detail):
 
 | Cause | Effect |
 |---|---|

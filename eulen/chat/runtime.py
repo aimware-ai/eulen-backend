@@ -17,6 +17,7 @@ thread its name or a fact its extraction, never a student their turn (§11.3).
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -116,6 +117,30 @@ class ChatRuntime:
     registry here would be a cycle. The process that builds this runtime already has it,
     and hands over the resolver itself rather than a copy of any answer, so a dispatch
     from here can never name a queue the registry does not."""
+
+    async def dispatch_embedding(self, memory_id: uuid.UUID) -> None:
+        """Queue a fact's embedding, charged to the student who wrote it (§11.4, §18.9).
+
+        After the fact's write commits, so the job always finds the row. With no broker —
+        or no embedding model — the fact simply stays rankable on its other two arms
+        (§11.6): a write is never refused over its vector.
+
+        It lives here rather than in `memory` because `embed_memory` is this block's job on
+        this block's queue, and a lower layer reaching up for this runtime was the edge
+        `EULEN_MODULAR_MONOLITH.md` B7 removes. The panel asks for the dispatch through a
+        callable handed to it at startup, and the call arrives here.
+        """
+        if self.embed is None or self.queue is None or self.queue_of is None:
+            return
+        try:
+            await self.queue.enqueue_job(
+                "embed_memory",
+                str(memory_id),
+                panel=True,
+                _queue_name=self.queue_of("embed_memory"),
+            )
+        except Exception:
+            logger.warning("A fact's embedding could not be enqueued; it ranks without one")
 
 
 def runtime_of(request: Request) -> ChatRuntime:

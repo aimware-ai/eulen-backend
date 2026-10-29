@@ -87,9 +87,9 @@ from pathlib import Path
 from typing import Any, Final
 
 from config import Environment, load_settings
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier2
 from tools import clients
+from tools.evaluation import gold as gold_set
+from tools.evaluation import tier2
 from tools.retrieval_eval import record_tier2_spend
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -245,7 +245,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         return EXIT_UNRUNNABLE, {"error": str(gone)}
     drawn = rated if rated is not None else draw(samples, size)
     # Beside the judge it identifies: `relevancy` loads `ragas`, as `build_judge` does.
-    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+    from tools.evaluation.relevancy import INSTRUMENT
 
     client = tier2.MeasuredClient(clients.model(settings))
     metrics = tier2.build_judge(
@@ -520,7 +520,7 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
 
     # Beside the judge it identifies: `relevancy` loads `ragas`, as `build_judge` does.
-    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+    from tools.evaluation.relevancy import INSTRUMENT
 
     client = tier2.MeasuredClient(clients.model(settings))
     metric = tier2.build_judge(

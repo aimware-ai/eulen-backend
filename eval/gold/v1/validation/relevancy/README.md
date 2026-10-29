@@ -1,6 +1,6 @@
 # Arabic `answer_relevancy` calibration — the measurements
 
-Why `eulen/knowledge/evaluation/relevancy.py` exists, in the numbers it was built from.
+Why `tools/evaluation/relevancy.py` exists, in the numbers it was built from.
 Every file here is a measurement, not a summary; the published agreement in
 `../../judge_agreement.json` can be recomputed from them.
 

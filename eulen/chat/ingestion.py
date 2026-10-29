@@ -27,6 +27,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from eulen.accounts.ledger import Reservation
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat.attachments import Attachment, IngestStatus
@@ -37,6 +40,7 @@ from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline
 from eulen.knowledge.ingestion.upload import (
+    IngestErrorReason,
     UploadIngestor,
     UploadOutcome,
     UploadSubject,
@@ -58,7 +62,7 @@ class IngestionResult:
 
 
 class AttachmentStore:
-    """`attachments` as the upload flow's state store."""
+    """`attachments` as the upload flow's state store, and the one row rule the sweep applies."""
 
     def __init__(self, database: Database) -> None:
         self._database = database
@@ -116,6 +120,28 @@ class AttachmentStore:
             attachment.ingest_status_changed_at = datetime.now(UTC)
             attachment.error_reason = reason
             return True
+
+    async def end_stalled(self, session: AsyncSession, *, cutoff: datetime, now: datetime) -> int:
+        """End every attachment left non-terminal past `cutoff` (§24.3, §4.3 B7).
+
+        The stalled-ingestion sweep owns the schedule and ends the Library items; this row is
+        `chat`'s, so the statement lives here and the sweep calls it through the shape it
+        declares (`knowledge.jobs.StalledAttachments`) — with the sweep's own session, so both
+        halves commit together.
+        """
+        result = await session.execute(
+            update(Attachment)
+            .where(
+                Attachment.ingest_status.in_((IngestStatus.PENDING, IngestStatus.PROCESSING)),
+                Attachment.ingest_status_changed_at < cutoff,
+            )
+            .values(
+                ingest_status=IngestStatus.FAILED,
+                ingest_status_changed_at=now,
+                error_reason=IngestErrorReason.INTERRUPTED,
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
 
 @dataclass(frozen=True, slots=True)

@@ -85,6 +85,8 @@ from eulen.inference.runtime import (
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
 from eulen.knowledge.runtime import build_knowledge_runtime
+from eulen.memory.runtime import STATE_ATTRIBUTE as MEMORY_STATE_ATTRIBUTE
+from eulen.memory.runtime import MemoryRuntime
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.registry import MANIFESTS
 from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
@@ -190,6 +192,15 @@ def _build_lifespan(
             settings, database, redis, inference, knowledge, ingestion, storage, queue, queue_of
         )
         setattr(app.state, CHAT_STATE_ATTRIBUTE, chat)
+        # §11.4's embedding dispatch is `chat`'s job on `chat`'s queue, and `memory` may not
+        # reach up for either (`EULEN_MODULAR_MONOLITH.md` B7), so the one place that knows
+        # both blocks hands the panel a callable. A deployment with no broker or no embedding
+        # model degrades inside it: the fact stays rankable on its other two arms (§11.6).
+        setattr(
+            app.state,
+            MEMORY_STATE_ATTRIBUTE,
+            MemoryRuntime(dispatch_embedding=chat.dispatch_embedding),
+        )
         setattr(
             app.state,
             BILLING_STATE_ATTRIBUTE,

@@ -41,8 +41,8 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.accounts.pricing import catalog as pricing
 from eulen.agent.stopcondition import Evidence, StopWeights, new_statistics
-from eulen.knowledge.evaluation import gold as gold_set
 from tools import stop_embeddings
+from tools.evaluation import gold as gold_set
 from tools.paths import text_sha256
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent

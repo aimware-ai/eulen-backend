@@ -75,9 +75,9 @@ from eulen.chat.turn import TurnRunner
 from eulen.data.engine import Database
 from eulen.data.redis import Cache
 from eulen.knowledge import routing
-from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import free_stack_split
+from tools.evaluation import gold as gold_set
 from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[1]

@@ -10,7 +10,7 @@
 > the `bge-m3` pin described below is history. What follows is the cosine metric's record, kept
 > because its measurements are why the grade was built.
 
-Why `eulen/knowledge/evaluation/relevancy.py` exists, in the numbers it was built from.
+Why `tools/evaluation/relevancy.py` exists, in the numbers it was built from.
 Every file here is a measurement, not a summary; the agreement published on 2026-09-09
 (`../archive-2026-09-09/judge_agreement.json`) can be recomputed from them.
 

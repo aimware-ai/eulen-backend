@@ -43,12 +43,12 @@ from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadAct
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge import corpus
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.models import CorpusChunk
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import spend as development_spend
 from tools import stop_calibration
+from tools.evaluation import gold as gold_set
+from tools.evaluation import tier1
 from tools.paths import REPOSITORY_ROOT, text_sha256
 from tools.scratch import ScratchDatabase, harness_redis
 from tools.spend import DevelopmentSpend, Usage

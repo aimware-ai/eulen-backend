@@ -17,9 +17,9 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.agent.stopcondition import StopWeights, new_statistics
-from eulen.knowledge.evaluation import gold as gold_set
 from tools import stop_calibration as calibration
 from tools import stop_embeddings
+from tools.evaluation import gold as gold_set
 from tools.paths import text_sha256
 
 WEIGHTS = StopWeights(coverage=0.4, consistency=0.3, saturation=0.3, threshold=0.7, min_sources=3)

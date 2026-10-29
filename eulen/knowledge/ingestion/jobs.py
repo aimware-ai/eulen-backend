@@ -34,11 +34,11 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
-from eulen.chat.ingestion import AttachmentIngestor
 from eulen.data.engine import Database
-from eulen.knowledge.ingestion.upload import UploadJob
+from eulen.knowledge.ingestion.pipeline import Pipeline
+from eulen.knowledge.ingestion.upload import UploadIngestor, UploadJob
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,30 @@ wait `upload.UPLOAD_GRACE_SECONDS` for its bytes and then run this long, and the
 under `metering_concurrency_lease_seconds`, or the stranded-hold sweep would release the credits
 of a job that is still working. `tests/eulen/knowledge/ingestion/test_jobs.py` asserts it
 against the configured lease."""
+
+
+class AttachmentIngestor(Protocol):
+    """The two members this package reads off the ingestor `chat` hands it (§4.3 B7).
+
+    `chat` owns the attachment row and issues the presigned URL, so it assembles the
+    ingestion object and the worker passes it here (`worker.py`'s `IngestionJobs`). This
+    package runs the pipeline and never needs the concrete class, so the shape is stated
+    rather than imported: `knowledge` depends on what it uses, and `chat` remains free to
+    change the rest of its ingestor without this module following.
+
+    Structural, so the real `chat.ingestion.AttachmentIngestor` satisfies it with no
+    registration and no adapter — and a test double with these two members does too.
+    """
+
+    @property
+    def core(self) -> UploadIngestor:
+        """The shared flow, over the attachment table (§24.1)."""
+        ...
+
+    @property
+    def pipeline(self) -> Pipeline:
+        """The ingestion pipeline, for the model warm-up this package's queue runs (§32.89)."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

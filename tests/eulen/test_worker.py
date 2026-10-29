@@ -982,8 +982,8 @@ DISPATCHING_MODULES: frozenset[str] = frozenset(
         "eulen/chat/attachment_router.py",
         "eulen/chat/conductor.py",
         "eulen/chat/jobs.py",
+        "eulen/chat/runtime.py",
         "eulen/knowledge/ingestion/jobs.py",
-        "eulen/memory/router.py",
         "eulen/scheduler.py",
         "eulen/workspace/export_router.py",
         "eulen/workspace/jobs.py",
@@ -1520,7 +1520,7 @@ def _ingestion_context(warm_up: Callable[[], None]) -> dict[str, Any]:
     return {
         CONTEXT_INGESTION: IngestionJobs(
             database=None,  # type: ignore[arg-type]
-            attachments=SimpleNamespace(pipeline=pipeline),  # type: ignore[arg-type]
+            attachments=SimpleNamespace(pipeline=pipeline),
             queue_name=JobQueue.LONG_RUNNING.value,
         )
     }

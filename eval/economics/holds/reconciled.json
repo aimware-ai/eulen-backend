@@ -29,12 +29,5 @@
     "and the surface recomputed from that revision's module must equal the one the tree's module",
     "produces now."
   ],
-  "modules": {
-    "eulen/retention/recap.py": {
-      "measured": "43d6df56f8bab66c388c28baec646b2ab0bdb75e3a7e84a353d9d7a62c8e7287",
-      "current": "a95798ce47e4a3fd67a23c3e8cc7475ac4d5d417f6776076433bc74cc35e3e16",
-      "commit": "6af46217914893a7c1c00f66aa0314ff002e1b25",
-      "surface": "550a95bacf23e7d808548209a15b3be6a86f37ea5663e887237a52224f4a6dbc"
-    }
-  }
+  "modules": {}
 }

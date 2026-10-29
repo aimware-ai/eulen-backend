@@ -67,12 +67,12 @@ from eulen.accounts.pricing.readiness import meter_for
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_client
 from eulen.knowledge import ranking
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingest import build_embedder
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.silos import Silo
 from tools import clients, spend
+from tools.evaluation import gold as gold_set
+from tools.evaluation import tier1
 from tools.scratch import ScratchDatabase
 from tools.stop_evidence import journal, prior_spend, require_evaluation_route
 

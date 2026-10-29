@@ -19,7 +19,7 @@ answers the fit never saw.
 - **The grade.** `CalibratedAnswerRelevancy` on this branch: the question is normalised as on
   `main`, then graded `strictness` (3) times with `COVERAGE_INSTRUCTION`, which is design 2's
   instruction verbatim. The score is the mean of the three grades' values. Code: this commit's
-  `eulen/knowledge/evaluation/relevancy.py`.
+  `tools/evaluation/relevancy.py`.
 - **The runs.** `rel_grades.py` (appendix A) runs each sheet three times through
   `tier2.build_judge`'s metric and records every grade label. It scores nothing.
 - **The fit.** `rel_fit.py fit` (appendix B):
@@ -96,7 +96,7 @@ import time
 from pathlib import Path
 
 from config import Environment, load_settings
-from eulen.knowledge.evaluation import tier2
+from tools.evaluation import tier2
 from tools import clients
 
 sheet_path, runs, out_path = sys.argv[1:4]
