@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.analytics.vendors import Vendor
+from eulen.blocks import seeders
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.knowledge.external import jobs as sweep_jobs
@@ -44,6 +45,7 @@ from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
+from eulen.registry import MANIFESTS
 from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
 
 RETRACTED = "10.1016/j.retracted.2019.01"
@@ -258,12 +260,9 @@ def test_the_job_is_registered_on_the_scheduled_queue() -> None:
 
 def test_the_dispatcher_seeds_this_schedule_at_startup() -> None:
     """A recurring row lost to a job that exhausted its retries comes back on the next restart
-    rather than staying gone until somebody notices."""
-    import inspect
-
-    from eulen import scheduler
-
-    assert "ensure_knowledge_schedules" in inspect.getsource(scheduler.serve)
+    rather than staying gone until somebody notices — so the dispatcher, which runs every
+    declared seeder before it polls, has to find this one in the registry."""
+    assert ensure_knowledge_schedules in seeders(MANIFESTS)
 
 
 # ------------------------------------------------------- flags are checked, not just set ---
