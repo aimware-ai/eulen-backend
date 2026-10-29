@@ -40,7 +40,7 @@ Playwright on loopback with the token in neither its arguments nor its environme
 credential cannot be read from a process list.
 `worker-long-running` connects once per export that contains Mermaid diagrams, is handed a
 fresh browser, draws every diagram with the Mermaid build vendored in
-`eulen/workspace/assets/`, and closes it. Charts never touch it. Chosen 2026-09-27 over a
+`eulen/services/assets/`, and closes it. Charts never touch it. Chosen 2026-09-27 over a
 hosted-browser vendor — the reasoning is §16.4.1 of the architecture.
 
 **Setting it up** (once per environment):
@@ -95,9 +95,9 @@ are unaffected, and so is every client, which draws Mermaid itself.
 while any of the three disagree, and CI renders every Mermaid test through the rebuilt image.
 
 **Upgrading Mermaid** is a deliberate change of how every student's diagram looks, in chat
-and in exports alike: replace `eulen/workspace/assets/mermaid.min.js` with the new release's
+and in exports alike: replace `eulen/services/assets/mermaid.min.js` with the new release's
 `dist/mermaid.min.js`, and update `MERMAID_VERSION`, `MERMAID_SCRIPT_INTEGRITY` and
-`MERMAID_NPM_INTEGRITY` in `eulen/workspace/diagrams.py`. `GET /v1/capabilities/diagrams`
+`MERMAID_NPM_INTEGRITY` in `eulen/services/diagrams.py`. `GET /v1/capabilities/diagrams`
 then publishes the new release, and every client's build must follow before it ships.
 
 **Two scheduler replicas are safe by construction** (§32.8). The claim is a single
@@ -721,7 +721,7 @@ gh workflow run ci.yml --ref <branch> -f skip_diagram_browser=true -f tests="<pa
 ```
 
 What this changes, exactly: the image is not built or started, and
-`tests/eulen/workspace/test_diagrams.py` — the one module that renders through it — is ignored.
+`tests/eulen/services/test_diagrams.py` — the one module that renders through it — is ignored.
 Lint, types, every other step and every selected test still run. It is refused with an empty
 `tests`, refused if the selection names `test_diagrams`, and never read on a push or pull
 request, so **the full gate that merges to `main` always builds the image and runs those

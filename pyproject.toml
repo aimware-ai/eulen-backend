@@ -1234,24 +1234,17 @@ ignore_imports = [
     # `eulen.services.notifications`), `recap.label` is the tier's one truncation rule
     # (`eulen.services.labels`), and the eight edges that pointed here went with them.
     # `retention` keeps the Dashboard, the streak and the recap.
-    # B5 — §16.4.1's diagram rendering is reached by a chat turn, an agent run and the workspace
-    # alike, so it is an extension point beneath `chat`, not a workspace module (§3.3).
-    # Pagination went ahead of it: it is on the tier now (`eulen.services.pagination`), and the
-    # edge that pointed here went with it. `chat.attachment_router`'s reference formats read
-    # `knowledge.models`, so they stay in `workspace` and are reached through D3's port, as are
-    # `agent.tasks` building card sets and `knowledge.jobs` reading Library rows — the
-    # workspace's public operations to expose, not its tables to share.
-    "eulen.agent.router -> eulen.workspace.diagrams",
-    "eulen.agent.schemas -> eulen.workspace.diagrams",
+    # B5 — §16.4.1's diagram rendering and the pagination cursor are on the tier now
+    # (`eulen.services.diagrams`, `eulen.services.pagination`), and the seven edges that pointed
+    # here went with them. `chat.attachment_router`'s reference formats read `knowledge.models`,
+    # so they stay in `workspace` and are reached through D3's port, as are `agent.tasks`
+    # building card sets and `knowledge.jobs` reading Library rows — the workspace's public
+    # operations to expose, not its tables to share.
     "eulen.agent.tasks -> eulen.workspace.card_generation",
     "eulen.agent.tasks -> eulen.workspace.cards",
     "eulen.agent.tasks -> eulen.workspace.models",
     "eulen.analytics.account_export -> eulen.workspace.models",
     "eulen.chat.attachment_router -> eulen.workspace.reference_export",
-    "eulen.chat.router -> eulen.workspace.diagrams",
-    "eulen.chat.schemas -> eulen.workspace.diagrams",
-    "eulen.chat.streaming -> eulen.workspace.diagrams",
-    "eulen.chat.turn -> eulen.workspace.diagrams",
     "eulen.knowledge.jobs -> eulen.workspace.models",
     # B6 — the Dashboard, the recap, the exports and the skill catalogue a turn offers read
     # `agent` through `chat.agent_reads`' query interface. The account export is the one
@@ -1479,6 +1472,11 @@ ignore_imports = [
     # B4: the one `Retry-After` parser, needed by `knowledge` (fetch and OCR), `workspace`
     # (the reference managers) and `retention` (notification email), and owned by none of them.
     "eulen.** -> eulen.services.backoff",
+    # B5: §16.4.1's one validator and one renderer per diagram family — a chat turn's answer and
+    # its stream, a Council session's takes in `agent`, and `workspace`'s exports and documents.
+    # Three blocks; it imports only `services.xml_text` and reads its Mermaid build as a resource
+    # of this package. Its `DiagramRenderer` is §3.3's extension point, filled by the worker.
+    "eulen.** -> eulen.services.diagrams",
     # B4: the one truncation rule that names a task, used by `agent`'s card sets and
     # notifications, `workspace`'s exported report and `retention`'s Dashboard and recap —
     # three blocks, so it is the tier's rather than the last block that happened to hold it.
@@ -1497,6 +1495,11 @@ ignore_imports = [
     # and card sets and `agent`'s Council sessions. Two blocks, and it imports nothing but
     # `accounts.errors` (lazy and `TYPE_CHECKING` imports included), so the admission rule holds.
     "eulen.** -> eulen.services.pagination",
+    # B5: the characters an XML-backed writer refuses, removed — needed by `workspace`'s export
+    # writers and by the tier's own renderer above, which draws a chart's SVG. One block and one
+    # admitted service: the founder's 2026-10-30 ruling counts an admitted service's need as one
+    # of the two (`tests/eulen/test_services.py`). Standard library only.
+    "eulen.** -> eulen.services.xml_text",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1620,7 +1623,6 @@ allowed_importers = [
 ignore_imports = [
     "eulen.** -> eulen.workspace.card_generation",
     "eulen.** -> eulen.workspace.cards",
-    "eulen.** -> eulen.workspace.diagrams",
     "eulen.** -> eulen.workspace.models",
     "eulen.** -> eulen.workspace.reference_export",
 ]

@@ -7,6 +7,17 @@ before either reaches a client — "a malformed diagram specification fails vali
 server-side and never reaches a client" is §11's own verification line for this phase —
 and both can be rendered server-side for export embedding.
 
+**Why it is on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, B5). A chat turn draws an
+answer's charts with it (`chat.turn`, `chat.streaming`), `agent` a Council session's takes
+(`agent.router`), and the workspace its exports and documents — three blocks, one validator and
+one renderer per family, and none of them owns it. Held in `workspace` it made `chat` and
+`agent` reach sideways into a sibling block. Its one first-party dependency, `xml_safe`, came
+with it (`services.xml_text`), and so did the Mermaid build it hands the browser (`assets/`);
+it reads no configuration — the composition root hands `MermaidRenderer` its browser and its
+timeout — and no block's rows, so the tier's admission rule holds. Rendering a Mermaid
+specification is also §3.3's extension point: export jobs depend on `DiagramRenderer`, and
+`MermaidRenderer` is what fills it.
+
 **Mermaid is validated structurally, not executed, to decide whether it is well-formed.**
 This module never runs Mermaid's own parser to check a specification; it checks the
 outer shape a real diagram must have (a recognised directive keyword, a bounded length,
@@ -71,13 +82,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import resources
-from typing import TYPE_CHECKING, Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-from eulen.workspace.xml_text import xml_safe
+from eulen.services.xml_text import xml_safe
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -930,7 +941,7 @@ Mermaid release bundles it: 11.17.2 is the newest 11.x (2026-08-25), and 12.2.0 
 node-removing `afterSanitize` hook. Mermaid supplies none — its call sites (`removeScript`,
 `sanitizeText`, the hover tooltip) pass `DOMPurify.sanitize` no options at all, or
 `{FORBID_TAGS: ["style"]}`, and this configuration adds no `dompurifyConfig`, asserted by
-`tests/eulen/workspace/test_diagrams.py`. The exposure is theoretical for this renderer and
+`tests/eulen/services/test_diagrams.py`. The exposure is theoretical for this renderer and
 for a client drawing with the same release.
 
 **Decided 2026-10-24: retain 3.4.12.** Both ways out cost more than the residual risk. Moving
@@ -940,7 +951,7 @@ to prove. Revisit if a Mermaid release bundles 3.4.17 or later — the bump is t
 `MERMAID_VERSION` change with both constants — or if any release starts passing one of those
 options."""
 
-_MERMAID_SCRIPT: Final = resources.files("eulen.workspace").joinpath("assets", "mermaid.min.js")
+_MERMAID_SCRIPT: Final = resources.files("eulen.services").joinpath("assets", "mermaid.min.js")
 
 
 @functools.cache
@@ -990,11 +1001,26 @@ diagram to the browser's viewport before it is captured; pinning it to its own `
 keeps every label at the size Mermaid laid it out."""
 
 
+class DiagramRenderer(Protocol):
+    """§16.4.1's diagram rendering as an extension point (`EULEN_MODULAR_MONOLITH.md` §3.3):
+    what an export draws a validated Mermaid specification with.
+
+    An export is handed one by the composition root, or none where this deployment has no
+    browser to draw with, and then carries the diagram's labelled source in place of its
+    picture (§32.44). `MermaidRenderer` is the one implementation today.
+    """
+
+    async def render(self, specs: Sequence[MermaidSpec]) -> list[RenderedDiagram | None]:
+        """Each specification's picture, in order, or `None` where there is none."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class MermaidRenderer:
     """Renders validated Mermaid specifications to PNG in Eulen's own diagram browser — a
     Playwright server on the private network (`deploy/diagram-browser/`), reached with
-    Playwright's `connect` at `DIAGRAM_RENDER_BROWSER_URL`.
+    Playwright's `connect` at `DIAGRAM_RENDER_BROWSER_URL`. The `DiagramRenderer` the
+    composition root hands the export jobs.
 
     Never the fetch ladder's `BROWSER_CDP_URL`: that browser visits pages a turn chose on the
     open internet, and this one sits beside the database on the private network. Pointing
@@ -1102,6 +1128,7 @@ __all__ = [
     "ChartSpec",
     "DiagramFormat",
     "DiagramInvalidReason",
+    "DiagramRenderer",
     "DiagramValidationError",
     "FencedDiagram",
     "InlineDiagram",

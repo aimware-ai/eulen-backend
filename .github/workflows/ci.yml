@@ -87,7 +87,7 @@ on:
       skip_diagram_browser:
         description: >-
           Skip building and starting the diagram-browser image, and ignore the one test module
-          that renders through it (tests/eulen/workspace/test_diagrams.py). For an outage of the
+          that renders through it (tests/eulen/services/test_diagrams.py). For an outage of the
           image build ("DeadlineExceeded", runs 38994434327 and others on 2026-10-17) on a
           scoped dispatch only: refused with an empty `tests` or a selection that names that
           module, and never read on a push or pull request, so the full gate always builds the
@@ -719,7 +719,7 @@ jobs:
       # the very image a deployment runs: built from `deploy/diagram-browser/`, started with a
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
-      # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      # by name here, instead of letting `tests/eulen/services/test_diagrams.py`'s renders skip.
       #
       # **Skippable only by a scoped manual dispatch that asks** (`skip_diagram_browser`): the
       # build's own outage (a registry or builder that times out) must not hold a scoped run to
@@ -760,15 +760,15 @@ jobs:
           fi
           case " $SELECTED_TESTS " in
             *test_diagrams*)
-              echo "::error::The selection names tests/eulen/workspace/test_diagrams.py, which renders through the diagram browser this run does not build."
+              echo "::error::The selection names tests/eulen/services/test_diagrams.py, which renders through the diagram browser this run does not build."
               exit 1
               ;;
           esac
-          echo "::warning::The diagram-browser image was not built and tests/eulen/workspace/test_diagrams.py was ignored; every other step and selected test ran."
+          echo "::warning::The diagram-browser image was not built and tests/eulen/services/test_diagrams.py was ignored; every other step and selected test ran."
           {
             echo "### Excluded from this run"
             echo "- Step **Diagram browser** (docker build of deploy/diagram-browser): skipped by \`skip_diagram_browser\`."
-            echo "- Test module \`tests/eulen/workspace/test_diagrams.py\`, which renders through that browser: ignored."
+            echo "- Test module \`tests/eulen/services/test_diagrams.py\`, which renders through that browser: ignored."
             echo "- Selection that ran: \`$SELECTED_TESTS\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -858,7 +858,7 @@ jobs:
           fi
           excluded=""
           if [ "$SKIP_DIAGRAM_BROWSER" = 'true' ]; then
-            excluded="--ignore=tests/eulen/workspace/test_diagrams.py"
+            excluded="--ignore=tests/eulen/services/test_diagrams.py"
           fi
           uv run --frozen pytest --cov --cov-config=pyproject.toml --cov-fail-under=0 \
             -n 4 --dist worksteal --durations=25 -r s $excluded $SELECTED_TESTS

@@ -4,7 +4,7 @@ that judges one specification and draws a chart.
 **One Mermaid, everywhere.** A diagram a student sees in chat, in Writer and in an export
 must be the same drawing, so the Mermaid release, its npm integrity and its
 `mermaid.initialize` argument are not a client's choice: `GET /v1/capabilities/diagrams`
-publishes exactly what `eulen/workspace/diagrams.py` renders exports with. A client pins the
+publishes exactly what `eulen/services/diagrams.py` renders exports with. A client pins the
 `mermaid` package to `version` — exactly, no range — confirms its lockfile's integrity
 matches `npm_integrity` in its own build, and initialises with `initialize` verbatim. A
 native client (§1) bundles the same release. Moving to another release is one change here
@@ -24,8 +24,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 
 from eulen.accounts.dependencies import PrincipalDep
-from eulen.workspace import diagrams
-from eulen.workspace.diagrams import DiagramFormat, DiagramInvalidReason
+from eulen.services import diagrams
+from eulen.services.diagrams import DiagramFormat, DiagramInvalidReason
 from eulen.workspace.runtime import runtime_of
 
 router = APIRouter(prefix="/v1", tags=["diagrams"])

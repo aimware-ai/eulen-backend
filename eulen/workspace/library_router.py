@@ -66,7 +66,7 @@ MAX_TAG_CHARACTERS: Final = 100
 longer than any value it could match.
 
 Matches the shortest user-authored label bound in the codebase, a chart category
-(`workspace/diagrams.Chart.categories`, `max_length=100`), because a tag is the same kind of
+(`services/diagrams.ChartSpec.categories`, `max_length=100`), because a tag is the same kind of
 thing: a word a student types to find something again."""
 
 MAX_NOTE_CHARACTERS: Final = 1_000

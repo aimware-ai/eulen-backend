@@ -48,8 +48,8 @@ repos:
         files: &backend_files >-
           ^(config|eulen|tests|tools|\.github)/|^(pyproject\.toml|uv\.lock|Procfile|railway\.json|alembic\.ini|\.pre-commit-config\.yaml|\.gitignore|\.python-version)$
         # The vendored Mermaid bundle is pinned byte-for-byte by its Subresource Integrity
-        # (`eulen/workspace/diagrams.py`); a whitespace fix to it breaks every diagram render.
-        exclude: &vendored ^eulen/workspace/assets/mermaid\.min\.js$
+        # (`eulen/services/diagrams.py`); a whitespace fix to it breaks every diagram render.
+        exclude: &vendored ^eulen/services/assets/mermaid\.min\.js$
       - id: mixed-line-ending
         args: [--fix=lf] # the four process roles all run on Linux (§30.1)
         files: *backend_files

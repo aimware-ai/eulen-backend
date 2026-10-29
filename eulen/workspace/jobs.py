@@ -34,7 +34,8 @@ from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.security.secretbox import SecretBox, SecretBoxError
-from eulen.workspace import bibliography, cards, diagrams, exports, writer
+from eulen.services import diagrams
+from eulen.workspace import bibliography, cards, exports, writer
 from eulen.workspace.export import (
     SheetExportError,
     rasterise,
@@ -119,9 +120,9 @@ class WorkspaceJobs:
     `None` where this process built none. An import then labels its rows from the venue rung
     alone — true of every row, and simply not reaching a general repository's deposit."""
 
-    diagrams: diagrams.MermaidRenderer | None = None
-    """The deployment's Mermaid renderer, for a DOCX, PDF or PPTX export to embed a diagram's
-    picture (§16.4.1)."""
+    diagrams: diagrams.DiagramRenderer | None = None
+    """The deployment's Mermaid renderer (`MermaidRenderer` today), for a DOCX, PDF or PPTX
+    export to embed a diagram's picture (§16.4.1)."""
 
     diagram_max_characters: int = 20_000
     """`diagram_max_characters`, the bound a diagram is validated against."""
@@ -1200,7 +1201,7 @@ async def _rendered_diagrams(
     """Each diagram's picture, by its position, for the export to embed (§16.4.1).
 
     `blocks` is `writer_content.diagram_blocks` — a document's diagrams by block index, a
-    deck's by slide index. Rendered through `eulen/workspace/diagrams.py`, the decided
+    deck's by slide index. Rendered through `eulen/services/diagrams.py`, the decided
     renderers: a chart as SVG in pure Python, always; every Mermaid diagram as PNG in one
     browser on the deployment's diagram browser, where one is configured. A diagram with no
     picture — Mermaid with no browser reachable, or a specification that no longer validates

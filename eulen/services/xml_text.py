@@ -25,10 +25,13 @@ character — into a document that showed nothing at all. The surrounding charac
 order, and every character XML permits — including every Arabic and Persian orthographic mark
 §22.1 makes load-bearing — passes through untouched.
 
-**It lives here, not in `export/`, because it has two callers on two sides of a package
-boundary**: the export writers, and `eulen/workspace/diagrams.py`, which draws a chart's SVG.
-`export/` depends on `diagrams`, so a `diagrams` import of `export.text` would close an import
-cycle; the one definition sits below both instead, and `export` re-exports it.
+**Why it is on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, B5), **not in
+`workspace.export`: it has two callers on two sides of a package boundary** — `workspace`'s
+export writers, and the tier's own diagram renderer (`services.diagrams`), which draws a chart's
+SVG. The renderer cannot import upward into a block, so the one definition sits beneath both,
+and `workspace.export` re-exports it. An admitted service needing it counts as one of the
+admission rule's two needs (`tests/eulen/test_services.py`), and it imports nothing but the
+standard library.
 """
 
 from __future__ import annotations

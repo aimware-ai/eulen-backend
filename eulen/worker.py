@@ -145,9 +145,9 @@ from eulen.security.jobs import (
     CONTEXT_SETTINGS,
     refresh_disposable_domains,
 )
+from eulen.services.diagrams import MermaidRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
-from eulen.workspace.diagrams import MermaidRenderer
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS

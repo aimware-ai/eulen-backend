@@ -113,7 +113,7 @@ from eulen.knowledge.scope import Scope
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import SourceRequest
 from eulen.memory import service as memory_service
-from eulen.workspace.diagrams import inline_diagrams
+from eulen.services.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
 

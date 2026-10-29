@@ -12,7 +12,7 @@ import json
 import httpx2
 from fastapi import status
 
-from eulen.workspace import diagrams
+from eulen.services import diagrams
 from tests.conftest import StubIdentityProvider, bearer
 
 TOKEN = "diagram-student"

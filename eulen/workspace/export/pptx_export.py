@@ -29,12 +29,12 @@ from pptx.util import Emu, Pt
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE
 from eulen.accounts.models import Language
-from eulen.workspace.diagrams import RenderedDiagram, scale_to_fit
+from eulen.services.diagrams import RenderedDiagram, scale_to_fit
+from eulen.services.xml_text import xml_safe
 from eulen.workspace.export.bidi import apply_pptx_paragraph_direction, is_rtl
 from eulen.workspace.export.layout import EMU_PER_CSS_PIXEL, MONOSPACE
 from eulen.workspace.export.metadata import rewrite_application, stamp_pptx
 from eulen.workspace.writer_content import DiagramBlock, Slide, SlidesContent
-from eulen.workspace.xml_text import xml_safe
 
 _TITLE_AND_CONTENT_LAYOUT_INDEX = 1
 

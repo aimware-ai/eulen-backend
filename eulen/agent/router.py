@@ -95,7 +95,7 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.services import pagination
-from eulen.workspace.diagrams import inline_diagrams
+from eulen.services.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
 

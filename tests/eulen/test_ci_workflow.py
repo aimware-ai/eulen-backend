@@ -68,7 +68,7 @@ def test_the_tests_that_need_the_browser_are_ignored_by_name_and_only_then() -> 
     assert pytest_step["env"]["SKIP_DIAGRAM_BROWSER"].startswith(
         "${{ github.event_name == 'workflow_dispatch' &&"
     )
-    assert "--ignore=tests/eulen/workspace/test_diagrams.py" in pytest_step["run"]
+    assert "--ignore=tests/eulen/services/test_diagrams.py" in pytest_step["run"]
     assert "if [ \"$SKIP_DIAGRAM_BROWSER\" = 'true' ]" in pytest_step["run"]
     assert "-r s $excluded $SELECTED_TESTS" in pytest_step["run"]
 
@@ -95,7 +95,7 @@ def test_the_skip_is_refused_without_a_selection_or_with_the_module_that_needs_t
     summary = tmp_path / "summary.md"
 
     empty = _guard("", summary)
-    named = _guard("tests/eulen/workspace/test_diagrams.py tests/eulen/test_worker.py", summary)
+    named = _guard("tests/eulen/services/test_diagrams.py tests/eulen/test_worker.py", summary)
 
     assert empty.returncode == 1 and "needs a named test selection" in empty.stdout
     assert named.returncode == 1 and "renders through the diagram browser" in named.stdout

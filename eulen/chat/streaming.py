@@ -36,7 +36,7 @@ from enum import StrEnum
 from typing import Any, Final
 
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
-from eulen.workspace.diagrams import InlineDiagram
+from eulen.services.diagrams import InlineDiagram
 
 logger = logging.getLogger(__name__)
 
