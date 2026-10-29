@@ -279,6 +279,28 @@ def test_every_seeder_in_the_tree_is_run_once_by_the_block_that_defines_it() -> 
             assert _owner(seeder.__module__) == manifest.name, seeder.__qualname__
 
 
+def test_the_scheduler_seeds_through_the_registry() -> None:
+    """A declared seeder only runs if the dispatcher runs it, and it has to get it from
+    `seeders(...)`: an entry point that named schedules itself would drift from the registry
+    silently, which is what it did until this replaced a source-text assertion per schedule.
+
+    Read from the source because `serve` opens a database and a Redis pool; the seeder test
+    above holds what the call receives.
+    """
+    source = (REPOSITORY_ROOT / "eulen" / "scheduler.py").read_text(encoding="utf-8")
+    [serve] = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "serve"
+    ]
+
+    assert "seeders" in {
+        node.func.id
+        for node in ast.walk(serve)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+
+
 def test_the_worker_registers_exactly_the_declared_jobs_once_each() -> None:
     declared = [job for manifest in MANIFESTS for job in manifest.jobs]
     registered = [job for jobs in QUEUE_FUNCTIONS.values() for job in jobs]

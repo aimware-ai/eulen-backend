@@ -34,6 +34,7 @@ from sqlalchemy import func, select
 from eulen.accounts import credits as credit_service
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.blocks import seeders
 from eulen.chat import conductor, jobs
 from eulen.chat.models import (
     Generation,
@@ -47,6 +48,7 @@ from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
 from eulen.data.scheduling import DueWork
 from eulen.inference import context as assembly
+from eulen.registry import MANIFESTS
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import ANSWER, InlineQueue, answering, install, paused
 
@@ -775,8 +777,7 @@ async def test_a_sweep_schedules_the_next_one_before_it_repairs_anything(
 
 
 def test_the_dispatcher_seeds_the_sweep_at_startup() -> None:
-    import inspect
-
-    from eulen import scheduler
-
-    assert "ensure_chat_schedules" in inspect.getsource(scheduler.serve)
+    """The dispatcher runs every enabled block's declared seeders before it polls
+    (`eulen/scheduler.py::serve`), so what this schedule needs is to be one of them —
+    declared by the block that defines it, rather than named in a list beside it."""
+    assert conductor.ensure_chat_schedules in seeders(MANIFESTS)
