@@ -65,8 +65,8 @@ from sqlalchemy import func, select
 from config import Environment, load_settings
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.pricing.units import CREDIT_USD
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.analytics.tinybird import ModelTotals, VendorTotals, build_cost_ledger_stream
-from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 
 EXIT_OK: Final = 0
@@ -104,7 +104,7 @@ def parse_invoice_line(raw: str) -> InvoiceLine:
 
 
 def parse_vendor_line(raw: str) -> InvoiceLine:
-    """`VENDOR=USD`, the vendor as Eulen's ledger names it (`eulen.analytics.vendors`)."""
+    """`VENDOR=USD`, the vendor as Eulen's ledger names it (`eulen.accounts.pricing.vendors`)."""
     line = parse_invoice_line(raw)
     if line.model not in {vendor.value for vendor in Vendor}:
         raise argparse.ArgumentTypeError(

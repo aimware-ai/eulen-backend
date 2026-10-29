@@ -146,7 +146,7 @@ from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import hold_credits, usd_of
-from eulen.analytics.vendors import Vendor, billed_as
+from eulen.accounts.pricing.vendors import Vendor, billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.charging import charger
 from eulen.knowledge.external import boundary

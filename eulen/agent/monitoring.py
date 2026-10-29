@@ -59,7 +59,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from eulen.accounts.fuse import SpendFuse
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,

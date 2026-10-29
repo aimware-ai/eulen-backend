@@ -91,6 +91,7 @@ from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergence
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for, require_priced
 from eulen.accounts.pricing.units import charge_credits
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.activity import Activity
@@ -102,7 +103,6 @@ from eulen.analytics.tinybird import (
     TokenMeasure,
     VendorMeasure,
 )
-from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database, queue_after_commit
 from eulen.data.locks import lock_admission
 

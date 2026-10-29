@@ -55,6 +55,7 @@ from config.base import AppSettings
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -63,7 +64,6 @@ from eulen.accounts.subscriptions import (
     TransitionReason,
     transition,
 )
-from eulen.analytics.vendors import Vendor
 from eulen.data.base import Base
 from eulen.data.engine import Database, normalise_database_url
 from eulen.data.objects import ObjectStorage

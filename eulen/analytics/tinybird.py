@@ -73,8 +73,8 @@ from typing import Any, Final
 import httpx2
 
 from config.base import AppSettings
+from eulen.accounts.pricing.vendors import Vendor, VendorUnit, unit_for
 from eulen.analytics.activity import Activity, ActivityMisattributedError
-from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
 
 logger = logging.getLogger(__name__)
 

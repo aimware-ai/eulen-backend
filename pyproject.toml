@@ -1208,25 +1208,9 @@ ignore_imports = [
     # B1, six routers importing `eulen.worker`, is resolved (§4.3); the catalogue keeps its
     # numbering so every other reference to it stays stable.
     #
-    # B2 — `Vendor` and `VendorUnit` are the price catalogue's vocabulary, not analytics': every
-    # catalogued vendor rate is priced in them (`accounts/pricing/catalog.toml`). They move into
-    # `accounts.pricing`, and these sixteen imports become kernel imports.
-    "eulen.accounts.capabilities -> eulen.analytics.vendors",
-    "eulen.accounts.credits -> eulen.analytics.vendors",
-    "eulen.accounts.pricing.catalog -> eulen.analytics.vendors",
-    "eulen.accounts.pricing.meter -> eulen.analytics.vendors",
-    "eulen.agent.monitoring -> eulen.analytics.vendors",
-    "eulen.agent.router -> eulen.analytics.vendors",
-    "eulen.agent.tasks -> eulen.analytics.vendors",
-    "eulen.knowledge.charging -> eulen.analytics.vendors",
-    "eulen.knowledge.external.academic -> eulen.analytics.vendors",
-    "eulen.knowledge.external.fetch -> eulen.analytics.vendors",
-    "eulen.knowledge.external.jobs -> eulen.analytics.vendors",
-    "eulen.knowledge.external.pacing -> eulen.analytics.vendors",
-    "eulen.knowledge.external.websearch -> eulen.analytics.vendors",
-    "eulen.knowledge.ingestion.metering -> eulen.analytics.vendors",
-    "eulen.knowledge.ingestion.runtime -> eulen.analytics.vendors",
-    "eulen.knowledge.runtime -> eulen.analytics.vendors",
+    # B2 is resolved (§4.3): `Vendor` and `VendorUnit` are the price catalogue's vocabulary, and
+    # now live in `accounts.pricing.vendors`, beneath every importer.
+    #
     # B3 — the transactional outbox and the stream sinks are the event port every block emits
     # through (§23.3, §4.5), so they belong beneath every block. They move into the kernel;
     # `analytics` keeps delivery, reconciliation and the account export.
@@ -1474,6 +1458,7 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.pricing.catalog",
     "eulen.** -> eulen.accounts.pricing.routes",
     "eulen.** -> eulen.accounts.pricing.units",
+    "eulen.** -> eulen.accounts.pricing.vendors",
     "eulen.** -> eulen.accounts.reference",
     "eulen.** -> eulen.accounts.service",
     "eulen.** -> eulen.accounts.storage",
@@ -1688,5 +1673,4 @@ ignore_imports = [
     "eulen.** -> eulen.analytics.outbox",
     "eulen.** -> eulen.analytics.streams",
     "eulen.** -> eulen.analytics.tinybird",
-    "eulen.** -> eulen.analytics.vendors",
 ]

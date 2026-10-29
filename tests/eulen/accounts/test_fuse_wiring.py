@@ -22,7 +22,7 @@ import pytest
 from eulen.accounts.credits import CreditService
 from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import Purpose, Reservation
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.metered import MeteredInference, ProviderPausedError

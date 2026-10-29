@@ -47,7 +47,7 @@ from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.accounts.pricing.catalog import ModelKind, UnpricedError, default_catalog
 from eulen.accounts.pricing.routes import reranker_key
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import CredentialReference

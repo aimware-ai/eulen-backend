@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.metering import Action
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.recovery import ensure_agent_schedules, sweep_agent_runs
 from eulen.agent.research_tools import SEARCH_TOOL_DEFINITION
@@ -68,5 +69,5 @@ MANIFEST: Final = BlockManifest(
     ),
     actions=frozenset({Action.COUNCIL_DELIBERATION, Action.DEEP_RESEARCH, Action.AGENT_TASK}),
     # An agent task's monitoring check reads its pages through Firecrawl (§14).
-    vendors=frozenset({"firecrawl"}),
+    vendors=frozenset({Vendor.FIRECRAWL}),
 )

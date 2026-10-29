@@ -75,7 +75,7 @@ from typing import Final
 from redis.commands.core import AsyncScript
 
 from eulen.accounts.fuse import SpendFuse
-from eulen.analytics.vendors import billed_as
+from eulen.accounts.pricing.vendors import billed_as
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.knowledge.external.providers import (
     ProviderError,

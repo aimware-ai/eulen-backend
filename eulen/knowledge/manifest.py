@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.metering import Action
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.blocks import BlockManifest
 from eulen.knowledge.external.jobs import ensure_knowledge_schedules, refresh_retractions
 from eulen.knowledge.ingestion.jobs import ingest_attachment
@@ -107,12 +108,12 @@ MANIFEST: Final = BlockManifest(
     actions=frozenset({Action.ATTACHMENT_PROCESSING, Action.WEB_SEARCH_CALL}),
     vendors=frozenset(
         {
-            "azure_document_intelligence",
-            "brave",
-            "firecrawl",
-            "hosted_browser",
-            "openalex",
-            "tavily",
+            Vendor.AZURE_DOCUMENT_INTELLIGENCE,
+            Vendor.BRAVE,
+            Vendor.FIRECRAWL,
+            Vendor.HOSTED_BROWSER,
+            Vendor.OPENALEX,
+            Vendor.TAVILY,
         }
     ),
 )

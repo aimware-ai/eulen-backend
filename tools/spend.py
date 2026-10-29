@@ -52,6 +52,7 @@ from eulen.accounts.ledger import CallPurpose, Purpose
 from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for
+from eulen.accounts.pricing.vendors import Vendor, VendorUnit, unit_for
 from eulen.analytics.activity import Activity, ActivityMisattributedError
 from eulen.analytics.tinybird import (
     CostEvent,
@@ -60,7 +61,6 @@ from eulen.analytics.tinybird import (
     VendorMeasure,
     build_cost_ledger_stream,
 )
-from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
 
 logger = logging.getLogger(__name__)
 

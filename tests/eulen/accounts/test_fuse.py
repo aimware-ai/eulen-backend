@@ -130,7 +130,7 @@ async def test_without_a_broker_the_fuse_fails_open() -> None:
 
 def test_the_decided_ceilings_name_only_accounts_the_product_bills_under() -> None:
     """Every default is a real billing account: a vendor, or the inference provider."""
-    from eulen.analytics.vendors import Vendor
+    from eulen.accounts.pricing.vendors import Vendor
 
     settings = load_settings(Environment.TEST)
     known = {vendor.value for vendor in Vendor} | {settings.inference_provider}

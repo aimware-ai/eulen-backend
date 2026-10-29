@@ -26,7 +26,7 @@ from eulen.accounts.pricing.readiness import (
     require_priced,
 )
 from eulen.accounts.pricing.units import charge_credits
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"

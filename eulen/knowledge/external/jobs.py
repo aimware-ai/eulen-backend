@@ -64,7 +64,7 @@ from typing import Any, Final
 
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.knowledge.external.credibility import CredibilityStore, FlaggedWork

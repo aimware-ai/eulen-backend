@@ -28,7 +28,7 @@ from eulen.accounts.pricing.catalog import (
     VendorPrice,
 )
 from eulen.accounts.pricing.units import charge_credits
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 
 logger = logging.getLogger(__name__)
 

@@ -19,7 +19,7 @@ from decimal import Decimal
 import pytest
 
 from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from tools import firecrawl_plan as tool
 
 NOW = datetime(2026, 9, 28, tzinfo=UTC)

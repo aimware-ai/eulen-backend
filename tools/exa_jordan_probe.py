@@ -36,8 +36,8 @@ from decimal import Decimal
 from typing import Any, Final
 
 from config import Environment, load_settings
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.analytics.activity import Activity
-from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.language import letter_count, script_ratio
 from tools import clients
 from tools.paper_retrieval_comparison import EXA_SEARCH, LIMIT, Limiter, load_queries

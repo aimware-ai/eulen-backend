@@ -39,10 +39,10 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.models import User
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
-from eulen.analytics.vendors import Vendor
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.data.engine import Database

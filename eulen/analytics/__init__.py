@@ -34,8 +34,9 @@ the sender.
   rather than two systems.
 - **The vendor cost shape** (§25.2, §18.9 Groups C and F) — a row's `cost_kind` says whether
   it is measured in tokens or in a vendor's own billing unit, so a page read by the OCR
-  service and a Firecrawl request are in the register rather than reported as zero. See
-  `vendors.py` for why the vendor taxonomy may grow where `Activity` and `Purpose` may not.
+  service and a Firecrawl request are in the register rather than reported as zero. The
+  taxonomy itself is the price catalogue's, and lives in `accounts/pricing/vendors.py`: it
+  may grow where `Activity` and `Purpose` may not.
 - **The outbox sender** (§23.3) — signed with §23.2's scheme over raw body bytes, at
   least once, with `event_id` reused verbatim on retry and a `400` terminal and alerted.
 - **§23.4's reconciliation counterpart** — `GET /internal/v1/events`, returning outbox
@@ -92,7 +93,6 @@ from eulen.analytics.tinybird import (
     VendorMeasure,
     VendorTotals,
 )
-from eulen.analytics.vendors import Vendor, VendorUnit, billed_as, unit_for
 
 __all__ = [
     "DEVELOPMENT_ACTIVITIES",
@@ -119,14 +119,10 @@ __all__ = [
     "TinybirdStream",
     "TokenMeasure",
     "UsageRollup",
-    "Vendor",
     "VendorMeasure",
     "VendorTotals",
-    "VendorUnit",
-    "billed_as",
     "build_streams",
     "envelopes",
     "retry_delay",
     "signature_header",
-    "unit_for",
 ]

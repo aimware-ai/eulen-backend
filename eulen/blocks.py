@@ -50,6 +50,7 @@ from fastapi import APIRouter
 
 from config.base import AppSettings
 from eulen.accounts.metering import Action
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.inference.tools import ToolDefinition
 
@@ -130,11 +131,9 @@ class BlockManifest:
     bound before the work runs and settled at what it cost, by the kernel's credit engine; every
     action belongs to exactly one block."""
 
-    vendors: frozenset[str] = frozenset()
-    """The vendor billing units the block's work incurs, by their wire values in
-    `accounts/pricing/catalog.toml` (`eulen.analytics.vendors.Vendor`). Strings rather than the enum
-    until it moves beneath the blocks (§4.3, B2): the manifest type sits below every block, and the
-    enum's package is one of them."""
+    vendors: frozenset[Vendor] = frozenset()
+    """The vendor billing units the block's work incurs, each priced in
+    `accounts/pricing/catalog.toml`."""
 
     requires: tuple[str, ...] = ()
     """Modules the block imports lazily and cannot run without, probed with `find_spec` by every

@@ -19,7 +19,7 @@ from datetime import datetime
 
 from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.ledger import ModelCall, Purpose
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.rerank import Charge
 from eulen.knowledge.sources import SourceRequest
 

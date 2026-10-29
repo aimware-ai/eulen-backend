@@ -30,7 +30,7 @@ import eulen
 from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.metering import Action
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.blocks import (
     BlockKind,
     BlockManifest,

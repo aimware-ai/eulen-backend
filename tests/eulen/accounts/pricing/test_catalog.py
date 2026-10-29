@@ -27,7 +27,7 @@ from eulen.accounts.pricing.catalog import (
     locked_versions,
     parse,
 )
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 
 CHAT = ModelKey(
     provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"

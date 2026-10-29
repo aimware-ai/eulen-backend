@@ -53,8 +53,8 @@ from eulen.accounts.entitlements import (
     capacities_for,
 )
 from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, Action, Pool
+from eulen.accounts.pricing.vendors import billed_as
 from eulen.accounts.subscriptions import BillingInterval, SubscriptionStatus, Tier
-from eulen.analytics.vendors import billed_as
 
 logger = logging.getLogger(__name__)
 

@@ -43,7 +43,7 @@ from typing import Any, Final, Protocol
 
 from config import Environment, load_settings
 from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 
 EXIT_MATCHED: Final = 0
 EXIT_UNDERPRICED: Final = 1
