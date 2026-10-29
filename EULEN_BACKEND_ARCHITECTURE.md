@@ -3442,7 +3442,7 @@ thing §18.9's register exists to make possible). Leaving it untracked (the foun
 requirement forecloses it).
 
 **Obligation.** The mechanism has since shipped (the closed `Activity` enum,
-`eulen/analytics/activity.py`, emitted on every ledger row; plan §14). While it was
+`eulen/accounts/events/activity.py`, emitted on every ledger row; plan §14). While it was
 pending, an activity that spent before it could be recorded was spend that could not be
 reclassified afterwards — the same failure §9.4's up-front enum exists to prevent — so any
 Group D activity run before then recorded its own spend in its run report, and the

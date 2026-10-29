@@ -124,7 +124,7 @@ above were therefore closed rather than left open:
 The live documents still carrying superseded magnitudes were corrected in the same pass:
 `EULEN_BACKEND_ARCHITECTURE.md`, `EULEN_UNIT_ECONOMICS.md`'s status header, `config/base.py`,
 `eulen/accounts/metering.py`, `eulen/knowledge/external/websearch.py`,
-`eulen/knowledge/ingestion/transcribe.py`, `eulen/analytics/tinybird.py` and
+`eulen/knowledge/ingestion/transcribe.py`, `eulen/accounts/events/tinybird.py` and
 `eulen/billing/factories.py`. Was/Now tables, migration docstrings, `eval/` evidence artifacts
 and the pre-re-peg research documents were left as the historical record they are.
 
