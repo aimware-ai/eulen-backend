@@ -2,8 +2,13 @@
 
 Phase 1's deliverable here is a boundary, not code: eleven packages, one per functional
 area, so a reader can see the architecture in `ls`. That only stays true if something
-checks it — a twelfth package added without a decision, or an area quietly folded into
+checks it — a package added without a decision, or an area quietly folded into
 another, is exactly the drift these assertions exist to catch.
+
+The one package that is neither is the platform-services tier (`EULEN_MODULAR_MONOLITH.md`
+§3.4, D1): the code two or more blocks need and no block owns. It is listed on its own
+below rather than folded into either set, so a thirteenth package still cannot arrive
+without a decision.
 """
 
 from __future__ import annotations
@@ -49,6 +54,15 @@ functional areas, and anything else claiming to be cross-cutting has to earn it 
 something every one of them uses.
 """
 
+PLATFORM_SERVICES = ("services",)
+"""The one package that is not a functional area and not cross-cutting (§3.4, D1).
+
+It is the tier between the kernel and the blocks: the code two or more blocks need and no
+block owns. Unlike `observability` and `data` it imports the kernel freely, so it is not
+cross-cutting; unlike the eleven it is not a §1 area. What it may hold is decided by its
+admission rule, held by the `layers` contract and by `tests/eulen/test_services.py`.
+"""
+
 EULEN = REPOSITORY_ROOT / "eulen"
 
 
@@ -80,8 +94,8 @@ def test_every_functional_area_states_what_it_owns(area: str) -> None:
 
 
 def test_no_package_exists_that_is_not_an_area_or_cross_cutting() -> None:
-    """A twelfth package is an architecture change, and must not arrive by accident."""
-    assert _packages() == {*FUNCTIONAL_AREAS, *CROSS_CUTTING}
+    """A thirteenth package is an architecture change, and must not arrive by accident."""
+    assert _packages() == {*FUNCTIONAL_AREAS, *CROSS_CUTTING, *PLATFORM_SERVICES}
 
 
 def test_config_is_a_sibling_of_eulen_not_a_member() -> None:

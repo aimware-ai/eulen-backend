@@ -30,9 +30,9 @@ import openai
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from config import Environment, load_settings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.readiness import meter_for
-from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
 from tools import clients, spend, stop_calibration
 from tools.stop_evidence import journal, prior_spend, require_evaluation_route

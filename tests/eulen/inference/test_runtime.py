@@ -16,7 +16,7 @@ from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.analytics.tinybird import CostLedgerStream
+from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import CapabilityState

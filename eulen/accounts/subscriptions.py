@@ -40,7 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.analytics.outbox import EventType, Outbox
+from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
 logger = logging.getLogger(__name__)

@@ -36,6 +36,7 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.events.outbox import EventType, OutboundEvent
 from eulen.accounts.institutions import (
     Institution,
     InstitutionSeat,
@@ -51,7 +52,6 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.analytics.outbox import EventType, OutboundEvent
 from eulen.billing.router import REDEEM_LIMIT_PER_HOUR
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime

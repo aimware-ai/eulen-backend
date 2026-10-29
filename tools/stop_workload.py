@@ -27,6 +27,8 @@ from sqlalchemy.orm import class_mapper
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.activity import Activity
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, Purpose
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import Language, User
@@ -34,8 +36,6 @@ from eulen.accounts.pricing.catalog import ModelKey, default_catalog
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import deep_research
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus
-from eulen.analytics.activity import Activity
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
 from eulen.chat.runtime import build_embedder

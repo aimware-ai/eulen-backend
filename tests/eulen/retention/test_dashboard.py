@@ -26,6 +26,7 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import DashboardAccess
+from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     BillingInterval,
@@ -50,7 +51,6 @@ from eulen.agent.models import (
     TaskRunStatus,
     TaskStatus,
 )
-from eulen.analytics.tinybird import CostLedgerStream
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection

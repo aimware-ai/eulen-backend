@@ -21,7 +21,7 @@ from sqlalchemy import func, select, update
 
 from eulen.accounts.credits import CreditService
 from eulen.accounts.metering import LedgerStatus
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.knowledge import lifecycle

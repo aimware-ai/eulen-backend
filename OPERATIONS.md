@@ -936,7 +936,7 @@ application no longer reads them.
 **The Tinybird datasource needs eleven columns** for the whole stream to land: the seven
 below, the three §25.3 conversation dimensions, and `post_turn` — `provider`, `model`,
 `price_version`, `attribution`, `cause`, `estimated`, `audio_seconds`, `thread_depth`,
-`language`, `passage_count`, `post_turn` (`eulen/analytics/tinybird.py`). Add them before
+`language`, `passage_count`, `post_turn` (`eulen/accounts/events/tinybird.py`). Add them before
 deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
 reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
 for — the memory judge, the title and the memory embeddings — because the embedding shares

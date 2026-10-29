@@ -74,6 +74,7 @@ from config import Environment, described_environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import POST_TURN_PURPOSES
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.catalog import ModelKey, default_catalog
@@ -90,7 +91,6 @@ from eulen.accounts.pricing.holds import (
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.accounts.pricing.units import charge_credits, hold_credits
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import jobs as chat_jobs
 from eulen.chat import service as chat_service
 from eulen.chat.models import Generation

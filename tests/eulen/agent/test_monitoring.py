@@ -14,8 +14,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.agent import monitoring
-from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import ScrapedPage

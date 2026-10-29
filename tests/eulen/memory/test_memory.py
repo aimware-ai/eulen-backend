@@ -24,10 +24,10 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.events import streams
+from eulen.accounts.events.memory_outbox import PendingMemoryEvent
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.service import ProfileEdit, apply_profile_edit
-from eulen.analytics import streams
-from eulen.analytics.memory_outbox import PendingMemoryEvent
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole
 from eulen.data.engine import Database

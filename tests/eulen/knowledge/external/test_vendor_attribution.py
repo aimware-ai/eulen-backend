@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external.websearch import SearchMeter, SearchResult, WebSearchSource
 from eulen.knowledge.models import CapabilityState
 from eulen.knowledge.sources import SourceRequest
@@ -248,7 +248,7 @@ def test_every_paced_provider_either_bills_or_is_free_and_the_stack_knows_which(
     money; the other five are public APIs Eulen is merely polite to, and filing spend for
     one of those would put money in the register that nobody was charged.
     """
-    from eulen.analytics.vendors import billed_as
+    from eulen.accounts.pricing.vendors import billed_as
     from eulen.knowledge.external.pacing import POLICIES
 
     assert name in POLICIES

@@ -1,13 +1,13 @@
 """The block manifests, their registry and the startup check (`EULEN_MODULAR_MONOLITH.md` §5).
 
 Two halves. The first holds the mechanism to its rules with manifests built here: enablement is
-configuration and availability is proven, a kernel cannot be disabled, mount and seed order is
-registry order, and the worker's static registry must agree with the manifests. The second holds
-`eulen/registry.py` to the source tree, which is what makes a manifest a statement about the code
-rather than a list beside it: every router, seeder and job in the tree is declared exactly once by
-the block that defines it, every metered action has exactly one owner, the manifests' prompts are
-exactly the modules that declare their model-visible text, and every claimed setting is read by its
-block and by no other.
+configuration and availability is proven, a fixed manifest cannot be disabled, mount and seed
+order is registry order, and the worker's static registry must agree with the manifests. The
+second holds `eulen/registry.py` to the source tree, which is what makes a manifest a statement
+about the code rather than a list beside it: every router, seeder and job in the tree is declared
+exactly once by the block that defines it, every metered action has exactly one owner, the
+manifests' prompts are exactly the modules that declare their model-visible text, and every
+claimed setting is read by its block and by no other.
 """
 
 from __future__ import annotations
@@ -30,13 +30,13 @@ import eulen
 from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.metering import Action
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.blocks import (
     BlockKind,
     BlockManifest,
     BlockState,
+    FixedEnablementError,
     JobRegistryMismatchError,
-    KernelEnablementError,
     UnavailableBlocksError,
     assess,
     mounted_routes,
@@ -49,6 +49,7 @@ from eulen.main import create_app
 from eulen.registry import KERNEL, MANIFESTS
 from eulen.worker import QUEUE_FUNCTIONS
 from tests.conftest import REPOSITORY_ROOT
+from tests.eulen.test_package_layout import FUNCTIONAL_AREAS
 from tools import model_experience
 
 KERNEL_PACKAGES = ("accounts", "inference", "security", "data", "observability")
@@ -81,9 +82,12 @@ async def _other_seed(_database: Database, _now: datetime) -> None:
 # The mechanism.
 
 
-def test_a_kernel_manifest_cannot_be_disabled() -> None:
-    with pytest.raises(KernelEnablementError, match="cannot be disabled"):
-        BlockManifest(name="kernel", kind=BlockKind.KERNEL, enabled=_never)
+@pytest.mark.parametrize("kind", [BlockKind.KERNEL, BlockKind.PLATFORM])
+def test_a_fixed_manifest_cannot_be_disabled(kind: BlockKind) -> None:
+    """Both fixed kinds, and the refusal names which one it was: the kernel every block stands on,
+    and the tier blocks reach through ports a deployment without it would leave unfilled."""
+    with pytest.raises(FixedEnablementError, match=f"The {kind} manifest .* cannot be disabled"):
+        BlockManifest(name="fixed", kind=kind, enabled=_never)
 
 
 def test_an_enabled_block_whose_modules_are_installed_is_available(
@@ -228,12 +232,30 @@ def _routers() -> dict[int, tuple[APIRouter, set[str]]]:
     return holders
 
 
-def test_the_registry_names_each_block_once_with_the_kernel_first() -> None:
+def test_the_manifest_kinds_are_three_and_every_one_is_registered() -> None:
+    """The kind set is frozen at three (F4): a fourth is a schema change the owner decides, and a
+    kind no manifest uses is vocabulary nothing means."""
+    assert set(BlockKind) == {BlockKind.KERNEL, BlockKind.PLATFORM, BlockKind.FEATURE}
+    assert {manifest.kind for manifest in MANIFESTS} == set(BlockKind)
+
+
+def test_the_registry_is_the_kernel_then_the_tier_then_the_features() -> None:
+    """§5.2's order, and the kind semantics behind it: the fixed kernel first and once, the tier
+    every block may reach next and once, then §1's blocks in mount order. A `PLATFORM` manifest
+    anywhere else, or a package claiming `FEATURE` that is not one of §1's eleven, is the tier
+    being used as an escape hatch."""
     names = [manifest.name for manifest in MANIFESTS]
+    kinds = [manifest.kind for manifest in MANIFESTS]
 
     assert len(names) == len(set(names))
     assert MANIFESTS[0] is KERNEL
-    assert [m.kind for m in MANIFESTS].count(BlockKind.KERNEL) == 1
+    assert kinds[0] is BlockKind.KERNEL
+    assert kinds[1] is BlockKind.PLATFORM
+    assert MANIFESTS[1].name == "services"
+    assert all(kind is BlockKind.FEATURE for kind in kinds[2:])
+    assert {
+        name for name, kind in zip(names, kinds, strict=True) if kind is BlockKind.FEATURE
+    } <= set(FUNCTIONAL_AREAS)
     for manifest in MANIFESTS[1:]:
         assert (REPOSITORY_ROOT / "eulen" / manifest.name / "manifest.py").exists()
 

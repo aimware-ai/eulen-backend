@@ -26,7 +26,7 @@ from threading import Thread
 
 import pytest
 
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external.boundary import RawResponse, extract
 from eulen.knowledge.external.fetch import (
     TRANSFER_CEILING_HEADROOM,

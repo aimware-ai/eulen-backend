@@ -24,15 +24,15 @@ from decimal import Decimal
 import httpx2
 import pytest
 
-from eulen.accounts.ledger import Purpose
-from eulen.accounts.pricing.catalog import default_catalog
-from eulen.accounts.pricing.meter import Meter
-from eulen.analytics.activity import (
+from eulen.accounts.events.activity import (
     DEVELOPMENT_ACTIVITIES,
     Activity,
     ActivityMisattributedError,
 )
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream, TokenMeasure
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.pricing.catalog import default_catalog
+from eulen.accounts.pricing.meter import Meter
 from tests.conftest import REPOSITORY_ROOT
 from tools.spend import DevelopmentSpend, Usage
 

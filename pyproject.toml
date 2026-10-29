@@ -1192,6 +1192,10 @@ layers = [
     "chat",
     "memory",
     "knowledge",
+    # The platform-services tier (§3.4, D1): the code two or more blocks need and no block owns.
+    # Beneath every block, so each of them reaches it downward; above the manifest type its own
+    # manifest declares itself with, and above the kernel it is built from.
+    "services",
     # The manifest type every block declares itself with (§5.1). Beneath every block, so each
     # can import it; above the kernel, whose tool declarations and metered actions it names.
     "blocks",
@@ -1208,37 +1212,12 @@ ignore_imports = [
     # B1, six routers importing `eulen.worker`, is resolved (§4.3); the catalogue keeps its
     # numbering so every other reference to it stays stable.
     #
-    # B2 — `Vendor` and `VendorUnit` are the price catalogue's vocabulary, not analytics': every
-    # catalogued vendor rate is priced in them (`accounts/pricing/catalog.toml`). They move into
-    # `accounts.pricing`, and these sixteen imports become kernel imports.
-    "eulen.accounts.capabilities -> eulen.analytics.vendors",
-    "eulen.accounts.credits -> eulen.analytics.vendors",
-    "eulen.accounts.pricing.catalog -> eulen.analytics.vendors",
-    "eulen.accounts.pricing.meter -> eulen.analytics.vendors",
-    "eulen.agent.monitoring -> eulen.analytics.vendors",
-    "eulen.agent.router -> eulen.analytics.vendors",
-    "eulen.agent.tasks -> eulen.analytics.vendors",
-    "eulen.knowledge.charging -> eulen.analytics.vendors",
-    "eulen.knowledge.external.academic -> eulen.analytics.vendors",
-    "eulen.knowledge.external.fetch -> eulen.analytics.vendors",
-    "eulen.knowledge.external.jobs -> eulen.analytics.vendors",
-    "eulen.knowledge.external.pacing -> eulen.analytics.vendors",
-    "eulen.knowledge.external.websearch -> eulen.analytics.vendors",
-    "eulen.knowledge.ingestion.metering -> eulen.analytics.vendors",
-    "eulen.knowledge.ingestion.runtime -> eulen.analytics.vendors",
-    "eulen.knowledge.runtime -> eulen.analytics.vendors",
-    # B3 — the transactional outbox and the stream sinks are the event port every block emits
-    # through (§23.3, §4.5), so they belong beneath every block. They move into the kernel;
-    # `analytics` keeps delivery, reconciliation and the account export.
-    "eulen.accounts.credits -> eulen.analytics.activity",
-    "eulen.accounts.credits -> eulen.analytics.tinybird",
-    "eulen.accounts.service -> eulen.analytics.outbox",
-    "eulen.accounts.subscriptions -> eulen.analytics.outbox",
-    "eulen.billing.router -> eulen.analytics.outbox",
-    "eulen.knowledge.events -> eulen.analytics.streams",
-    "eulen.knowledge.ingest -> eulen.analytics.tinybird",
-    "eulen.knowledge.reembed -> eulen.analytics.tinybird",
-    "eulen.memory.service -> eulen.analytics.memory_outbox",
+    # B2 is resolved (§4.3): `Vendor` and `VendorUnit` are the price catalogue's vocabulary, and
+    # now live in `accounts.pricing.vendors`, beneath every importer.
+    #
+    # B3 is resolved (§4.3): the outbox, the streams and the cost ledger are the event port
+    # every block emits through, and now live in `accounts.events`, beneath every importer.
+    #
     # B4 — §17.4's deliverer and its `Notification` row are raised into by Council, agent tasks,
     # seat billing and the usage disclosure: a shared service, not the retention surface. It
     # moves beneath the feature tier; `retention` keeps the Dashboard, the streak and the recap.
@@ -1464,6 +1443,12 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.dependencies",
     "eulen.** -> eulen.accounts.entitlements",
     "eulen.** -> eulen.accounts.errors",
+    "eulen.** -> eulen.accounts.events.activity",
+    "eulen.** -> eulen.accounts.events.memory_outbox",
+    "eulen.** -> eulen.accounts.events.outbox",
+    "eulen.** -> eulen.accounts.events.retry",
+    "eulen.** -> eulen.accounts.events.streams",
+    "eulen.** -> eulen.accounts.events.tinybird",
     "eulen.** -> eulen.accounts.fuse",
     "eulen.** -> eulen.accounts.institutions",
     "eulen.** -> eulen.accounts.ledger",
@@ -1474,6 +1459,7 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.pricing.catalog",
     "eulen.** -> eulen.accounts.pricing.routes",
     "eulen.** -> eulen.accounts.pricing.units",
+    "eulen.** -> eulen.accounts.pricing.vendors",
     "eulen.** -> eulen.accounts.reference",
     "eulen.** -> eulen.accounts.service",
     "eulen.** -> eulen.accounts.storage",
@@ -1506,6 +1492,24 @@ ignore_imports = [
     "eulen.** -> eulen.inference.visual_embedding",
     "eulen.** -> eulen.inference.wire",
 ]
+
+# The platform-services tier's surface (§3.4). Empty until B4 and B5 move into it, and it grows
+# only by an edit here — the admission rule's "two or more blocks need it" is held by
+# `tests/eulen/test_services.py`, which requires every module listed below to have at least two
+# block importers.
+[[tool.importlinter.contracts]]
+id = "services-surface"
+name = "eulen.services is reached only through its frozen public modules"
+type = "protected"
+protected_modules = ["eulen.services"]
+allowed_importers = [
+    "eulen.services",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
+ignore_imports = []
 
 [[tool.importlinter.contracts]]
 id = "knowledge-surface"
@@ -1682,11 +1686,4 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = [
-    "eulen.** -> eulen.analytics.activity",
-    "eulen.** -> eulen.analytics.memory_outbox",
-    "eulen.** -> eulen.analytics.outbox",
-    "eulen.** -> eulen.analytics.streams",
-    "eulen.** -> eulen.analytics.tinybird",
-    "eulen.** -> eulen.analytics.vendors",
-]
+ignore_imports = []

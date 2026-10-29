@@ -56,6 +56,8 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, admitted_work_ceiling
+from eulen.accounts.events.streams import build_streams, register_streams
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.recovery import sweep_agent_runs
@@ -72,8 +74,6 @@ from eulen.analytics.jobs import (
     snapshot_health,
 )
 from eulen.analytics.sender import OutboxSender
-from eulen.analytics.streams import build_streams, register_streams
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,

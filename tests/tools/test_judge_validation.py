@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.evaluation import relevancy, tier2
 from tests.conftest import REPOSITORY_ROOT
 from tools import economics_calibration, judge_validation

@@ -40,11 +40,11 @@ from eulen.accounts.buckets import (
     SpendSource,
 )
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import Event

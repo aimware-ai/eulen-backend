@@ -28,7 +28,7 @@
 # stands between a vendor's published number and a student's charge.
 #
 # Units: model rates are USD per 1,000,000 tokens; vendor rates are USD per 1,000 of the
-# vendor's billing unit (`eulen.analytics.vendors.unit_for`) — a request, a page, a vendor
+# vendor's billing unit (`eulen.accounts.pricing.vendors.unit_for`) — a request, a page, a vendor
 # credit or a hosted-browser minute. Evidence for every entry:
 # `eval/launch/price_catalog_evidence.json` unless the entry names another file.
 

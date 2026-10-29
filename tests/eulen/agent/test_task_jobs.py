@@ -40,6 +40,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import monitoring, recovery, runs, tasks
 from eulen.agent.checkpoint import RunCheckpoint
@@ -58,7 +59,6 @@ from eulen.agent.models import (
     TaskStatus,
 )
 from eulen.agent.runtime import AgentRuntime
-from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection

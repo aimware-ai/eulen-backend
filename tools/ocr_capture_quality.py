@@ -45,7 +45,7 @@ import httpx2
 from PIL import Image, ImageEnhance, ImageFilter
 
 from config import Environment, load_settings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.ingestion.bakeoff import Modality, bootstrap_interval, text_fidelity
 from eulen.knowledge.ingestion.capture import FIDELITY_FLOOR, measure
 from eulen.knowledge.ingestion.parsers import OcrEngine, PageImage

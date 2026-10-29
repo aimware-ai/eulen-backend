@@ -23,8 +23,8 @@ from arq import ArqRedis
 from fastapi import Request
 
 from config.base import AppSettings
+from eulen.accounts.events.streams import AnalyticsStreams
 from eulen.analytics.sender import OutboxSender
-from eulen.analytics.streams import AnalyticsStreams
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.security.ratelimit import RateLimiter

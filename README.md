@@ -697,7 +697,9 @@ instance leaves rotation without anything having to parse JSON.
 
 `eulen/` is the application: a modular monolith whose eleven packages are
 §1's eleven functional areas, so the architecture is legible in the directory
-tree, plus two cross-cutting packages the eleven use rather than belong to —
+tree, plus `eulen/services/`, the platform-services tier holding the code two
+or more blocks need and no block owns (`EULEN_MODULAR_MONOLITH.md` §3.4), and
+two cross-cutting packages the packages use rather than belong to —
 `eulen/observability/`, the logging, redaction, error-reporting and health
 layer they all emit through, and `eulen/data/`, the Postgres, Redis and
 object-storage layer they all store through. Neither holds domain code, and the

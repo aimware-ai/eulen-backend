@@ -48,9 +48,9 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.pricing.catalog import ModelPrice, default_catalog
 from eulen.accounts.pricing.readiness import meter_for
-from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
 from tools.spend import (
     CACHE_BLOCK_TOKENS,

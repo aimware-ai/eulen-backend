@@ -28,7 +28,7 @@ import pytest
 from fastapi import FastAPI
 
 from config import Environment, load_settings
-from eulen.analytics.outbox import EventType, Outbox
+from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.analytics.router import ADMIN_SIGNATURE_HEADER
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE
 from eulen.analytics.runtime import AnalyticsRuntime
@@ -170,7 +170,7 @@ async def stamp_recorded_at(
     """
     from sqlalchemy import update
 
-    from eulen.analytics.outbox import OutboundEvent
+    from eulen.accounts.events.outbox import OutboundEvent
 
     runtime = getattr(app.state, ANALYTICS_STATE)
     assert isinstance(runtime, AnalyticsRuntime)
@@ -232,7 +232,7 @@ async def test_every_event_is_returned_whatever_its_delivery_status(
     async with runtime.database.session() as session:
         from sqlalchemy import update
 
-        from eulen.analytics.outbox import DeliveryStatus, OutboundEvent
+        from eulen.accounts.events.outbox import DeliveryStatus, OutboundEvent
 
         await session.execute(update(OutboundEvent).values(status=DeliveryStatus.FAILED.value))
         await session.commit()

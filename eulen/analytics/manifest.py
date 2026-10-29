@@ -37,16 +37,12 @@ MANIFEST: Final = BlockManifest(
     # minute later, and a fresh deployment's first health snapshot is the one that proves the
     # pipeline works at all.
     schedules=(ensure_analytics_schedules,),
+    # The stream's own settings — the API URL, the token and the four datasources — are the
+    # kernel's now, read by `accounts.events` (B3); a field no block claims is the kernel's (§5.1).
     settings=frozenset(
         {
             "analytics_account_export_rate_limit_per_minute",
-            "analytics_api_url",
-            "analytics_cost_ledger_datasource",
-            "analytics_memory_events_datasource",
             "analytics_reconciliation_rate_limit_per_minute",
-            "analytics_retrieval_datasource",
-            "analytics_token",
-            "analytics_usage_rollup_datasource",
             "track_a_shared_secret",
             "track_a_webhook_url",
         }

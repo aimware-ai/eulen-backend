@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Final
 from urllib.parse import urlsplit
 
-from eulen.analytics.tinybird import EVENTS_PATH
+from eulen.accounts.events.tinybird import EVENTS_PATH
 
 COLLECTOR_TOKEN: Final = "local-collector"
 """The bearer token the collector expects. Not a secret: it authenticates a socket bound

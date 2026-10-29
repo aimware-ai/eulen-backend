@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent import council, deep_research, runs, skills, study_groups, tasks
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
@@ -77,7 +78,6 @@ from eulen.agent.schemas import (
     TaskResponse,
     TaskRunResponse,
 )
-from eulen.analytics.vendors import Vendor
 from eulen.billing.admin import SkillReviewRequest
 from eulen.chat import conductor
 from eulen.chat import service as chat_service

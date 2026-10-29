@@ -269,7 +269,7 @@ class _Flaky:
 
 async def _discover(provider: Any, *, attempts: int, settings: AppSettings) -> Any:
     async with httpx2.AsyncClient() as http:
-        from eulen.analytics.activity import Activity
+        from eulen.accounts.events.activity import Activity
 
         spend = recorder(settings, http, Activity.WEB_SEARCH_EVALUATION)
         found = await harness.discover(
@@ -340,7 +340,7 @@ def test_two_providers_are_contrasted_per_language_and_arm() -> None:
     async def build() -> dict[str, Any]:
         async with httpx2.AsyncClient() as http:
             from config import Environment, load_settings
-            from eulen.analytics.activity import Activity
+            from eulen.accounts.events.activity import Activity
 
             spend = recorder(load_settings(Environment.TEST), http, Activity.WEB_SEARCH_EVALUATION)
             return harness.build_report(
@@ -388,7 +388,7 @@ def test_a_cell_that_was_never_measured_has_no_contrast() -> None:
     async def build() -> dict[str, Any]:
         async with httpx2.AsyncClient() as http:
             from config import Environment, load_settings
-            from eulen.analytics.activity import Activity
+            from eulen.accounts.events.activity import Activity
 
             spend = recorder(load_settings(Environment.TEST), http, Activity.WEB_SEARCH_EVALUATION)
             return harness.build_report(

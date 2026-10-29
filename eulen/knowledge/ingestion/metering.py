@@ -36,8 +36,8 @@ from eulen.accounts.ledger import ModelCall, Purpose, Reservation
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.catalog import UnpricedVendorError
 from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
-from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction

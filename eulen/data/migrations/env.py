@@ -28,6 +28,8 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from config import get_settings
+from eulen.accounts.events.memory_outbox import PendingMemoryEvent
+from eulen.accounts.events.outbox import OutboundEvent
 from eulen.accounts.institutions import Institution, InstitutionEvent, InstitutionSeat
 from eulen.accounts.metering import (
     BalanceMovement,
@@ -53,9 +55,7 @@ from eulen.agent.models import (
     StudyGroupReport,
     TaskRun,
 )
-from eulen.analytics.memory_outbox import PendingMemoryEvent
 from eulen.analytics.models import AccountExport
-from eulen.analytics.outbox import OutboundEvent
 from eulen.billing.models import (
     OveragePurchase,
     SeatFallbackCharge,

@@ -22,7 +22,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from eulen.analytics import streams
+from eulen.accounts.events import streams
 
 
 @pytest.fixture(autouse=True)

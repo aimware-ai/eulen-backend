@@ -82,7 +82,7 @@ This backend serves the Eulen product and nothing else. Its functional areas:
 
 Eulen's backend is a **Python 3.13 / FastAPI application**, deployed as **one codebase running in three process roles** — an HTTP/SSE API process, an async worker process, and a scheduler process — against **Railway Postgres** (primary store, the pgvector template), **Redis** (queues, token buckets, cache, generation streams), **S3-compatible object storage** (attachments, page images, exports), and **Tinybird** (append-only event analytics). Book-library ingestion runs as a **separate, batch-scheduled worker image** with its own heavier dependency set (§10.3). **[DECIDED — Python/FastAPI: `AIMWARE_CONCEPT.md` §4.13; Supabase/Tinybird: §4.4.3, the database having moved to Railway Postgres at launch (founder, 2026-10-06) with Supabase kept as the identity provider only; S3-compatible storage: §4.7.6. Process split and ingestion-image separation: ARCHITECTURE — §32.1]**
 
-This is deliberately **a modular monolith, not a service mesh**. The eleven functional areas in §1 are Python packages with explicit internal interfaces, not independently deployed services. `CLAUDE.md` §2 makes simplicity the default lens; nothing in Eulen's scale projection (§20.4) requires independently scaling one functional area against another, and a distributed system would multiply the failure modes a single team has to reason about. The one exception is the ingestion image, separated because its resource, latency and dependency characteristics are genuinely different — not because it is a different domain. **[ARCHITECTURE — §32.1]**
+This is deliberately **a modular monolith, not a service mesh**. The eleven functional areas in §1 are Python packages with explicit internal interfaces, not independently deployed services; a twelfth package beside them, `eulen/services/`, is the platform-services tier — the code two or more blocks need and no block owns, built from the kernel and never from a block (`EULEN_MODULAR_MONOLITH.md` §3.4). Every package declares itself in a manifest whose `kind` is one of three: `KERNEL` for the fixed kernel, `PLATFORM` for that tier, `FEATURE` for a block. `CLAUDE.md` §2 makes simplicity the default lens; nothing in Eulen's scale projection (§20.4) requires independently scaling one functional area against another, and a distributed system would multiply the failure modes a single team has to reason about. The one exception is the ingestion image, separated because its resource, latency and dependency characteristics are genuinely different — not because it is a different domain. **[ARCHITECTURE — §32.1]**
 
 ```
                             ┌──────────────────────────────────────┐
@@ -3442,7 +3442,7 @@ thing §18.9's register exists to make possible). Leaving it untracked (the foun
 requirement forecloses it).
 
 **Obligation.** The mechanism has since shipped (the closed `Activity` enum,
-`eulen/analytics/activity.py`, emitted on every ledger row; plan §14). While it was
+`eulen/accounts/events/activity.py`, emitted on every ledger row; plan §14). While it was
 pending, an activity that spent before it could be recorded was spend that could not be
 reclassified afterwards — the same failure §9.4's up-front enum exists to prevent — so any
 Group D activity run before then recorded its own spend in its run report, and the

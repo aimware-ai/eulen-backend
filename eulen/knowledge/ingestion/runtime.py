@@ -37,7 +37,7 @@ from typing import Final
 import httpx2
 
 from config.base import AppSettings
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion.azure_ocr import (
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,

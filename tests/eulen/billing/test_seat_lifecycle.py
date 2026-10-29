@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
+from eulen.accounts.events.outbox import EventType, OutboundEvent
 from eulen.accounts.institutions import (
     HeldSeat,
     InstitutionSeat,
@@ -51,7 +52,6 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.analytics.outbox import EventType, OutboundEvent
 from eulen.billing.jobs import CONTEXT_SEATS, SWEEP_INSTITUTIONAL_SEATS, sweep_institutional_seats
 from eulen.billing.models import SeatFallbackCharge, SeatFallbackState
 from eulen.billing.seats import RETRY_WINDOW, SeatLifecycle, give_consent, withdraw_consent

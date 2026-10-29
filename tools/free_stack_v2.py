@@ -54,7 +54,7 @@ import httpx2
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge import routing
 from eulen.knowledge.external import query
 from eulen.knowledge.external.language import (

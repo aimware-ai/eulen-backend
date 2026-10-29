@@ -53,7 +53,7 @@ from typing import Any, Final
 import httpx
 
 from config import Environment, load_settings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from tools import clients
 from tools.spend import DevelopmentSpend, recorder, usage_from
 from tools.thinking_effort import deduplicate

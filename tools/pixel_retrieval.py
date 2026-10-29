@@ -69,7 +69,7 @@ import numpy as np
 
 from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.visual_embedding import provider_input_type
 from eulen.knowledge.corpus import Embedded, EmbedManyFn
 
@@ -928,9 +928,9 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
 
     import httpx2
 
+    from eulen.accounts.events.activity import Activity
+    from eulen.accounts.events.tinybird import build_cost_ledger_stream
     from eulen.accounts.pricing.readiness import meter_for
-    from eulen.analytics.activity import Activity
-    from eulen.analytics.tinybird import build_cost_ledger_stream
     from tools.spend import DevelopmentSpend
 
     key = (

@@ -54,6 +54,8 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
+from eulen.accounts.events.streams import build_streams, register_streams
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.service import compose_departures, register_departure
 from eulen.agent import study_groups
@@ -62,8 +64,6 @@ from eulen.agent.runtime import build_agent_runtime
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
 from eulen.analytics.runtime import build_analytics_runtime
 from eulen.analytics.sender import OutboxSender
-from eulen.analytics.streams import build_streams, register_streams
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE

@@ -19,7 +19,7 @@ from decimal import Decimal
 import httpx2
 import pytest
 
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream, TokenMeasure
 
 API_URL = "https://api.tinybird.example"
 TOKEN = "p.test-token"

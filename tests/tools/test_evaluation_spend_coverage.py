@@ -222,7 +222,7 @@ def test_the_vendors_those_tools_name_are_vendors_the_ledger_knows() -> None:
     identity across the three places a vendor is named, so a join is possible and a typo is a
     failure here rather than a silently missing register line.
     """
-    from eulen.analytics.vendors import Vendor
+    from eulen.accounts.pricing.vendors import Vendor
 
     named = {vendor for vendors in PAID_VENDOR_TOOLS.values() for vendor in vendors}
     assert named <= {vendor.value for vendor in Vendor}

@@ -48,6 +48,7 @@ from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import deep_research, monitoring, runs, scheduling, skills
@@ -61,7 +62,6 @@ from eulen.agent.models import (
     TaskStatus,
 )
 from eulen.agent.research_tools import EmbedFn
-from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import NotificationStream

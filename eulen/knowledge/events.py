@@ -28,7 +28,7 @@ from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.analytics.streams import RetrievalTelemetry, record_retrieval_events
+from eulen.accounts.events.streams import RetrievalTelemetry, record_retrieval_events
 from eulen.data.engine import queue_after_commit
 from eulen.knowledge.models import RetrievalEvent
 from eulen.knowledge.sources import Consultation

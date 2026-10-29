@@ -18,11 +18,11 @@ from typing import Any
 import httpx2
 import pytest
 
+from eulen.accounts.events.activity import Activity, ActivityMisattributedError
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream, VendorMeasure
 from eulen.accounts.pricing import catalog as catalog_module
 from eulen.accounts.pricing.meter import Meter
-from eulen.analytics.activity import Activity, ActivityMisattributedError
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, VendorMeasure
-from eulen.analytics.vendors import Vendor, VendorUnit
+from eulen.accounts.pricing.vendors import Vendor, VendorUnit
 from tools.spend import DevelopmentSpend, Usage
 
 CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"

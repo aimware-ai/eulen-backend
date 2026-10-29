@@ -7,8 +7,11 @@ the jobs the worker runs, the recurring work the scheduler seeds, the settings i
 and text the model sees, what it costs, and what it needs installed. The **kernel** — context
 assembly and the metered provider path, metering, identity and entitlement, and the platform
 beneath them — has one manifest too, so every process role reads a single inventory. But the
-kernel is fixed code and never pluggable: it cannot be disabled (`KernelEnablementError`), and
-nothing extends it except at the extension points §3.3 names.
+kernel is fixed code and never pluggable: it cannot be disabled (`FixedEnablementError`), and
+nothing extends it except at the extension points §3.3 names. The **platform-services tier**
+(§3.4) has a manifest as well, and is fixed in the same way: its services are reached by several
+blocks, so the startup check has to cover them before any block that reaches one serves, and a
+deployment that switched the tier off would leave those blocks' ports unfilled.
 
 **Registered by explicit import, never discovered.** `eulen/registry.py` imports every manifest by
 name. A manifest is therefore an ordinary reference that `mypy`, `lint-imports` and the dead-code
@@ -44,12 +47,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from importlib.util import find_spec
-from typing import Any
+from typing import Any, assert_never
 
 from fastapi import APIRouter
 
 from config.base import AppSettings
 from eulen.accounts.metering import Action
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.inference.tools import ToolDefinition
 
@@ -64,28 +68,56 @@ replicas racing at boot insert one row between them (§24.4)."""
 
 
 class BlockKind(StrEnum):
-    """Whether a manifest describes the fixed kernel or a feature block (§3)."""
+    """What a manifest describes: the fixed kernel, the platform-services tier, or a feature block
+    (§3.1, §3.4).
+
+    Three kinds, and the difference that decides behaviour is whether the manifest may be switched
+    off: `KERNEL` and `PLATFORM` are fixed, `FEATURE` is not.
+    """
 
     KERNEL = "kernel"
+    PLATFORM = "platform"
     FEATURE = "feature"
+
+    @property
+    def fixed(self) -> bool:
+        """Whether manifests of this kind take no `enabled` predicate.
+
+        The kernel is what every block stands on, and the tier is what blocks reach through ports
+        the composition root fills; disabling either would leave the blocks above it unfilled.
+
+        A `match` with `assert_never` behind it, like `accounts.pricing.vendors.unit_for`: a
+        fourth kind that has not said whether it is fixed is a `mypy --strict` error rather than
+        a silent fallthrough into "disableable".
+        """
+        match self:
+            case BlockKind.KERNEL | BlockKind.PLATFORM:
+                return True
+            case BlockKind.FEATURE:
+                return False
+        assert_never(self)
 
 
 def always_enabled(_settings: AppSettings) -> bool:
-    """The default enablement, and the only one the kernel may have: on in every deployment."""
+    """The default enablement, and the only one a fixed manifest may have: on in every
+    deployment."""
     return True
 
 
-class KernelEnablementError(ValueError):
-    """A kernel manifest was given an enablement predicate.
+class FixedEnablementError(ValueError):
+    """A fixed manifest — the kernel's or the platform tier's — was given an enablement predicate.
 
     The kernel is what every block stands on — the one metered provider path, the credit engine,
     the authorization boundary — so a deployment without it is not a smaller product but an
-    unmetered or unauthenticated one. Refused when the manifest is built, which is at import.
+    unmetered or unauthenticated one. The tier is what the blocks reach through ports the
+    composition root fills, so a deployment without it starts with those ports empty. Refused
+    when the manifest is built, which is at import.
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, kind: BlockKind) -> None:
         self.name = name
-        super().__init__(f"The kernel manifest {name!r} cannot be disabled; drop its `enabled`.")
+        self.kind = kind
+        super().__init__(f"The {kind} manifest {name!r} cannot be disabled; drop its `enabled`.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -93,9 +125,11 @@ class BlockManifest:
     """Everything one block contributes to the running system (§5.1)."""
 
     name: str
-    """The block's name: its package under `eulen/`, or `kernel`."""
+    """The manifest's name: its package under `eulen/`, or `kernel`."""
 
     kind: BlockKind = BlockKind.FEATURE
+    """What this manifest describes: a feature block, unless it is the kernel's or the platform
+    tier's. A fixed kind (`BlockKind.fixed`) refuses an `enabled` predicate."""
 
     routes: tuple[APIRouter, ...] = ()
     """The routers the API mounts and publishes, in mount order."""
@@ -130,11 +164,9 @@ class BlockManifest:
     bound before the work runs and settled at what it cost, by the kernel's credit engine; every
     action belongs to exactly one block."""
 
-    vendors: frozenset[str] = frozenset()
-    """The vendor billing units the block's work incurs, by their wire values in
-    `accounts/pricing/catalog.toml` (`eulen.analytics.vendors.Vendor`). Strings rather than the enum
-    until it moves beneath the blocks (§4.3, B2): the manifest type sits below every block, and the
-    enum's package is one of them."""
+    vendors: frozenset[Vendor] = frozenset()
+    """The vendor billing units the block's work incurs, each priced in
+    `accounts/pricing/catalog.toml`."""
 
     requires: tuple[str, ...] = ()
     """Modules the block imports lazily and cannot run without, probed with `find_spec` by every
@@ -146,8 +178,8 @@ class BlockManifest:
     block available: `require_available` decides that."""
 
     def __post_init__(self) -> None:
-        if self.kind is BlockKind.KERNEL and self.enabled is not always_enabled:
-            raise KernelEnablementError(self.name)
+        if self.kind.fixed and self.enabled is not always_enabled:
+            raise FixedEnablementError(self.name, self.kind)
 
 
 class BlockState(StrEnum):

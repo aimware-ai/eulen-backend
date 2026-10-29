@@ -19,7 +19,7 @@ import httpx2
 import pytest
 
 from config.base import AppSettings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.inference.client import ProviderRejectedRequestError, WireContractViolationError
 from tests.eulen.inference.conftest import API_KEY
 from tools import stop_visual

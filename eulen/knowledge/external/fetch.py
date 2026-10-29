@@ -90,7 +90,7 @@ from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession
 
 from eulen.accounts.pricing.bounds import billed_minutes
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external import antibot, throttle
 from eulen.knowledge.external.boundary import (
     PDF_CONTENT_TYPES,

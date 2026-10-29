@@ -68,11 +68,11 @@ from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.metering import CreditLedgerEntry
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
 from eulen.chat.models import Generation
 from eulen.chat.runtime import build_embedder, memory_lexing

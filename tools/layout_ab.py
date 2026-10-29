@@ -56,7 +56,7 @@ from sqlalchemy import select
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.chat.models import Generation, MessageCitation
 from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import GenerationStream

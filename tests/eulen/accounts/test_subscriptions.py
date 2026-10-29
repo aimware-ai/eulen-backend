@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import select
 
 from eulen.accounts.entitlements import effective_tier, entitlements_for, is_dormant
+from eulen.accounts.events.outbox import EventType, OutboundEvent
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     EntitlementSnapshot,
@@ -28,7 +29,6 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.analytics.outbox import EventType, OutboundEvent
 from eulen.data.engine import Database
 
 pytestmark = pytest.mark.usefixtures("database")

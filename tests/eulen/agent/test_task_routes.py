@@ -19,6 +19,7 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent.models import (
     ScheduleKind,
@@ -32,7 +33,6 @@ from eulen.agent.models import (
 )
 from eulen.agent.runtime import AgentRuntime
 from eulen.agent.tasks import RUN_SCHEDULED_TASK
-from eulen.analytics.vendors import Vendor
 from eulen.data.scheduling import DueWork
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from tests.conftest import StubIdentityProvider, bearer

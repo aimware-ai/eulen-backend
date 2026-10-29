@@ -113,7 +113,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from eulen.accounts.credits import CreditService
-from eulen.analytics.vendors import billed_as
+from eulen.accounts.pricing.vendors import billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.charging import charge_vendor, charger
 from eulen.knowledge.external import candidate_ranking, plans, query

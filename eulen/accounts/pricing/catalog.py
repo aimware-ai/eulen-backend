@@ -44,7 +44,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
-from eulen.analytics.vendors import Vendor, VendorUnit, unit_for
+from eulen.accounts.pricing.vendors import Vendor, VendorUnit, unit_for
 
 CATALOG_PATH: Final = Path(__file__).with_name("catalog.toml")
 LOCK_PATH: Final = Path(__file__).with_name("catalog.lock")

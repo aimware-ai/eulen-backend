@@ -73,8 +73,8 @@ from urllib.parse import unquote, urlsplit
 import httpx2
 
 from config import Environment, load_settings
-from eulen.analytics.activity import Activity
-from eulen.analytics.vendors import Vendor
+from eulen.accounts.events.activity import Activity
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external.credibility import normalise_doi
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.guard import normalise_url

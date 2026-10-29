@@ -282,7 +282,7 @@ async def test_two_billed_reads_asking_at_once_both_extend_the_hold(
     import uuid
 
     from eulen.accounts.pricing.units import hold_credits, usd_of
-    from eulen.analytics.vendors import Vendor
+    from eulen.accounts.pricing.vendors import Vendor
     from eulen.knowledge import sources
     from eulen.knowledge.external.websearch import SearchMeter
 

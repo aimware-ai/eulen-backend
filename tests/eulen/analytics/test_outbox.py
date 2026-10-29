@@ -23,8 +23,8 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.analytics import outbox
-from eulen.analytics.outbox import (
+from eulen.accounts.events import outbox
+from eulen.accounts.events.outbox import (
     SCHEMA_VERSION,
     DeliveryStatus,
     EventType,
