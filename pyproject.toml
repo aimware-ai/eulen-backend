@@ -1251,11 +1251,10 @@ ignore_imports = [
     # remaining reader of `agent`'s tables, and it stops being one when the export port
     # passes each block's contribution through (D6), which is B9's.
     "eulen.analytics.account_export -> eulen.agent.models",
-    # B8 — `knowledge` reaches up into `memory`: the re-embed sweep re-embeds remembered facts.
-    # The sweep's memory half moves to `memory`. §10.13's offline memory harness was the other
-    # half of this block and no longer is: D4 moved it under `tools/`, outside the layers.
-    "eulen.knowledge.reembed -> eulen.memory.models",
-    "eulen.knowledge.reembed -> eulen.memory.service",
+    # B8 is resolved (§4.3): the re-embed command and its facts' half live in `memory.reembed`,
+    # which reaches `knowledge.reembed`'s corpus half downward, and D4 moved §10.13's offline
+    # memory harness under `tools/`, outside the layers.
+    #
     # B9 — `agent.router` verifies a skill review with billing's signed-request model, and the
     # account export reads billing's rows. Signed administrative requests are a kernel concern
     # (`security.signed_requests` already verifies them); the export reads through billing.
@@ -1539,6 +1538,9 @@ ignore_imports = [
     "eulen.** -> eulen.knowledge.models",
     "eulen.** -> eulen.knowledge.passages",
     "eulen.** -> eulen.knowledge.ranking",
+    # B8: the corpus half of §32.14's re-embedding, which `memory.reembed`'s command runs beside
+    # the facts' half — the command sits in `memory`, above both stores.
+    "eulen.** -> eulen.knowledge.reembed",
     "eulen.** -> eulen.knowledge.retrieval",
     "eulen.** -> eulen.knowledge.routing",
     "eulen.** -> eulen.knowledge.runtime",

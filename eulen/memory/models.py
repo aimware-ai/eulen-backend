@@ -72,7 +72,7 @@ model is `Qwen/Qwen3-Embedding-0.6B`, called with plain text on both sides, whos
 output is 1024. §22.1 makes an English-only embedding unusable by definition, and every
 multilingual candidate the provisioned inference account serves — `BAAI/bge-m3`,
 `intfloat/multilingual-e5-large`, `Qwen/Qwen3-Embedding-0.6B` — returns 1024, so the switch
-from bge-m3 was a configuration change (§30.3) and a re-embedding (`knowledge.reembed`),
+from bge-m3 was a configuration change (§30.3) and a re-embedding (`memory.reembed`),
 not a migration.
 """
 
@@ -272,7 +272,7 @@ class UserMemory(Base, UserScopedMixin):
     Two vectors of the same dimension from two models are not interchangeable, so retrieval
     ranks a fact by its vector only when the turn's query was embedded by the same model. A
     change of `EMBEDDING_MODEL` therefore degrades a fact to its keyword and recency arms
-    rather than ranking it by a meaningless cosine, until `knowledge.reembed` gives it a vector
+    rather than ranking it by a meaningless cosine, until `memory.reembed` gives it a vector
     from the configured model.
     """
 
