@@ -15,9 +15,21 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import time
 
-from eulen.security.signed_requests import TOLERANCE_SECONDS, material, verify_operator
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+from eulen.security.signed_requests import (
+    OPERATOR_SIGNATURE_HEADER,
+    TOLERANCE_SECONDS,
+    material,
+    operator_signature,
+    verify_operator,
+)
 
 SECRET = "a-shared-secret-for-the-suite"
 BODY = b'{"event_id":"e-1"}'
@@ -174,3 +186,93 @@ def test_the_material_is_the_documented_bytes() -> None:
     """`material` is the one place the shape is written down, and the signer above has an
     independent copy of it: if the two disagree, every test here fails."""
     assert material("1000", "get", TARGET, BODY) == (f"1000.GET {TARGET}.".encode() + BODY)
+
+
+# ------------------------------------------------- the dependency every surface declares ---
+
+PROTECTED = "/internal/v1/protected"
+
+
+class _Payload(BaseModel):
+    """A body the route would validate, so a refusal can be shown to come before validation."""
+
+    count: int
+
+
+def _client(secret: str | None) -> tuple[TestClient, list[int]]:
+    """An application with one route behind `operator_signature`, and the calls it ran."""
+    ran: list[int] = []
+    app = FastAPI()
+    require = operator_signature(lambda _request: secret, surface="suite")
+
+    @app.post(PROTECTED, dependencies=[Depends(require)])
+    async def protected(payload: _Payload) -> dict[str, int]:
+        ran.append(payload.count)
+        return {"count": payload.count}
+
+    return TestClient(app), ran
+
+
+def _signed(body: bytes, secret: str = SECRET, *, at: int | None = None) -> dict[str, str]:
+    return {
+        "Content-Type": "application/json",
+        OPERATOR_SIGNATURE_HEADER: header(
+            secret, method="POST", target=PROTECTED, body=body, at=at
+        ),
+    }
+
+
+def test_a_request_signed_over_itself_reaches_the_route() -> None:
+    client, ran = _client(SECRET)
+    body = b'{"count": 3}'
+
+    response = client.post(PROTECTED, content=body, headers=_signed(body))
+
+    assert response.status_code == 200
+    assert ran == [3]
+
+
+def test_every_refusal_is_a_bare_401_that_never_reaches_the_route(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The factory's refusal path: an absent header, a malformed one, a stale timestamp, the
+    wrong secret, a signature over another body, and a surface with no secret configured are
+    all the same bare `401`, logged once with the surface's name, and the handler never runs."""
+    body = b'{"count": 3}'
+    now = int(time.time())
+    refused = [
+        (SECRET, {"Content-Type": "application/json"}),
+        (SECRET, {"Content-Type": "application/json", OPERATOR_SIGNATURE_HEADER: "garbled"}),
+        (SECRET, _signed(body, at=now - TOLERANCE_SECONDS - 1)),
+        (SECRET, _signed(body, "another-secret")),
+        (SECRET, _signed(b'{"count": 4}')),
+        (None, _signed(body)),
+    ]
+
+    for secret, headers in refused:
+        client, ran = _client(secret)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="eulen.security.signed_requests"):
+            response = client.post(PROTECTED, content=body, headers=headers)
+
+        assert response.status_code == 401, headers
+        assert response.json() == {"detail": "Unauthorized"}
+        assert ran == []
+        [record] = caplog.records
+        assert record.getMessage() == "Signed request refused"
+        assert record.__dict__["surface"] == "suite"
+
+
+def test_an_unsigned_request_is_refused_before_its_body_is_validated() -> None:
+    """A dependency resolves before FastAPI validates the body, so an unsigned caller sending
+    a malformed payload learns nothing about the schema from a `422`."""
+    client, ran = _client(SECRET)
+
+    response = client.post(
+        PROTECTED,
+        content=b'{"count": "not a number"}',
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 401
+    assert ran == []

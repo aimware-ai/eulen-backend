@@ -19,16 +19,26 @@ Everything else is §23.2's, for its reasons: HMAC-SHA256, hex, a 300-second tol
 timestamp inside the signed material, constant-time comparison, every `v1=` value tried (so
 a secret can be rotated), and one `False` for every failure, an absent secret included —
 absent means unavailable, never open (§32.44, §21.1).
+
+**One refusal for every operator surface** (`operator_signature`). Each surface that takes a
+signed request — provisioning and the institutional lifecycle in `billing`, the community-skill
+review in `agent` — declares a dependency built here with its own secret, so the check, its log
+line and its bare `401` are one implementation rather than one copy per surface
+(`EULEN_MODULAR_MONOLITH.md` B9).
 """
 
 from __future__ import annotations
 
 import hmac
+import logging
 import time
+from collections.abc import Awaitable, Callable
 from hashlib import sha256
-from typing import Final
+from typing import Annotated, Final
 
-from fastapi import Request
+from fastapi import Header, HTTPException, Request, status
+
+logger = logging.getLogger(__name__)
 
 OPERATOR_SIGNATURE_HEADER: Final = "X-Eulen-Admin-Signature"
 """The header an operator surface reads, in `t=<unix-ts>,v1=<hex hmac-sha256>` format."""
@@ -93,10 +103,52 @@ def verify_operator(
     )
 
 
+type SecretOf = Callable[[Request], str | None]
+"""Where a surface's secret is read from, per request — its runtime's settings, typically."""
+
+
+def operator_signature(secret_of: SecretOf, *, surface: str) -> Callable[..., Awaitable[None]]:
+    """A FastAPI dependency refusing anything that is not a valid signed request to `surface`,
+    signed with the secret `secret_of` reads.
+
+    A **dependency**, not the first line of each handler, and that placement is the point:
+    FastAPI resolves dependencies before it validates a request body, so an unsigned call is
+    refused before its payload is parsed. Verifying inside the handler would let an unsigned
+    caller learn the schema from a `422` — the same leak §5.3's authorization sweep asserts
+    against for every `/v1` route.
+
+    One outcome for every failure — absent secret, absent or malformed header, stale
+    timestamp, wrong signature — because the caller is a machine and the differences between
+    those cases are useful only to someone attacking the surface. A bare status, with no typed
+    bilingual body: the caller is an operator's tooling, not a student, and these surfaces are
+    outside the product API whose error envelope §26.3 defines.
+    """
+
+    async def require(
+        request: Request,
+        signature: Annotated[str | None, Header(alias=OPERATOR_SIGNATURE_HEADER)] = None,
+    ) -> None:
+        secret = secret_of(request)
+        body = await request.body()
+        if not verify_operator(
+            secret,
+            signature,
+            method=request.method,
+            target=request_target(request),
+            body=body,
+        ):
+            logger.warning("Signed request refused", extra={"surface": surface})
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+    return require
+
+
 __all__ = [
     "OPERATOR_SIGNATURE_HEADER",
     "TOLERANCE_SECONDS",
+    "SecretOf",
     "material",
+    "operator_signature",
     "request_target",
     "verify_operator",
 ]
