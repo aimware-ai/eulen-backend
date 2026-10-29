@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import Recorded
@@ -118,6 +118,73 @@ async def _turn_dimensions(
     )
 
 
+def candidate_from(message: MessageRow) -> str | None:
+    """The extractable text of a turn, or `None` where there is none (§11.8).
+
+    **The security boundary, as a function that cannot be talked out of it.** Only a
+    `user` role message is a candidate: §11.8 is explicit that content arriving from an
+    externally fetched document or a tool result is never a memory-extraction candidate,
+    and the roles that carry such content are exactly the ones refused here.
+
+    A caller cannot pass a document's text directly either, because the parameter is a
+    persisted message row rather than a string — the type is part of the boundary.
+
+    It lives here rather than in `memory` because it is a rule about *this* block's rows:
+    what a turn is, which roles it has and whether it was deleted are all `chat`'s to say,
+    and a lower layer reading these columns upward was the edge `EULEN_MODULAR_MONOLITH.md`
+    B7 removes.
+    """
+    if message.role is not MessageRole.USER:
+        return None
+    if message.deleted_at is not None:
+        # A student who deleted a turn has withdrawn it from Eulen's view of them
+        # (§7.4), and extracting a lasting fact from it afterwards would be the one
+        # place soft delete failed to mean what it says.
+        return None
+    content = message.content.strip()
+    return content or None
+
+
+def stale_turn(message: MessageRow, context_changed_at: datetime | None) -> bool:
+    """Whether the student's university or major changed after this message was written.
+
+    Such a message was written under a context the profile no longer names, and the job that
+    reads it reads the profile as it stands now. Anchoring what it learns to that profile
+    would file a fact about the old programme under the new one, where it would be applied
+    to every answer; anchoring it to nothing would apply it everywhere. Neither is true, and
+    the honest outcome is to decline: a durable fact is one the student will say again, and a
+    wrongly filed one is applied until they notice (§11.7).
+
+    Compared on the instants alone: `context_changed_at` is set by the same transaction that
+    changes the ids, so a message stored before it is a message the change postdates.
+    """
+    return context_changed_at is not None and message.created_at < context_changed_at
+
+
+async def claim(session: AsyncSession, message_id: uuid.UUID, at: datetime) -> bool:
+    """Claim a turn for extraction, or report that it was already claimed (§11.3).
+
+    One conditional `UPDATE`, which is the whole of the idempotency guarantee: two workers
+    racing on the same turn produce one winner, and a retried job finds nothing to claim.
+    Testing and setting in separate statements would leave exactly the window that makes a
+    duplicated fact possible.
+
+    `memory_extracted_at` is a column on this block's own `messages` row, so the claim is
+    made by the block that owns it (§11.3, `EULEN_MODULAR_MONOLITH.md` B7).
+    """
+    result = await session.execute(
+        update(MessageRow)
+        .where(MessageRow.id == message_id, MessageRow.memory_extracted_at.is_(None))
+        .values(memory_extracted_at=at)
+        .returning(MessageRow.id)
+    )
+    await session.flush()
+    # `RETURNING` rather than `rowcount`: the driver's row count is typed as optional on
+    # a generic `Result`, and a claim that cannot be read back is a claim nobody can act
+    # on. One row means this worker won it; none means somebody already had.
+    return result.scalars().first() is not None
+
+
 async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     """§11.3's ADD / UPDATE / DELETE / NOOP judge, for one turn.
 
@@ -147,21 +214,21 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         message = await session.get(MessageRow, turn_id)
         if message is None:
             return "missing"
-        candidate = lifecycle.candidate_from(message)
+        candidate = candidate_from(message)
         if candidate is None:
             return "not_a_candidate"
         thread = await session.get(Thread, message.thread_id)
         if thread is None:  # pragma: no cover — a message always has its thread
             return "missing"
         user_id = service.author_of(message, thread)
-        if not await lifecycle.claim(session, turn_id, lifecycle.now()):
+        if not await claim(session, turn_id, lifecycle.now()):
             return "already_extracted"
 
     async with runtime.database.session() as session:
         student = await session.get(User, user_id)
         if student is None:  # pragma: no cover — a message's author is an account
             return "missing"
-        if lifecycle.stale_turn(message, student.context_changed_at):
+        if stale_turn(message, student.context_changed_at):
             # Written under a university or major the profile no longer names (§11.7): its
             # facts cannot be anchored to a context truthfully, so none are taken. Declined
             # before anything is spent, and the claim above keeps it declined.

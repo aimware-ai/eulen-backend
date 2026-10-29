@@ -24,7 +24,6 @@ Eulen remembers" untrue in exactly the case where a student is most likely to as
 
 from __future__ import annotations
 
-import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
@@ -39,11 +38,9 @@ from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.models import Language, Major, University, User
 from eulen.accounts.reference import Entity, display_name
-from eulen.chat.runtime import runtime_of as chat_runtime_of
 from eulen.memory import service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor, MemoryCategory, StudentContext
-
-logger = logging.getLogger(__name__)
+from eulen.memory.runtime import memory_runtime
 
 router = APIRouter(prefix="/v1", tags=["memory"])
 
@@ -218,23 +215,6 @@ def _unmet(anchor: MemoryAnchor, context: StudentContext) -> errors.ApiError | N
     )
 
 
-async def _embed_later(request: Request, memory_id: uuid.UUID) -> None:
-    """Enqueue the fact's embedding, charged to the student who wrote it (§11.4, §18.9).
-
-    After the write commits, so the job always finds the row. With no broker the fact simply
-    stays rankable on its other two arms (§11.6) — a write is never refused over its vector.
-    """
-    chat = chat_runtime_of(request)
-    if chat.embed is None or chat.queue is None or chat.queue_of is None:
-        return
-    try:
-        await chat.queue.enqueue_job(
-            "embed_memory", str(memory_id), panel=True, _queue_name=chat.queue_of("embed_memory")
-        )
-    except Exception:
-        logger.warning("A fact's embedding could not be enqueued; it ranks without one")
-
-
 @router.get("/memories", summary="What Eulen remembers")
 async def list_memories(request: Request, principal: PrincipalDep) -> MemoryPage:
     """The panel's whole read (§11.4).
@@ -311,7 +291,8 @@ async def create_memory(
             [service.Held(memory=memory, applies_now=service.holds(memory, context))],
             arabic=arabic,
         )
-    await _embed_later(request, rendered.id)
+    # Queued after the write committed, so the job always finds the row (§11.4, §18.9).
+    await memory_runtime(request).dispatch_embedding(rendered.id)
     return rendered
 
 
@@ -366,7 +347,7 @@ async def edit_memory(
             arabic=arabic,
         )
     if patch.content is not None:
-        await _embed_later(request, memory_id)
+        await memory_runtime(request).dispatch_embedding(memory_id)
     return rendered
 
 
