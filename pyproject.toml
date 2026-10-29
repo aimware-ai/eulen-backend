@@ -1244,14 +1244,6 @@ ignore_imports = [
     # remaining reader of `agent`'s tables, and it stops being one when the export port
     # passes each block's contribution through (D6), which is B9's.
     "eulen.analytics.account_export -> eulen.agent.models",
-    # B7 — `knowledge` reaches up into `chat`: the stalled-ingestion sweep lives in `knowledge`
-    # but ends chat's attachment rows. `chat` passes what it needs down, or the job moves to the
-    # block that owns the row. Four edges are gone: the ingestion job takes chat's ingestor as a
-    # structural protocol, the memory panel's schemas live in `memory.router`, the extraction
-    # rules that read a turn's columns moved to `chat/jobs.py` with the job that applies them,
-    # and the panel asks for a fact's embedding through a callable `main` hands it rather than
-    # reaching for chat's runtime.
-    "eulen.knowledge.jobs -> eulen.chat.attachments",
     # B8 — `knowledge` reaches up into `memory`: the re-embed sweep re-embeds remembered facts.
     # The sweep's memory half moves to `memory`. §10.13's offline memory harness was the other
     # half of this block and no longer is: D4 moved it under `tools/`, outside the layers.

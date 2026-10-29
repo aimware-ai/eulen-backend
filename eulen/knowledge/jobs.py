@@ -48,11 +48,11 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
@@ -170,6 +170,21 @@ async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
     return removed
 
 
+class StalledAttachments(Protocol):
+    """The one write this package makes to `chat`'s attachment table (§4.3 B7).
+
+    `chat` owns the row, so the sweep ends it in `chat`'s own words and this module states the
+    shape rather than importing the table: `chat.ingestion.AttachmentStore` satisfies it
+    structurally, and the worker hands that store to `IngestionSweep`. It takes this module's
+    session so both halves of the sweep commit together, exactly as they did when the statement
+    lived here.
+    """
+
+    async def end_stalled(self, session: AsyncSession, *, cutoff: datetime, now: datetime) -> int:
+        """End every attachment non-terminal since before `cutoff`; return how many."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class IngestionSweep:
     """What the stalled-ingestion sweep needs."""
@@ -179,6 +194,9 @@ class IngestionSweep:
     horizon: timedelta
     """How long an ingestion may sit non-terminal before it is declared dead — the hold's
     lease, so the two sweeps agree about when a job is no longer alive."""
+
+    attachments: StalledAttachments
+    """`chat`'s half of the sweep, which ends the attachment rows (§4.3 B7)."""
 
 
 async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
@@ -199,18 +217,7 @@ async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
 
     cutoff = now - sweep.horizon
     async with sweep.database.session() as session:
-        attachments = await session.execute(
-            update(Attachment)
-            .where(
-                Attachment.ingest_status.in_((IngestStatus.PENDING, IngestStatus.PROCESSING)),
-                Attachment.ingest_status_changed_at < cutoff,
-            )
-            .values(
-                ingest_status=IngestStatus.FAILED,
-                ingest_status_changed_at=now,
-                error_reason=IngestErrorReason.INTERRUPTED,
-            )
-        )
+        attachments = await sweep.attachments.end_stalled(session, cutoff=cutoff, now=now)
         items = await session.execute(
             update(LibraryItem)
             .where(
@@ -225,7 +232,7 @@ async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
                 error_reason=IngestErrorReason.INTERRUPTED,
             )
         )
-    ended = int(getattr(attachments, "rowcount", 0) or 0) + int(getattr(items, "rowcount", 0) or 0)
+    ended = attachments + int(getattr(items, "rowcount", 0) or 0)
     if ended:
         logger.warning(
             "Stalled ingestions were ended",
@@ -255,6 +262,7 @@ __all__ = [
     "SWEEP_SUPERSEDED_CHUNKS",
     "CorpusRetention",
     "IngestionSweep",
+    "StalledAttachments",
     "ensure_corpus_schedules",
     "sweep_stalled_ingestions",
     "sweep_superseded_chunks",

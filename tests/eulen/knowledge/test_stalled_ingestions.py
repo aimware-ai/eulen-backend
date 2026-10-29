@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from eulen.accounts.models import User
 from eulen.chat.attachments import Attachment, IngestStatus
+from eulen.chat.ingestion import AttachmentStore
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.scheduling import DueWork
@@ -46,7 +47,11 @@ async def owner(database: Database) -> uuid.UUID:
 
 
 def _context(database: Database) -> dict[str, object]:
-    return {CONTEXT_INGESTION_SWEEP: IngestionSweep(database=database, horizon=HORIZON)}
+    return {
+        CONTEXT_INGESTION_SWEEP: IngestionSweep(
+            database=database, horizon=HORIZON, attachments=AttachmentStore(database)
+        )
+    }
 
 
 async def _attachment(
