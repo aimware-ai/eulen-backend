@@ -43,8 +43,8 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import ComputePurpose, ModelCall
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection

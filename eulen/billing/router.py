@@ -49,6 +49,7 @@ from eulen.accounts import errors
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
 from eulen.accounts.dependencies import Principal, PrincipalDep, runtime_of
+from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.institutions import HeldSeat, cover, held_seat, institution_of, redeem
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.subscriptions import (
@@ -61,7 +62,6 @@ from eulen.accounts.subscriptions import (
     record_identity,
     resolve,
 )
-from eulen.analytics.outbox import EventType, Outbox
 from eulen.billing.jobs import PROCESS_STRIPE_EVENT
 from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import billing_runtime

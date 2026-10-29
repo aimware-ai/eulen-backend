@@ -28,7 +28,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.analytics import streams
+from eulen.accounts.events import streams
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, events, ranking
 from eulen.knowledge.models import (

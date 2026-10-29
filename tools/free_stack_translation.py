@@ -45,7 +45,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Final
 
 from config import load_settings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.external import query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.providers.arxiv import ArxivProvider

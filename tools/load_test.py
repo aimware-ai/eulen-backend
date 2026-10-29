@@ -77,8 +77,8 @@ from urllib.parse import urlsplit
 import httpx2
 
 from config import Environment, load_settings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
-from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
 from eulen.observability.logging import build_redactor
 from tools.evidence import (

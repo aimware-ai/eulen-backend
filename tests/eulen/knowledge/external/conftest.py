@@ -24,10 +24,10 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.analytics.activity import Activity
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import plans
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy

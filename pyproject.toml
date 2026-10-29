@@ -1211,18 +1211,9 @@ ignore_imports = [
     # B2 is resolved (§4.3): `Vendor` and `VendorUnit` are the price catalogue's vocabulary, and
     # now live in `accounts.pricing.vendors`, beneath every importer.
     #
-    # B3 — the transactional outbox and the stream sinks are the event port every block emits
-    # through (§23.3, §4.5), so they belong beneath every block. They move into the kernel;
-    # `analytics` keeps delivery, reconciliation and the account export.
-    "eulen.accounts.credits -> eulen.analytics.activity",
-    "eulen.accounts.credits -> eulen.analytics.tinybird",
-    "eulen.accounts.service -> eulen.analytics.outbox",
-    "eulen.accounts.subscriptions -> eulen.analytics.outbox",
-    "eulen.billing.router -> eulen.analytics.outbox",
-    "eulen.knowledge.events -> eulen.analytics.streams",
-    "eulen.knowledge.ingest -> eulen.analytics.tinybird",
-    "eulen.knowledge.reembed -> eulen.analytics.tinybird",
-    "eulen.memory.service -> eulen.analytics.memory_outbox",
+    # B3 is resolved (§4.3): the outbox, the streams and the cost ledger are the event port
+    # every block emits through, and now live in `accounts.events`, beneath every importer.
+    #
     # B4 — §17.4's deliverer and its `Notification` row are raised into by Council, agent tasks,
     # seat billing and the usage disclosure: a shared service, not the retention surface. It
     # moves beneath the feature tier; `retention` keeps the Dashboard, the streak and the recap.
@@ -1448,6 +1439,12 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.dependencies",
     "eulen.** -> eulen.accounts.entitlements",
     "eulen.** -> eulen.accounts.errors",
+    "eulen.** -> eulen.accounts.events.activity",
+    "eulen.** -> eulen.accounts.events.memory_outbox",
+    "eulen.** -> eulen.accounts.events.outbox",
+    "eulen.** -> eulen.accounts.events.retry",
+    "eulen.** -> eulen.accounts.events.streams",
+    "eulen.** -> eulen.accounts.events.tinybird",
     "eulen.** -> eulen.accounts.fuse",
     "eulen.** -> eulen.accounts.institutions",
     "eulen.** -> eulen.accounts.ledger",
@@ -1667,10 +1664,4 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = [
-    "eulen.** -> eulen.analytics.activity",
-    "eulen.** -> eulen.analytics.memory_outbox",
-    "eulen.** -> eulen.analytics.outbox",
-    "eulen.** -> eulen.analytics.streams",
-    "eulen.** -> eulen.analytics.tinybird",
-]
+ignore_imports = []

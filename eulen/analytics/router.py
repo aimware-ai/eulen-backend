@@ -69,9 +69,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import literal, select, tuple_
 
 from eulen.accounts import errors
+from eulen.accounts.events.outbox import OutboundEvent
 from eulen.analytics import account_export
 from eulen.analytics.models import AccountExport, AccountExportStatus
-from eulen.analytics.outbox import OutboundEvent
 from eulen.analytics.runtime import AnalyticsRuntime, runtime_of
 from eulen.analytics.sender import envelopes
 from eulen.analytics.signing import SIGNATURE_HEADER

@@ -24,8 +24,8 @@ import httpx2
 import pytest
 
 from config import Environment, load_settings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
-from eulen.analytics.activity import Activity
 from tools import evidence, ledger, load_test, prefix_cache, spend
 
 CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
@@ -299,7 +299,7 @@ def stream_over(rows: list[dict[str, Any]]) -> Any:
     globally: what the tool must get right is the arithmetic over what the stream returns,
     and a global patch would also intercept clients these tests do not own.
     """
-    from eulen.analytics.tinybird import CostLedgerStream
+    from eulen.accounts.events.tinybird import CostLedgerStream
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json={"data": rows})
@@ -440,7 +440,7 @@ async def test_the_register_reports_no_measurement_when_the_stream_does_not_answ
     def respond(_request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(503)
 
-    from eulen.analytics.tinybird import CostLedgerStream
+    from eulen.accounts.events.tinybird import CostLedgerStream
 
     monkeypatch.setattr(
         ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
@@ -534,7 +534,7 @@ def test_the_ledger_cli_prints_json(capsys: pytest.CaptureFixture[str]) -> None:
 
 def stream_answering(route: Any) -> Any:
     """A `CostLedgerStream` whose aggregates are answered per query by `route(query)`."""
-    from eulen.analytics.tinybird import CostLedgerStream
+    from eulen.accounts.events.tinybird import CostLedgerStream
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json={"data": route(request.url.params["q"])})

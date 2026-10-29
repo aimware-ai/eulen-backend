@@ -17,13 +17,13 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from eulen.accounts.events.tinybird import DailyTotals
 from eulen.accounts.ledger import Line, write_lines
 from eulen.accounts.metering import Attribution, LineKind
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics import jobs as analytics_jobs
 from eulen.analytics import reconciliation
-from eulen.analytics.tinybird import DailyTotals
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from tests.eulen.analytics.test_activity import stream, totals_transport

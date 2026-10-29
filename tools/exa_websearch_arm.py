@@ -35,7 +35,7 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import normalise_url

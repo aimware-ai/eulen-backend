@@ -30,6 +30,8 @@ from eulen.accounts.buckets import BucketEngine, Capacities
 from eulen.accounts.credits import CreditService, Recorded
 from eulen.accounts.entitlements import QueuePriority, capacities_for
 from eulen.accounts.errors import ApiError, ErrorCode
+from eulen.accounts.events.activity import Activity
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import (
     AbsorbedCause,
@@ -45,8 +47,6 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.analytics.activity import Activity
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.admission import AdmissionController, BreakerState

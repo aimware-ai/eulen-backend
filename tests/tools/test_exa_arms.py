@@ -19,7 +19,7 @@ import pytest
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.external.fetch import FetchLadder
 from tests.tools.recorded import RecordedWeb, install
 from tests.tools.test_websearch_provider import ScriptedRung, _brave

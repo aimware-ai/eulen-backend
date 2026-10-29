@@ -26,6 +26,7 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, Recorded, Refusal, refusal_error
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
@@ -44,7 +45,6 @@ from eulen.accounts.pricing.catalog import parse as parse_catalog
 from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from tools import economics_calibration as calibration

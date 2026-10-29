@@ -27,8 +27,8 @@ from typing import Final
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.events.tinybird import CostLedgerStream, DailyTotals
 from eulen.accounts.metering import COST_SCALE, LedgerLine
-from eulen.analytics.tinybird import CostLedgerStream, DailyTotals
 
 logger = logging.getLogger(__name__)
 

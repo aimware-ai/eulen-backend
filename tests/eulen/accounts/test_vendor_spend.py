@@ -21,9 +21,9 @@ import pytest
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream, VendorMeasure
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, VendorMeasure
 from eulen.data.redis import RedisConnection
 
 AT = datetime(2026, 9, 21, 12, 0, tzinfo=UTC)

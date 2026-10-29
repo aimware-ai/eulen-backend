@@ -30,6 +30,7 @@ from arq import ArqRedis
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
+from eulen.accounts.events.tinybird import CostEvent
 from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import (
     Action,
@@ -39,7 +40,6 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.models import Language, University, User
-from eulen.analytics.tinybird import CostEvent
 from eulen.chat import jobs
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread

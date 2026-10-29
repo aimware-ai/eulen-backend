@@ -41,6 +41,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.copy import context_changed
+from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.models import (
     Language,
     Major,
@@ -51,7 +52,6 @@ from eulen.accounts.models import (
     UserIdentity,
 )
 from eulen.accounts.reference import ReferenceResolver, display_name
-from eulen.analytics.outbox import EventType, Outbox
 from eulen.security.abuse import (
     AbuseSignal,
     DeviceSignalRepository,
@@ -368,7 +368,7 @@ def register_departure(departure: AccountDeparture | None) -> None:
     """Make `departure` the process's account-deletion hook. `None` unregisters it.
 
     `accounts` is the layer every other package depends on, so it cannot import the one
-    that owns study groups; the same reason `analytics.streams` is a registration rather
+    that owns study groups; the same reason `accounts.events.streams` is a registration rather
     than a parameter on every write path that reaches it. Registered once, where the
     application is assembled (`eulen/main.py`).
     """

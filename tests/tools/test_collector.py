@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import httpx2
 
-from eulen.analytics.tinybird import EVENTS_PATH
+from eulen.accounts.events.tinybird import EVENTS_PATH
 from tools.collector import COLLECTOR_TOKEN, Collector
 
 

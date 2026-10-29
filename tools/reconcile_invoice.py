@@ -63,10 +63,10 @@ import httpx2
 from sqlalchemy import func, select
 
 from config import Environment, load_settings
+from eulen.accounts.events.tinybird import ModelTotals, VendorTotals, build_cost_ledger_stream
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.analytics.tinybird import ModelTotals, VendorTotals, build_cost_ledger_stream
 from eulen.data.engine import Database
 
 EXIT_OK: Final = 0

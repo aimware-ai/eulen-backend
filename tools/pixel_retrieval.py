@@ -928,9 +928,9 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
 
     import httpx2
 
+    from eulen.accounts.events.activity import Activity
+    from eulen.accounts.events.tinybird import build_cost_ledger_stream
     from eulen.accounts.pricing.readiness import meter_for
-    from eulen.analytics.activity import Activity
-    from eulen.analytics.tinybird import build_cost_ledger_stream
     from tools.spend import DevelopmentSpend
 
     key = (

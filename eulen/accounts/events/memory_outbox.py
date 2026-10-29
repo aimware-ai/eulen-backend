@@ -9,7 +9,7 @@ discarded with it; `drain` sends committed rows in batches from a scheduled job
 (`analytics.jobs.deliver_memory_events`), so no write path ever waits on the sink.
 
 **At least once, and bounded.** A batch the sink refused stays, due again after
-`sender.retry_delay`'s backoff; a delivered batch is deleted, which is the whole of its
+`retry.retry_delay`'s backoff; a delivered batch is deleted, which is the whole of its
 acknowledgement. A crash between the append and the delete sends that batch twice — an
 analytics copy may count a transition twice, the live store (`user_memories`) never does.
 A row still undelivered after `MAX_ATTEMPTS` is given up with an error log, so a sink that
@@ -35,8 +35,8 @@ from sqlalchemy import Index, Integer, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.analytics.sender import retry_delay
-from eulen.analytics.streams import MemoryEvent, TinybirdStream
+from eulen.accounts.events.retry import retry_delay
+from eulen.accounts.events.streams import MemoryEvent, TinybirdStream
 from eulen.data.base import Base
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ by successive passes (`analytics.jobs.DRAIN_FOLLOW_UP`), not by one unbounded tr
 MAX_ATTEMPTS: Final = 20
 """Sends a row may fail before it is given up.
 
-Under `sender.retry_delay` — thirty seconds doubling to a six-hour ceiling — twenty attempts
+Under `retry.retry_delay` — thirty seconds doubling to a six-hour ceiling — twenty attempts
 span about three days: longer than any outage worth waiting out, and short enough that a sink
 refusing a row for good is noticed as an alert rather than as a queue that never empties.
 """

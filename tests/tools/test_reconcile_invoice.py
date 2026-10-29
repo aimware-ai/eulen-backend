@@ -16,6 +16,8 @@ from typing import Any
 import pytest
 
 from eulen.accounts import ledger
+from eulen.accounts.events.activity import Activity
+from eulen.accounts.events.tinybird import ModelTotals, VendorTotals
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -25,8 +27,6 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.pricing.vendors import Vendor, VendorUnit
-from eulen.analytics.activity import Activity
-from eulen.analytics.tinybird import ModelTotals, VendorTotals
 from eulen.data.engine import Database
 from tools import reconcile_invoice as tool
 

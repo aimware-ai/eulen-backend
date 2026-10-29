@@ -35,7 +35,7 @@ async def _no_sleep(_seconds: float) -> None:
 def _spend(settings: AppSettings) -> DevelopmentSpend:
     import httpx2
 
-    from eulen.analytics.activity import Activity
+    from eulen.accounts.events.activity import Activity
 
     return recorder(settings, httpx2.AsyncClient(), Activity.PAPER_RETRIEVAL_COMPARISON)
 

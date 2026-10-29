@@ -363,7 +363,7 @@ class TestSpendClassification:
     """§32.72 — this item's spend files under its own activity, like every other."""
 
     def test_the_activity_member_is_the_declared_one(self) -> None:
-        from eulen.analytics.activity import Activity
+        from eulen.accounts.events.activity import Activity
 
         assert Activity.PAPER_RETRIEVAL_COMPARISON.value == "paper_retrieval_comparison"
 

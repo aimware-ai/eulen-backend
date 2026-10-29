@@ -25,11 +25,11 @@ from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import reservation_for
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.data.engine import Database

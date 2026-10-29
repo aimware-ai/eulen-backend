@@ -67,7 +67,7 @@ from urllib.parse import quote
 import httpx2
 
 from config import load_settings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.plans import ProviderPlan
 from eulen.knowledge.external.providers import ProviderRejectedError

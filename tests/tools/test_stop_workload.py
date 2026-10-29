@@ -13,8 +13,8 @@ import httpx
 import httpx2
 import pytest
 
+from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream, TokenMeasure
 from eulen.accounts.metering import CreditLedgerEntry
-from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
 from tools.stop_evidence import prior_spend
 from tools.stop_workload import (
     CHAT,

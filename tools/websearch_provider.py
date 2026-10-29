@@ -86,8 +86,8 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from config import Environment, load_settings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.pricing.vendors import billed_as
-from eulen.analytics.activity import Activity
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, NoBilledRungs
 from eulen.knowledge.external.firecrawl import FirecrawlClient

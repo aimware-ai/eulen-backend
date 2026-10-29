@@ -3,7 +3,7 @@
 This is the one entry point every later phase uses to spend a student's credits. It
 composes the tier matrix (`entitlements`), the atomic buckets (`buckets`), the ledger
 (`ledger`), the price catalog (`eulen.accounts.pricing`) and the Tinybird cost stream
-(`analytics.tinybird`), so that no caller assembles the sequence itself and gets one of the
+(`accounts.events.tinybird`), so that no caller assembles the sequence itself and gets one of the
 steps wrong.
 
 **A student is charged exactly what their action cost** (founder, 2026-09-27). Every model
@@ -60,6 +60,15 @@ from eulen.accounts.entitlements import (
     entitlements_for,
     permits,
 )
+from eulen.accounts.events.activity import Activity
+from eulen.accounts.events.tinybird import (
+    AudioMeasure,
+    CostEvent,
+    CostLedgerStream,
+    Measure,
+    TokenMeasure,
+    VendorMeasure,
+)
 from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import (
     CallPurpose,
@@ -94,15 +103,6 @@ from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.analytics.activity import Activity
-from eulen.analytics.tinybird import (
-    AudioMeasure,
-    CostEvent,
-    CostLedgerStream,
-    Measure,
-    TokenMeasure,
-    VendorMeasure,
-)
 from eulen.data.engine import Database, queue_after_commit
 from eulen.data.locks import lock_admission
 

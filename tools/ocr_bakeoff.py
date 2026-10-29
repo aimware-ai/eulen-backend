@@ -57,7 +57,7 @@ from typing import Final
 import httpx2
 
 from config import Environment, load_settings
-from eulen.analytics.activity import Activity
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.ingestion.bakeoff import (
     DEFAULT_GROUNDING_LIMIT,
     DEFAULT_HANDWRITING_FLOOR,

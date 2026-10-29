@@ -47,7 +47,7 @@ category and the actor — never the fact's text, because a student's hard delet
 must not leave a copy of what they deleted in an analytics store nobody would think to
 purge. It is recorded here rather than at each of the three call sites, because those sites
 reach this module through three different runtimes — and recorded, not sent: each event is
-a row of `analytics.memory_outbox`, written in the transaction that made the change, so it
+a row of `accounts.events.memory_outbox`, written in the transaction that made the change, so it
 exists exactly when the change does and no write here waits on the sink.
 """
 
@@ -66,10 +66,10 @@ from sqlalchemy import delete as sql_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from eulen.accounts.events import memory_outbox
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import normalise
-from eulen.analytics import memory_outbox
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.corpus import UnstorableEmbeddingError, storable_embedding
 from eulen.memory.models import (
@@ -116,7 +116,7 @@ def _log_recorded(session: AsyncSession, recorded: _Recorded, *, action: str, ac
     The sink is append-only and outside the transaction, so an event sent from here would
     stand when the change rolled back, and its HTTP call would run under the student's lock.
     An outbox row is kept or discarded with the change instead, and sent after the commit by
-    `analytics.jobs.deliver_memory_events` (`analytics.memory_outbox`).
+    `analytics.jobs.deliver_memory_events` (`accounts.events.memory_outbox`).
     """
     memory_outbox.record(
         session,

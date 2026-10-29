@@ -26,8 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.events.outbox import EventType, OutboundEvent
 from eulen.accounts.models import User
-from eulen.analytics.outbox import EventType, OutboundEvent
 from eulen.security.abuse import DEVICE_SIGNAL_HEADER, AbuseSignal
 from eulen.security.email_domains import DisposableDomainRepository
 from eulen.security.turnstile import TOKEN_HEADER

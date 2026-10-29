@@ -66,10 +66,10 @@ from sqlalchemy import func, select, text
 
 from config import Environment, load_settings
 from config.base import AppSettings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.models import User
 from eulen.accounts.pricing.catalog import UnpricedModelError
-from eulen.analytics.activity import Activity
 from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
 from eulen.inference import context

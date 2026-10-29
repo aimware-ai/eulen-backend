@@ -33,7 +33,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.analytics.outbox import DeliveryStatus, EventType, OutboundEvent, Outbox
+from eulen.accounts.events.outbox import DeliveryStatus, EventType, OutboundEvent, Outbox
 from eulen.analytics.sender import (
     ACCEPTED,
     DEFAULT_BATCH,

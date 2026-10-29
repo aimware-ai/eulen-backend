@@ -26,11 +26,11 @@ from typing import Any, cast
 import pytest
 
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action, Pool
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
-from eulen.analytics.activity import Activity
 from eulen.data.engine import Database
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor

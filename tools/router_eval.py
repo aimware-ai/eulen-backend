@@ -60,13 +60,13 @@ import httpx2
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.metering import MESSAGE_ACTION
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing import catalog
 from eulen.accounts.pricing.holds import serving_configuration
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.models import MessageRole

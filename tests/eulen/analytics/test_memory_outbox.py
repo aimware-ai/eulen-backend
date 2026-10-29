@@ -26,12 +26,12 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.events import memory_outbox
+from eulen.accounts.events.memory_outbox import PendingMemoryEvent
+from eulen.accounts.events.streams import AnalyticsStreams, TinybirdStream
 from eulen.accounts.models import User
 from eulen.analytics import jobs as analytics_jobs
-from eulen.analytics import memory_outbox
-from eulen.analytics.memory_outbox import PendingMemoryEvent
 from eulen.analytics.sender import retry_delay
-from eulen.analytics.streams import AnalyticsStreams, TinybirdStream
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from tests.eulen.analytics.test_jobs import collaborators, context

@@ -648,7 +648,7 @@ def _install_run(monkeypatch: pytest.MonkeyPatch, settings: Any, inference: _Inf
     from types import SimpleNamespace
 
     import config
-    from eulen.analytics import tinybird
+    from eulen.accounts.events import tinybird
     from eulen.inference import client as inference_client
     from eulen.knowledge.ingestion import runtime as ingestion_runtime
 
