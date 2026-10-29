@@ -1040,6 +1040,19 @@ paths = [
     # is §18.9 Group A: platform cost, one per eligible student per week, with no student
     # to charge it to, so nobody's credit balance would ever surface a regression in it.
     "eulen/retention/recap.py",
+    # D9(a): the seven modules that already carried a well-formed block but were missing from
+    # this list, so the lint did not require their blocks and the hold record's fingerprint did
+    # not cover them — although titling and compaction are part of the turn it measured. Listed
+    # in the calibration run that re-measured the record, which is the only order that works:
+    # the fingerprint is computed over exactly this list, so listing them after a measurement
+    # would make the record stale in the same commit that widened it.
+    "eulen/agent/council.py",
+    "eulen/agent/deep_research.py",
+    "eulen/agent/research_tools.py",
+    "eulen/agent/skills.py",
+    "eulen/agent/toolloop.py",
+    "eulen/chat/compaction.py",
+    "eulen/chat/titles.py",
 ]
 
 # ---------------------------------------------------------------------------
