@@ -36,6 +36,7 @@ from eulen.memory.manifest import MANIFEST as MEMORY
 from eulen.observability.router import router as health_router
 from eulen.retention.manifest import MANIFEST as RETENTION
 from eulen.security.jobs import ensure_system_schedules, refresh_disposable_domains
+from eulen.services.manifest import MANIFEST as SERVICES
 from eulen.workspace.manifest import MANIFEST as WORKSPACE
 
 KERNEL: Final = BlockManifest(
@@ -69,6 +70,10 @@ claims."""
 
 MANIFESTS: Final[tuple[BlockManifest, ...]] = (
     KERNEL,
+    # The platform-services tier (§3.4), in the layers contract's order: after the kernel it is
+    # built from, before the blocks that reach it. It serves nothing of its own — no route, job or
+    # seeder — and is here so the startup check covers the services every block may call.
+    SERVICES,
     CHAT,
     MEMORY,
     BILLING,
@@ -78,4 +83,4 @@ MANIFESTS: Final[tuple[BlockManifest, ...]] = (
     ANALYTICS,
     KNOWLEDGE,
 )
-"""Every block, in mount order."""
+"""Every manifest, in mount order: the kernel, the platform-services tier, then the blocks."""

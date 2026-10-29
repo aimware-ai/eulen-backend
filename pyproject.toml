@@ -1192,6 +1192,10 @@ layers = [
     "chat",
     "memory",
     "knowledge",
+    # The platform-services tier (§3.4, D1): the code two or more blocks need and no block owns.
+    # Beneath every block, so each of them reaches it downward; above the manifest type its own
+    # manifest declares itself with, and above the kernel it is built from.
+    "services",
     # The manifest type every block declares itself with (§5.1). Beneath every block, so each
     # can import it; above the kernel, whose tool declarations and metered actions it names.
     "blocks",
@@ -1488,6 +1492,24 @@ ignore_imports = [
     "eulen.** -> eulen.inference.visual_embedding",
     "eulen.** -> eulen.inference.wire",
 ]
+
+# The platform-services tier's surface (§3.4). Empty until B4 and B5 move into it, and it grows
+# only by an edit here — the admission rule's "two or more blocks need it" is held by
+# `tests/eulen/test_services.py`, which requires every module listed below to have at least two
+# block importers.
+[[tool.importlinter.contracts]]
+id = "services-surface"
+name = "eulen.services is reached only through its frozen public modules"
+type = "protected"
+protected_modules = ["eulen.services"]
+allowed_importers = [
+    "eulen.services",
+    "eulen.main",
+    "eulen.registry",
+    "eulen.scheduler",
+    "eulen.worker",
+]
+ignore_imports = []
 
 [[tool.importlinter.contracts]]
 id = "knowledge-surface"

@@ -4,7 +4,7 @@
 
 **What it does not change.** No behaviour. The API mounts the same 140 routes from the same 19 routers in the same order, and its OpenAPI document is byte-identical (§5.5). The worker registers the same 34 jobs and the scheduler seeds the same 10 schedules. Nothing moved between packages. The one source refactor (B1, §4.3) replaced an import with the resolver its neighbours were already injected with.
 
-**Relationship to the architecture.** `EULEN_BACKEND_ARCHITECTURE.md` §2.1 and §32.1 already decide the shape: a modular monolith whose eleven functional areas are packages "with explicit internal interfaces", not services. This document does not reopen that. It makes the interfaces explicit, measures how far the code is from them, and holds them by tool rather than by intention.
+**Relationship to the architecture.** `EULEN_BACKEND_ARCHITECTURE.md` §2.1 and §32.1 already decide the shape: a modular monolith whose eleven functional areas are packages "with explicit internal interfaces", not services. This document does not reopen that. It makes the interfaces explicit, measures how far the code is from them, and holds them by tool rather than by intention. Phase 1 adds one package beside the eleven — the platform-services tier (§3.4, D1(b)) — which is not a functional area and does not reopen the eleven.
 
 ---
 
@@ -113,7 +113,7 @@ The two module-global hooks (`register_streams`, `register_departure`) are inver
 
 ## 3. Boundaries
 
-Three kinds of code, and the difference is what may change and who may plug in.
+Four kinds of code, and the difference is what may change and who may plug in.
 
 ### 3.1 The kernel — fixed, never pluggable
 
@@ -126,7 +126,7 @@ Three kinds of code, and the difference is what may change and who may plug in.
 | `observability` | logging, redaction, Sentry, health | 3 modules |
 | `config` | settings only (sibling of `eulen/`) | — |
 
-**Never pluggable** is a property the code already has, and Phase 0 makes it explicit. Nothing reaches the provider except through `MeteredInference` (§0.3). The kernel manifest cannot be disabled (`KernelEnablementError`). Kernel packages may import no block (the `layers` contract). `IdentityProvider` (`eulen/accounts/identity.py`) is a port for vendor *portability* (§32.4), with one implementation chosen by decision. It is not an extension point, and nothing selects between identity providers at runtime.
+**Never pluggable** is a property the code already has, and Phase 0 makes it explicit. Nothing reaches the provider except through `MeteredInference` (§0.3). The kernel manifest cannot be disabled (`FixedEnablementError`), and neither can the platform tier's (§3.4): a deployment that switched the tier off would start with the blocks' ports unfilled. Kernel packages may import no block (the `layers` contract). `IdentityProvider` (`eulen/accounts/identity.py`) is a port for vendor *portability* (§32.4), with one implementation chosen by decision. It is not an extension point, and nothing selects between identity providers at runtime.
 
 **Two kernel-adjacent services live inside feature blocks today** and are the largest structural debt. The price catalogue's units (`analytics.vendors`, B2) and the event port (`analytics.outbox`, `streams`, `tinybird`, `activity`, B3) are imported by the kernel itself. They belong beneath every block, so they move into the kernel.
 
@@ -166,6 +166,19 @@ Places where implementations plug in behind a protocol the owning package define
 
 **Config enablement and availability today.** Every "Enabled by" cell above is a configuration fact. Whether that capability is *available* is decided separately, inside each runtime builder. For example, the browser rung is reachable only when its vendor is priced, a document route only when its engine imports, and a reference manager only when an encryption key exists. That is the rule this phase generalises in §5.3. The extensions stay where they are in Phase 0. Lifting them onto the manifest's mechanism is work package WP-E (§8.2), which is where the open decision D5 bites.
 
+### 3.4 The platform-services tier
+
+A twelfth package, `eulen/services/`, holds the code two or more blocks need and no block owns (D1, decided by the founder on 2026-10-29 as option (b)). It sits in the `layers` contract between the blocks and the manifest type: beneath every block, so each of them reaches it downward, and above `eulen/blocks.py`, whose `BlockManifest` its own manifest declares itself with.
+
+**The admission rule, and it is the whole rule.** A service enters only if **two or more blocks need it** and **it needs nothing from any block**. Both halves are held by tool rather than by intention. The `layers` contract refuses an import from the tier into any block, because the tier is beneath all of them. `tests/eulen/test_services.py` reads the `services-surface` contract's `ignore_imports` and fails unless every module on that frozen surface has at least two block importers — import-linter can forbid an edge but cannot count callers, so the first half is held against the source tree. Anything else entering the tier needs the founder's approval.
+
+- **Admitted now:** §17.4's notification delivery (B4), needed by `agent`, `analytics`, `billing` and `workspace`; and §16.4.1's diagram renderer (B5), needed by `chat` and `agent`.
+- **Refused by the rule, and this is the rule working:** card sets and Library reads need `workspace`'s models, so they stay in `workspace` behind D3's injected port; `workspace.reference_export` reads `knowledge.models`. Neither may enter.
+
+**What it is built from.** The kernel — `inference`, `accounts`, `security`, `data`, `observability` — and `eulen/blocks.py`, and nothing else. It is not an extension point (§3.3): an extension point is where interchangeable implementations plug in behind a protocol, and a platform service is one implementation several blocks call. The diagram renderer is both at once — B5's port is its extension point, and the renderer behind the port is what moves here.
+
+**What does not move.** `retention` keeps the Dashboard, the streak and the recap; only what delivery needs moves out. The move changes no table and adds no Alembic revision: the models move and the tables keep their names and rows.
+
 ---
 
 ## 4. Contracts
@@ -183,6 +196,7 @@ Places where implementations plug in behind a protocol the owning package define
    - `chat`
    - `memory`
    - `knowledge`
+   - `services` (§3.4)
    - `blocks`
    - `inference`
    - `accounts`
@@ -191,12 +205,12 @@ Places where implementations plug in behind a protocol the owning package define
    - `observability`
 
    "Exhaustive" means a new top-level package or module fails until it is placed.
-3. **Thirteen surface contracts** (protected), one per package. Another package may import only that package's frozen public modules (§3.2). The process roles and the registry are allowed to import everything.
+3. **Fourteen surface contracts** (protected), one per package. Another package may import only that package's frozen public modules (§3.2). The process roles and the registry are allowed to import everything.
 4. **Five extension-point contracts** (independence): academic providers, retrieval sources, reference-manager vendors, document engines, export renderers.
 
 `TYPE_CHECKING` imports count. `tests/eulen/test_package_layout.py` still holds the two cross-cutting packages by reading each file's own import statements. The `layers` contract now holds the same rule more strictly, indirect imports included, and whether to retire the older check is D8.
 
-Both directions were checked when the contracts were written: all 20 hold on `main`, and removing one baseline entry or one public module breaks the contract it belongs to.
+Both directions were checked when the contracts were written: all 20 hold on `main`, and removing one baseline entry or one public module breaks the contract it belongs to. Phase 1 added the fourteenth surface (`services`, WP-P), so `lint-imports` now runs 21.
 
 ### 4.2 Changing them in Phase 1
 
@@ -207,15 +221,15 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 
 ### 4.3 The violation catalogue
 
-80 direct imports at the start of Phase 0. Six were resolved in Phase 0 itself, which leaves 71 in `layers` and three in the extension-point contracts. Each family is named by what has to move or be put behind a port. Counts are direct import edges.
+80 direct imports at the start of Phase 0. Six were resolved in Phase 0 itself, which leaves 71 in `layers` and three in the extension-point contracts. Phase 1's first two packages resolved B2 and B3, leaving **46** in `layers`; the extension-point contracts are untouched so far. Each family is named by what has to move or be put behind a port. Counts are direct import edges.
 
 | ID | What | Edges | Fix | Work package |
 |---|---|---|---|---|
 | B1 | Six routers imported `eulen.worker` for `queue_for` | 6 → **0** | **Resolved in Phase 0**: they read `queue_of` from their runtime, as `ChatRuntime` already did | — |
 | B2 | `analytics.vendors` (`Vendor`, `VendorUnit`) is the price catalogue's unit vocabulary, imported by accounts (4), knowledge (9) and agent (3) | 16 → **0** | **Resolved in Phase 1**: the vocabulary lives in `accounts.pricing.vendors`, beneath every importer, and the manifest's `vendors` field is `frozenset[Vendor]` | — |
 | B3 | The transactional outbox and stream sinks (`outbox`, `memory_outbox`, `streams`, `tinybird`, `activity`), imported by accounts, knowledge, memory and billing | 9 → **0** | **Resolved in Phase 1**: they live in `accounts.events` — the only layer position above `accounts.pricing` and below every importer; analytics keeps delivery, reconciliation and the export | — |
-| B4 | Notification delivery and its row (`retention.notifications`, `models`, `recap`'s week arithmetic), used by agent (8), analytics (3), billing (2) and workspace (1) | 14 | per D1: behind a port that retention fills and the others call, or beneath the feature tier; either way retention keeps the Dashboard, streak and recap | WP-B4, after D1 |
-| B5 | Diagram rendering and helpers in `workspace` (`diagrams`, `pagination`, `reference_export`), used by chat (5) and agent (3); agent tasks building card sets and the corpus sweep reading Library rows (5) | 13 | per D1, diagram rendering becomes an extension point that `chat` and `agent` reach through a port; per D3, card sets and Library reads become workspace service operations | WP-B5, after D1 and D3 |
+| B4 | Notification delivery and its row (`retention.notifications`, `models`, `recap`'s week arithmetic), used by agent (8), analytics (3), billing (2) and workspace (1) | 14 | **D1(b)**: delivery moves into the platform-services tier (§3.4), which imports the kernel and nothing else; `retention` keeps the Dashboard, streak and recap; the models move and the tables do not | WP-B4 |
+| B5 | Diagram rendering and helpers in `workspace` (`diagrams`, `pagination`, `reference_export`), used by chat (5) and agent (3); agent tasks building card sets and the corpus sweep reading Library rows (5) | 13 | **D1(b), D3(a)**: the renderer moves into the tier and becomes an extension point `chat` and `agent` reach through a port; card sets and Library reads stay in `workspace` behind D3's injected port. `pagination` (workspace + agent) may enter the tier; `reference_export` cannot, because it reads `knowledge.models` | WP-B5 |
 | B6 | `agent.models` and `agent.skills` read by chat, retention, workspace and analytics | 6 | an agent query interface; the skill catalogue read moves beneath `chat` | WP-B6 |
 | B7 | memory and knowledge reach up into chat (memory reads a turn's messages, the memory router uses chat's runtime, the attachment job and corpus sweep act on chat rows) | 5 | `chat` passes data down, or the job moves to the row's owner | WP-B7 |
 | B8 | knowledge reaches up into memory (the re-embed sweep; the offline memory harness under `knowledge.evaluation`) | 5 | the re-embed sweep's memory half moves to `memory`; where the harness lives is D4 | WP-B7 |
@@ -230,11 +244,11 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 
 ### 5.1 What a block declares
 
-`eulen/blocks.py` defines `BlockManifest`. Each feature block's `manifest.py` holds one, named `MANIFEST`. The kernel's lives in `eulen/registry.py`, because the manifest type sits above the kernel it describes.
+`eulen/blocks.py` defines `BlockManifest`. Each feature block's `manifest.py` holds one, named `MANIFEST`. The kernel's lives in `eulen/registry.py`, because the manifest type sits above the kernel it describes. The platform-services tier (§3.4) has one too, in `eulen/services/manifest.py`, with `kind=PLATFORM`: its services are reached by several blocks, so the startup check has to cover them before any block that reaches one serves.
 
 | Field | Meaning | Held by |
 |---|---|---|
-| `name`, `kind` | the package name; `FEATURE` or `KERNEL` | registry test: unique, kernel first and only once |
+| `name`, `kind` | the package name; one of three kinds — `KERNEL`, `PLATFORM`, `FEATURE` — and only the last may be switched off | registry test: unique, kernel first and only once, then the tier, then features |
 | `routes`, `internal_routes` | the routers the API mounts. Published first in registry order, then machine-only (outside `/v1`, signed requests) | test: every router in the tree is mounted, once, by the block that defines it |
 | `jobs` | the ARQ jobs the block's work runs as | worker startup and test: the queue registry is exactly these, once each, each defined in its block |
 | `schedules` | the seeders the scheduler runs at boot | test: every `ensure_*_schedules` in the tree is listed, once, by its block |
@@ -244,7 +258,7 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 | `actions` | metered actions charged for the block's work, each held at its bound by the kernel | test: every `Action` belongs to exactly one block |
 | `vendors` | vendor billing units the block incurs | test: each is a catalogued `Vendor` value |
 | `requires` | modules the block imports lazily and cannot run without | the startup check (§5.3) |
-| `enabled` | a predicate over the settings | the startup check; the kernel cannot have one |
+| `enabled` | a predicate over the settings | the startup check; a fixed kind (`KERNEL`, `PLATFORM`) cannot have one |
 
 Today's settings claims: knowledge 52, agent 29, workspace 14, billing 14, analytics 10, chat 8, retention 2, memory 0. That is 129 of `AppSettings`' 213 fields. The other 84 are the kernel's: identity, abuse, the inference provider, embeddings, text search, worker topology, and the fields several blocks share.
 
@@ -252,7 +266,7 @@ Today's settings claims: knowledge 52, agent 29, workspace 14, billing 14, analy
 
 `eulen/registry.py` imports every manifest by name and lists them in mount order:
 
-> kernel, chat, memory, billing, agent, workspace, retention, analytics, knowledge
+> kernel, services, chat, memory, billing, agent, workspace, retention, analytics, knowledge
 
 Explicit imports, not discovery, so `mypy`, `lint-imports` and the dead-code gate (`tools/unused_code.py`) all see every block. A block not imported there exists in no process. Every process role reads the registry:
 
@@ -306,13 +320,13 @@ After Phase 0's commits, locally: ruff clean, `mypy --strict` clean on 944 files
 
 ---
 
-## 7. Open decisions
+## 7. Decisions
 
-These are for the founders. Each is a choice the code should not make on its own (`AGENTS.md` §8.8). Until decided, Phase 1 works around it.
+These were open while Phase 0 was written. The founder decided all nine on 2026-10-29, quoting the conditions that bind each; the rows keep the Phase 0 options and recommendation so the reasoning that was weighed stays legible, and the decision governs wherever it differs from the recommendation. `[DECIDED]` items are revisited only on proven benefit, by founder decision.
 
-| ID | Decision | Options | Recommendation |
+| ID | Decision | Options | Recommendation → decision |
 |---|---|---|---|
-| D1 | Where shared services live: notification delivery (B4) and diagram rendering (B5) | (a) into the kernel; (b) a new platform-services tier between the kernel and the blocks, which is a twelfth package; (c) each stays in its block behind an injected port, like `register_departure` | (c) for both, so §1's eleven areas stay eleven. Each service gets a port that the composition root fills and `chat` and `agent` call. (b) only if more shared services turn up during Phase 1 |
+| D1 | Where shared services live: notification delivery (B4) and diagram rendering (B5) | (a) into the kernel; (b) a new platform-services tier between the kernel and the blocks, which is a twelfth package; (c) each stays in its block behind an injected port, like `register_departure` | (c) for both, so §1's eleven areas stay eleven. Each service gets a port that the composition root fills and `chat` and `agent` call. (b) only if more shared services turn up during Phase 1. **Decided (b), over the recommendation**: a twelfth tier, `eulen/services` (§3.4), with the admission rule and `PLATFORM` manifest kind. Retention keeps the Dashboard, streak and recap; the models move and the tables do not |
 | D2 | Whether `accounts` splits: institutional administration and university/major reference data are features inside a kernel package | (a) keep as kernel; (b) lift institution administration into a block | (a) for Phase 1; revisit after B2 and B3 shrink `accounts`' surface |
 | D3 | Agent tasks building card sets, and the corpus sweep reading Library rows (B5) | (a) workspace exposes operations agent calls; (b) the capability moves to agent | (a) |
 | D4 | `eulen/knowledge/evaluation/` is an offline harness inside the shipped package (it imports the dev-only `ragas`) | (a) stays; (b) moves under `tools/` | (b), because it is the only reason knowledge reaches memory's lifecycle (B8). `pyproject.toml` records an earlier choice not to move it, so this reopens that |
@@ -321,6 +335,8 @@ These are for the founders. Each is a choice the code should not make on its own
 | D7 | Model-visible text with no Model Experience declaration: `eulen/agent/tasks.py` (deadline-prep instruction and delimiters), `eulen/workspace/drafting.py` and `eulen/workspace/card_generation.py` (drafting and card prompts). Bake-off and harness prompts (`eulen/knowledge/ingestion/candidates.py`, `eulen/knowledge/evaluation/relevancy.py`) are offline | (a) write the declarations before Phase 1 freezes; (b) assign them to the agent and workspace owners as Phase 1 entry work | (b), as a freeze criterion for those two blocks (F6). A declaration needs each prompt's token and cache effect measured, which the owners are best placed to do |
 | D8 | Retire `test_package_layout.py`'s import check for the cross-cutting packages, now that the `layers` contract holds it more strictly | (a) keep both; (b) retire the older one | (a) until Phase 1 ends, since two gates on one rule cost nothing while the layers are moving |
 | D9 | Seven modules carry a well-formed Model Experience block but are missing from `[tool.eulen.model_experience].paths`: agent's `council`, `deep_research`, `research_tools`, `skills` and `toolloop`, and chat's `compaction` and `titles`. So the lint does not require their blocks, and the hold record's fingerprint, which is computed over exactly that list, does not cover them — although titling and compaction are part of the turn it measured. Listing them was tried in Phase 0 and withdrawn: it fails `test_the_shipped_record_describes_the_configuration_this_product_declares` until the record is re-measured, which is a paid calibration run (`calibrate=true`). Meanwhile `test_blocks.py` holds every declaring module to keeping its block | (a) list them in the next calibration run; (b) list them with a reconciliation declaration in the hold evidence; (c) leave the fingerprint as it is | (a). A change to the title or compaction prompt should make the record stale, and today it does not |
+
+**Decided 2026-10-29, founder:** D1 **(b)** · D2 **(a)** · D3 **(a)** · D4 **(b)** · D5 **(b)** · D6 **(a)** · D7 **(b)** · D8 **(a)** · D9 **(a)**. The conditions attached to each are in the founder's message of that date and bind the package it gates.
 
 ---
 
@@ -331,7 +347,7 @@ These are for the founders. Each is a choice the code should not make on its own
 - **F1 — Verified on CI.** The Phase 0 commits pass the full CI gate on `main`: the full suite and the coverage floor. They were pushed with `[skip ci]`, so this needs one approved full run (§6).
 - **F2 — The contracts are law.** `lint-imports` gates every change. A baseline entry is only ever removed; a surface grows only by a reviewed edit (§4.2).
 - **F3 — The kernel is read-only to block agents.** The kernel's public modules (§3.1) keep their signatures. A kernel change, including the kernel halves of B2, B3 and B10, is a serial work package with one owner, merged before any block package that depends on it starts.
-- **F4 — The manifest schema is frozen.** `BlockManifest`'s fields and `eulen/registry.py`'s order change only through one owner. A block agent edits its own `manifest.py` and nothing else of the mechanism.
+- **F4 — The manifest schema is frozen.** `BlockManifest`'s fields and `eulen/registry.py`'s order change only through one owner. A block agent edits its own `manifest.py` and nothing else of the mechanism. **Amended once, 2026-10-29 by the founder, for WP-P:** `BlockKind` gained `PLATFORM = "platform"`, so the tier (§3.4) is neither the kernel nor a feature block. The three values, the fixed/manifest-enablement rule and the registry order are held by `tests/eulen/test_blocks.py`; a fourth kind is another amendment, not a line.
 - **F5 — Shared files have one owner each.**
   - `pyproject.toml`: contracts, dependencies, model-experience paths.
   - `config/base.py`: settings.
@@ -350,6 +366,7 @@ Each package has one owner and a stated set of files. The order is constrained o
 |---|---|---|---|
 | WP-B2 | `Vendor` into `accounts.pricing` | — (kernel, serial) | WP-B3 (`accounts/credits.py`), so run them sequentially |
 | WP-B3 | the event port into the kernel | WP-B2 | WP-B2 |
+| WP-P | the platform-services tier: the package, its layer and protected contract, its manifest and registry entry, the startup check, and the admission rule with the test that holds it (§3.4, D1(b)) | WP-B3 | `pyproject.toml`, `eulen/blocks.py`, `eulen/registry.py`, both documents, `test_package_layout.py` — kernel and shared files, one owner |
 | WP-B10 | the effort vocabulary beneath metering and inference | — (kernel, serial) | — |
 | WP-B4 | notification delivery beneath the blocks | D1, WP-B3 | WP-B6 (`agent/tasks.py`) |
 | WP-B5 | diagrams as an extension point; workspace operations for card sets and Library reads | D1, D3 | WP-B6 (`agent/router.py`, `agent/tasks.py`) |
@@ -362,4 +379,4 @@ Each package has one owner and a stated set of files. The order is constrained o
 | WP-E | config-gated extensions onto the manifest's availability (§3.3) | D5, WP-B2 | `knowledge/runtime.py` |
 | WP-S | each block narrows its frozen surface to its target interface (§3.2) | that block's B-items | that block only |
 
-**What parallelises safely from day one:** WP-B10, WP-B11, WP-B6, WP-B9 (once D6 is decided) and each block's WP-S. **What is serial:** the kernel packages (WP-B2 then WP-B3), and WP-J then WP-R, which own the process roles.
+**What parallelises safely from day one:** WP-B10, WP-B11, WP-B6, WP-B9 (once D6 is decided) and each block's WP-S. **What is serial:** the kernel packages and the tier (WP-B2 → WP-B3 → WP-P → WP-B4), and WP-J then WP-R, which own the process roles. WP-B5 also waits for WP-P, because the renderer it moves has nowhere to go until the tier exists.

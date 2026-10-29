@@ -1,9 +1,12 @@
 """The Eulen backend — a modular monolith, not a service mesh (§2.1, §32.1).
 
-§1's eleven functional areas are the eleven packages beside this file. They are Python
+§1's eleven functional areas are eleven of the packages beside this file. They are Python
 packages with explicit internal interfaces, not independently deployed services: nothing
 in Eulen's scale projection requires scaling one area against another, and a distributed
 system would multiply the failure modes one team has to reason about.
+
+The twelfth, `services`, is not a functional area: it is the platform-services tier, holding
+the code two or more blocks need and no block owns (`EULEN_MODULAR_MONOLITH.md` §3.4, D1).
 
 | Package | §1 area | Architecture |
 |---|---|---|
@@ -18,9 +21,12 @@ system would multiply the failure modes one team has to reason about.
 | `billing` | Billing | §19 |
 | `security` | Security and abuse prevention | §6, §21 |
 | `analytics` | Platform analytics | §23 |
+| `services` | — the platform-services tier, not a §1 area | `EULEN_MODULAR_MONOLITH.md` §3.4 |
 
 `observability` sits beside them and is not one of them: it is the cross-cutting layer
-every area emits through (§25), and it imports from none of them.
+every area emits through (§25), and it imports from none of them. `data` is the second
+cross-cutting package, with the same one-way rule. `services` is neither: it is built from
+the kernel and reached by the blocks, which is what its admission rule requires (§3.4).
 
 Package names follow the architecture wherever it supplies one — `accounts` (§5.2),
 `chat`, `knowledge`, `agent` and `workspace` (§4.2's schema-domain grouping) — so the
