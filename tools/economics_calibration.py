@@ -100,8 +100,6 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.inference import wire
 from eulen.inference.runtime import build_inference_runtime
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.external import sanitize as boundary_sanitize
 from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion import chunking, parsers
@@ -110,6 +108,8 @@ from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
 from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
+from tools.evaluation import gold as gold_set
+from tools.evaluation import tier1
 from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent

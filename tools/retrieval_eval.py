@@ -23,7 +23,7 @@ data file in a pull request rather than a constant somebody adjusted until the b
 green.
 
 **Tier 2 refuses to score Arabic until the judge is validated** (§32.45). See
-`eulen/knowledge/evaluation/tier2.py`: an unvalidated Arabic judge produces numbers that look
+`tools/evaluation/tier2.py`: an unvalidated Arabic judge produces numbers that look
 like evidence and are not, so the run errors rather than footnoting them.
 
 **Tier 2 gates on how much was scored as well as on what the scores say.** A mean over the
@@ -61,10 +61,10 @@ from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import memory as memory_set
-from eulen.knowledge.evaluation import tier1, tier2
 from tools import clients
+from tools.evaluation import gold as gold_set
+from tools.evaluation import memory as memory_set
+from tools.evaluation import tier1, tier2
 from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent

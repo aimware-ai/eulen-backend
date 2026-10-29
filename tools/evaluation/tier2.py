@@ -51,8 +51,8 @@ a run is refused, not footnoted, until `judge_agreement.json` records a real rat
 unvalidated Arabic judge produces numbers that look like evidence and are not.
 
 **`ragas` is a development dependency and reaches no request path.** It brings the
-langchain family transitively, which §27 excludes from the *application*; nothing under
-`eulen/` outside this module imports it, and `tests/eulen/knowledge/test_evaluation.py`
+langchain family transitively, which §27 excludes from the *application*; the offline judge
+under `tools/evaluation/` is the only thing that imports it, and `tests/tools/test_evaluation.py`
 holds that boundary against the source tree.
 """
 
@@ -67,7 +67,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from eulen.knowledge.evaluation import gold as gold_set
+from tools.evaluation import gold as gold_set
 
 logger = logging.getLogger(__name__)
 
@@ -473,7 +473,7 @@ def require_validated_judge(
     """
     # Imported here, as `build_judge` imports the metric: `relevancy` loads `ragas`, which
     # nothing outside a judged run should pay for.
-    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+    from tools.evaluation.relevancy import INSTRUMENT
 
     agreement = read_agreement(directory)
     for language in languages:
@@ -589,7 +589,7 @@ def build_judge(*, client: Any, model: str) -> dict[str, Any]:
     from ragas.llms import llm_factory
     from ragas.metrics.collections import ContextPrecisionWithReference, ContextRecall, Faithfulness
 
-    from eulen.knowledge.evaluation.relevancy import CalibratedAnswerRelevancy
+    from tools.evaluation.relevancy import CalibratedAnswerRelevancy
 
     judge = llm_factory(model, provider="openai", client=client, max_tokens=JUDGE_MAX_TOKENS)
     metrics: dict[str, Any] = {

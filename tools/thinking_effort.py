@@ -83,9 +83,9 @@ from eulen.inference import context as assembly
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.runtime import build_inference_runtime, output_caps
 from eulen.knowledge import retrieval
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.runtime import build_knowledge_runtime
+from tools.evaluation import gold as gold_set
+from tools.evaluation import tier1
 from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent

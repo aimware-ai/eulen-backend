@@ -26,12 +26,12 @@ from sqlalchemy import update
 
 from eulen.accounts.models import User
 from eulen.data.engine import Database
-from eulen.knowledge.evaluation import memory as gold_set
 from eulen.memory import lifecycle, service
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryAnchor, MemoryCategory, UserMemory
 from tests.conftest import REPOSITORY_ROOT
 from tools import memory_eval
+from tools.evaluation import memory as gold_set
 
 WORDS = (
     "thermodynamics",

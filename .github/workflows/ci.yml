@@ -532,7 +532,7 @@ jobs:
       #   PYSEC-2026-2447  diskcache 5.6.3 — pickle RCE that needs write access to the cache
       #                    directory; a transitive development dependency.
       #   PYSEC-2026-3046  ragas 0.4.3 — SSRF in an evaluation-only metric module; ragas is
-      #                    held outside `eulen/` by tests/eulen/knowledge/test_evaluation.py.
+      #                    held outside `eulen/` by tests/tools/test_evaluation.py.
       # Any other finding, and any new advisory against a package already in the lock, fails
       # this job. Review both by 2026-11-18, or as soon as either project ships a fixed
       # release: an exception without a date is a decision nobody is asked to revisit.

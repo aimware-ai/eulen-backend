@@ -21,9 +21,10 @@ from pathlib import Path
 
 import pytest
 
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import relevancy, tier1, tier2
-from eulen.knowledge.evaluation.gold import (
+from tests.conftest import REPOSITORY_ROOT
+from tools.evaluation import gold as gold_set
+from tools.evaluation import relevancy, tier1, tier2
+from tools.evaluation.gold import (
     GoldChunk,
     GoldDocument,
     GoldPair,
@@ -32,7 +33,6 @@ from eulen.knowledge.evaluation.gold import (
     Manifest,
     SiloExpectation,
 )
-from tests.conftest import REPOSITORY_ROOT
 
 GOLD = gold_set.default_directory(REPOSITORY_ROOT)
 
@@ -758,26 +758,18 @@ def test_the_judge_reads_no_embedding_model() -> None:
 # --------------------------------------------------------------- the dependency line ---
 
 
-JUDGE_MODULES = frozenset({"tier2.py", "relevancy.py"})
-"""The only modules permitted to import `ragas`.
-
-Both are Tier 2's judge and neither is reachable from a request. `relevancy.py` joined
-`tier2.py` when §32.45's Arabic calibration moved the repaired metric out of the harness
-and into a module of its own; the boundary is still "the judge, and nothing else", which
-is why `tier1.py` and `gold.py` are deliberately not on this list — Tier 1 is the
-zero-inference tier and must stay that way.
-"""
-
-
 def test_ragas_reaches_no_module_but_the_judge() -> None:
     """§27 excludes the langchain family from the *application*, and `ragas` brings it
     transitively. The exclusion is about what Eulen's request path is built on, so the
     boundary is the judge — asserted against the source tree rather than remembered.
+
+    The judge is `tools.evaluation.tier2` and `tools.evaluation.relevancy`, each importing
+    `ragas` where it needs it; Tier 1 stays the zero-inference tier. The scan is the whole
+    of `eulen/` and carries no exemption, because nothing that ships may reach the langchain
+    family at all.
     """
     offenders: list[str] = []
     for path in sorted((REPOSITORY_ROOT / "eulen").rglob("*.py")):
-        if path.name in JUDGE_MODULES:
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             names: list[str] = []

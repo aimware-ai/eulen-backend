@@ -15,8 +15,8 @@ from typing import Any
 import httpx2
 from pytest import MonkeyPatch
 
-from eulen.knowledge.evaluation import gold as gold_set
 from tools import language_threshold as lt
+from tools.evaluation import gold as gold_set
 
 
 def _record(identifier: str, language: str, text: str) -> lt.Record:

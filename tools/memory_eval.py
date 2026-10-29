@@ -80,17 +80,6 @@ from eulen.inference.structured import StructuredOutput, StructuredOutputError
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import text as text_tools
-from eulen.knowledge.evaluation import gold as corpus_gold
-from eulen.knowledge.evaluation import memory as gold_set
-from eulen.knowledge.evaluation.memory import (
-    REFERENCE_INSTANT,
-    SEED,
-    TOPICAL_GRADE,
-    Case,
-    Fact,
-    MemoryGold,
-    Query,
-)
 from eulen.memory import lifecycle, service
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import (
@@ -103,6 +92,17 @@ from eulen.memory.models import (
     UserMemory,
 )
 from tools import clients
+from tools.evaluation import gold as corpus_gold
+from tools.evaluation import memory as gold_set
+from tools.evaluation.memory import (
+    REFERENCE_INSTANT,
+    SEED,
+    TOPICAL_GRADE,
+    Case,
+    Fact,
+    MemoryGold,
+    Query,
+)
 from tools.free_stack_stats import BOOTSTRAP, Paired, holm, paired_bootstrap, quantile_interval
 from tools.paths import REPOSITORY_ROOT, recorded, text_bytes
 from tools.scratch import ScratchDatabase

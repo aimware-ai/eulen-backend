@@ -22,9 +22,9 @@ from typing import Any
 import pytest
 
 from eulen.accounts.events.activity import Activity
-from eulen.knowledge.evaluation import relevancy, tier2
 from tests.conftest import REPOSITORY_ROOT
 from tools import economics_calibration, judge_validation
+from tools.evaluation import relevancy, tier2
 
 
 def _sample(pair_id: str) -> tier2.Sample:

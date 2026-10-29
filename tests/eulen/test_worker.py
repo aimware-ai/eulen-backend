@@ -1520,7 +1520,7 @@ def _ingestion_context(warm_up: Callable[[], None]) -> dict[str, Any]:
     return {
         CONTEXT_INGESTION: IngestionJobs(
             database=None,  # type: ignore[arg-type]
-            attachments=SimpleNamespace(pipeline=pipeline),  # type: ignore[arg-type]
+            attachments=SimpleNamespace(pipeline=pipeline),
             queue_name=JobQueue.LONG_RUNNING.value,
         )
     }

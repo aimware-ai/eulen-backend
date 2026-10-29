@@ -52,8 +52,8 @@ from typing import Any, Final
 import httpx2
 
 from config import Environment, load_settings
-from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.external import language as language_check
+from tools.evaluation import gold as gold_set
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 

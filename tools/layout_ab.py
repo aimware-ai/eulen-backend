@@ -65,11 +65,11 @@ from eulen.inference import context as context_module
 from eulen.inference.reasoning import WIRE_EFFORT
 from eulen.inference.runtime import build_inference_runtime
 from eulen.inference.wire import Message as WireMessage
-from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.passages import GROUNDING_OPEN
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import thinking_effort
+from tools.evaluation import gold as gold_set
+from tools.evaluation import tier1
 from tools.paths import recorded
 from tools.scratch import ScratchDatabase, harness_redis
 from tools.thinking_effort import ArmEffort, PinnedEffortRunner, Unit, deduplicate

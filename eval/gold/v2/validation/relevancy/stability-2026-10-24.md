@@ -75,7 +75,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
-from eulen.knowledge.evaluation.relevancy import COVERAGE_GRADES  # noqa: E402
+from tools.evaluation.relevancy import COVERAGE_GRADES  # noqa: E402
 from tools.judge_validation import band  # noqa: E402
 
 root = Path(sys.argv[1]) / "eval" / "gold" / "v2" / "validation"
