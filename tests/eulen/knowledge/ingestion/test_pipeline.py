@@ -163,7 +163,7 @@ class _OcrAdapter:
         return self._engine.available()
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
-        from eulen.knowledge.ingestion.ocr import single_image
+        from eulen.knowledge.ingestion.render import single_image
 
         return self._engine.recognise((single_image(data),), language=language)
 

@@ -22,8 +22,8 @@ import pytest
 
 from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion import branch as branch_module
-from eulen.knowledge.ingestion import ocr as ocr_module
 from eulen.knowledge.ingestion import pipeline as pipeline_module
+from eulen.knowledge.ingestion import render as render_module
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
@@ -285,7 +285,7 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     """A page the renderer refuses (an impossible declared size) used to vanish from the book;
     it is now an empty page, so the document's page numbers stay whole, with a warning that the
     log carries and a page record flagged `sparse_page` (§32.92), which a chunk could not."""
-    real = ocr_module.render_pages
+    real = render_module.render_pages
 
     def dropping_page_two(
         data: bytes, *, pages: Sequence[int] | None = None, dpi: int = 200
@@ -459,7 +459,7 @@ def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
     """The renderer failing on a later batch used to raise outside the place the billed count
     is added, so the pages the vendor had already read in earlier batches were lost to the
     ledger along with the document."""
-    real = ocr_module.render_pages
+    real = render_module.render_pages
     calls = 0
 
     def failing_second(
@@ -468,7 +468,7 @@ def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
         nonlocal calls
         calls += 1
         if calls == 2:
-            raise ocr_module.PageRenderError("the document could not be opened")
+            raise render_module.PageRenderError("the document could not be opened")
         return real(data, pages=pages, dpi=dpi)
 
     monkeypatch.setattr(pipeline_module, "render_pages", failing_second)

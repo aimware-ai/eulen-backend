@@ -20,12 +20,8 @@ from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from eulen.accounts.models import Language
 from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
-from eulen.workspace.export.docx_export import (
-    EMU_PER_CSS_PIXEL,
-    MONOSPACE,
-    _text_width,
-    render_doc_docx,
-)
+from eulen.workspace.export.docx_export import _text_width, render_doc_docx
+from eulen.workspace.export.layout import EMU_PER_CSS_PIXEL, MONOSPACE
 from eulen.workspace.export.pptx_export import render_slides_pptx
 from eulen.workspace.export.references import Source
 from eulen.workspace.export.xlsx_export import (

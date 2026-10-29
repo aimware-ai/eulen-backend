@@ -63,7 +63,7 @@ from typing import Final
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
-from eulen.knowledge.ingestion.ocr import register_heif
+from eulen.knowledge.ingestion.render import register_heif
 
 FIDELITY_FLOOR: Final = 0.75
 """The mean text fidelity a degraded capture must still reach to be accepted.

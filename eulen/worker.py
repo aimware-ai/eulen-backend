@@ -60,6 +60,7 @@ from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
+from eulen.agent.queries import AgentQueries
 from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
@@ -86,6 +87,7 @@ from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
 from eulen.blocks import require_available, require_registered
+from eulen.chat.agent_reads import register_agent_reads
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
@@ -951,6 +953,12 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # registration the `api` process performs for its own paths.
     streams = build_streams(settings, ctx[CONTEXT_HTTP])
     register_streams(streams)
+
+    # §17. The same registration the `api` process performs: a scheduled task's Dashboard
+    # cards, the weekly recap's task lines and an export's title are all read in jobs that
+    # run here, and `agent` is out of reach from the blocks by the layer contract
+    # (`chat/agent_reads.py`).
+    register_agent_reads(AgentQueries())
     ctx[CONTEXT_ANALYTICS] = AnalyticsJobs(
         database=ctx[CONTEXT_DATABASE],
         storage=storage,
@@ -977,6 +985,7 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     # Unregistered before the HTTP client it holds is closed, so no in-flight job can
     # append to a stream over a client that is going away.
     register_streams(None)
+    register_agent_reads(None)
     database = ctx.get(CONTEXT_DATABASE)
     if isinstance(database, Database):
         await database.dispose()

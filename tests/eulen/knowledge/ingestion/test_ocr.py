@@ -22,10 +22,12 @@ import pytest
 
 from eulen.knowledge.ingestion.decoders import HEIC_CANARY
 from eulen.knowledge.ingestion.ocr import (
-    RENDER_DPI,
     OcrParser,
-    PageRenderError,
     RapidOcrEngine,
+)
+from eulen.knowledge.ingestion.render import (
+    RENDER_DPI,
+    PageRenderError,
     render_pages,
     single_image,
 )
@@ -336,8 +338,8 @@ def test_an_upload_declaring_a_huge_bitmap_is_refused_before_it_is_decoded(
 
 
 def test_a_polygon_that_cannot_address_a_rectangle_is_none() -> None:
-    from eulen.knowledge.ingestion.ocr import rect_from_polygon
     from eulen.knowledge.ingestion.parsers import PageImage
+    from eulen.knowledge.ingestion.render import rect_from_polygon
 
     image = PageImage(number=1, content=b"", width=100, height=200)
 

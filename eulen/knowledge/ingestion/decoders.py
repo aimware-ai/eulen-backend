@@ -88,7 +88,7 @@ the pixels."""
 
 def _image(data: bytes, size: tuple[int, int]) -> Callable[[], None]:
     def check() -> None:
-        from eulen.knowledge.ingestion.ocr import single_image
+        from eulen.knowledge.ingestion.render import single_image
 
         image = single_image(data)
         if (image.width, image.height) != size:
@@ -142,7 +142,7 @@ def _pdf() -> None:
     `pypdf` (sanitise), `docling-parse` (the born-digital probe), `pypdfium2` (render)."""
     from eulen.knowledge.ingestion import branch
     from eulen.knowledge.ingestion.hardening import sanitise_pdf
-    from eulen.knowledge.ingestion.ocr import render_pages
+    from eulen.knowledge.ingestion.render import render_pages
 
     hardened = sanitise_pdf(_pdf_bytes())
     triage = branch.probe_pdf(hardened)

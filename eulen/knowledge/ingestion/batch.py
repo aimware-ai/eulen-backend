@@ -94,9 +94,9 @@ from eulen.knowledge.ingestion import pages as page_log
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.manifest import ManifestEntry
-from eulen.knowledge.ingestion.ocr import render_pages
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RenderedPageSink
+from eulen.knowledge.ingestion.render import render_pages
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (

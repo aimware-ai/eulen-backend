@@ -60,8 +60,8 @@ from eulen.accounts.models import User
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import skills
 from eulen.chat import attachment_context, service, streaming
+from eulen.chat.agent_reads import SkillNotInvocableError, agent_reads
 from eulen.chat.models import (
     ANSWERED,
     Generation,
@@ -882,7 +882,7 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
             return "not_queued"
         try:
             loaded = await _load(runtime, session, generation_id)
-        except skills.SkillNotInvocableError:
+        except SkillNotInvocableError:
             loaded = None
         session.expunge_all()
 
@@ -1058,22 +1058,20 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
     shared = thread.shared_thread_id is not None
     catalog: WireMessage | None = None
     try:
-        entries = await skills.catalog_for(
+        catalog = await agent_reads().catalog(
             session,
-            author.id,
+            user_id=author.id,
             subscription=subscription,
             max_entries=settings.skill_catalog_max_entries,
             personal=not shared,
-        )
-        catalog = skills.catalog_message(
-            entries, description_limit=settings.skill_description_max_characters
+            description_limit=settings.skill_description_max_characters,
         )
     except Exception:
         # The catalog degrades rather than fails (§15.3): an unreachable read costs a
         # student their catalog for one turn, never the turn itself.
         logger.warning("Skill catalog unavailable for this turn", exc_info=True)
     content_prefix = (
-        await skills.resolve_invocation(
+        await agent_reads().invoke_skill(
             session,
             user_id=author.id,
             skill_id=request.skill_id,

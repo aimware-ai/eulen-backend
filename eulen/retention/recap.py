@@ -67,7 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language, ReasoningTemperature
-from eulen.agent.models import ScheduledTask, TaskRun, TaskRunStatus
+from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import effort_for
@@ -260,21 +260,18 @@ async def _task_results(
     instruction rather than a title (§14.2), and the student's own words for what they
     asked Eulen to watch are the most recognisable label available. Truncation bounds the
     model-visible payload this module's `## Model Experience` block declares.
+
+    The query — surfaced runs in the week, grouped by task — lives in `agent.queries`
+    (B6), beside the tables it reads. `label` stays here because the Dashboard cards name a
+    task the same way (§17.1), and one truncation rule keeps the two identical.
     """
     since, until = _window(week_start, week_end)
-    rows = await session.execute(
-        select(ScheduledTask.instruction)
-        .join(TaskRun, TaskRun.task_id == ScheduledTask.id)
-        .where(ScheduledTask.user_id == user_id)
-        .where(TaskRun.status == TaskRunStatus.SUCCEEDED)
-        .where(TaskRun.surfaced.is_(True))
-        .where(TaskRun.finished_at >= since)
-        .where(TaskRun.finished_at < until)
-        .group_by(ScheduledTask.id, ScheduledTask.instruction)
-        .order_by(ScheduledTask.instruction)
-        .limit(MAX_TASK_RESULTS)
+    return tuple(
+        label(instruction)
+        for instruction in await agent_reads().surfaced_instructions(
+            session, user_id=user_id, since=since, until=until, limit=MAX_TASK_RESULTS
+        )
     )
-    return tuple(label(instruction) for instruction in rows.scalars().all())
 
 
 MAX_LABEL_CHARACTERS: Final = 120

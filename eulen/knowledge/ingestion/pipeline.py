@@ -78,7 +78,6 @@ from eulen.knowledge.ingestion.checkpoint import (
 )
 from eulen.knowledge.ingestion.chunking import Chunk
 from eulen.knowledge.ingestion.hardening import check_archive, sanitise_pdf
-from eulen.knowledge.ingestion.ocr import render_pages
 from eulen.knowledge.ingestion.pages import PageRecord, page_records
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
@@ -97,6 +96,7 @@ from eulen.knowledge.ingestion.registry import (
     SniffKind,
     for_routes,
 )
+from eulen.knowledge.ingestion.render import render_pages
 from eulen.knowledge.ingestion.sniff import Sniffed, sniff
 from eulen.knowledge.ingestion.source import syntax_for
 

@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from eulen.knowledge.external import pdf
-from eulen.knowledge.ingestion import ocr
+from eulen.knowledge.ingestion import render
 from eulen.knowledge.pdfium import PDFIUM_LOCK
 from tests.eulen.knowledge.external.pdf_fixtures import PROSE, make_pdf, prose_page
 
@@ -217,13 +217,13 @@ def pdf_module_lock() -> object:
     return vars(pdf)["PDFIUM_LOCK"]
 
 
-def ocr_module_lock() -> object:
-    return vars(ocr)["PDFIUM_LOCK"]
+def render_module_lock() -> object:
+    return vars(render)["PDFIUM_LOCK"]
 
 
 def test_the_ingestion_renderer_and_the_web_reader_take_the_same_lock() -> None:
     """PDFium is not thread-safe, and the two callers run in threads of the same process."""
-    assert pdf_module_lock() is ocr_module_lock() is PDFIUM_LOCK
+    assert pdf_module_lock() is render_module_lock() is PDFIUM_LOCK
 
 
 def test_reading_waits_for_anyone_else_inside_pdfium() -> None:

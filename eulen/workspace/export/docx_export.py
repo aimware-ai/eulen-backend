@@ -39,6 +39,7 @@ from eulen.workspace.export.bidi import (
     apply_docx_run_direction,
     is_rtl,
 )
+from eulen.workspace.export.layout import EMU_PER_CSS_PIXEL, MONOSPACE
 from eulen.workspace.export.metadata import rewrite_application, stamp_docx
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
@@ -50,12 +51,6 @@ from eulen.workspace.writer_content import (
     Run,
 )
 from eulen.workspace.xml_text import xml_safe
-
-MONOSPACE = "Courier New"
-"""A face every Office install carries, so a diagram's source keeps its alignment."""
-
-EMU_PER_CSS_PIXEL = 9_525
-"""914,400 EMU to the inch over CSS's 96 pixels to the inch."""
 
 _HYPERLINK_COLOUR: Final = RGBColor(0x05, 0x63, 0xC1)
 """The colour every Office release underlines a hyperlink in, so a link looks like one."""

@@ -59,6 +59,7 @@ from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.service import compose_departures, register_departure
 from eulen.agent import study_groups
+from eulen.agent.queries import AgentQueries
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
 from eulen.agent.runtime import build_agent_runtime
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
@@ -70,6 +71,7 @@ from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
 from eulen.blocks import mounted_routes, require_available
+from eulen.chat.agent_reads import register_agent_reads
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream
@@ -282,6 +284,12 @@ def _build_lifespan(
         # nullable parameter on every memory mutation (`analytics/streams.py`).
         streams = build_streams(settings, http)
         register_streams(streams)
+
+        # §17. `agent` owns the task, group and skill rows the Dashboard, the recap, the
+        # exports and a turn's skill catalogue ask for, and every one of those callers is
+        # kept out of `agent` by the layer contract, so the reads are registered here
+        # rather than imported there (`chat/agent_reads.py`).
+        register_agent_reads(AgentQueries())
         setattr(
             app.state,
             ANALYTICS_STATE_ATTRIBUTE,
@@ -312,6 +320,7 @@ def _build_lifespan(
             # append to a stream over a client that is going away.
             register_streams(None)
             register_departure(None)
+            register_agent_reads(None)
             await chat.hub.close()
             if queue is not None:
                 await queue.aclose()

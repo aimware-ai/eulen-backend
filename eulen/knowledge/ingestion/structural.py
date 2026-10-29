@@ -166,7 +166,7 @@ class DoclingParser:
         # text; re-enabling OCR here would spend the budget the branch exists to save.
         options.do_ocr = self._ocr
         options.do_table_structure = self._table_structure
-        # Page images are rendered by `ocr.render_pages` where they are needed, once, and
+        # Page images are rendered by `render.render_pages` where they are needed, once, and
         # reused for the `page/` objects §4.3 retains. Having Docling render its own as well
         # would double the most expensive non-model step in the pipeline.
         options.generate_page_images = False
