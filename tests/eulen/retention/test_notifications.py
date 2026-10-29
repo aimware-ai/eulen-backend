@@ -33,12 +33,12 @@ from eulen.data.engine import Database
 from eulen.retention import copy as retention_copy
 from eulen.retention import notifications
 from eulen.retention.mail import RESEND_ENDPOINT, NullMailer, ResendMailer, build_mailer
-from eulen.retention.models import (
+from eulen.retention.streak import MILESTONES
+from eulen.services.models import (
     Notification,
     NotificationCategory,
     NotificationChannel,
 )
-from eulen.retention.streak import MILESTONES
 from tests.conftest import until_waiting_on_a_lock
 
 

@@ -68,9 +68,9 @@ from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.data.scheduling import DueWork
 from eulen.retention.mail import NullMailer
-from eulen.retention.models import Notification, NotificationCategory
 from eulen.retention.notifications import Notifier
 from eulen.security.jobs import CONTEXT_DATABASE
+from eulen.services.models import Notification, NotificationCategory
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
 
 MACH_MONTH = "price_mach_month_test"

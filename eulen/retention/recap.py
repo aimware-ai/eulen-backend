@@ -72,8 +72,8 @@ from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message as WireMessage
-from eulen.retention.models import Recap
 from eulen.retention.streak import active_days, as_of, milestones_reached
+from eulen.services.models import Recap
 
 logger = logging.getLogger(__name__)
 

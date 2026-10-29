@@ -56,7 +56,7 @@ from eulen.inference.wire import Message, ToolCall
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
-from eulen.retention.models import Notification, NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import CATALOGUED_CHAT_MODEL
 
 

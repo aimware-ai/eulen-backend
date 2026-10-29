@@ -33,7 +33,7 @@ from eulen.agent.models import (
 )
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.retention import recap as recaps
-from eulen.retention.models import DailyActivity
+from eulen.services.models import DailyActivity
 
 WEEK_START = date(2026, 8, 31)
 WEEK_END = date(2026, 9, 6)

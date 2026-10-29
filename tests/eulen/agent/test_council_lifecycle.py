@@ -24,7 +24,7 @@ from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, Coun
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
-from eulen.retention.models import Notification, NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from tests.eulen.agent.harness import Fail, Say, World, build_world
 
 TAKE = "council_take"

@@ -27,7 +27,7 @@ from eulen.retention.copy import (
     SEAT_ENDING_PAUSE,
     body,
 )
-from eulen.retention.models import NotificationCategory
+from eulen.services.models import NotificationCategory
 
 APPROVED_CONSENT_EN = (
     "If your institution doesn't renew your seat, I'll charge your saved card {price} a month "

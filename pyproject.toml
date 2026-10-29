@@ -1221,19 +1221,14 @@ ignore_imports = [
     # B4 — §17.4's deliverer and its `Notification` row are raised into by Council, agent tasks,
     # seat billing and the usage disclosure: a shared service, not the retention surface. It
     # moves beneath the feature tier; `retention` keeps the Dashboard, the streak and the recap.
-    # The two `recap` imports are the week arithmetic, which goes with it.
-    "eulen.agent.council -> eulen.retention.models",
+    # The rows are on the tier already (`eulen.services.models`), so the four `models` edges are
+    # resolved and the remaining ones leave with the deliverer and `recap.label`.
     "eulen.agent.council -> eulen.retention.notifications",
-    "eulen.agent.deep_research -> eulen.retention.models",
     "eulen.agent.deep_research -> eulen.retention.notifications",
     "eulen.agent.runtime -> eulen.retention.notifications",
-    "eulen.agent.tasks -> eulen.retention.models",
     "eulen.agent.tasks -> eulen.retention.notifications",
     "eulen.agent.tasks -> eulen.retention.recap",
-    "eulen.analytics.account_export -> eulen.retention.models",
-    "eulen.analytics.jobs -> eulen.retention.models",
     "eulen.analytics.jobs -> eulen.retention.notifications",
-    "eulen.billing.seats -> eulen.retention.models",
     "eulen.billing.seats -> eulen.retention.notifications",
     "eulen.workspace.exports -> eulen.retention.recap",
     # B5 — §16.4.1's diagram rendering is reached by a chat turn, an agent run and the workspace
@@ -1492,6 +1487,10 @@ ignore_imports = [
     # B4: the one `Retry-After` parser, needed by `knowledge` (fetch and OCR), `workspace`
     # (the reference managers) and `retention` (notification email), and owned by none of them.
     "eulen.** -> eulen.services.backoff",
+    # B4: the notification row, its preferences and the two product-fact rows the account export
+    # reads. Written by `retention`, read by `agent`, `analytics` and `billing` — four blocks, so
+    # the admission rule holds and the blocks reach them downward instead of upward.
+    "eulen.** -> eulen.services.models",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1634,7 +1633,6 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
-    "eulen.** -> eulen.retention.models",
     "eulen.** -> eulen.retention.notifications",
     "eulen.** -> eulen.retention.recap",
 ]

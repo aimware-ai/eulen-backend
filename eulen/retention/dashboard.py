@@ -44,7 +44,7 @@ from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
-from eulen.retention.models import Recap
+from eulen.services.models import Recap
 
 logger = logging.getLogger(__name__)
 

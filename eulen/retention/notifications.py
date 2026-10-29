@@ -51,7 +51,7 @@ from eulen.chat.streaming import NotificationStream, notification_event
 from eulen.data.engine import Database
 from eulen.retention import copy
 from eulen.retention.mail import Mailer
-from eulen.retention.models import (
+from eulen.services.models import (
     Notification,
     NotificationCategory,
     NotificationChannel,

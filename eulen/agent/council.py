@@ -111,8 +111,8 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
-from eulen.retention.models import Notification, NotificationCategory
 from eulen.retention.notifications import Notifier
+from eulen.services.models import Notification, NotificationCategory
 
 logger = logging.getLogger(__name__)
 

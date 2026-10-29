@@ -82,14 +82,14 @@ from eulen.knowledge.models import (
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
-from eulen.retention.models import (
+from eulen.security.abuse import DeviceSignal
+from eulen.security.email_domains import DisposableDomain
+from eulen.services.models import (
     DailyActivity,
     Notification,
     NotificationPreference,
     Recap,
 )
-from eulen.security.abuse import DeviceSignal
-from eulen.security.email_domains import DisposableDomain
 from eulen.workspace.models import (
     Card,
     CardAttempt,

@@ -58,8 +58,8 @@ from eulen.data.objects import ObjectStorage
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference.admission import AdmissionController
 from eulen.retention import notifications
-from eulen.retention.models import NotificationCategory
 from eulen.retention.notifications import Notifier
+from eulen.services.models import NotificationCategory
 
 logger = logging.getLogger(__name__)
 

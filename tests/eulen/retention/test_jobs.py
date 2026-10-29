@@ -38,9 +38,9 @@ from eulen.inference.metered import AdmissionDeadlineError
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
-from eulen.retention.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.retention.notifications import Notifier
 from eulen.retention.streak import MILESTONES, local_day, resolve_zone
+from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
 from tests.conftest import until_waiting_on_a_lock
 
 AMMAN = "Asia/Amman"

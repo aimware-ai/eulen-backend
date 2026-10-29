@@ -1,5 +1,15 @@
 """§4.2's `notifications` and `recaps`, plus the daily roll §17.2 computes a streak from.
 
+**Why these rows are on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, D1(b), B4).
+The notification row and its preferences are written by `retention` and read by `agent`,
+`analytics` and `billing`, which is why the tier exists at all: left in `retention`, every
+other block imported *upward* into it. The daily roll and the recap row go with them for the
+same reason once an edge is counted rather than a table — `analytics`' account export reads
+all four tables to answer "what does Eulen hold about this student" (§25), so keeping those
+two behind `retention` would keep the export's upward import. The *behaviour* stays where it
+belongs: the Dashboard, the streak and the recap generator are `eulen.retention`'s (§17), and
+they read these rows downward like every other block.
+
 **The category enum is closed, and what it does not contain is load-bearing.** §17.4:
 "No notification category exists purely to drive re-engagement. Every one maps to
 something genuinely true happening. This is enforced by the category enum being closed

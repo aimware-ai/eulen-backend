@@ -58,7 +58,7 @@ from eulen.memory.models import (
     UserMemory,
 )
 from eulen.observability.redaction import REDACTED
-from eulen.retention.models import Notification, NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from eulen.workspace.models import (
     Card,
     CardAttempt,

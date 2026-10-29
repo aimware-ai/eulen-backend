@@ -37,7 +37,7 @@ from babel.dates import format_date
 
 from eulen.accounts.copy import CountedText, LocalisedText
 from eulen.accounts.models import Language
-from eulen.retention.models import NotificationCategory
+from eulen.services.models import NotificationCategory
 
 type BodyWriter = Callable[[Language, dict[str, object]], str]
 """How one category turns a notification's facts into its one authored sentence."""

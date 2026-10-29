@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
 from eulen.retention import streak as streaks
-from eulen.retention.models import DailyActivity, NotificationCategory
+from eulen.services.models import DailyActivity, NotificationCategory
 
 AMMAN = "Asia/Amman"
 """Jordan's zone — the product's primary audience (`AIMWARE_CONCEPT.md` §4.3.1), and three

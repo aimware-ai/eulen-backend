@@ -40,7 +40,7 @@ from eulen.accounts.copy import (
 )
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 from eulen.retention import copy as retention_copy
-from eulen.retention.models import NotificationCategory
+from eulen.services.models import NotificationCategory
 
 AUTHORED: Final[dict[str, LocalisedText]] = {
     name: value for name, value in vars(copy_module).items() if isinstance(value, LocalisedText)
