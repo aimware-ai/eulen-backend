@@ -28,6 +28,7 @@ from sqlalchemy import select
 from config import Environment, load_settings
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.blocks import JobQueue
 from eulen.chat.attachment_router import INGEST_ATTACHMENT_JOB
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
@@ -39,7 +40,6 @@ from eulen.data.objects import (
 )
 from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
 from eulen.knowledge.models import CorpusDocument, CorpusDocumentReferences, DocumentKind
-from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 
 PDF = "application/pdf"

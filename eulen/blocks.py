@@ -55,6 +55,7 @@ from config.base import AppSettings
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
+from eulen.data.redis import KeyRole, namespaced_key
 from eulen.inference.tools import ToolDefinition
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,57 @@ type Job = Callable[..., Awaitable[Any]]
 type ScheduleSeeder = Callable[[Database, datetime], Awaitable[None]]
 """What seeds a block's recurring work when the scheduler boots. Idempotent by contract, so two
 replicas racing at boot insert one row between them (§24.4)."""
+
+
+class JobQueue(StrEnum):
+    """§24.1's classes of work, one queue each — §24.1's four, and the turns themselves.
+
+    Separated so a batch of ingestion jobs cannot starve post-turn memory writes
+    (§24.2). The classes are not arbitrary groupings — they have different latency
+    requirements, and mixing them puts a memory write that must complete in seconds
+    behind a Deep Research run that legitimately takes minutes.
+
+    Values are namespaced keys, so every one sits under §4.4's job-queue prefix. ARQ keeps
+    its own bookkeeping — job payloads, results, retries — under its own `arq:` prefix,
+    which it does not let a caller relocate; the queue names are the part that is Eulen's
+    to place.
+
+    **Beneath the blocks, because a manifest is what will name one.** The class lives here
+    rather than in `eulen/worker.py` so a block's `manifest.py` can name the queue its jobs
+    run on without importing the process role above it (`EULEN_MODULAR_MONOLITH.md` WP-J).
+    Which queue a job runs on is still the worker's registry to read: `QUEUE_FUNCTIONS`
+    lives in `eulen/worker.py`, and `require_registered` holds the two together.
+    """
+
+    INTERACTIVE = namespaced_key(KeyRole.JOB_QUEUE, "interactive")
+    """Chat turns (§7.9). A student is watching every one: picked up within
+    `interactive_worker_poll_delay_seconds`, run many at a time, and never behind anything
+    else. Its own class because nothing else in the system has that latency floor — a
+    turn queued behind a memory write would be a turn that starts late for a reason no
+    student chose."""
+
+    POST_TURN = namespaced_key(KeyRole.JOB_QUEUE, "post_turn")
+    """Memory lifecycle, streak and recap counters, analytics, ledger writes. Seconds,
+    and must not block the response."""
+
+    LONG_RUNNING = namespaced_key(KeyRole.JOB_QUEUE, "long_running")
+    """Attachment and Library ingestion, exports, reference-manager import, account export.
+    Minutes, and bounded by memory rather than by the provider: an ingestion holds its whole
+    file (up to `library_upload_document_max_bytes`) and an export a browser, so this pool
+    keeps ARQ's ten jobs (`queue_discipline`)."""
+
+    LONG_RUNNING_AGENT = namespaced_key(KeyRole.JOB_QUEUE, "long_running_agent")
+    """Deep Research and Council: §24.1's long-running class, in a pool of its own served by
+    the same `worker-long-running` process (`SERVED_WITH`).
+
+    A run is many minutes spent almost entirely waiting on the provider through §20.2's
+    admission, so its concurrency is sized to the provider, not to memory. Sharing ARQ's ten
+    slots with ingestion, a few Councils held every slot for twenty minutes: the Councils
+    behind them backed up without bound and an upload a student was waiting on queued behind
+    all of them (`eval/launch/capacity_sim/REPORT.md` §11)."""
+
+    SCHEDULED = namespaced_key(KeyRole.JOB_QUEUE, "scheduled")
+    """Work the due-work dispatcher hands over (§24.4)."""
 
 
 class BlockKind(StrEnum):

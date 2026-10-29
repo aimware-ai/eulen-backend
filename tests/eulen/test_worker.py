@@ -55,6 +55,7 @@ from eulen.billing.jobs import (
     sweep_institutional_seats,
     sweep_stripe_events,
 )
+from eulen.blocks import JobQueue
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
     embed_memory,
@@ -95,7 +96,6 @@ from eulen.worker import (
     WAITS_FOR_ADMISSION,
     ContextKeyCollisionError,
     EmptyQueueRegistryError,
-    JobQueue,
     UnknownQueueError,
     UnregisteredJobError,
     WorkerSettings,
