@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.workspace import pagination
+from eulen.services import pagination
 from eulen.workspace.csv_safety import neutralise
 from eulen.workspace.models import (
     Card,

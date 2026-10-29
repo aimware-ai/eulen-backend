@@ -35,7 +35,7 @@ from eulen.knowledge.models import (
     CorpusDocument,
     DocumentKind,
 )
-from eulen.workspace import pagination
+from eulen.services import pagination
 from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     DocumentCitation,
@@ -72,7 +72,7 @@ async def list_items(
     student searches by, and the corpus text behind it is retrieval's own concern, not
     a second search surface duplicating it — and its `%`/`_` are literal, not wildcards.
     Ordered `(created_at, id)` descending so a page boundary never falls through the rows an
-    import wrote in one instant (`workspace/pagination.py`); the filters apply to every page
+    import wrote in one instant (`services/pagination.py`); the filters apply to every page
     alike.
     """
     statement = select(LibraryItem).where(

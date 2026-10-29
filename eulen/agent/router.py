@@ -94,7 +94,7 @@ from eulen.chat.streaming import (
     stopped,
 )
 from eulen.data.engine import Database
-from eulen.workspace import pagination
+from eulen.services import pagination
 from eulen.workspace.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
@@ -452,7 +452,7 @@ async def list_council(
     Ordered by `(created_at, id)` descending — the existing
     `ix_council_sessions_user_id_created_at` index, with `id` breaking a tie the timestamp alone
     cannot, because a cursor has to fall between two rows and never through one
-    (`workspace/pagination.py`). The next page, if there is one, is announced on the `Link` and
+    (`services/pagination.py`). The next page, if there is one, is announced on the `Link` and
     `X-Next-Cursor` headers.
     """
     position = pagination.parse(cursor)

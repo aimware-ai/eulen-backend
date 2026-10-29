@@ -1,7 +1,7 @@
-"""The workspace's keyset pagination: the cursor, the page, and the headers that announce the next.
+"""The tier's keyset pagination: the cursor, the page, and the headers that announce the next.
 
 Pure — no database. What the lists do with a cursor against real rows is in
-`test_pagination_lists.py`.
+`tests/eulen/workspace/test_pagination_lists.py`.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import pytest
 from fastapi import Request, Response
 
 from eulen.accounts.errors import ApiError
-from eulen.workspace import pagination
+from eulen.services import pagination
 
 AT = datetime(2026, 10, 13, 12, 30, 45, 123456, tzinfo=UTC)
 ID = uuid.UUID("3f0c2a1e-8d44-4c55-9a60-2b1b7d3c9e10")

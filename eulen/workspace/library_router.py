@@ -34,7 +34,8 @@ from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import IngestErrorReason
-from eulen.workspace import library, pagination
+from eulen.services import pagination
+from eulen.workspace import library
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.reference_export import (
     ReferenceFormat,
@@ -129,7 +130,7 @@ async def list_library_items(
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
     """A page of the Library, newest first. The next page, if there is one, is announced on
-    the `Link` and `X-Next-Cursor` headers (`workspace/pagination.py`)."""
+    the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:

@@ -1235,12 +1235,13 @@ ignore_imports = [
     # (`eulen.services.labels`), and the eight edges that pointed here went with them.
     # `retention` keeps the Dashboard, the streak and the recap.
     # B5 — §16.4.1's diagram rendering is reached by a chat turn, an agent run and the workspace
-    # alike, so it is an extension point beneath `chat`, not a workspace module (§3.3). The
-    # reference formats and pagination are shared helpers that go with it. `agent.tasks`
-    # building card sets and `knowledge.jobs` reading Library rows are the workspace's public
-    # operations to expose, not its tables to share.
+    # alike, so it is an extension point beneath `chat`, not a workspace module (§3.3).
+    # Pagination went ahead of it: it is on the tier now (`eulen.services.pagination`), and the
+    # edge that pointed here went with it. `chat.attachment_router`'s reference formats read
+    # `knowledge.models`, so they stay in `workspace` and are reached through D3's port, as are
+    # `agent.tasks` building card sets and `knowledge.jobs` reading Library rows — the
+    # workspace's public operations to expose, not its tables to share.
     "eulen.agent.router -> eulen.workspace.diagrams",
-    "eulen.agent.router -> eulen.workspace.pagination",
     "eulen.agent.schemas -> eulen.workspace.diagrams",
     "eulen.agent.tasks -> eulen.workspace.card_generation",
     "eulen.agent.tasks -> eulen.workspace.cards",
@@ -1492,6 +1493,10 @@ ignore_imports = [
     # it (D3(a)); `mail` and `copy` are what the second channel is made of and stay off this
     # surface because only the tier and the process roles reach them.
     "eulen.** -> eulen.services.notifications",
+    # B5: keyset pagination for "mine, newest first" lists — `workspace`'s Library, documents
+    # and card sets and `agent`'s Council sessions. Two blocks, and it imports nothing but
+    # `accounts.errors` (lazy and `TYPE_CHECKING` imports included), so the admission rule holds.
+    "eulen.** -> eulen.services.pagination",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1617,7 +1622,6 @@ ignore_imports = [
     "eulen.** -> eulen.workspace.cards",
     "eulen.** -> eulen.workspace.diagrams",
     "eulen.** -> eulen.workspace.models",
-    "eulen.** -> eulen.workspace.pagination",
     "eulen.** -> eulen.workspace.reference_export",
 ]
 

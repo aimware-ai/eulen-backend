@@ -14,7 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
-from eulen.workspace import drafting, pagination, writer, writer_content
+from eulen.services import pagination
+from eulen.workspace import drafting, writer, writer_content
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
 from eulen.workspace.writer_content import (
@@ -89,7 +90,7 @@ async def list_documents(
     cursor: pagination.CursorParameter = None,
 ) -> list[DocumentSummary]:
     """A page of documents, most recently edited first. The next page, if there is one, is
-    announced on the `Link` and `X-Next-Cursor` headers (`workspace/pagination.py`)."""
+    announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
