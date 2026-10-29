@@ -571,13 +571,35 @@ async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
     # fills both when it finds the key empty.
     seconds, microseconds = await cast(Awaitable[tuple[int, int]], redis.client.time())
     tick = seconds * 1000 + microseconds // 1000
-    await cast(
-        Awaitable[Any],
-        redis.client.hset(key_name, mapping={"tokens": "1", "at": tick + 3_600_000}),
-    )
 
-    first = await asyncio.gather(*(ask() for _ in range(5)))
-    assert first.count(True) == 1
+    async def spent() -> bool:
+        """Whether the pinned token has left the bucket, read rather than inferred."""
+        balance = await cast(Awaitable[Any], redis.client.hget(key_name, "tokens"))
+        return balance is not None and float(balance) == 0.0
+
+    async def five_at_once() -> list[bool]:
+        await cast(
+            Awaitable[Any],
+            redis.client.hset(key_name, mapping={"tokens": "1", "at": tick + 3_600_000}),
+        )
+        return list(await asyncio.gather(*(ask() for _ in range(5))))
+
+    # A reservation the gate fails open on is admitted *without spending its token*: `_take`
+    # catches a broker error and lets the call through unpaced (§21.4, and this file's own case
+    # for a script error). One `True` among five therefore does not yet prove the pinned token
+    # went, and the sixth call below would then be admitted by the token the bucket still held
+    # rather than by a refill — which is how this case failed PR #65's run 40821042291 with
+    # `assert True is False` on a runner whose broker dropped a call. The round is repeated
+    # while the balance is untouched; a gate that fails open on every round never made a pacing
+    # decision, so the case says that instead of asserting a property it did not exercise.
+    for _ in range(3):
+        first = await five_at_once()
+        assert first.count(True) == 1
+        if await spent():
+            break
+    else:
+        pytest.fail("no round spent the pinned token: the gate is failing open, not pacing")
+
     assert await ask() is False
 
     # The interval still has to be earned. Moving the stored tick the 1.2 s back a real wait
