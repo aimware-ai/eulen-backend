@@ -1488,7 +1488,11 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = []
+ignore_imports = [
+    # B4: the one `Retry-After` parser, needed by `knowledge` (fetch and OCR), `workspace`
+    # (the reference managers) and `retention` (notification email), and owned by none of them.
+    "eulen.** -> eulen.services.backoff",
+]
 
 [[tool.importlinter.contracts]]
 id = "knowledge-surface"
@@ -1514,7 +1518,6 @@ ignore_imports = [
     "eulen.** -> eulen.knowledge.external.preprint_resolution",
     "eulen.** -> eulen.knowledge.external.preprints",
     "eulen.** -> eulen.knowledge.external.sanitize",
-    "eulen.** -> eulen.knowledge.external.throttle",
     "eulen.** -> eulen.knowledge.ingest",
     "eulen.** -> eulen.knowledge.ingestion.grobid",
     "eulen.** -> eulen.knowledge.ingestion.metering",

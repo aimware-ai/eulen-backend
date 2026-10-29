@@ -6,16 +6,16 @@ protect Eulen rather than the origin: honest identification, per-host throttling
 backoff, `429`/`Retry-After` compliance, and the prohibition on bypassing authentication
 (which lives in `fetch.py` and is tested there).
 
-The `Retry-After` parser gets the most attention because it is the one place a specification
-detail becomes an operational promise: the header has two legal spellings, and a parser
-handling only the first would silently keep hammering a host that had asked, explicitly and
-correctly, to be left alone.
+`Retry-After` itself is parsed by `eulen.services.backoff`, the platform tier's one parser for
+the header (§3.4, B4), so its own tests live beside it in `tests/eulen/services/test_backoff.py`.
+Here it is the *cooldown* that is tested: what the throttle does with a stated wait, including
+its cap.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
@@ -28,10 +28,7 @@ from eulen.knowledge.external.throttle import (
     HostThrottle,
     host_of,
     identifying_headers,
-    retry_after_delay,
 )
-
-NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
 
 
 def unique_host(name: str) -> str:
@@ -42,41 +39,6 @@ def unique_host(name: str) -> str:
     next: re-running this file within a minute failed two of its tests.
     """
     return f"{name}-{uuid.uuid4().hex[:12]}.example"
-
-
-# ------------------------------------------------------------------ Retry-After ---
-
-
-def test_a_delta_in_seconds_is_honoured() -> None:
-    assert retry_after_delay("120", now=NOW) == timedelta(seconds=120)
-
-
-def test_an_http_date_is_honoured_too() -> None:
-    """**The spelling a naive parser ignores.**
-
-    Both forms are in the specification and both appear in the wild. A parser that handled
-    only the integer would treat a date as unparseable and fall back to the default penalty —
-    or, worse in an implementation that returned zero, keep hammering a host that had said
-    when to come back.
-    """
-    assert retry_after_delay("Fri, 28 Aug 2026 12:05:00 GMT", now=NOW) == timedelta(minutes=5)
-
-
-@pytest.mark.parametrize(
-    "value",
-    [None, "", "   ", "not-a-number", "-30", "0", "Fri, 28 Aug 2020 12:00:00 GMT"],
-)
-def test_an_absent_or_useless_value_yields_nothing(value: str | None) -> None:
-    """A value in the past, a negative delta or an unparseable string means "overloaded,
-    duration unstated" — which the caller answers with the configured penalty rather than by
-    inventing one."""
-    assert retry_after_delay(value, now=NOW) is None
-
-
-def test_a_naive_http_date_is_read_as_utc() -> None:
-    """Some servers omit the zone. Reading a naive timestamp as local time would make the
-    cooldown depend on where the container happens to run."""
-    assert retry_after_delay("Fri, 28 Aug 2026 12:10:00", now=NOW) == timedelta(minutes=10)
 
 
 # ------------------------------------------------------------------ the cooldown ---

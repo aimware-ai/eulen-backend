@@ -26,7 +26,7 @@ import httpx2
 from oauthlib.oauth1 import SIGNATURE_HMAC_SHA1, SIGNATURE_TYPE_QUERY
 from oauthlib.oauth1 import Client as OAuth1Client
 
-from eulen.knowledge.external.throttle import retry_after_delay
+from eulen.services.backoff import retry_after_delay
 from eulen.workspace.reference_manager.entries import (
     UNTITLED,
     Author,

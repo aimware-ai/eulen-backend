@@ -94,7 +94,6 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
 from eulen.inference.client import CredentialError, CredentialReference
-from eulen.knowledge.external.throttle import retry_after_delay
 from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
@@ -105,6 +104,7 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedPage,
 )
 from eulen.knowledge.ingestion.render import rect_from_polygon
+from eulen.services.backoff import retry_after_delay
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only
     from azure.ai.documentintelligence import DocumentIntelligenceClient
@@ -281,7 +281,7 @@ def _stated_wait(error: Exception) -> float | None:
 
     Azure states it in milliseconds (`retry-after-ms`, `x-ms-retry-after-ms`) or in the
     standard `Retry-After`. Only the millisecond pair is Azure's own; `Retry-After` is read
-    by `throttle.retry_after_delay`, which is §21.4's one parser for that header — and the
+    by `services.backoff.retry_after_delay`, which is §21.4's one parser for that header — and the
     reason both spellings RFC 9110 permits are honoured here: a delta in seconds **and** an
     HTTP-date. A date used to be read as no stated wait, which is the client discarding an
     instruction the service gave correctly, and §21.4 treats that header as an instruction.

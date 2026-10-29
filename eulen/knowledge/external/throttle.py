@@ -46,12 +46,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
 from typing import Final
 from urllib.parse import urlsplit
 
 from eulen.data.redis import Cache, RedisConnection
 from eulen.security.ratelimit import TokenBucket
+from eulen.services.backoff import retry_after_delay
 
 logger = logging.getLogger(__name__)
 
@@ -141,37 +141,6 @@ def host_of(url: str) -> str:
         return (urlsplit(url).hostname or "").casefold()
     except ValueError:
         return ""
-
-
-def retry_after_delay(value: str | None, *, now: datetime | None = None) -> timedelta | None:
-    """`Retry-After` as a duration, in either form the header permits (§21.4).
-
-    Both spellings are in the specification and both appear in the wild: a delta in seconds,
-    and an HTTP-date. A parser that handled only the first would silently ignore the second
-    and keep hammering a host that had asked, explicitly and correctly, to be left alone —
-    which is exactly the instruction §21.4 undertakes to obey.
-
-    A value in the past, a negative delta or an unparseable string yields `None`, which the
-    caller reads as "overloaded, duration unstated" and answers with the configured penalty.
-    """
-    if value is None:
-        return None
-    candidate = value.strip()
-    if not candidate:
-        return None
-    instant = now if now is not None else datetime.now(UTC)
-    try:
-        seconds = int(candidate)
-    except ValueError:
-        try:
-            when = parsedate_to_datetime(candidate)
-        except (TypeError, ValueError):
-            return None
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        delta = when - instant
-        return delta if delta > timedelta(0) else None
-    return timedelta(seconds=seconds) if seconds > 0 else None
 
 
 class HostThrottle:
@@ -312,5 +281,4 @@ __all__ = [
     "ThrottleDecision",
     "host_of",
     "identifying_headers",
-    "retry_after_delay",
 ]

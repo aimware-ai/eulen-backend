@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 import httpx2
 
-from eulen.knowledge.external.throttle import retry_after_delay
+from eulen.services.backoff import retry_after_delay
 from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
 
 logger = logging.getLogger(__name__)

@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx2
 
-from eulen.knowledge.external.throttle import retry_after_delay
+from eulen.services.backoff import retry_after_delay
 from tools.paths import REPOSITORY_ROOT
 from tools.stop_evidence import journal, require_commit
 
