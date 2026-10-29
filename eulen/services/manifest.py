@@ -5,9 +5,10 @@ it: `require_available` proves the services blocks reach are able to run in this
 the settings they read are claimed once, by the package that reads them rather than by a block
 that no longer does.
 
-B4 moves notification delivery in, and with it the two settings the mailer reads, claimed here
-rather than by `retention`, which no longer reads them. B5 moves the diagram renderer in next,
-bringing `diagram_render_browser_url` out of `workspace`.
+B4 moves notification delivery in, the one truncation rule that names a task on every surface
+with it, and the two settings the mailer reads, claimed here rather than by `retention`, which
+no longer reads them. B5 moves the diagram renderer in next, bringing
+`diagram_render_browser_url` out of `workspace`.
 """
 
 from __future__ import annotations
