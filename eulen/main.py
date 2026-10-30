@@ -49,7 +49,7 @@ from arq import ArqRedis, create_pool
 from fastapi import FastAPI
 
 from config import get_settings
-from config.base import AppSettings
+from config.base import AppSettings, Environment
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
@@ -94,7 +94,11 @@ from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.security.body_limit import BodyLimitMiddleware
-from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
+from eulen.security.headers import (
+    DOCUMENTATION_PATHS,
+    SecurityHeadersMiddleware,
+    cors_middleware,
+)
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
@@ -419,12 +423,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     resolved = settings if settings is not None else get_settings()
     configure_observability(resolved)
 
+    # The schema and its Swagger page are for the people who build this backend, and a
+    # deployment serves neither. FastAPI writes the document from the route docstrings, which
+    # name modules, files and design sections, and §26.3 lets no endpoint disclose internal
+    # mechanics. The document is still generated on demand (`app.openapi()`), which is what
+    # the tests and the wheel check in CI read.
+    documented = resolved.environment is not Environment.PRODUCTION
     app = FastAPI(
         title=API_TITLE,
         version=API_VERSION,
-        docs_url="/docs",
+        docs_url="/docs" if documented else None,
         redoc_url=None,
-        openapi_url="/openapi.json",
+        openapi_url="/openapi.json" if documented else None,
         lifespan=_build_lifespan(resolved),
     )
     # §21.7's transport hardening. Order matters and is the reverse of what it reads like:
@@ -436,7 +446,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     # correlation id, the security headers and CORS, exactly like any other answer.
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        documentation_paths=DOCUMENTATION_PATHS if documented else frozenset(),
+    )
     cors_middleware(app, resolved.cors_allowed_origins)
     app.add_exception_handler(ApiError, handle_api_error)
     # Every block's routers, the kernel's first (`eulen/registry.py`): the published ones, then

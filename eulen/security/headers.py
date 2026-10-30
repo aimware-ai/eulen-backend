@@ -35,10 +35,13 @@ notices.
 speak HTTPS to `localhost` for a year is how a developer machine breaks in a way that is
 extremely annoying to undo, and the header is meaningless over plaintext anyway.
 
-**The docs and the OpenAPI schema are exempt from the CSP.** `/docs` is a real HTML page
-that loads Swagger's own script and stylesheet, and `default-src 'none'` would leave it
-blank. That is a deliberate carve-out for two paths that serve no student data rather than
-a relaxation of the policy: every `/v1` response keeps the strict header.
+**The docs and the OpenAPI schema are exempt from the CSP where they are served.** `/docs`
+is a real HTML page that loads Swagger's own script and stylesheet, and `default-src 'none'`
+would leave it blank. That is a deliberate carve-out for two paths that serve no student data
+rather than a relaxation of the policy: every `/v1` response keeps the strict header. The
+application names the exempt paths when it adds the middleware, so a production deployment,
+which serves neither path (`eulen/main.py`), exempts nothing and its `404` for either keeps
+the strict header too.
 """
 
 from __future__ import annotations
@@ -56,7 +59,8 @@ SECURITY_HEADERS: Final[dict[str, str]] = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
 }
-"""Applied to every response this backend produces, except the two documentation paths."""
+"""Applied to every response this backend produces, except the documentation paths where they
+are served."""
 
 HSTS_HEADER: Final = "Strict-Transport-Security"
 HSTS_VALUE: Final = "max-age=31536000; includeSubDomains"
@@ -64,7 +68,8 @@ HSTS_VALUE: Final = "max-age=31536000; includeSubDomains"
 browser can enforce on the deployment's behalf."""
 
 DOCUMENTATION_PATHS: Final[frozenset[str]] = frozenset({"/docs", "/openapi.json"})
-"""The two paths the strict CSP is not applied to. See the module docstring."""
+"""The two paths the strict CSP is not applied to, where the application serves them. See the
+module docstring."""
 
 ALLOWED_METHODS: Final[tuple[str, ...]] = ("GET", "POST", "PATCH", "DELETE", "OPTIONS")
 """The methods §26's surface actually uses. `PUT` is absent because no route accepts one,
@@ -114,10 +119,14 @@ class SecurityHeadersMiddleware:
     buffers SSE and turns a chat turn that should arrive token by token into one that
     arrives at the end. Editing the `http.response.start` message leaves the body stream
     untouched.
+
+    `documentation_paths` are the paths the CSP is not applied to: `DOCUMENTATION_PATHS` where
+    the application serves its docs, and none where it does not.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, documentation_paths: frozenset[str]) -> None:
         self.app = app
+        self.documentation_paths = documentation_paths
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -131,7 +140,7 @@ class SecurityHeadersMiddleware:
             if message["type"] == "http.response.start":
                 headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
                 for name, value in SECURITY_HEADERS.items():
-                    if name == "Content-Security-Policy" and path in DOCUMENTATION_PATHS:
+                    if name == "Content-Security-Policy" and path in self.documentation_paths:
                         continue
                     headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
                 if secure:

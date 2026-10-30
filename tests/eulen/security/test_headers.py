@@ -45,7 +45,7 @@ def bare(*, origins: tuple[str, ...] = ()) -> TestClient:
     async def thing() -> PlainTextResponse:
         return PlainTextResponse("ok")
 
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, documentation_paths=DOCUMENTATION_PATHS)
     cors_middleware(app, origins)
     return TestClient(app)
 
