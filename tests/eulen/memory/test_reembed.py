@@ -1,4 +1,4 @@
-"""`knowledge.reembed`: after an embedding-model change, every stored vector becomes the
+"""`memory.reembed`: after an embedding-model change, every stored vector becomes the
 configured model's, and nothing a student owns is charged for it (§32.14, §18.9 Group C)."""
 
 from __future__ import annotations
@@ -14,9 +14,11 @@ from sqlalchemy import select
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall
 from eulen.accounts.models import User
 from eulen.data.engine import Database
-from eulen.knowledge import corpus, reembed
+from eulen.knowledge import corpus
+from eulen.knowledge import reembed as corpus_reembed
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.models import CorpusChunkEmbedding, DocumentKind
+from eulen.memory import reembed
 from eulen.memory import service as memory_service
 from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryCategory, MemoryStatus, UserMemory
 
@@ -199,7 +201,7 @@ async def test_every_current_chunk_gets_a_row_for_the_configured_model(
         return None
 
     embedder = _Embedder()
-    done, failed = await reembed.reembed_corpus(database, embedder, NEW, record)
+    done, failed = await corpus_reembed.reembed_corpus(database, embedder, NEW, record)
 
     assert (done, failed) == (1, False)
     assert embedder.asked == [(first.text,)]

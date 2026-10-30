@@ -37,8 +37,9 @@ from eulen.accounts.dependencies import (
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
+from eulen.agent.router import require_skill_review_request
 from eulen.analytics.router import require_operator, require_track_a
-from eulen.billing.admin import require_signed_request, require_skill_review_request
+from eulen.billing.admin import require_signed_request
 from eulen.main import create_app
 from tests.conftest import StubIdentityProvider, bearer
 

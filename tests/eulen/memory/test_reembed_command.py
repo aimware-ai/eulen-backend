@@ -1,4 +1,4 @@
-"""`python -m eulen.knowledge.reembed` says whether its pass completed (§30.1)."""
+"""`python -m eulen.memory.reembed` says whether its pass completed (§30.1)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from config import Environment, load_settings
-from eulen.knowledge import reembed
+from eulen.memory import reembed
 
 
 @pytest.mark.parametrize(

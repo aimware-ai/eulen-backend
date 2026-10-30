@@ -737,7 +737,7 @@ async def edit(
     Changing the text clears the embedding rather than keeping it, because it now describes
     different words. The row stays rankable throughout — on the keyword and recency arms
     until its new vector lands (§11.4) — and clearing is also what lets that vector arrive:
-    `knowledge.reembed` selects what to re-embed by `embedding_model` alone, so a vector
+    `memory.reembed` selects what to re-embed by `embedding_model` alone, so a vector
     kept beside the words that replaced its own would be ranked on and be invisible to the
     one pass that could repair it. Changing only the anchors leaves it: the words are the
     same.
