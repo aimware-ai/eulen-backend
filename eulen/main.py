@@ -71,7 +71,7 @@ from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
-from eulen.blocks import mounted_routes, require_available
+from eulen.blocks import assess_extensions, mounted_routes, require_available
 from eulen.chat.agent_reads import register_agent_reads
 from eulen.chat.attachment_references import register_attachment_references
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
@@ -228,7 +228,8 @@ def _build_lifespan(
         # §17.4's deliverer, built before the agent runtime because Council and agent
         # tasks raise two of its six categories (§17.4) and both need durable rows rather
         # than stream events a closed laptop deletes.
-        notifier = build_notifier(database, NotificationStream(redis), build_mailer(settings, http))
+        mailer = build_mailer(settings, http)
+        notifier = build_notifier(database, NotificationStream(redis), mailer)
 
         # §4.6 and §16.5: deleting an account leaves its study groups, and `accounts`
         # cannot import the package that owns them, so the departure is registered here,
@@ -276,22 +277,19 @@ def _build_lifespan(
         # §16.1–§16.4, built last because it shares the inference client's embedder and
         # the ingestion pipeline every earlier runtime already assembled (§0.3's ordering
         # applied to a layer with no model call of its own).
-        setattr(
-            app.state,
-            WORKSPACE_STATE_ATTRIBUTE,
-            build_workspace_runtime(
-                settings,
-                database,
-                storage,
-                inference,
-                ingestion,
-                redis,
-                queue,
-                queue_of,
-                metering,
-                http,
-            ),
+        workspace = build_workspace_runtime(
+            settings,
+            database,
+            storage,
+            inference,
+            ingestion,
+            redis,
+            queue,
+            queue_of,
+            metering,
+            http,
         )
+        setattr(app.state, WORKSPACE_STATE_ATTRIBUTE, workspace)
 
         # §17, built after metering because the usage widget reads **live** bucket state
         # (§17.1, §32.23) — through the same `CreditService` a turn is admitted against,
@@ -338,6 +336,14 @@ def _build_lifespan(
                     RateLimiter(redis),
                 ),
             )
+
+        # D5 for the extensions this process built (§5.3): each implementation's own answer, in
+        # one line, and production stops here without one it cannot honestly run without.
+        assess_extensions(
+            (block for block in MANIFESTS if block.name in served),
+            (knowledge, ingestion, mailer, workspace),
+            settings,
+        )
 
         app.state.database = database
         app.state.redis = redis

@@ -36,6 +36,9 @@ from eulen.services.backoff import retry_after_delay
 logger = logging.getLogger(__name__)
 
 RESEND_ENDPOINT: Final = "https://api.resend.com/emails"
+
+MAIL_EXTENSION: Final = "mail"
+"""The name the tier's manifest declares this extension under (§3.3)."""
 SEND_TIMEOUT: Final = 10.0
 """Seconds one send may take.
 
@@ -98,6 +101,10 @@ class ResendMailer:
     def is_configured(self) -> bool:
         return self._api_key is not None and self._from_address is not None
 
+    def extension_states(self) -> dict[str, bool]:
+        """The mail extension's state, for a role's startup line (`assess_extensions`)."""
+        return {MAIL_EXTENSION: self.is_configured}
+
     async def send(self, *, to: str, subject: str, body: str) -> bool:
         if not self.is_configured:
             return False
@@ -158,6 +165,10 @@ class NullMailer:
     def is_configured(self) -> bool:
         return False
 
+    def extension_states(self) -> dict[str, bool]:
+        """Not configured, reported as such: a role's startup line names the absent mailer."""
+        return {MAIL_EXTENSION: False}
+
     async def send(self, *, to: str, subject: str, body: str) -> bool:
         logger.debug("Notification email skipped; no mail provider is configured")
         return False
@@ -172,4 +183,11 @@ def build_mailer(settings: AppSettings, http: httpx2.AsyncClient) -> Mailer:
     )
 
 
-__all__ = ["RESEND_ENDPOINT", "Mailer", "NullMailer", "ResendMailer", "build_mailer"]
+__all__ = [
+    "MAIL_EXTENSION",
+    "RESEND_ENDPOINT",
+    "Mailer",
+    "NullMailer",
+    "ResendMailer",
+    "build_mailer",
+]

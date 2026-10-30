@@ -73,6 +73,7 @@ MANIFEST: Final = BlockManifest(
         "eulen/agent/deep_research.py",
         "eulen/agent/research_tools.py",
         "eulen/agent/skills.py",
+        "eulen/agent/tasks.py",
         "eulen/agent/toolloop.py",
     ),
     actions=frozenset({Action.COUNCIL_DELIBERATION, Action.DEEP_RESEARCH, Action.AGENT_TASK}),

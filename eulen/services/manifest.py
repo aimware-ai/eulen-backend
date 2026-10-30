@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from typing import Final
 
-from eulen.blocks import BlockKind, BlockManifest
+from eulen.blocks import BlockKind, BlockManifest, Extension
+from eulen.services.diagrams import DIAGRAMS_EXTENSION
+from eulen.services.mail import MAIL_EXTENSION
 
 MANIFEST: Final = BlockManifest(
     name="services",
@@ -28,5 +30,12 @@ MANIFEST: Final = BlockManifest(
             "email_api_key",
             "email_from_address",
         }
+    ),
+    # §3.3's two tier extension points. Both degrade (D5 (b), §32.44): a notification without
+    # its email is still the durable row and the stream, and a diagram without its picture
+    # carries its source.
+    extensions=(
+        Extension(name=MAIL_EXTENSION, point="Mailer"),
+        Extension(name=DIAGRAMS_EXTENSION, point="DiagramRenderer"),
     ),
 )

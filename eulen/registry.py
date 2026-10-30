@@ -29,7 +29,7 @@ from eulen.accounts.router import router as session_router
 from eulen.agent.manifest import MANIFEST as AGENT
 from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.billing.manifest import MANIFEST as BILLING
-from eulen.blocks import BlockKind, BlockManifest, JobQueue, QueuedJob
+from eulen.blocks import BlockKind, BlockManifest, Extension, JobQueue, QueuedJob
 from eulen.chat.manifest import MANIFEST as CHAT
 from eulen.knowledge.manifest import MANIFEST as KNOWLEDGE
 from eulen.memory.manifest import MANIFEST as MEMORY
@@ -71,6 +71,9 @@ KERNEL: Final = BlockManifest(
     # and the account departures agent and workspace register for their study groups and
     # reference-manager connections. So no deployment can disable any of the three.
     needs=frozenset({"agent", "billing", "workspace"}),
+    # §33.1 item 5's visual ranking signal, built inside retrieval's runtime. It degrades (D5
+    # (b)): an unconfigured model leaves the hybrid ranking unwrapped (§32.44).
+    extensions=(Extension(name="embedding.visual", point="VisualEmbedder"),),
 )
 """Context assembly and the one metered provider path, metering, identity and entitlement, and the
 platform beneath them (§3.1). Fixed: it cannot be disabled, and it owns every setting no block

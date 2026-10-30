@@ -98,6 +98,36 @@ class WorkspaceRuntime:
     diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
 
+    @property
+    def zotero_offered(self) -> bool:
+        """Zotero is offered only where its application is configured **and** there is a key to
+        encrypt the student's token with: a connection is refused rather than stored in the
+        clear."""
+        return (
+            self.secrets is not None
+            and self.zotero_client_id is not None
+            and self.zotero_client_secret is not None
+            and self.zotero_redirect_uri is not None
+        )
+
+    @property
+    def mendeley_offered(self) -> bool:
+        """Mendeley, on the same rule as `zotero_offered`."""
+        return (
+            self.secrets is not None
+            and self.mendeley_client_id is not None
+            and self.mendeley_client_secret is not None
+            and self.mendeley_redirect_uri is not None
+        )
+
+    def extension_states(self) -> dict[str, bool]:
+        """The reference-manager vendors this process offers, for a role's startup line
+        (`EULEN_MODULAR_MONOLITH.md` §5.3) — the rule the connect routes apply."""
+        return {
+            "reference.zotero": self.zotero_offered,
+            "reference.mendeley": self.mendeley_offered,
+        }
+
 
 def runtime_of(request: Request) -> WorkspaceRuntime:
     runtime = getattr(request.app.state, STATE_ATTRIBUTE, None)

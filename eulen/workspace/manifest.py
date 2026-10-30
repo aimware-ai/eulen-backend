@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.metering import Action
-from eulen.blocks import BlockManifest, JobQueue, QueuedJob
+from eulen.blocks import BlockManifest, Extension, JobQueue, QueuedJob
 from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.diagrams_router import router as diagrams_router
 from eulen.workspace.export_router import router as export_router
@@ -65,8 +65,17 @@ MANIFEST: Final = BlockManifest(
             "zotero_redirect_uri",
         }
     ),
+    # D7: declared, and not yet in `[tool.eulen.model_experience].paths`, which waits for D9's
+    # one calibration run at the end of Phase 1 so the hold record is measured once.
+    prompts=("eulen/workspace/card_generation.py", "eulen/workspace/drafting.py"),
     actions=frozenset({Action.LIBRARY_INDEXING, Action.WRITER_DRAFT}),
     # Imported: attachments and the agent query interface, the ingestion pipeline and the
     # Library's corpus.
     needs=frozenset({"chat", "knowledge"}),
+    # §3.3's reference managers. Each degrades (D5 (b)): a vendor without its application or
+    # an encryption key is not offered, and a student's token is never stored in the clear.
+    extensions=(
+        Extension(name="reference.zotero", point="reference managers"),
+        Extension(name="reference.mendeley", point="reference managers"),
+    ),
 )

@@ -12,7 +12,7 @@ from typing import Final
 
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.blocks import BlockManifest, JobQueue, QueuedJob
+from eulen.blocks import BlockManifest, Extension, JobQueue, QueuedJob, Unavailable
 from eulen.knowledge.external.jobs import ensure_knowledge_schedules, refresh_retractions
 from eulen.knowledge.ingestion.jobs import ingest_attachment
 from eulen.knowledge.jobs import (
@@ -119,4 +119,26 @@ MANIFEST: Final = BlockManifest(
     # Handed in: chat's attachment ingestor and store, and workspace's Library store, which the
     # ingestion jobs and the stalled-ingestion sweep work through.
     needs=frozenset({"chat", "workspace"}),
+    # §3.3's retrieval and document extension points. Every one degrades (D5 (b)): a provider,
+    # rung or stage that cannot run is skipped and recorded (§32.44, §32.71), a route that cannot
+    # be served is not offered. OCR alone refuses, because production without it accepts a
+    # scanned PDF and refuses it only once a student is waiting (`config/production.py`).
+    extensions=(
+        Extension(name="academic.openalex", point="AcademicProvider"),
+        Extension(name="academic.doaj", point="AcademicProvider"),
+        Extension(name="academic.crossref", point="AcademicProvider"),
+        Extension(name="academic.pubmed", point="AcademicProvider"),
+        Extension(name="academic.arxiv", point="AcademicProvider"),
+        Extension(name="academic.springer", point="AcademicProvider"),
+        Extension(name="academic.core", point="AcademicProvider"),
+        Extension(name="academic.semanticscholar", point="AcademicProvider"),
+        Extension(name="websearch", point="WebSearch"),
+        Extension(name="fetch.firecrawl", point="FetchLadder"),
+        Extension(name="fetch.browser", point="FetchLadder"),
+        Extension(name="reranker", point="Reranker"),
+        Extension(name="ocr", point="OcrEngine", unavailable=Unavailable.REFUSES),
+        Extension(name="parser.structural", point="DocumentParser"),
+        Extension(name="parser.transcription", point="DocumentParser"),
+        Extension(name="parser.grobid", point="DocumentParser"),
+    ),
 )
