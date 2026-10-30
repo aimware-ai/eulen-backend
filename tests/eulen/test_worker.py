@@ -1695,16 +1695,17 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     One pool and one `ctx` for every queue the process serves: a second of either would give
     the queues different collaborators inside one process, which is the arrangement §24.2's
     `SERVED_WITH` exists to avoid. One ARQ worker per queue, the startup hook awaited with
-    that shared context, and the warm-up it starts cancelled when supervision ends rather
+    that shared context and the queues it serves (so it builds only what they run, WP-R),
+    and the warm-up it starts cancelled when supervision ends rather
     than outliving the service it was started for (§32.89).
     """
     queue = JobQueue.LONG_RUNNING
     queues = (queue, *SERVED_WITH[queue])
-    started: list[dict[str, Any]] = []
+    started: list[tuple[dict[str, Any], Sequence[JobQueue] | None]] = []
     seen: dict[str, Any] = {}
 
-    async def startup(context: dict[str, Any]) -> None:
-        started.append(context)
+    async def startup(context: dict[str, Any], served: Sequence[JobQueue] | None = None) -> None:
+        started.append((context, served))
 
     async def shutdown(context: dict[str, Any]) -> None:
         return None
@@ -1741,5 +1742,5 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     assert all(worker.ctx is seen["ctx"] for worker in seen["workers"])
     assert all(worker.functions for worker in seen["workers"])
     assert seen["ctx"]["redis"] is seen["pool"]
-    assert started == [seen["ctx"]]
+    assert started == [(seen["ctx"], queues)], "the startup hook builds for the queues served"
     assert warming.cancelled()
