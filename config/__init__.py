@@ -5,8 +5,12 @@ One variable selects the profile: **`EULEN_ENV`**, one of `local`, `test` or
 decides which `AppSettings` subclass to construct. Its own handling follows the same
 two rules as every declared variable (§32.66):
 
-- **Absent falls back to `local`**, so a fresh checkout runs (§30.3). A deployed
-  environment sets it explicitly; `railway.json` does so for the `api` service.
+- **Absent falls back to `local`**, so a fresh checkout runs (§30.3), **except in a hosted
+  process**. Every deployed service sets it explicitly, and nothing in the repository can set it
+  for them: `railway.json` carries no variables. So where the platform's own marker is present
+  (`HOSTED_MARKER`), an absent value is an error naming itself. A service whose variables were
+  never set refuses to start, instead of running the local profile behind a public address —
+  without `REQUIRED_IN_PRODUCTION`, and with the API's internal documentation served.
 - **Blank is an error, never a fallback.** `EULEN_ENV=""` names itself in the failure
   rather than quietly booting the local profile in production.
 - **An unrecognised value is an error**, naming the three valid profiles. Silently
@@ -37,6 +41,14 @@ from config.test import TestSettings
 
 ENVIRONMENT_VARIABLE = "EULEN_ENV"
 
+HOSTED_MARKER = "RAILWAY_ENVIRONMENT_ID"
+"""A variable the hosting platform sets on every build and deployment it runs, and nothing sets on
+a developer's machine or in CI. Railway provides it to every service
+(docs.railway.com/reference/variables). The backend never acts on its value, only on its
+presence, and it is not a setting: nothing an operator configures carries a vendor's name
+(§32.66). Moving platforms means naming the new one's marker here; until then the guard is simply
+absent, never a false refusal."""
+
 logger = logging.getLogger(__name__)
 
 _PROFILES: dict[Environment, type[AppSettings]] = {
@@ -57,10 +69,29 @@ class UnknownEnvironmentError(ValueError):
         )
 
 
+class UnsetHostedEnvironmentError(RuntimeError):
+    """A hosted process was started with no `EULEN_ENV`.
+
+    Absent falls back to `local` so a fresh checkout runs (§30.3). A deployment falling back the
+    same way would be the silent fallback §32.66 refuses: a public service running without the
+    controls the production profile requires.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"{ENVIRONMENT_VARIABLE} is not set, and {HOSTED_MARKER} says this process is hosted. "
+            f"Set {ENVIRONMENT_VARIABLE}=production on every service; a hosted process never "
+            "falls back to the local profile."
+        )
+
+
 def resolve_environment() -> Environment:
-    """Resolve `EULEN_ENV` to a profile, defaulting to `local` when it is absent."""
+    """Resolve `EULEN_ENV` to a profile, defaulting to `local` when it is absent outside a hosted
+    process."""
     raw = os.environ.get(ENVIRONMENT_VARIABLE)
     if raw is None:
+        if os.environ.get(HOSTED_MARKER, "").strip():
+            raise UnsetHostedEnvironmentError
         return Environment.LOCAL
     if not raw.strip():
         raise BlankConfigurationValueError(ENVIRONMENT_VARIABLE)
@@ -155,6 +186,7 @@ def default_third_party_variable(name: str, value: str) -> str:
 
 __all__ = [
     "ENVIRONMENT_VARIABLE",
+    "HOSTED_MARKER",
     "REQUIRED_IN_PRODUCTION",
     "AppSettings",
     "BlankConfigurationValueError",
@@ -165,6 +197,7 @@ __all__ = [
     "ServiceRole",
     "TestSettings",
     "UnknownEnvironmentError",
+    "UnsetHostedEnvironmentError",
     "WebSearchProvider",
     "default_third_party_variable",
     "described_environment",

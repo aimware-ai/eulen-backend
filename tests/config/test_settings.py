@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from config import (
     ENVIRONMENT_VARIABLE,
+    HOSTED_MARKER,
     REQUIRED_IN_PRODUCTION,
     BlankConfigurationValueError,
     Environment,
@@ -23,6 +24,7 @@ from config import (
     LogLevel,
     ProductionSettings,
     UnknownEnvironmentError,
+    UnsetHostedEnvironmentError,
     get_settings,
     load_settings,
     resolve_environment,
@@ -40,7 +42,39 @@ def _set_all_required(monkeypatch: pytest.MonkeyPatch, *, omit: str | None = Non
 # --------------------------------------------------------------- profile selection ---
 
 
-def test_absent_profile_selector_falls_back_to_local() -> None:
+def test_absent_profile_selector_falls_back_to_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(HOSTED_MARKER, raising=False)
+    assert resolve_environment() is Environment.LOCAL
+
+
+def test_a_hosted_process_with_no_profile_selector_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployed service whose `EULEN_ENV` was never set does not run the local profile behind a
+    public address: it stops, and says which variable to set (§32.66)."""
+    monkeypatch.setenv(HOSTED_MARKER, "7a4c1f0e-environment")
+
+    with pytest.raises(UnsetHostedEnvironmentError, match=f"Set {ENVIRONMENT_VARIABLE}=production"):
+        resolve_environment()
+    with pytest.raises(UnsetHostedEnvironmentError):
+        load_settings()
+
+
+@pytest.mark.parametrize("profile", list(Environment))
+def test_a_hosted_process_runs_the_profile_it_names(
+    monkeypatch: pytest.MonkeyPatch, profile: Environment
+) -> None:
+    """The marker only removes the fallback; a named profile is honoured as anywhere else."""
+    monkeypatch.setenv(HOSTED_MARKER, "7a4c1f0e-environment")
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, profile.value)
+
+    assert resolve_environment() is profile
+
+
+def test_a_blank_hosted_marker_is_no_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Presence is a value the platform wrote; an empty one names no environment."""
+    monkeypatch.setenv(HOSTED_MARKER, "  ")
+
     assert resolve_environment() is Environment.LOCAL
 
 
