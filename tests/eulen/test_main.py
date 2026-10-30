@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 
+import pytest
 from fastapi.testclient import TestClient
 
 from config import Environment, load_settings
+from config.production import REQUIRED_IN_PRODUCTION
 from eulen.main import API_VERSION, create_app
+from eulen.security.headers import DOCUMENTATION_PATHS
 
 
 def test_the_service_boots_with_no_external_services_configured() -> None:
@@ -208,3 +211,39 @@ def test_no_endpoint_discloses_the_model_or_the_provider(client: TestClient) -> 
 
     for term in ("deepseek", "deepinfra", "supabase", "openai"):
         assert term not in document
+
+
+@pytest.mark.parametrize("environment", [Environment.LOCAL, Environment.TEST])
+def test_the_development_profiles_serve_the_schema_and_its_page(environment: Environment) -> None:
+    """The people building this backend read the schema at `/docs`."""
+    client = TestClient(create_app(load_settings(environment)))
+
+    assert client.get("/openapi.json").json()["info"]["title"] == "Eulen"
+    assert "swagger-ui" in client.get("/docs").text
+
+    logging.getLogger().handlers.clear()
+
+
+def test_production_serves_neither_the_schema_nor_its_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§26.3: no endpoint discloses internal mechanics.
+
+    FastAPI writes the document from the route docstrings, which name modules, files and
+    design sections, so a deployment mounts neither path. Each is a `404` that keeps the strict
+    CSP, because nothing is exempt where nothing is served. The document is still generated on
+    demand, which is what the tests and CI's wheel check read.
+    """
+    for name in REQUIRED_IN_PRODUCTION:
+        monkeypatch.setenv(name.upper(), f"value-for-{name}")
+    app = create_app(load_settings(Environment.PRODUCTION))
+    # No lifespan: `create_app` mounts every route, and nothing here needs a dependency.
+    client = TestClient(app)
+
+    for path in (*sorted(DOCUMENTATION_PATHS), "/docs/oauth2-redirect"):
+        response = client.get(path)
+        assert response.status_code == 404, path
+        assert "default-src 'none'" in response.headers["Content-Security-Policy"], path
+    assert app.openapi()["info"]["title"] == "Eulen"
+
+    logging.getLogger().handlers.clear()
