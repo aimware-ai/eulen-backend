@@ -12,7 +12,7 @@ from typing import Final
 
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 from eulen.knowledge.external.jobs import ensure_knowledge_schedules, refresh_retractions
 from eulen.knowledge.ingestion.jobs import ingest_attachment
 from eulen.knowledge.jobs import (
@@ -24,10 +24,10 @@ from eulen.knowledge.jobs import (
 MANIFEST: Final = BlockManifest(
     name="knowledge",
     jobs=(
-        ingest_attachment,
-        refresh_retractions,
-        sweep_superseded_chunks,
-        sweep_stalled_ingestions,
+        QueuedJob(ingest_attachment, JobQueue.LONG_RUNNING),
+        QueuedJob(refresh_retractions, JobQueue.SCHEDULED),
+        QueuedJob(sweep_superseded_chunks, JobQueue.SCHEDULED),
+        QueuedJob(sweep_stalled_ingestions, JobQueue.SCHEDULED),
     ),
     schedules=(
         # §32.40's retraction sweep, due immediately: until it first runs, `source_records` holds

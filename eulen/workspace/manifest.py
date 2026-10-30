@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.metering import Action
-from eulen.blocks import BlockManifest
+from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.diagrams_router import router as diagrams_router
 from eulen.workspace.export_router import router as export_router
@@ -39,13 +39,13 @@ MANIFEST: Final = BlockManifest(
         reference_manager_router,
     ),
     jobs=(
-        ingest_library_item,
-        import_zotero,
-        import_mendeley,
-        import_reference_file,
-        render_export,
-        sweep_exports,
-        sweep_reference_connections,
+        QueuedJob(ingest_library_item, JobQueue.LONG_RUNNING),
+        QueuedJob(import_zotero, JobQueue.LONG_RUNNING),
+        QueuedJob(import_mendeley, JobQueue.LONG_RUNNING),
+        QueuedJob(import_reference_file, JobQueue.LONG_RUNNING),
+        QueuedJob(render_export, JobQueue.LONG_RUNNING),
+        QueuedJob(sweep_exports, JobQueue.SCHEDULED),
+        QueuedJob(sweep_reference_connections, JobQueue.SCHEDULED),
     ),
     # The export recovery sweep, due in one interval: a fresh deployment has nothing to recover.
     schedules=(ensure_workspace_schedules,),

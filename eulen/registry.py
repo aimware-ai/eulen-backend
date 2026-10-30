@@ -29,7 +29,7 @@ from eulen.accounts.router import router as session_router
 from eulen.agent.manifest import MANIFEST as AGENT
 from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.billing.manifest import MANIFEST as BILLING
-from eulen.blocks import BlockKind, BlockManifest
+from eulen.blocks import BlockKind, BlockManifest, JobQueue, QueuedJob
 from eulen.chat.manifest import MANIFEST as CHAT
 from eulen.knowledge.manifest import MANIFEST as KNOWLEDGE
 from eulen.memory.manifest import MANIFEST as MEMORY
@@ -45,7 +45,11 @@ KERNEL: Final = BlockManifest(
     # The health probes sit outside `/v1` because they are the platform's, not the product's
     # (§25.5); the session, capabilities and institution routes are the authorization boundary's.
     routes=(health_router, session_router, capabilities_router, institution_router),
-    jobs=(refresh_disposable_domains, sweep_holds, watch_identity_provider),
+    jobs=(
+        QueuedJob(refresh_disposable_domains, JobQueue.SCHEDULED),
+        QueuedJob(sweep_holds, JobQueue.SCHEDULED),
+        QueuedJob(watch_identity_provider, JobQueue.SCHEDULED),
+    ),
     schedules=(
         # §5.1's disposable-domain refresh, due immediately, so a fresh deployment's first signup
         # already meets a blocklist.

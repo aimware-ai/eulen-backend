@@ -39,7 +39,7 @@ import logging
 import math
 import signal
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, Final
@@ -57,44 +57,34 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, admitted_work_ceiling
 from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
-from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
+from eulen.accounts.jobs import CONTEXT_METERING
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.queries import AgentQueries
-from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
 from eulen.analytics.jobs import (
     CONTEXT_ANALYTICS,
     AnalyticsJobs,
-    deliver_memory_events,
-    deliver_outbound_events,
     reconcile_cost_ledger,
     roll_usage_windows,
-    run_account_export,
-    snapshot_health,
 )
 from eulen.analytics.sender import OutboxSender
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
     CONTEXT_SEATS,
-    process_stripe_event,
-    sweep_institutional_seats,
-    sweep_stripe_events,
 )
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
-from eulen.blocks import JobQueue, require_available, require_registered
+from eulen.blocks import Job, JobQueue, queue_functions, require_available, require_registered
 from eulen.chat.agent_reads import register_agent_reads
 from eulen.chat.ingestion import AttachmentIngestor, AttachmentStore
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
-    embed_memory,
     extract_memory,
     generate_title,
     run_turn,
-    sweep_stalled_turns,
 )
 from eulen.chat.runtime import ChatRuntime, build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
@@ -109,7 +99,6 @@ from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
     RetractionSweep,
-    refresh_retractions,
 )
 from eulen.knowledge.ingest import build_embedder
 from eulen.knowledge.ingestion.jobs import (
@@ -126,8 +115,6 @@ from eulen.knowledge.jobs import (
     CONTEXT_INGESTION_SWEEP,
     CorpusRetention,
     IngestionSweep,
-    sweep_stalled_ingestions,
-    sweep_superseded_chunks,
 )
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
@@ -137,13 +124,11 @@ from eulen.retention.jobs import (
     RetentionJobs,
     generate_weekly_recaps,
     page_budget,
-    record_activity,
 )
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
     CONTEXT_SETTINGS,
-    refresh_disposable_domains,
 )
 from eulen.services.diagrams import MermaidRenderer
 from eulen.services.mail import build_mailer
@@ -153,13 +138,7 @@ from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
 from eulen.workspace.jobs import (
     WorkspaceJobs,
-    import_mendeley,
-    import_reference_file,
-    import_zotero,
     ingest_library_item,
-    render_export,
-    sweep_exports,
-    sweep_reference_connections,
 )
 from eulen.workspace.runtime import build_secret_box
 
@@ -327,8 +306,9 @@ def dispatched(job: Callable[[dict[str, Any]], Awaitable[Any]]) -> Callable[...,
     return run
 
 
-def worker_functions(queue: JobQueue, settings: AppSettings) -> list[Function]:
-    """What a worker for `queue` registers: each of its jobs, wrapped in `retrying`.
+def worker_functions(queue: JobQueue, jobs: Sequence[Job], settings: AppSettings) -> list[Function]:
+    """What a worker for `queue` registers: each of `jobs` — the queue's share of the enabled
+    blocks' (`main`) — wrapped in `retrying`.
 
     A job that waits for provider capacity (`WAITS_FOR_ADMISSION`) is bounded by
     `admitted_work_ceiling` — the lifetime of the hold it acts under — rather than by
@@ -339,7 +319,7 @@ def worker_functions(queue: JobQueue, settings: AppSettings) -> list[Function]:
     """
     ceiling = admitted_work_ceiling(settings)
     registered: list[Function] = []
-    for job in QUEUE_FUNCTIONS[queue]:
+    for job in jobs:
         callable_job = (
             dispatched(job) if queue is JobQueue.SCHEDULED and job not in READS_DUE_WORK_ID else job
         )
@@ -483,54 +463,16 @@ def redis_settings(settings: AppSettings) -> RedisSettings:
     return RedisSettings.from_dsn(settings.redis_url)
 
 
-QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
-    JobQueue.INTERACTIVE: (run_turn,),
-    JobQueue.POST_TURN: (
-        process_stripe_event,
-        extract_memory,
-        generate_title,
-        embed_memory,
-        record_activity,
-    ),
-    JobQueue.LONG_RUNNING: (
-        ingest_attachment,
-        ingest_library_item,
-        import_zotero,
-        import_mendeley,
-        import_reference_file,
-        render_export,
-        run_account_export,
-    ),
-    JobQueue.LONG_RUNNING_AGENT: (run_deep_research, run_council),
-    JobQueue.SCHEDULED: (
-        refresh_disposable_domains,
-        sweep_stripe_events,
-        sweep_institutional_seats,
-        refresh_retractions,
-        run_scheduled_task,
-        generate_weekly_recaps,
-        deliver_outbound_events,
-        deliver_memory_events,
-        snapshot_health,
-        roll_usage_windows,
-        sweep_superseded_chunks,
-        sweep_stalled_ingestions,
-        sweep_exports,
-        sweep_reference_connections,
-        sweep_stalled_turns,
-        sweep_holds,
-        sweep_agent_runs,
-        reconcile_cost_ledger,
-        watch_identity_provider,
-    ),
-}
-"""Which jobs each queue serves.
+QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = queue_functions(MANIFESTS)
+"""Which jobs each queue serves, as every block's manifest declares them (`QueuedJob`).
 
-The registry is per queue rather than global, which is what makes "one worker consumes
-one queue" enforceable: a job cannot be run by the wrong class of worker, because that
-worker never registered it. An empty tuple is an honest statement that no phase has put
-work on that queue yet, and it is also what stops the corresponding process from
-starting.
+Derived rather than written, so a job is listed once, by the block that owns it. The registry
+is per queue rather than global, which is what makes "one worker consumes one queue"
+enforceable: a job cannot be run by the wrong class of worker, because that worker never
+registered it. Over every manifest, enabled or not, because it is also the map a dispatch is
+named from (`JOB_QUEUES`); what one process registers is the enabled blocks' share of it, which
+`main` derives the same way. An empty tuple is an honest statement that no block has put work
+on that queue, and it is also what stops the corresponding process from starting.
 """
 
 WAITS_FOR_ADMISSION: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
@@ -597,8 +539,8 @@ class UnregisteredJobError(KeyError):
     def __init__(self, job: str) -> None:
         self.job = job
         super().__init__(
-            f"No queue registers a job named {job!r}. Register it in QUEUE_FUNCTIONS, or "
-            "dispatch the name that is registered."
+            f"No queue registers a job named {job!r}. Declare it in its block's manifest "
+            "(`QueuedJob`), or dispatch the name that is registered."
         )
 
 
@@ -633,8 +575,9 @@ class WorkerSettings(WorkerSettingsBase):
     """
 
     functions: tuple[Any, ...] = ()
-    """Overridden per queue from `QUEUE_FUNCTIONS`. Empty here so that starting a worker
-    without choosing a queue fails at construction rather than silently draining one."""
+    """Overridden per queue from the enabled blocks' registry (`main`). Empty here so that
+    starting a worker without choosing a queue fails at construction rather than silently
+    draining one."""
 
     queue_name: str = JobQueue.POST_TURN.value
     max_tries: int = MAX_TRIES
@@ -967,19 +910,20 @@ class UnknownQueueError(ValueError):
 
 
 class EmptyQueueRegistryError(RuntimeError):
-    """A worker was asked to serve a queue no phase has put jobs on.
+    """A worker was asked to serve a queue no enabled block puts jobs on.
 
     Raised here rather than left to ARQ, so the message names the queue and the reason
     instead of surfacing as a generic complaint about an empty function list from inside
-    a library.
+    a library. Either no block declares work on the queue, or every block that does is
+    disabled in this deployment.
     """
 
     def __init__(self, queue: JobQueue) -> None:
         self.queue = queue
         super().__init__(
-            f"The {queue.name.lower()} queue has no registered jobs, so a worker for it "
-            "would have nothing to do. Its Procfile entry stays out until a phase adds "
-            "one."
+            f"The {queue.name.lower()} queue has no jobs from an enabled block, so a worker "
+            "for it would have nothing to do. Its Procfile entry stays out until a block "
+            "puts work on it."
         )
 
 
@@ -1006,8 +950,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """`python -m eulen.worker <queue>` (§30.1).
 
     The startup check runs before any queue is served: every enabled block must be able to run
-    here (`eulen.blocks.require_available`), and `QUEUE_FUNCTIONS` must register exactly the jobs
-    the blocks declare and none of a disabled block's (`eulen.blocks.require_registered`).
+    here (`eulen.blocks.require_available`), and the process registers the enabled blocks' jobs
+    and no others — a disabled block's are not there — which `eulen.blocks.require_registered`
+    checks before anything runs.
     """
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 1:
@@ -1015,36 +960,39 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     queue = resolve_queue(arguments[0])
     queues = (queue, *SERVED_WITH.get(queue, ()))
-    for served in queues:
-        if not QUEUE_FUNCTIONS[served]:
-            raise EmptyQueueRegistryError(served)
 
     settings = worker_settings()
     configure_observability(settings)
-    require_registered(
-        MANIFESTS,
-        require_available(MANIFESTS, settings),
-        (job for jobs in QUEUE_FUNCTIONS.values() for job in jobs),
-    )
+    enabled = require_available(MANIFESTS, settings)
+    registry = queue_functions(enabled)
+    for served in queues:
+        if not registry[served]:
+            raise EmptyQueueRegistryError(served)
+    require_registered(MANIFESTS, enabled, (job for jobs in registry.values() for job in jobs))
     logger.info(
         "Worker starting",
         extra={"work_queue": queue.name.lower(), "served_queues": [q.name.lower() for q in queues]},
     )
-    asyncio.run(serve(queues, settings))
+    asyncio.run(serve(queues, settings, registry))
     return 0
 
 
-async def serve(queues: Sequence[JobQueue], settings: AppSettings) -> None:
-    """Run one ARQ worker per queue in this process (`supervise`), each with its own jobs and
-    concurrency, all sharing one Redis pool and one `ctx` — so one database pool and one set
-    of collaborators however many queues the process serves (`SERVED_WITH`)."""
+async def serve(
+    queues: Sequence[JobQueue],
+    settings: AppSettings,
+    registry: Mapping[JobQueue, Sequence[Job]],
+) -> None:
+    """Run one ARQ worker per queue in this process (`supervise`), each with its own jobs —
+    `registry`'s, the enabled blocks' — and concurrency, all sharing one Redis pool and one
+    `ctx`, so one database pool and one set of collaborators however many queues the process
+    serves (`SERVED_WITH`)."""
     pool = await create_pool(redis_settings(settings), default_queue_name=queues[0].value)
     ctx: dict[str, Any] = {"redis": pool}
     workers = [
         create_worker(
             WorkerSettings,
             queue_name=served.value,
-            functions=worker_functions(served, settings),
+            functions=worker_functions(served, registry[served], settings),
             redis_pool=pool,
             ctx=ctx,
             handle_signals=False,
