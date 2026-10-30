@@ -203,22 +203,37 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     world: World,
 ) -> None:
     """With `asyncio.gather`, a failed take left its siblings calling the provider after the
-    session had been released — spend recorded nowhere. A task group cancels them."""
+    session had been released — spend recorded nowhere. A task group cancels them.
+
+    **Ordered by events, not by sleeps.** The failing call fails once the first answer is stored,
+    and the others wait for that failure and would finish shortly after it if nothing cancelled
+    them. A fixed 50 ms head start for the first answer lost that race on a loaded runner (main's
+    gate, run 41137840112): its storage was still in flight when the failure landed, so the task
+    group cancelled it too and nothing was stored."""
     count = world.settings.council_panelist_count
+    started: list[uuid.UUID] = []
+    failing = asyncio.Event()
 
-    async def slow() -> None:
-        await asyncio.sleep(0.5)
+    async def after_the_first_answer_is_stored() -> None:
+        for _ in range(500):
+            if await _takes(world, started[0]):
+                failing.set()
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the first take was never stored")
 
-    async def soon() -> None:
-        await asyncio.sleep(0.05)
+    async def finishing_after_the_failure() -> None:
+        await failing.wait()
+        await asyncio.sleep(0.2)
 
     world.client.say(
         TAKE,
         Say("take 0"),
-        Fail(before=soon),
-        *(Say(f"take {i}", before=slow) for i in range(2, count)),
+        Fail(before=after_the_first_answer_is_stored),
+        *(Say(f"take {i}", before=finishing_after_the_failure) for i in range(2, count)),
     )
     session_id = await _start(world)
+    started.append(session_id)
 
     with pytest.raises(ProviderError):
         await council.execute(session_id, _collaborators(world), final_attempt=False)
@@ -234,7 +249,8 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     ]
     assert len(await _lines(world, row)) == 1
     assert row.status is CouncilStatus.RUNNING and row.lease_token is None
-    # Give the cancelled calls the time they would have needed: nothing more appears.
+    # Give the cancelled calls the time they would have needed (0.2 s after the failure):
+    # nothing more appears.
     await asyncio.sleep(0.6)
     assert len(await _lines(world, row)) == 1
 
