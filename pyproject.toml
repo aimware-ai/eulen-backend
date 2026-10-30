@@ -1395,6 +1395,12 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.dependencies",
     "eulen.** -> eulen.accounts.entitlements",
     "eulen.** -> eulen.accounts.errors",
+    # Published on purpose, although no package in `eulen` outside `accounts` imports it:
+    # `Activity` is the closed vocabulary of the kernel's event API. Every cost-ledger row
+    # carries one, and `CostEvent` and `CreditService`'s platform and vendor recorders take
+    # one. Its importers outside the kernel are the development tooling under `tools/`, which
+    # `root_packages` leaves out: `tools.spend` files Group D's spend under it, and
+    # `tools.ledger` sums by it. A block that records development spend names it from here.
     "eulen.** -> eulen.accounts.events.activity",
     "eulen.** -> eulen.accounts.events.memory_outbox",
     "eulen.** -> eulen.accounts.events.outbox",

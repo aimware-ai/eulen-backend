@@ -29,6 +29,14 @@ request-path call carries and the only one a student's turn can.
 to exist with a `user_id` and a non-`product` activity, and the development-spend
 recorder refuses to be built for `product`. Neither path can produce the other's rows by
 accident, which is what makes §18.9's register a measurement rather than a filing habit.
+
+**A public kernel event API, published on purpose** (`pyproject.toml`'s `accounts-surface`).
+Whoever records spend that is not a student's names it with a member, through `CostEvent` or
+`CreditService`'s platform and vendor recorders, and `tools.ledger` reads it back. Today
+those callers are the development tooling under `tools/`, outside the packages
+`lint-imports` analyses, so no package in `eulen` outside `accounts` imports this module.
+The entry stays on the surface for them, and for the first block that records development
+spend.
 """
 
 from __future__ import annotations
