@@ -672,7 +672,7 @@ Variables the `api` service needs on the first deploy:
 
 | Variable | Value |
 |---|---|
-| `EULEN_ENV` | `production` — the profile is never inferred, and an unset value falls back to `local`. Only production leaves `/docs` and `/openapi.json` unmounted, so a deploy without it serves the API's internal documentation |
+| `EULEN_ENV` | `production`, on **every** service — the workers and the scheduler as well as `api`. The profile is never inferred. A checkout without it runs `local`, but a hosted process (`RAILWAY_ENVIRONMENT_ID` set) without it refuses to start, because the local profile requires none of the variables below and serves `/docs` and `/openapi.json`. `railway.json` cannot set it: Railway reads variables from the service, not the file |
 | `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
 | `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET`, `INGESTION_OCR_ENDPOINT`, `INGESTION_OCR_API_KEY` | Required — the process exits during settings construction without them, naming all that are missing in one error. The OCR pair joined the set when the gate chose a hosted engine (§10.3.4): an absent endpoint is not a skipped rung, it is a scanned PDF accepted and then refused. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |

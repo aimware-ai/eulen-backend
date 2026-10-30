@@ -30,6 +30,12 @@ point rather than an environment variable, because it is a fact about which comm
 A process draining more than one would put a batch of textbooks ahead of an upload
 somebody is looking at.
 
+**Every Python service sets `EULEN_ENV=production`**, the workers, the scheduler and `ingest`
+as well as `api`: Railway reads variables per service, and `railway.json` carries none, so set it
+once as a shared variable. A hosted process without it refuses to start rather than running the
+local profile, which requires none of the production secrets and serves the API's internal
+documentation. The deploy log names the variable (`config/__init__.py`, `HOSTED_MARKER`).
+
 ### The diagram browser
 
 `diagram-browser` is the one service not built from `Procfile`: Playwright's official server
