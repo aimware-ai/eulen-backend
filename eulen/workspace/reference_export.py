@@ -11,34 +11,29 @@ reference Grobid parsed imperfectly keeps its `raw` text as the title rather tha
 author or a year it did not have, and an entry with nothing identifying in it was never stored.
 
 Shared by the two doors a scholarly PDF comes through — a chat attachment and a Library upload —
-because they ingest it identically and so export it identically.
+because they ingest it identically and so export it identically. The Library route imports it;
+`chat`'s attachment route cannot, being beneath `workspace`, so it asks through the port it
+declares (`chat.attachment_references`), whose `ReferenceFormat` this module speaks and which
+`StoredReferences` fills (§4.3 B5, D3(a)).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from enum import StrEnum
 from typing import Any
 
 from fastapi import Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.chat.attachment_references import ReferenceFormat
 from eulen.knowledge.models import CorpusDocumentReferences
 from eulen.workspace import bibliography
 from eulen.workspace.reference_manager.entries import canonical_type
 
 BIBTEX_MEDIA_TYPE = "application/x-bibtex"
 RIS_MEDIA_TYPE = "application/x-research-info-systems"
-
-
-class ReferenceFormat(StrEnum):
-    """How a reference list is returned."""
-
-    JSON = "json"
-    BIBTEX = "bibtex"
-    RIS = "ris"
 
 
 class ReferenceEntry(BaseModel):
@@ -118,12 +113,28 @@ def render(
     )
 
 
+class StoredReferences:
+    """`chat.attachment_references.AttachmentReferences`, as `workspace` fills it: this module's
+    two operations, registered by `eulen/main.py` for the attachment route."""
+
+    async def stored(
+        self, session: AsyncSession, document_id: uuid.UUID
+    ) -> list[dict[str, Any]] | None:
+        return await stored_references(session, document_id)
+
+    def render(
+        self, document_id: uuid.UUID, entries: Sequence[dict[str, Any]], fmt: ReferenceFormat
+    ) -> Response | ReferenceList:
+        return render(document_id, entries, fmt)
+
+
 __all__ = [
     "BIBTEX_MEDIA_TYPE",
     "RIS_MEDIA_TYPE",
     "ReferenceEntry",
     "ReferenceFormat",
     "ReferenceList",
+    "StoredReferences",
     "render",
     "stored_references",
 ]
