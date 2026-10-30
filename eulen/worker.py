@@ -134,7 +134,7 @@ from eulen.services.diagrams import MermaidRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
 from eulen.workspace.indexing import LibraryIndexer
-from eulen.workspace.ingestion import LibraryIngestor
+from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
 from eulen.workspace.jobs import (
     WorkspaceJobs,
@@ -679,6 +679,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         database=ctx[CONTEXT_DATABASE],
         horizon=timedelta(seconds=settings.metering_concurrency_lease_seconds),
         attachments=AttachmentStore(ctx[CONTEXT_DATABASE]),
+        library=LibraryStore(ctx[CONTEXT_DATABASE]),
     )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
     # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;

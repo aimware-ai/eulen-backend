@@ -50,7 +50,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol
 
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
@@ -58,8 +57,6 @@ from eulen.data.objects import ObjectStorage
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.knowledge import lifecycle
 from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
-from eulen.knowledge.ingestion.upload import IngestErrorReason
-from eulen.workspace.models import LibraryIngestStatus, LibraryItem
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +182,20 @@ class StalledAttachments(Protocol):
         ...
 
 
+class StalledLibraryItems(Protocol):
+    """The one write this package makes to `workspace`'s Library table (§4.3 B5, D3(a)).
+
+    `StalledAttachments`' twin: `workspace` owns `library_items`, so the sweep ends its rows in
+    `workspace`'s own words — `workspace.ingestion.LibraryStore` satisfies this structurally and
+    the worker hands it to `IngestionSweep` — with this module's session, so both halves of the
+    sweep still commit together.
+    """
+
+    async def end_stalled(self, session: AsyncSession, *, cutoff: datetime, now: datetime) -> int:
+        """End every Library item non-terminal since before `cutoff`; return how many."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class IngestionSweep:
     """What the stalled-ingestion sweep needs."""
@@ -197,6 +208,9 @@ class IngestionSweep:
 
     attachments: StalledAttachments
     """`chat`'s half of the sweep, which ends the attachment rows (§4.3 B7)."""
+
+    library: StalledLibraryItems
+    """`workspace`'s half of the sweep, which ends the Library items (§4.3 B5)."""
 
 
 async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
@@ -218,21 +232,8 @@ async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
     cutoff = now - sweep.horizon
     async with sweep.database.session() as session:
         attachments = await sweep.attachments.end_stalled(session, cutoff=cutoff, now=now)
-        items = await session.execute(
-            update(LibraryItem)
-            .where(
-                LibraryItem.ingest_status.in_(
-                    (LibraryIngestStatus.PENDING, LibraryIngestStatus.PROCESSING)
-                ),
-                LibraryItem.ingest_status_changed_at < cutoff,
-            )
-            .values(
-                ingest_status=LibraryIngestStatus.FAILED,
-                ingest_status_changed_at=now,
-                error_reason=IngestErrorReason.INTERRUPTED,
-            )
-        )
-    ended = attachments + int(getattr(items, "rowcount", 0) or 0)
+        items = await sweep.library.end_stalled(session, cutoff=cutoff, now=now)
+    ended = attachments + items
     if ended:
         logger.warning(
             "Stalled ingestions were ended",

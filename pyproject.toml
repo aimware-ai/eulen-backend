@@ -1245,7 +1245,6 @@ ignore_imports = [
     "eulen.agent.tasks -> eulen.workspace.models",
     "eulen.analytics.account_export -> eulen.workspace.models",
     "eulen.chat.attachment_router -> eulen.workspace.reference_export",
-    "eulen.knowledge.jobs -> eulen.workspace.models",
     # B6 — the Dashboard, the recap, the exports and the skill catalogue a turn offers read
     # `agent` through `chat.agent_reads`' query interface. The account export is the one
     # remaining reader of `agent`'s tables, and it stops being one when the export port
