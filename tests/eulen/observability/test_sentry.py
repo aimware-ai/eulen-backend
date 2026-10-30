@@ -36,18 +36,24 @@ class _Field(Enum):
     API_KEY = "api_key"
 
 
+def _shut_sentry_down() -> None:
+    """Close the active client and install the SDK's non-recording client in its place.
+
+    Not `init(dsn=None)`, which is not "no client": a `None` DSN falls back to the `SENTRY_DSN`
+    environment variable, which a case's `monkeypatch` still holds while the fixture below tears
+    down, so that reset built a live `sentry.invalid` client. The last one outlived the module and
+    reported every later test on its xdist worker, until its exit flush wrote urllib3's retry
+    warnings to streams pytest had already closed ("--- Logging error ---" at the end of every CI
+    run)."""
+    sentry_sdk.get_client().close(timeout=0)
+    sentry_sdk.get_global_scope().set_client(None)
+
+
 @pytest.fixture(autouse=True)
 def shut_sentry_down() -> Iterator[None]:
-    """Leave no initialised client behind for the next test, or the next test file.
-
-    The client is closed before it is replaced, without flushing: `init(dsn=None)` alone swaps
-    the client but leaves the old one's transport thread holding the events a test captured, and
-    that thread kept retrying `sentry.invalid` until the interpreter exited, writing urllib3's
-    retry warnings to streams pytest had already closed ("--- Logging error ---" at the end of
-    every CI run)."""
+    """Leave no initialised client behind for the next test, or the next test file."""
     yield
-    sentry_sdk.get_client().close(timeout=0)
-    sentry_sdk.init(dsn=None)
+    _shut_sentry_down()
 
 
 @pytest.fixture
@@ -80,6 +86,18 @@ def test_without_a_dsn_nothing_is_initialised() -> None:
 def test_with_a_dsn_the_client_is_initialised(configured: AppSettings) -> None:
     assert configure_sentry(configured, build_redactor(configured)) is True
     assert sentry_sdk.get_client().is_active()
+
+
+def test_the_reset_leaves_no_client_while_the_environment_still_names_a_dsn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The state every case that sets `SENTRY_DSN` hands its teardown."""
+    monkeypatch.setenv("SENTRY_DSN", DSN)
+    sentry_sdk.init(dsn=DSN)
+
+    _shut_sentry_down()
+
+    assert not sentry_sdk.get_client().is_active()
 
 
 def test_the_environment_and_release_are_attached(configured: AppSettings) -> None:
