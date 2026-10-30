@@ -1582,10 +1582,8 @@ ignore_imports = [
     "eulen.** -> eulen.chat.attachment_references",
     "eulen.** -> eulen.chat.attachments",
     "eulen.** -> eulen.chat.conductor",
-    "eulen.** -> eulen.chat.ingestion",
     "eulen.** -> eulen.chat.models",
     "eulen.** -> eulen.chat.router",
-    "eulen.** -> eulen.chat.runtime",
     "eulen.** -> eulen.chat.schemas",
     "eulen.** -> eulen.chat.service",
     "eulen.** -> eulen.chat.streaming",
@@ -1604,9 +1602,10 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = [
-    "eulen.** -> eulen.agent.models",
-]
+# WP-S — nothing outside `agent` imports it any more: the other blocks read it through
+# `chat.agent_reads`' query interface (B6), and the account export takes its rows through
+# `agent.account_rows` (D6). Its public surface to other blocks is empty.
+ignore_imports = []
 
 [[tool.importlinter.contracts]]
 id = "workspace-surface"
@@ -1620,12 +1619,12 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = [
-    "eulen.** -> eulen.workspace.card_generation",
-    "eulen.** -> eulen.workspace.cards",
-    "eulen.** -> eulen.workspace.models",
-    "eulen.** -> eulen.workspace.reference_export",
-]
+# WP-S — nothing outside `workspace` imports it any more: a run's card sets, the sweep's
+# Library half and an attached paper's references are reached through ports their consumers
+# declare (D3(a)), the account export takes its rows through `workspace.account_rows` (D6), and
+# the renderer and the pagination cursor are on the platform tier (B5). Its public surface to
+# other blocks is empty.
+ignore_imports = []
 
 [[tool.importlinter.contracts]]
 id = "retention-surface"
@@ -1656,9 +1655,10 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-ignore_imports = [
-    "eulen.** -> eulen.billing.models",
-]
+# WP-S — nothing outside `billing` imports it any more: the skill review builds its own
+# signed-request dependency (B9), and the account export takes its rows through
+# `billing.account_rows` (D6). Its public surface to other blocks is empty.
+ignore_imports = []
 
 [[tool.importlinter.contracts]]
 id = "analytics-surface"
