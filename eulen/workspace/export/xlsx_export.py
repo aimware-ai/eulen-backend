@@ -39,6 +39,7 @@ from typing import Final
 
 from openpyxl import Workbook
 
+from eulen.services.xml_text import xml_safe
 from eulen.workspace.csv_safety import looks_like_formula, neutralise
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import rewrite_application, stamp_xlsx
@@ -52,7 +53,6 @@ from eulen.workspace.writer_content import (
     layout_of,
     normalise_reference,
 )
-from eulen.workspace.xml_text import xml_safe
 
 _ILLEGAL_TAB_CHARACTERS: Final = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 

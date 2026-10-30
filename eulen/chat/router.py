@@ -75,7 +75,7 @@ from eulen.chat.schemas import (
 from eulen.chat.streaming import KEEP_ALIVE, TERMINAL, NotificationStream, ThreadActivity
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
-from eulen.workspace.diagrams import inline_diagrams
+from eulen.services.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
 

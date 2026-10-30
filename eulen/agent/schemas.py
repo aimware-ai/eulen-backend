@@ -22,7 +22,7 @@ from eulen.agent.models import (
     TaskKind,
     TaskStatus,
 )
-from eulen.workspace.diagrams import InlineDiagram
+from eulen.services.diagrams import InlineDiagram
 
 MAX_REQUEST_CHARACTERS: Final = 12_000
 """The bound on a research query, a Council question or a task instruction (§26.2).

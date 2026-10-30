@@ -9,7 +9,7 @@
 #
 # `worker-long-running` connects with Playwright's `connect` at DIAGRAM_RENDER_BROWSER_URL and
 # is handed a fresh Chromium for each export; it draws the export's Mermaid diagrams with the
-# Mermaid build vendored in `eulen/workspace/assets/` and closes the browser. Nothing here
+# Mermaid build vendored in `eulen/services/assets/` and closes the browser. Nothing here
 # reaches the internet on Eulen's behalf, and no student content leaves the project.
 #
 # **The Playwright release is the one `uv.lock` pins for the Python client** — the server and

@@ -51,7 +51,7 @@ from markdown_it.token import Token
 
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.citations import CITATION_PATTERN
-from eulen.workspace import diagrams
+from eulen.services import diagrams
 from eulen.workspace.writer_content import (
     DIAGRAM_SPEC_CHARACTERS,
     MAX_CITATION_QUOTE,

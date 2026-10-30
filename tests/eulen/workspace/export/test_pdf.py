@@ -33,8 +33,8 @@ if TYPE_CHECKING:
     from pypdf import PdfReader
 
 from eulen.accounts.models import Language
-from eulen.workspace import diagrams
-from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram
+from eulen.services import diagrams
+from eulen.services.diagrams import RASTER_SCALE, RenderedDiagram
 from eulen.workspace.export.pdf_export import _doc_html, _slides_html
 from eulen.workspace.export.references import Source
 from eulen.workspace.writer_content import (

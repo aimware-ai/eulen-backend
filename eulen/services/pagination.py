@@ -1,4 +1,13 @@
-"""Keyset pagination for the workspace's lists: the Library, Writer documents and card sets.
+"""Keyset pagination for "mine, newest first" lists: the Library, Writer documents, card sets and
+Council sessions.
+
+**Why it is on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, B5). `workspace` pages its
+Library, documents and card sets with it, and `agent` its Council sessions — two blocks, one
+cursor, and neither owns it. Held in `workspace` it made `agent.router` reach sideways into a
+sibling block for a helper with no workspace-specific dependency.
+
+Nothing here reads configuration or a block's rows — it is handed the columns to order by — so
+the tier's admission rule holds: two or more blocks need it and it needs nothing from one.
 
 **Why a keyset, and why `(timestamp, id)`.** These lists are "mine, newest first", and a student
 adds to the head of them while scrolling. Offset pagination skips or repeats rows whenever one is

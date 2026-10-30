@@ -37,7 +37,7 @@ from xml.etree import ElementTree
 import pytest
 from PIL import Image
 
-from eulen.workspace import diagrams
+from eulen.services import diagrams
 
 ASSETS = Path(diagrams.__file__).resolve().parent / "assets"
 

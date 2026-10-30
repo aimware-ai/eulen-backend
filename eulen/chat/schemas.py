@@ -43,7 +43,7 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.knowledge.scope import ScopeKind
-from eulen.workspace.diagrams import InlineDiagram
+from eulen.services.diagrams import InlineDiagram
 
 MAX_MESSAGE_CHARACTERS: Final = 2_000_000
 """The hard ceiling on one message's text, held deliberately above anything §8.4's budget

@@ -162,7 +162,7 @@ Places where implementations plug in behind a protocol the owning package define
 | Export renderers | — (one module per format) | DOCX, PDF, PPTX, XLSX | always on | `export-renderers` (B12) |
 | Reference managers | — (one module per vendor) | Zotero, Mendeley | client id and secret, encryption key | `reference-managers` (kept) |
 | Mail | `Mailer` (`eulen/services/mail.py`) | the email API | `email_api_key` | — |
-| Diagram rendering | — (`eulen/workspace/diagrams.py`) | the diagram browser | `diagram_render_browser_url` | B5 makes it one, reached through a port (D1) |
+| Diagram rendering | — (`eulen/services/diagrams.py`) | the diagram browser | `diagram_render_browser_url` | B5 makes it one, reached through a port (D1) |
 
 **Config enablement and availability today.** Every "Enabled by" cell above is a configuration fact. Whether that capability is *available* is decided separately, inside each runtime builder. For example, the browser rung is reachable only when its vendor is priced, a document route only when its engine imports, and a reference manager only when an encryption key exists. That is the rule this phase generalises in §5.3. The extensions stay where they are in Phase 0. Lifting them onto the manifest's mechanism is work package WP-E (§8.2), which is where the open decision D5 bites.
 

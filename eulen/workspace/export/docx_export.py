@@ -33,7 +33,8 @@ from docx.text.run import Run as DocxRun
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
 from eulen.accounts.models import Language
-from eulen.workspace.diagrams import RenderedDiagram
+from eulen.services.diagrams import RenderedDiagram
+from eulen.services.xml_text import xml_safe
 from eulen.workspace.export.bidi import (
     apply_docx_paragraph_direction,
     apply_docx_run_direction,
@@ -50,7 +51,6 @@ from eulen.workspace.writer_content import (
     ParagraphBlock,
     Run,
 )
-from eulen.workspace.xml_text import xml_safe
 
 _HYPERLINK_COLOUR: Final = RGBColor(0x05, 0x63, 0xC1)
 """The colour every Office release underlines a hyperlink in, so a link looks like one."""

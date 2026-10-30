@@ -14,7 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
-from eulen.workspace import card_generation, cards, library, pagination, writer
+from eulen.services import pagination
+from eulen.workspace import card_generation, cards, library, writer
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -418,7 +419,7 @@ async def list_card_sets(
     cursor: pagination.CursorParameter = None,
 ) -> list[CardSetResponse]:
     """A page of card sets, newest first. The next page, if there is one, is announced on the
-    `Link` and `X-Next-Cursor` headers (`workspace/pagination.py`)."""
+    `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:

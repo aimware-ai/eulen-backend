@@ -36,9 +36,9 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from eulen.workspace import diagrams
+from eulen.services import diagrams
+from eulen.services.xml_text import xml_safe
 from eulen.workspace.models import EditorKind
-from eulen.workspace.xml_text import xml_safe
 
 MAX_CITATION_QUOTE: Final = 2_000
 MAX_HEADING_TEXT: Final = 500
@@ -156,7 +156,7 @@ class DiagramBlock(BaseModel):
     Carries the raw specification rather than a rendered image, exactly as §16.4.1
     requires: "a diagram-as-code artifact can be corrected by the student, diffed in
     `document_revisions`, and re-rendered — an image cannot." Validity is
-    `eulen/workspace/diagrams.py`'s concern, not this model's; a block may hold a
+    `eulen/services/diagrams.py`'s concern, not this model's; a block may hold a
     specification that has not yet been validated.
     """
 
@@ -662,7 +662,7 @@ def validate(
 
     **Every diagram is validated here too** (§16.4.1, §32.70): "a malformed diagram
     specification fails validation server-side and never reaches a client". `DiagramBlock`
-    deliberately leaves that to `eulen/workspace/diagrams.py`, and until now nothing called
+    deliberately leaves that to `eulen/services/diagrams.py`, and until now nothing called
     it — so a specification carrying Mermaid's `click`/`href` interactivity, which
     `diagrams.py` refuses as untrusted content, was stored and served as written. Validating
     where every write already passes means no write can skip it. `diagram_max_characters`

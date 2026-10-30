@@ -30,7 +30,7 @@ from eulen.inference.prompt import (
 )
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import WireRole
-from eulen.workspace import diagrams
+from eulen.services import diagrams
 
 
 @pytest.mark.parametrize("language", list(Language))

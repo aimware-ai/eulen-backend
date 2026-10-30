@@ -18,7 +18,8 @@ from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
-from eulen.workspace import cards, library, pagination, writer
+from eulen.services import pagination
+from eulen.workspace import cards, library, writer
 from eulen.workspace.models import (
     CardKind,
     CardSetKind,

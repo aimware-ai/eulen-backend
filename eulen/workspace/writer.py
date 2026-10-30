@@ -34,7 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.knowledge import corpus
 from eulen.knowledge import text as text_tools
-from eulen.workspace import pagination, writer_content
+from eulen.services import pagination
+from eulen.workspace import writer_content
 from eulen.workspace.models import (
     Document,
     DocumentCitation,

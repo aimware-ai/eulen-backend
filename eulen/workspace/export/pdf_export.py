@@ -15,7 +15,7 @@ matters as much as the shaper: without one carrying Arabic glyphs, Pango shapes 
 into boxes. `_BASE_STYLE` names Noto, which both environments install.
 
 References are rendered exactly as `docx_export.py` renders them — the same numbering and
-source lines (`references.py`). **A diagram is embedded as the picture `eulen/workspace/diagrams.py`
+source lines (`references.py`). **A diagram is embedded as the picture `eulen/services/diagrams.py`
 rendered** (§16.4.1): a chart always, as SVG WeasyPrint draws natively, since it renders in pure
 Python; a Mermaid diagram as the PNG the deployment's renderer captured, wherever one is
 configured. Where there is no picture — Mermaid with no renderer, or a specification that fails
@@ -43,7 +43,8 @@ from eulen.accounts.models import Language
 # list and `render` deliberately is not — B11 moved the shared half into the package, where
 # the engines reach it directly, and `ocr` re-exports it for the callers that are outside.
 from eulen.knowledge.ingestion.ocr import render_pages
-from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
+from eulen.services.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
+from eulen.services.xml_text import xml_safe
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
@@ -57,7 +58,6 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
-from eulen.workspace.xml_text import xml_safe
 
 
 def escape(text: str) -> str:
