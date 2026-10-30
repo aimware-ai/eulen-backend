@@ -19,13 +19,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
+from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
@@ -78,7 +79,6 @@ from eulen.agent.schemas import (
     TaskResponse,
     TaskRunResponse,
 )
-from eulen.billing.admin import SkillReviewRequest
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
@@ -94,6 +94,7 @@ from eulen.chat.streaming import (
     stopped,
 )
 from eulen.data.engine import Database
+from eulen.security.signed_requests import operator_signature
 from eulen.services import pagination
 from eulen.services.diagrams import inline_diagrams
 
@@ -969,6 +970,21 @@ def _skill_response(skill: Skill, *, user_id: uuid.UUID) -> SkillResponse:
 
 
 # ---------------------------------------------------------- internal: skill review ---
+
+
+def _skill_review_secret(request: Request) -> str | None:
+    return accounts_runtime_of(request).settings.skill_review_api_secret
+
+
+require_skill_review_request = operator_signature(_skill_review_secret, surface="skill_review")
+"""Refuse anything that is not a valid signed request to the skill-review surface (§15.4).
+
+The operator scheme every machine surface uses (`security.signed_requests.operator_signature`),
+against this surface's **own secret**: listing a community skill and minting paid subscription
+seats are two authorities, and one credential should not carry both."""
+
+SkillReviewRequest = Depends(require_skill_review_request)
+"""The dependency the community-skill review routes declare (§15.4)."""
 
 
 @internal_router.get(

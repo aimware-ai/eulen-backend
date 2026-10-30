@@ -10,6 +10,7 @@ clock that the script cannot see.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import Awaitable
 from typing import Any, Final, cast
@@ -550,7 +551,7 @@ def test_semantic_scholar_s_row_is_its_published_limit_with_a_margin() -> None:
 
 
 async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
-    redis: RedisConnection,
+    redis: RedisConnection, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The real row against the real broker: five simultaneous requests, one admitted; and after
     a refill interval, one more."""
@@ -586,19 +587,25 @@ async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
 
     # A reservation the gate fails open on is admitted *without spending its token*: `_take`
     # catches a broker error and lets the call through unpaced (§21.4, and this file's own case
-    # for a script error). One `True` among five therefore does not yet prove the pinned token
-    # went, and the sixth call below would then be admitted by the token the bucket still held
-    # rather than by a refill — which is how this case failed PR #65's run 40821042291 with
-    # `assert True is False` on a runner whose broker dropped a call. The round is repeated
-    # while the balance is untouched; a gate that fails open on every round never made a pacing
-    # decision, so the case says that instead of asserting a property it did not exercise.
+    # for a script error), and says so in one warning. A round with a fail-open in it therefore
+    # made no pacing decision for that call, and proves nothing either way: one `True` might be
+    # the fail-open with the pinned token still held — how this case failed PR #65's run
+    # 40821042291 with `assert True is False` — and two might be the fail-open beside the one
+    # genuine admission — how it failed PR #74's run with `assert 2 == 1`. The script itself is
+    # atomic and the bucket's clock is pinned, so two genuine admissions are impossible. Such a
+    # round is repeated; a gate that fails open on every round never made a pacing decision, so
+    # the case says that instead of asserting a property it did not exercise.
     for _ in range(3):
-        first = await five_at_once()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="eulen.knowledge.external.pacing"):
+            first = await five_at_once()
+        if any("could not be evaluated" in record.getMessage() for record in caplog.records):
+            continue
         assert first.count(True) == 1
-        if await spent():
-            break
+        assert await spent()
+        break
     else:
-        pytest.fail("no round spent the pinned token: the gate is failing open, not pacing")
+        pytest.fail("every round failed open: the gate is not pacing, so nothing was exercised")
 
     assert await ask() is False
 

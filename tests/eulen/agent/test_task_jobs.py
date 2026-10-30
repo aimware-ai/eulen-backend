@@ -73,6 +73,7 @@ from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import queue_of
+from eulen.workspace.card_generation import TaskCards
 from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
 from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker
 from tests.eulen.agent.conftest import (
@@ -244,6 +245,7 @@ def _collaborators(
         notifier=runtime.notifier,
         settings=runtime.settings,
         credits=metering if metering is not None else runtime.credits,
+        cards=TaskCards(),
     )
 
 

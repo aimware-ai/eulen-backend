@@ -24,6 +24,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from eulen.accounts.ledger import Reservation
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
@@ -112,6 +115,30 @@ class LibraryStore:
             item.ingest_status_changed_at = datetime.now(UTC)
             item.error_reason = reason
             return True
+
+    async def end_stalled(self, session: AsyncSession, *, cutoff: datetime, now: datetime) -> int:
+        """End every Library item left non-terminal past `cutoff` (§24.3, §4.3 B5).
+
+        The stalled-ingestion sweep owns the schedule and lives in `knowledge`; this row is
+        `workspace`'s, so the statement lives here and the sweep calls it through the shape it
+        declares (`knowledge.jobs.StalledLibraryItems`) — with the sweep's own session, so the
+        Library half and `chat`'s attachment half still commit together.
+        """
+        result = await session.execute(
+            update(LibraryItem)
+            .where(
+                LibraryItem.ingest_status.in_(
+                    (LibraryIngestStatus.PENDING, LibraryIngestStatus.PROCESSING)
+                ),
+                LibraryItem.ingest_status_changed_at < cutoff,
+            )
+            .values(
+                ingest_status=LibraryIngestStatus.FAILED,
+                ingest_status_changed_at=now,
+                error_reason=IngestErrorReason.INTERRUPTED,
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
 
 @dataclass(frozen=True, slots=True)

@@ -30,6 +30,7 @@ from eulen.knowledge.jobs import (
     IngestionSweep,
     sweep_stalled_ingestions,
 )
+from eulen.workspace.ingestion import LibraryStore
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 
 HORIZON = timedelta(hours=2)
@@ -49,7 +50,10 @@ async def owner(database: Database) -> uuid.UUID:
 def _context(database: Database) -> dict[str, object]:
     return {
         CONTEXT_INGESTION_SWEEP: IngestionSweep(
-            database=database, horizon=HORIZON, attachments=AttachmentStore(database)
+            database=database,
+            horizon=HORIZON,
+            attachments=AttachmentStore(database),
+            library=LibraryStore(database),
         )
     }
 

@@ -59,6 +59,7 @@ from eulen.accounts.dependencies import (
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
+from eulen.chat.attachment_references import ReferenceFormat, attachment_references
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.runtime import runtime_of
 from eulen.data.locks import lock_content_address
@@ -72,12 +73,6 @@ from eulen.knowledge.ingestion.registry import (
     by_mime,
 )
 from eulen.knowledge.ingestion.upload import IngestErrorReason
-from eulen.workspace.reference_export import (
-    ReferenceFormat,
-    ReferenceList,
-    render,
-    stored_references,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -418,7 +413,7 @@ async def read_attachment_references(
     principal: PrincipalDep,
     attachment_id: uuid.UUID,
     format: Annotated[ReferenceFormat, Query()] = ReferenceFormat.JSON,  # noqa: A002
-) -> Response | ReferenceList:
+) -> Response | BaseModel:
     """The bibliography Grobid read out of an uploaded paper, as JSON, BibTeX or RIS (§16.4).
 
     `not_found` — the same code an absent or another student's attachment gets — where there is
@@ -426,14 +421,15 @@ async def read_attachment_references(
     deployment runs none. A client offers the export only where it is there (§21.2).
     """
     runtime = runtime_of(request)
+    references = attachment_references()
     async with runtime.database.session() as session:
         attachment = await session.get(Attachment, attachment_id)
         if attachment is None or attachment.owner_user_id != principal.user_id:
             raise errors.not_found()
-        entries = await stored_references(session, attachment_id)
+        entries = await references.stored(session, attachment_id)
     if not entries:
         raise errors.not_found()
-    return render(attachment_id, entries, format)
+    return references.render(attachment_id, entries, format)
 
 
 async def _settle_existing(
