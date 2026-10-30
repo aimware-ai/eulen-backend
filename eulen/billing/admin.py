@@ -44,13 +44,12 @@ or cash, and the record of a human decision is what an audit reads afterwards.
 
 from __future__ import annotations
 
-import logging
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,13 +68,7 @@ from eulen.accounts.institutions import (
     renew,
 )
 from eulen.accounts.subscriptions import Tier
-from eulen.security.signed_requests import (
-    OPERATOR_SIGNATURE_HEADER,
-    request_target,
-    verify_operator,
-)
-
-logger = logging.getLogger(__name__)
+from eulen.security.signed_requests import operator_signature
 
 router = APIRouter(prefix="/internal/v1/admin", tags=["internal"], include_in_schema=False)
 
@@ -227,63 +220,25 @@ class QuoteResponse(BaseModel):
     where §19.6 puts the figure in a negotiation rather than in a table."""
 
 
-async def _refuse_unless_signed(
-    request: Request, signature: str | None, secret: str | None, *, surface: str
-) -> None:
-    """Refuse a request whose signature does not cover exactly this method, target and body.
-
-    One outcome for every failure — absent secret, absent or malformed header, stale
-    timestamp, wrong signature — because the caller is a machine and the differences between
-    those cases are useful only to someone attacking the surface.
-    """
-    body = await request.body()
-    if not verify_operator(
-        secret, signature, method=request.method, target=request_target(request), body=body
-    ):
-        logger.warning("Signed request refused", extra={"surface": surface})
-        # A bare status, with no typed bilingual body: the caller is an operator's
-        # tooling, not a student, and these surfaces are outside the product API whose
-        # error envelope §26.3 defines.
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+def _admin_secret(request: Request) -> str | None:
+    return runtime_of(request).settings.admin_api_secret
 
 
-async def require_signed_request(
-    request: Request,
-    signature: Annotated[str | None, Header(alias=OPERATOR_SIGNATURE_HEADER)] = None,
-) -> None:
-    """Refuse anything that is not a valid signed request to the administrative surface.
-
-    A **dependency**, not the first line of each handler, and that placement is the
-    point: FastAPI resolves dependencies before it validates a request body, so an
-    unsigned call is refused before its payload is parsed. Verifying inside the handler
-    would let an unsigned caller learn the schema from a `422` — the same leak §5.3's
-    authorization sweep asserts against for every `/v1` route, arriving on the one
-    surface that mints paid subscriptions.
-    """
-    await _refuse_unless_signed(
-        request,
-        signature,
-        runtime_of(request).settings.admin_api_secret,
-        surface="admin",
-    )
+def _skill_review_secret(request: Request) -> str | None:
+    return runtime_of(request).settings.skill_review_api_secret
 
 
-async def require_skill_review_request(
-    request: Request,
-    signature: Annotated[str | None, Header(alias=OPERATOR_SIGNATURE_HEADER)] = None,
-) -> None:
-    """Refuse anything that is not a valid signed request to the skill-review surface (§15.4).
+require_signed_request = operator_signature(_admin_secret, surface="admin")
+"""Refuse anything that is not a valid signed request to the administrative surface — the one
+surface that mints paid subscriptions — before its payload is parsed
+(`security.signed_requests.operator_signature`, which every operator surface's refusal is)."""
 
-    The same scheme and the same posture as `require_signed_request`, against a **different
-    secret**: listing a community skill and minting paid subscription seats are two
-    authorities, and one credential should not carry both.
-    """
-    await _refuse_unless_signed(
-        request,
-        signature,
-        runtime_of(request).settings.skill_review_api_secret,
-        surface="skill_review",
-    )
+require_skill_review_request = operator_signature(_skill_review_secret, surface="skill_review")
+"""Refuse anything that is not a valid signed request to the skill-review surface (§15.4).
+
+The same scheme and the same posture as `require_signed_request`, against a **different
+secret**: listing a community skill and minting paid subscription seats are two authorities,
+and one credential should not carry both."""
 
 
 SignedRequest = Depends(require_signed_request)

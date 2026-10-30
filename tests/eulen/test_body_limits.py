@@ -72,7 +72,7 @@ def test_the_webhook_bound_is_exact(client: TestClient, size: int, expected: int
 def test_an_oversized_internal_request_is_refused_before_its_signature_is_checked(
     client: TestClient,
 ) -> None:
-    """**The cap runs before the authentication it protects.** `_refuse_unless_signed` reads
+    """**The cap runs before the authentication it protects.** `require_operator` reads
     the raw bytes first by design — the signature covers them — so a bound that ran after
     the read would be no bound at all. One byte over is refused, and the caller learns
     nothing about the surface beyond that.
