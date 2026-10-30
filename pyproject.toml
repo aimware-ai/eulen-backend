@@ -1234,28 +1234,27 @@ ignore_imports = [
     # `eulen.services.notifications`), `recap.label` is the tier's one truncation rule
     # (`eulen.services.labels`), and the eight edges that pointed here went with them.
     # `retention` keeps the Dashboard, the streak and the recap.
-    # B5 — §16.4.1's diagram rendering and the pagination cursor are on the tier now
-    # (`eulen.services.diagrams`, `eulen.services.pagination`), and the workspace's operations
-    # other blocks used are reached through ports they declare and the composition root fills
-    # (D3(a)): `agent.tasks.TaskCardSets` for a run's card sets, `knowledge.jobs.
+    #
+    # B5 is resolved (§4.3): §16.4.1's diagram rendering and the pagination cursor are on the
+    # tier (`eulen.services.diagrams`, `eulen.services.pagination`), and the workspace's
+    # operations other blocks used are reached through ports they declare and the composition
+    # root fills (D3(a)): `agent.tasks.TaskCardSets` for a run's card sets, `knowledge.jobs.
     # StalledLibraryItems` for the sweep's Library half, and `chat.attachment_references` for an
-    # attached paper's reference list. The one edge left is the account export's read of the
-    # workspace's rows, which D6's export port closes with B6's and B9's.
-    "eulen.analytics.account_export -> eulen.workspace.models",
-    # B6 — the Dashboard, the recap, the exports and the skill catalogue a turn offers read
-    # `agent` through `chat.agent_reads`' query interface. The account export is the one
-    # remaining reader of `agent`'s tables, and it stops being one when the export port
-    # passes each block's contribution through (D6), which is B9's.
-    "eulen.analytics.account_export -> eulen.agent.models",
+    # attached paper's reference list. The account export takes the workspace's rows from the
+    # block itself through D6's port (`workspace.account_rows`).
+    #
+    # B6 is resolved (§4.3): the Dashboard, the recap, the exports and the skill catalogue a turn
+    # offers read `agent` through `chat.agent_reads`' query interface, and the account export
+    # takes `agent`'s rows from the block itself through D6's port (`agent.account_rows`).
+    #
     # B8 is resolved (§4.3): the re-embed command and its facts' half live in `memory.reembed`,
     # which reaches `knowledge.reembed`'s corpus half downward, and D4 moved §10.13's offline
     # memory harness under `tools/`, outside the layers.
     #
-    # B9 — signed administrative requests are a kernel concern: every operator surface builds
-    # its refusal from `security.signed_requests.operator_signature`, so `agent.router`'s skill
-    # review no longer borrows billing's. The edge left is the account export's read of
-    # billing's rows, which D6's export port closes with B5's and B6's.
-    "eulen.analytics.account_export -> eulen.billing.models",
+    # B9 is resolved (§4.3): every operator surface builds its refusal from
+    # `security.signed_requests.operator_signature`, so `agent.router`'s skill review no longer
+    # borrows billing's, and the account export takes billing's rows from the block itself
+    # through D6's port (`billing.account_rows`).
 ]
 
 # The extension points (§3.3). Each contract names the implementations at one point; none of

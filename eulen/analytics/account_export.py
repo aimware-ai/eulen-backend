@@ -27,6 +27,14 @@ reports it filed or was the subject of, and the group history entries it took pa
 **manifest of object-storage keys rather than the objects themselves**. The archive references a
 200 MB lecture recording; it does not contain one.
 
+**Three blocks hand their own rows in** (D6(a), `EULEN_MODULAR_MONOLITH.md` §4.3). `agent`,
+`workspace` and `billing` sit beside `analytics` in the layer contract, so this module may not
+read their tables; each contributes its tables — and `workspace` the storage keys its rows point
+at — through `AccountRows`, filled by the worker (`eulen.worker.ACCOUNT_ROWS`). The order of the
+archive, the scoping rules every query follows, the serialisation and the redaction stay here:
+`extracts` places each contributed table where it always stood, and a contribution that is
+missing, doubled or names a table this list does not place is refused as a composition defect.
+
 **The list is a decision, not a remainder.** `extracts` and `OUT_OF_SCOPE` must between them name
 every table the schema has, and a test fails if they do not — the same rule `row_of` applies to a
 table's columns, one level up. A hand-kept list of tables is a list that silently omits the next
@@ -68,12 +76,12 @@ import json
 import logging
 import uuid
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -89,22 +97,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
-from eulen.agent.models import (
-    CouncilSession,
-    CouncilTake,
-    DeepResearchRun,
-    ScheduledTask,
-    Skill,
-    SkillPublication,
-    StudyGroup,
-    StudyGroupEvent,
-    StudyGroupInvite,
-    StudyGroupMember,
-    StudyGroupReport,
-    TaskRun,
-)
 from eulen.analytics.models import AccountExport, AccountExportStatus
-from eulen.billing.models import OveragePurchase, SeatFallbackCharge, SeatFallbackConsent
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
@@ -123,20 +116,6 @@ from eulen.services.models import (
     Notification,
     NotificationPreference,
     Recap,
-)
-from eulen.workspace.models import (
-    Card,
-    CardAttempt,
-    CardSet,
-    CardSetAttempt,
-    Document,
-    DocumentCitation,
-    DocumentEditRequest,
-    DocumentRevision,
-    Export,
-    LibraryItem,
-    ReferenceImportRecord,
-    ReferenceManagerConnection,
 )
 
 logger = logging.getLogger(__name__)
@@ -389,7 +368,59 @@ than during an investigation that needs it.
 """
 
 
-def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
+class AccountRows(Protocol):
+    """One block's share of an account's archive, for a block this module may not import
+    (§25.4, D6(a)).
+
+    `tables` is each table the block owns that names an account, mapped to the one query that
+    scopes it to the subject; `storage_keys` is each class of stored object its rows point at,
+    mapped to a query selecting their keys. `agent.account_rows.AgentAccountRows`,
+    `workspace.account_rows.WorkspaceAccountRows` and `billing.account_rows.BillingAccountRows`
+    satisfy it structurally.
+    """
+
+    def tables(self, subject_user_id: uuid.UUID) -> Mapping[str, Select[Any]]: ...
+
+    def storage_keys(self, subject_user_id: uuid.UUID) -> Mapping[str, Select[Any]]: ...
+
+
+class ContributionError(RuntimeError):
+    """The blocks' contributions do not fit the archive: a table this module places that no block
+    contributed, one contributed twice, or one contributed that this module does not place. A
+    composition defect, refused before anything is read rather than an archive quietly missing a
+    table or carrying one nobody reviewed."""
+
+
+def _merged(parts: Sequence[Mapping[str, Select[Any]]]) -> dict[str, Select[Any]]:
+    merged: dict[str, Select[Any]] = {}
+    for part in parts:
+        for name, statement in part.items():
+            if name in merged:
+                raise ContributionError(f"{name} is contributed by two blocks")
+            merged[name] = statement
+    return merged
+
+
+class _Contributed:
+    """The contributions, taken one name at a time; what is left over was placed nowhere."""
+
+    def __init__(self, parts: Sequence[Mapping[str, Select[Any]]]) -> None:
+        self._left = _merged(parts)
+
+    def take(self, name: str) -> tuple[str, Select[Any]]:
+        try:
+            return name, self._left.pop(name)
+        except KeyError:
+            raise ContributionError(f"no block contributed {name}") from None
+
+    def done(self) -> None:
+        if self._left:
+            raise ContributionError(f"contributed but placed nowhere: {sorted(self._left)}")
+
+
+def extracts(
+    subject_user_id: uuid.UUID, rows: Sequence[AccountRows]
+) -> tuple[tuple[str, Select[Any]], ...]:
     """Every `(table, query)` the archive carries for one account, in manifest order (§25.4).
 
     **Pure, and that is a requirement rather than an accident.** The coverage test above compares
@@ -425,12 +456,7 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
         and_(Message.thread_id.in_(subject_threads), Message.author_user_id.is_(None)),
     )
     subject_messages = select(Message.id).where(subjects_messages).scalar_subquery()
-    subject_documents = (
-        select(Document.id).where(Document.user_id == subject_user_id).scalar_subquery()
-    )
-    subject_tasks = (
-        select(ScheduledTask.id).where(ScheduledTask.user_id == subject_user_id).scalar_subquery()
-    )
+    contributed = _Contributed([block.tables(subject_user_id) for block in rows])
     subject_corpus = (
         select(CorpusDocument.id)
         .where(CorpusDocument.owner_user_id == subject_user_id)
@@ -439,26 +465,8 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
     subject_generations = (
         select(Generation.id).where(Generation.user_id == subject_user_id).scalar_subquery()
     )
-    subject_sets = select(CardSet.id).where(CardSet.user_id == subject_user_id).scalar_subquery()
-    subject_attempts = (
-        select(CardSetAttempt.id).where(CardSetAttempt.user_id == subject_user_id).scalar_subquery()
-    )
-    subject_skills = (
-        select(Skill.id).where(Skill.owner_user_id == subject_user_id).scalar_subquery()
-    )
-    subject_sessions = (
-        select(CouncilSession.id).where(CouncilSession.user_id == subject_user_id).scalar_subquery()
-    )
 
-    # A group the account owns, is in, or ever was in — a departed member's row is gone, and what
-    # remains of their time there is the history (`StudyGroupEvent`). Only the subject's own rows
-    # of each group table: other members' words and memberships are theirs, and stay out.
-    took_part = or_(
-        StudyGroupEvent.actor_user_id == subject_user_id,
-        StudyGroupEvent.subject_user_id == subject_user_id,
-    )
-
-    return (
+    ordered = (
         ("users", select(User).where(User.id == subject_user_id)),
         ("user_identities", select(UserIdentity).where(UserIdentity.user_id == subject_user_id)),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
@@ -481,27 +489,9 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
             "overage_balances",
             select(OverageBalance).where(OverageBalance.user_id == subject_user_id),
         ),
-        (
-            "overage_purchases",
-            select(OveragePurchase).where(OveragePurchase.user_id == subject_user_id),
-        ),
-        # What the account agreed to about its own card carrying a seat on, and every charge
-        # that agreement led to (§32.101). The charges are scoped through the seats the
-        # subject redeemed, for the reason `institution_seats` above is.
-        (
-            "seat_fallback_consents",
-            select(SeatFallbackConsent).where(SeatFallbackConsent.user_id == subject_user_id),
-        ),
-        (
-            "seat_fallback_charges",
-            select(SeatFallbackCharge).where(
-                SeatFallbackCharge.seat_id.in_(
-                    select(InstitutionSeat.id)
-                    .where(InstitutionSeat.redeemed_by_user_id == subject_user_id)
-                    .scalar_subquery()
-                )
-            ),
-        ),
+        contributed.take("overage_purchases"),
+        contributed.take("seat_fallback_consents"),
+        contributed.take("seat_fallback_charges"),
         ("threads", select(Thread).where(Thread.user_id == subject_user_id)),
         ("messages", select(Message).where(subjects_messages).order_by(Message.created_at)),
         (
@@ -533,10 +523,7 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
             "user_memories",
             select(UserMemory).where(UserMemory.user_id == subject_user_id),
         ),
-        (
-            "library_items",
-            select(LibraryItem).where(LibraryItem.user_id == subject_user_id),
-        ),
+        contributed.take("library_items"),
         # The Library's own material: the document a Library item points at, the passages a turn
         # was allowed to ground on, and the bibliography read out of it.
         (
@@ -550,63 +537,24 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
                 CorpusDocumentReferences.document_id.in_(subject_corpus)
             ),
         ),
-        (
-            "reference_import_records",
-            select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == subject_user_id),
-        ),
-        # The connection itself, not its secret: `access_token`, `access_token_secret` and
-        # `refresh_token` are redacted by §21.1's predicate, which catches every one of them by
-        # name. What survives is which vendor the account connected and when it last refreshed.
-        (
-            "reference_manager_connections",
-            select(ReferenceManagerConnection).where(
-                ReferenceManagerConnection.user_id == subject_user_id
-            ),
-        ),
-        ("documents", select(Document).where(Document.user_id == subject_user_id)),
-        (
-            "document_revisions",
-            select(DocumentRevision).where(DocumentRevision.document_id.in_(subject_documents)),
-        ),
-        (
-            "document_citations",
-            select(DocumentCitation).where(DocumentCitation.document_id.in_(subject_documents)),
-        ),
-        # What the assistant was asked to change, in the student's own words, and which revision
-        # answered it (§16.2) — the request, where `document_revisions.origin` is only the fact
-        # that the assistant wrote something.
-        (
-            "document_edit_requests",
-            select(DocumentEditRequest).where(DocumentEditRequest.user_id == subject_user_id),
-        ),
-        ("card_sets", select(CardSet).where(CardSet.user_id == subject_user_id)),
-        ("cards", select(Card).where(Card.card_set_id.in_(subject_sets))),
-        # §16.3's review surface: what the account scored, and what it answered on each card.
-        (
-            "card_set_attempts",
-            select(CardSetAttempt).where(CardSetAttempt.user_id == subject_user_id),
-        ),
-        ("card_attempts", select(CardAttempt).where(CardAttempt.attempt_id.in_(subject_attempts))),
-        ("exports", select(Export).where(Export.user_id == subject_user_id)),
-        ("scheduled_tasks", select(ScheduledTask).where(ScheduledTask.user_id == subject_user_id)),
-        ("task_runs", select(TaskRun).where(TaskRun.task_id.in_(subject_tasks))),
-        (
-            "deep_research_runs",
-            select(DeepResearchRun).where(DeepResearchRun.user_id == subject_user_id),
-        ),
-        (
-            "council_sessions",
-            select(CouncilSession).where(CouncilSession.user_id == subject_user_id),
-        ),
-        ("council_takes", select(CouncilTake).where(CouncilTake.session_id.in_(subject_sessions))),
-        ("skills", select(Skill).where(Skill.owner_user_id == subject_user_id)),
-        # Its own submissions and the decision on each. The deciding reviewer's note is included
-        # deliberately: it is a decision about the account's own artifact, and an appeal an
-        # investigation has to be able to read.
-        (
-            "skill_publications",
-            select(SkillPublication).where(SkillPublication.skill_id.in_(subject_skills)),
-        ),
+        contributed.take("reference_import_records"),
+        contributed.take("reference_manager_connections"),
+        contributed.take("documents"),
+        contributed.take("document_revisions"),
+        contributed.take("document_citations"),
+        contributed.take("document_edit_requests"),
+        contributed.take("card_sets"),
+        contributed.take("cards"),
+        contributed.take("card_set_attempts"),
+        contributed.take("card_attempts"),
+        contributed.take("exports"),
+        contributed.take("scheduled_tasks"),
+        contributed.take("task_runs"),
+        contributed.take("deep_research_runs"),
+        contributed.take("council_sessions"),
+        contributed.take("council_takes"),
+        contributed.take("skills"),
+        contributed.take("skill_publications"),
         (
             "credit_ledger",
             select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == subject_user_id),
@@ -619,54 +567,11 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
         ),
         ("daily_activity", select(DailyActivity).where(DailyActivity.user_id == subject_user_id)),
         ("recaps", select(Recap).where(Recap.user_id == subject_user_id)),
-        (
-            "study_groups",
-            select(StudyGroup)
-            .where(
-                or_(
-                    StudyGroup.owner_user_id == subject_user_id,
-                    StudyGroup.id.in_(
-                        select(StudyGroupMember.group_id).where(
-                            StudyGroupMember.user_id == subject_user_id
-                        )
-                    ),
-                    StudyGroup.id.in_(select(StudyGroupEvent.group_id).where(took_part)),
-                )
-            )
-            .order_by(StudyGroup.created_at),
-        ),
-        (
-            "study_group_members",
-            select(StudyGroupMember)
-            .where(StudyGroupMember.user_id == subject_user_id)
-            .order_by(StudyGroupMember.created_at),
-        ),
-        (
-            "study_group_invites",
-            select(StudyGroupInvite)
-            .where(
-                or_(
-                    StudyGroupInvite.created_by == subject_user_id,
-                    StudyGroupInvite.redeemed_by == subject_user_id,
-                )
-            )
-            .order_by(StudyGroupInvite.created_at),
-        ),
-        (
-            "study_group_reports",
-            select(StudyGroupReport)
-            .where(
-                or_(
-                    StudyGroupReport.reporter_user_id == subject_user_id,
-                    StudyGroupReport.reported_user_id == subject_user_id,
-                )
-            )
-            .order_by(StudyGroupReport.created_at),
-        ),
-        (
-            "study_group_events",
-            select(StudyGroupEvent).where(took_part).order_by(StudyGroupEvent.created_at),
-        ),
+        contributed.take("study_groups"),
+        contributed.take("study_group_members"),
+        contributed.take("study_group_invites"),
+        contributed.take("study_group_reports"),
+        contributed.take("study_group_events"),
         # Who assembled this person's record, and why. Included because it is a fact about the
         # account's own record — and because an investigation that finds a previous archive wants
         # to be able to say who asked for it.
@@ -675,9 +580,13 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
             select(AccountExport).where(AccountExport.subject_user_id == subject_user_id),
         ),
     )
+    contributed.done()
+    return ordered
 
 
-async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive:
+async def assemble(
+    session: AsyncSession, subject_user_id: uuid.UUID, rows: Sequence[AccountRows]
+) -> Archive:
     """Build one account's complete archive (§25.4).
 
     What it carries, and the scoping each query applies, is `extracts` — read there. What this
@@ -693,10 +602,13 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
         raise SubjectNotFoundError(subject_user_id)
 
     tables = tuple(
-        [await _extract(session, name, statement) for name, statement in extracts(subject_user_id)]
+        [
+            await _extract(session, name, statement)
+            for name, statement in extracts(subject_user_id, rows)
+        ]
     )
 
-    keys = await _object_keys(session, subject_user_id)
+    keys = await _object_keys(session, subject_user_id, rows)
     return Archive(
         subject_user_id=subject_user_id,
         subject_deleted=subject.deleted_at is not None,
@@ -719,7 +631,9 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
     )
 
 
-async def _object_keys(session: AsyncSession, subject_user_id: uuid.UUID) -> dict[str, list[str]]:
+async def _object_keys(
+    session: AsyncSession, subject_user_id: uuid.UUID, rows: Sequence[AccountRows]
+) -> dict[str, list[str]]:
     """The storage keys this account's record references (§25.4, §4.3).
 
     Three classes, and all named rather than inlined: chat attachments and Library
@@ -728,22 +642,30 @@ async def _object_keys(session: AsyncSession, subject_user_id: uuid.UUID) -> dic
     they belong to the corpus document rather than to the account, and a content-addressed
     page image is shared across every student whose upload produced the same bytes (§32.22).
     """
-    attachments = await session.execute(
-        select(Attachment.storage_key).where(Attachment.owner_user_id == subject_user_id)
+    keys: dict[str, list[str]] = {}
+    for name, statement in storage_key_queries(subject_user_id, rows):
+        found = await session.execute(statement)
+        keys[name] = sorted({key for key in found.scalars().all() if key})
+    return keys
+
+
+def storage_key_queries(
+    subject_user_id: uuid.UUID, rows: Sequence[AccountRows]
+) -> tuple[tuple[str, Select[Any]], ...]:
+    """Each class of stored object the manifest names, with the query selecting its keys, in
+    manifest order: chat attachments here, and `workspace`'s Library uploads and exports from its
+    contribution. Pure, for the reason `extracts` is."""
+    contributed = _Contributed([block.storage_keys(subject_user_id) for block in rows])
+    ordered = (
+        (
+            "attachments",
+            select(Attachment.storage_key).where(Attachment.owner_user_id == subject_user_id),
+        ),
+        contributed.take("library_uploads"),
+        contributed.take("exports"),
     )
-    uploads = await session.execute(
-        select(LibraryItem.storage_key).where(
-            LibraryItem.user_id == subject_user_id, LibraryItem.storage_key.is_not(None)
-        )
-    )
-    exports = await session.execute(
-        select(Export.storage_key).where(Export.user_id == subject_user_id)
-    )
-    return {
-        "attachments": sorted({key for key in attachments.scalars().all() if key}),
-        "library_uploads": sorted({key for key in uploads.scalars().all() if key}),
-        "exports": sorted({key for key in exports.scalars().all() if key}),
-    }
+    contributed.done()
+    return ordered
 
 
 class SubjectNotFoundError(LookupError):
@@ -797,6 +719,7 @@ async def run(
     export: AccountExport,
     *,
     at: datetime,
+    rows: Sequence[AccountRows],
 ) -> AccountExport:
     """Assemble the archive, store it, and close the audit row.
 
@@ -810,7 +733,7 @@ async def run(
     export.status = AccountExportStatus.RUNNING
     await session.flush()
 
-    archive = await assemble(session, export.subject_user_id)
+    archive = await assemble(session, export.subject_user_id, rows)
     key = await storage.put(
         StoragePrefix.ACCOUNT_EXPORT, archive.as_zip(), content_type=ARCHIVE_CONTENT_TYPE
     )

@@ -58,10 +58,12 @@ from eulen.accounts.credits import CreditService, admitted_work_ceiling
 from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.jobs import CONTEXT_METERING
+from eulen.agent.account_rows import AgentAccountRows
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.queries import AgentQueries
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
+from eulen.analytics.account_export import AccountRows
 from eulen.analytics.jobs import (
     CONTEXT_ANALYTICS,
     AnalyticsJobs,
@@ -69,6 +71,7 @@ from eulen.analytics.jobs import (
     roll_usage_windows,
 )
 from eulen.analytics.sender import OutboxSender
+from eulen.billing.account_rows import BillingAccountRows
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
@@ -133,6 +136,7 @@ from eulen.security.jobs import (
 from eulen.services.diagrams import MermaidRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
+from eulen.workspace.account_rows import WorkspaceAccountRows
 from eulen.workspace.card_generation import TaskCards
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
@@ -145,6 +149,18 @@ from eulen.workspace.runtime import build_secret_box
 
 logger = logging.getLogger(__name__)
 
+
+ACCOUNT_ROWS: Final[tuple[AccountRows, ...]] = (
+    AgentAccountRows(),
+    WorkspaceAccountRows(),
+    BillingAccountRows(),
+)
+"""The blocks' shares of §25.4's account export (D6(a)), handed to `AnalyticsJobs`.
+
+`analytics` sits beside `agent`, `workspace` and `billing` and may not read their tables, so each
+contributes its own; the export places them, in its own order, and refuses a set that leaves a
+table it carries without a contributor. Composed here because the worker is where the export
+runs."""
 
 MAX_TRIES: Final = 5
 """Attempts before a job is abandoned.
@@ -898,6 +914,7 @@ async def on_startup(ctx: dict[str, Any], queues: Sequence[JobQueue] | None = No
             secret=settings.track_a_shared_secret,
         ),
         credits=metering,
+        account_rows=ACCOUNT_ROWS,
         admission=inference.metered.admission,
         # §18.8's disclosure ahead of the block reaches a student from the same pass that
         # reports their windows to Track A — two passes an hour apart could disagree, and

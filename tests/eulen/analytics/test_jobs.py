@@ -44,6 +44,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, ObjectStorageNotConfiguredError
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
+from eulen.worker import ACCOUNT_ROWS
 
 TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
 WEBHOOK = "https://track-a.example/webhooks/eulen/"
@@ -100,6 +101,7 @@ def collaborators(
             database=database,
             overage_purchasable=False,
         ),
+        account_rows=ACCOUNT_ROWS,
         admission=None,
     )
 
@@ -660,6 +662,7 @@ async def test_a_student_with_a_full_window_is_not_warned(
         streams=jobs.streams,
         sender=jobs.sender,
         credits=jobs.credits,
+        account_rows=jobs.account_rows,
         notifier=notifier,  # type: ignore[arg-type]
     )
 
