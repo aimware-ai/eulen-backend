@@ -476,6 +476,25 @@ named from (`JOB_QUEUES`); what one process registers is the enabled blocks' sha
 on that queue, and it is also what stops the corresponding process from starting.
 """
 
+PIPELINE_JOBS: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
+    {ingest_attachment, ingest_library_item}
+)
+"""The jobs that run §10.3's ingestion pipeline: an attachment's and a Library upload's.
+
+A worker builds the ingestion runtime only where one of these is registered (`on_startup`,
+WP-R) — the long-running queue — because building it imports the structural parser's model
+libraries, which no other queue's work touches. A job that reads the pipeline belongs here."""
+
+
+def runs_the_pipeline(queues: Sequence[JobQueue] | None) -> bool:
+    """Whether a worker serving `queues` runs one of `PIPELINE_JOBS` — as every manifest declares
+    them, so a disabled block's job errs toward building. `None`, a caller that does not say
+    which queues it serves (a test calling `on_startup` directly), builds everything."""
+    if queues is None:
+        return True
+    return any(job in PIPELINE_JOBS for queue in queues for job in QUEUE_FUNCTIONS[queue])
+
+
 WAITS_FOR_ADMISSION: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
     {
         run_turn,
@@ -586,7 +605,7 @@ class WorkerSettings(WorkerSettingsBase):
     keep_result: int = KEEP_RESULT_SECONDS
 
 
-async def on_startup(ctx: dict[str, Any]) -> None:
+async def on_startup(ctx: dict[str, Any], queues: Sequence[JobQueue] | None = None) -> None:
     """Build the collaborators every job in this process shares.
 
     One database pool and one HTTP client per process, exactly as the `api` role does.
@@ -684,8 +703,15 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
     # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;
-    # building either per job would reload the weights per job.
-    ingestion = build_ingestion_runtime(settings, ctx[CONTEXT_HTTP])
+    # building either per job would reload the weights per job. **Only where an ingestion job
+    # runs** (WP-R): building it probes the structural parser by importing it — about eleven
+    # seconds and 280 MiB of model libraries — so a worker serving none of `PIPELINE_JOBS`
+    # builds none, and every reader of it fails loudly rather than finding nothing.
+    ingestion = (
+        build_ingestion_runtime(settings, ctx[CONTEXT_HTTP]) if runs_the_pipeline(queues) else None
+    )
+    if ingestion is None:
+        logger.info("Ingestion runtime not built: this worker serves no ingestion job")
     ctx[CONTEXT_CHAT] = build_chat_runtime(
         settings,
         ctx[CONTEXT_DATABASE],
@@ -699,24 +725,38 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
 
     embedder = build_embedder(inference.metered.client, settings.embedding_model)
-    # One upload meter for both doors a student's file comes through — an attachment and a
-    # Library upload reserve the same action and run the same pipeline, so what reading a
-    # file costs is held and charged in one place (`eulen/knowledge/ingestion/metering.py`).
-    uploads = UploadMetering(
-        credits=metering,
-        database=ctx[CONTEXT_DATABASE],
-        ocr_engine=ingestion.pipeline.ocr_engine_name,
-        transcription_model=settings.transcription_model,
-    )
-    ctx[CONTEXT_INGESTION] = IngestionJobs(
-        database=ctx[CONTEXT_DATABASE],
-        queue_name=JobQueue.LONG_RUNNING.value,
-        # The job needs its own retry ceiling: §24.3 requires a job that exhausts its retries
-        # to write a durable failure record, and ARQ exposes no failure hook -- so the last
-        # attempt has to recognise itself and take the terminal path rather than raising into
-        # silence.
-        max_tries=MAX_TRIES,
-        attachments=AttachmentIngestor(
+    library_ingestor: LibraryIngestor | None = None
+    if ingestion is not None:
+        # One upload meter for both doors a student's file comes through — an attachment and
+        # a Library upload reserve the same action and run the same pipeline, so what reading
+        # a file costs is held and charged in one place (`knowledge/ingestion/metering.py`).
+        uploads = UploadMetering(
+            credits=metering,
+            database=ctx[CONTEXT_DATABASE],
+            ocr_engine=ingestion.pipeline.ocr_engine_name,
+            transcription_model=settings.transcription_model,
+        )
+        ctx[CONTEXT_INGESTION] = IngestionJobs(
+            database=ctx[CONTEXT_DATABASE],
+            queue_name=JobQueue.LONG_RUNNING.value,
+            # The job needs its own retry ceiling: §24.3 requires a job that exhausts its
+            # retries to write a durable failure record, and ARQ exposes no failure hook -- so
+            # the last attempt has to recognise itself and take the terminal path rather than
+            # raising into silence.
+            max_tries=MAX_TRIES,
+            attachments=AttachmentIngestor(
+                database=ctx[CONTEXT_DATABASE],
+                storage=storage,
+                pipeline=ingestion.pipeline,
+                grobid=ingestion.grobid,
+                metering=uploads,
+                english_configuration=settings.retrieval_text_search_config_en,
+                arabic_configuration=settings.retrieval_text_search_config_ar,
+                embedding_model=settings.embedding_model,
+                embed=embedder,
+            ),
+        )
+        library_ingestor = LibraryIngestor(
             database=ctx[CONTEXT_DATABASE],
             storage=storage,
             pipeline=ingestion.pipeline,
@@ -726,8 +766,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,
             embed=embedder,
-        ),
-    )
+        )
 
     # §12–§16.5, sharing every collaborator above rather than building a second
     # inference client, admission semaphore or knowledge registry (§0.3).
@@ -789,17 +828,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         database=ctx[CONTEXT_DATABASE],
         storage=storage,
         queue_name=JobQueue.LONG_RUNNING.value,
-        ingestor=LibraryIngestor(
-            database=ctx[CONTEXT_DATABASE],
-            storage=storage,
-            pipeline=ingestion.pipeline,
-            grobid=ingestion.grobid,
-            metering=uploads,
-            english_configuration=settings.retrieval_text_search_config_en,
-            arabic_configuration=settings.retrieval_text_search_config_ar,
-            embedding_model=settings.embedding_model,
-            embed=embedder,
-        ),
+        ingestor=library_ingestor,
         http=ctx[CONTEXT_HTTP],
         english_configuration=settings.retrieval_text_search_config_en,
         arabic_configuration=settings.retrieval_text_search_config_ar,
@@ -1006,7 +1035,7 @@ async def serve(
     warming: list[asyncio.Task[None]] = []
 
     async def startup(context: dict[str, Any]) -> None:
-        await on_startup(context)
+        await on_startup(context, queues)
         if (task := start_warm_up(queues, context)) is not None:
             warming.append(task)
 

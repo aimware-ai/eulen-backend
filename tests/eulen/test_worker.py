@@ -64,6 +64,7 @@ from eulen.chat.jobs import (
     run_turn,
     sweep_stalled_turns,
 )
+from eulen.chat.runtime import IngestionNotBuiltError
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisConnection, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
@@ -90,6 +91,7 @@ from eulen.worker import (
     JOB_TIMEOUTS,
     KEEP_RESULT_SECONDS,
     MAX_TRIES,
+    PIPELINE_JOBS,
     QUEUE_FUNCTIONS,
     READS_DUE_WORK_ID,
     SERVED_WITH,
@@ -110,12 +112,15 @@ from eulen.worker import (
     resolve_queue,
     retry_delay,
     retrying,
+    runs_the_pipeline,
     supervise,
     worker_functions,
     worker_queue,
     worker_settings,
 )
+from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
 from eulen.workspace.jobs import (
+    IngestorNotBuiltError,
     import_mendeley,
     import_reference_file,
     import_zotero,
@@ -534,6 +539,74 @@ def test_job_discipline_is_bounded_in_every_direction() -> None:
 
 
 # ------------------------------------------------------ what every job in a process shares ---
+
+
+def test_only_the_long_running_queue_runs_the_ingestion_pipeline() -> None:
+    """WP-R builds the ingestion runtime only where `PIPELINE_JOBS` run, so the set must be
+    exactly the jobs that run the pipeline, and they must all sit on one queue — the one whose
+    worker builds it."""
+    assert {ingest_attachment, ingest_library_item} == PIPELINE_JOBS
+    assert set(QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING]) >= PIPELINE_JOBS
+
+    assert runs_the_pipeline(None)
+    assert runs_the_pipeline((JobQueue.LONG_RUNNING, JobQueue.LONG_RUNNING_AGENT))
+    for queue in (JobQueue.INTERACTIVE, JobQueue.POST_TURN, JobQueue.SCHEDULED):
+        assert not runs_the_pipeline((queue,)), queue.name
+    assert not runs_the_pipeline((JobQueue.LONG_RUNNING_AGENT,))
+
+
+@pytest.mark.parametrize(
+    "queues",
+    [(JobQueue.INTERACTIVE,), (JobQueue.POST_TURN,), (JobQueue.SCHEDULED,)],
+    ids=lambda queues: queues[0].name,
+)
+async def test_a_worker_with_no_ingestion_job_builds_no_ingestion_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    database_settings: AppSettings,
+    redis_url: str,
+    queues: tuple[JobQueue, ...],
+) -> None:
+    """WP-R (founder, 2026-10-30): the interactive, post-turn and scheduled workers serve no job
+    that runs the pipeline, so they build none — and every reader of it refuses loudly rather
+    than finding nothing."""
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    context: dict[str, Any] = {}
+    try:
+        await on_startup(context, queues)
+        assert CONTEXT_INGESTION not in context
+        assert context[CONTEXT_CHAT].ingestion is None
+        with pytest.raises(IngestionNotBuiltError):
+            context[CONTEXT_CHAT].require_ingestion()
+        assert context[CONTEXT_WORKSPACE_JOBS].ingestor is None
+        with pytest.raises(IngestorNotBuiltError):
+            context[CONTEXT_WORKSPACE_JOBS].require_ingestor()
+    finally:
+        await on_shutdown(context)
+        get_settings.cache_clear()
+
+
+async def test_the_long_running_worker_builds_the_ingestion_runtime(
+    monkeypatch: pytest.MonkeyPatch, database_settings: AppSettings, redis_url: str
+) -> None:
+    """The worker that runs `PIPELINE_JOBS` builds the pipeline once and hands the same one to
+    both doors a file comes through, as before WP-R."""
+    monkeypatch.setenv("DATABASE_URL", database_settings.database_url or "")
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    get_settings.cache_clear()
+
+    context: dict[str, Any] = {}
+    try:
+        await on_startup(context, (JobQueue.LONG_RUNNING, JobQueue.LONG_RUNNING_AGENT))
+        ingestion = context[CONTEXT_CHAT].require_ingestion()
+        assert isinstance(context[CONTEXT_INGESTION], IngestionJobs)
+        assert context[CONTEXT_INGESTION].attachments.pipeline is ingestion.pipeline
+        assert context[CONTEXT_WORKSPACE_JOBS].require_ingestor().pipeline is ingestion.pipeline
+    finally:
+        await on_shutdown(context)
+        get_settings.cache_clear()
 
 
 async def test_startup_builds_the_collaborators_a_job_needs(
@@ -1622,16 +1695,17 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     One pool and one `ctx` for every queue the process serves: a second of either would give
     the queues different collaborators inside one process, which is the arrangement §24.2's
     `SERVED_WITH` exists to avoid. One ARQ worker per queue, the startup hook awaited with
-    that shared context, and the warm-up it starts cancelled when supervision ends rather
+    that shared context and the queues it serves (so it builds only what they run, WP-R),
+    and the warm-up it starts cancelled when supervision ends rather
     than outliving the service it was started for (§32.89).
     """
     queue = JobQueue.LONG_RUNNING
     queues = (queue, *SERVED_WITH[queue])
-    started: list[dict[str, Any]] = []
+    started: list[tuple[dict[str, Any], Sequence[JobQueue] | None]] = []
     seen: dict[str, Any] = {}
 
-    async def startup(context: dict[str, Any]) -> None:
-        started.append(context)
+    async def startup(context: dict[str, Any], served: Sequence[JobQueue] | None = None) -> None:
+        started.append((context, served))
 
     async def shutdown(context: dict[str, Any]) -> None:
         return None
@@ -1668,5 +1742,5 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     assert all(worker.ctx is seen["ctx"] for worker in seen["workers"])
     assert all(worker.functions for worker in seen["workers"])
     assert seen["ctx"]["redis"] is seen["pool"]
-    assert started == [seen["ctx"]]
+    assert started == [(seen["ctx"], queues)], "the startup hook builds for the queues served"
     assert warming.cancelled()

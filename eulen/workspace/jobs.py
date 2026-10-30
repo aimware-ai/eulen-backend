@@ -90,7 +90,11 @@ STATE_KEY: Final = "workspace_jobs"
 class WorkspaceJobs:
     database: Database
     storage: ObjectStorage
-    ingestor: LibraryIngestor
+    ingestor: LibraryIngestor | None
+    """The Library upload path, for `ingest_library_item` — read through `require_ingestor`.
+    `None` in a worker that serves no ingestion job, which builds no ingestion runtime to run
+    it on (WP-R, `eulen/worker.py`'s `on_startup`)."""
+
     queue_name: str
     """The queue `ingest_library_item` runs on, so it can schedule its own next look at the
     same one (`knowledge/ingestion/jobs.py`'s reason)."""
@@ -131,6 +135,26 @@ class WorkspaceJobs:
     """The worker's retry ceiling, so a job's last attempt can recognise itself — passed in
     rather than imported from `eulen/worker.py`, which imports this module
     (`IngestionJobs.max_tries`'s own reason)."""
+
+    def require_ingestor(self) -> LibraryIngestor:
+        """The Library upload path, or `IngestorNotBuiltError` where this process built none.
+
+        Loud by design: `ingest_library_item` runs only on the long-running queue, whose worker
+        builds it, so reaching this anywhere else is a composition defect, never a job to skip.
+        """
+        if self.ingestor is None:
+            raise IngestorNotBuiltError
+        return self.ingestor
+
+
+class IngestorNotBuiltError(RuntimeError):
+    """The Library upload path was asked for in a worker that built none (WP-R)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This worker built no ingestion runtime, so no Library upload path: only a worker "
+            "serving an ingestion job builds one (eulen/worker.py's on_startup)."
+        )
 
 
 def _last_attempt(ctx: dict[str, Any], jobs: WorkspaceJobs) -> bool:
@@ -183,7 +207,7 @@ async def ingest_library_item(
             _queue_name=jobs.queue_name,
         )
 
-    return await UploadJob(ingestor=jobs.ingestor.core, database=jobs.database).run(
+    return await UploadJob(ingestor=jobs.require_ingestor().core, database=jobs.database).run(
         uuid.UUID(library_item_id),
         uuid.UUID(reservation_id),
         language=None,
