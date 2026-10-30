@@ -145,9 +145,11 @@ backend minted and cached at the start of the flow (`eulen/workspace/reference_m
 router.py`), which is the OAuth-standard mechanism for exactly this callback shape rather
 than a weaker substitute for a bearer token.
 
-`/docs` and `/openapi.json` are FastAPI's own schema surface, not product API. They
-disclose the *shape* of the API, which a client already knows, and never its internals —
-no model name, no retrieval tier, no silo identity, no tool name (§21.2, §26.3).
+`/docs` and `/openapi.json` are FastAPI's own schema surface, not product API, and only the
+local and test profiles mount them (`eulen/main.py`). FastAPI writes the document from the
+route docstrings, which name modules, files and design sections, so a deployment serving it
+would break the no-internal-disclosure rule (§21.2, §26.3). Production mounts neither, and a
+request for either is a `404`.
 
 Adding an entry here is a security decision. It is deliberately a constant in the
 authorization module rather than a list in a test, so it appears in the diff of whoever
