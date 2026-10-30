@@ -38,8 +38,15 @@ class _Field(Enum):
 
 @pytest.fixture(autouse=True)
 def shut_sentry_down() -> Iterator[None]:
-    """Leave no initialised client behind for the next test, or the next test file."""
+    """Leave no initialised client behind for the next test, or the next test file.
+
+    The client is closed before it is replaced, without flushing: `init(dsn=None)` alone swaps
+    the client but leaves the old one's transport thread holding the events a test captured, and
+    that thread kept retrying `sentry.invalid` until the interpreter exited, writing urllib3's
+    retry warnings to streams pytest had already closed ("--- Logging error ---" at the end of
+    every CI run)."""
     yield
+    sentry_sdk.get_client().close(timeout=0)
     sentry_sdk.init(dsn=None)
 
 
