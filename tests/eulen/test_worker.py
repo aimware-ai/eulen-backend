@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import inspect
 import logging
 import math
@@ -75,6 +76,7 @@ from eulen.knowledge.ingestion.jobs import (
     ingest_attachment,
 )
 from eulen.knowledge.jobs import sweep_stalled_ingestions, sweep_superseded_chunks
+from eulen.registry import MANIFESTS
 from eulen.retention.jobs import generate_weekly_recaps, record_activity
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -427,35 +429,41 @@ def test_starting_a_worker_for_an_empty_queue_says_why(
 
 def test_a_disabled_blocks_jobs_are_not_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     """A disabled block is absent from the worker too (founder, 2026-10-30): `main` registers
-    the enabled blocks' jobs, so `retention` switched off takes `record_activity` off the
-    post-turn queue while every other block's post-turn work is still served, and the boot
-    check passes on what is left."""
-    served: list[Mapping[JobQueue, Sequence[Any]]] = []
-
-    def without_retention(
-        manifests: Sequence[BlockManifest], settings: AppSettings
-    ) -> tuple[BlockManifest, ...]:
-        return tuple(manifest for manifest in manifests if manifest.name != "retention")
+    the enabled blocks' jobs and hands `serve` their names, so `analytics` switched off — the
+    block a deployment can disable (§5.3) — takes its sweeps off the scheduled queue and its
+    export off the long-running one while every other block's work is still served, and the
+    boot check passes on what is left."""
+    served: list[tuple[Mapping[JobQueue, Sequence[Any]], frozenset[str]]] = []
+    analytics = next(manifest for manifest in MANIFESTS if manifest.name == "analytics")
+    jobs = {entry.job for entry in analytics.jobs}
 
     async def record(
         queues: tuple[JobQueue, ...],
         settings: AppSettings,
         registry: Mapping[JobQueue, Sequence[Any]],
+        blocks: frozenset[str],
     ) -> None:
-        served.append(registry)
+        served.append((registry, blocks))
 
-    monkeypatch.setattr(worker_module, "require_available", without_retention)
+    monkeypatch.setattr(
+        worker_module,
+        "MANIFESTS",
+        tuple(
+            dataclasses.replace(manifest, enabled=lambda _settings: False)
+            if manifest is analytics
+            else manifest
+            for manifest in MANIFESTS
+        ),
+    )
     monkeypatch.setattr(worker_module, "configure_observability", lambda settings: None)
     monkeypatch.setattr(worker_module, "serve", record)
 
-    assert main(["post_turn"]) == 0
+    assert main(["scheduled"]) == 0
 
-    [registry] = served
-    assert record_activity not in registry[JobQueue.POST_TURN]
-    assert set(registry[JobQueue.POST_TURN]) == set(QUEUE_FUNCTIONS[JobQueue.POST_TURN]) - {
-        record_activity
-    }
-    assert generate_weekly_recaps not in registry[JobQueue.SCHEDULED]
+    [(registry, blocks)] = served
+    assert blocks == {manifest.name for manifest in MANIFESTS} - {"analytics"}
+    assert set(registry[JobQueue.SCHEDULED]) == set(QUEUE_FUNCTIONS[JobQueue.SCHEDULED]) - jobs
+    assert not jobs & set(registry[JobQueue.LONG_RUNNING])
 
 
 def test_arq_refuses_a_worker_with_no_functions() -> None:
@@ -1616,6 +1624,7 @@ def test_the_long_running_entry_point_serves_both_of_its_pools(
         queues: tuple[JobQueue, ...],
         settings: AppSettings,
         registry: Mapping[JobQueue, Sequence[Any]],
+        blocks: frozenset[str],
     ) -> None:
         served.append(tuple(queues))
 
@@ -1695,17 +1704,23 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     One pool and one `ctx` for every queue the process serves: a second of either would give
     the queues different collaborators inside one process, which is the arrangement §24.2's
     `SERVED_WITH` exists to avoid. One ARQ worker per queue, the startup hook awaited with
-    that shared context and the queues it serves (so it builds only what they run, WP-R),
+    that shared context, the queues it serves (so it builds only what they run, WP-R) and the
+    blocks the startup check passed (so it builds no disabled block's collaborators, §5.3),
     and the warm-up it starts cancelled when supervision ends rather
     than outliving the service it was started for (§32.89).
     """
     queue = JobQueue.LONG_RUNNING
     queues = (queue, *SERVED_WITH[queue])
-    started: list[tuple[dict[str, Any], Sequence[JobQueue] | None]] = []
+    blocks = frozenset(block.name for block in MANIFESTS)
+    started: list[tuple[dict[str, Any], Sequence[JobQueue] | None, frozenset[str] | None]] = []
     seen: dict[str, Any] = {}
 
-    async def startup(context: dict[str, Any], served: Sequence[JobQueue] | None = None) -> None:
-        started.append((context, served))
+    async def startup(
+        context: dict[str, Any],
+        served_queues: Sequence[JobQueue] | None = None,
+        served: frozenset[str] | None = None,
+    ) -> None:
+        started.append((context, served_queues, served))
 
     async def shutdown(context: dict[str, Any]) -> None:
         return None
@@ -1732,7 +1747,7 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     monkeypatch.setattr(worker_module, "start_warm_up", lambda queues, ctx: warming)
 
     try:
-        await worker_module.serve(queues, redis_settings_, QUEUE_FUNCTIONS)
+        await worker_module.serve(queues, redis_settings_, QUEUE_FUNCTIONS, blocks)
     finally:
         pool = seen["pool"]
         await pool.aclose()
@@ -1742,5 +1757,7 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     assert all(worker.ctx is seen["ctx"] for worker in seen["workers"])
     assert all(worker.functions for worker in seen["workers"])
     assert seen["ctx"]["redis"] is seen["pool"]
-    assert started == [(seen["ctx"], queues)], "the startup hook builds for the queues served"
+    assert started == [(seen["ctx"], queues, blocks)], (
+        "the startup hook builds for the queues and the blocks served"
+    )
     assert warming.cancelled()

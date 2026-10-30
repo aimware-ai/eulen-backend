@@ -59,4 +59,8 @@ MANIFEST: Final = BlockManifest(
             Action.HIGH_REASONING_MESSAGE,
         }
     ),
+    # Imported: retrieval and ingestion, and the memory a turn reads and writes. Filled by the
+    # composition roots: the agent query interface and an attached paper's references. Dispatched
+    # by name: an attachment's ingestion, and the activity a streak counts.
+    needs=frozenset({"agent", "knowledge", "memory", "retention", "workspace"}),
 )

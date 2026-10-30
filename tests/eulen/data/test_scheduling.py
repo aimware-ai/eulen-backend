@@ -116,6 +116,31 @@ async def test_only_rows_whose_instant_has_passed_are_claimed(database: Database
     assert [work.kind for work in claimed] == ["due.now"]
 
 
+async def test_a_withheld_kind_is_left_unclaimed_and_untouched(database: Database) -> None:
+    """A disabled block's rows wait where they are (`EULEN_MODULAR_MONOLITH.md` §5.3): not
+    claimed, not leased, not counted as an attempt — so enabling the block again resumes them as
+    they were, a student's scheduled task included. Every other due row is claimed as before."""
+    await _schedule(database, "task.run", PAST, owner_user_id=uuid.uuid4())
+    await _schedule(database, "recap.weekly", PAST)
+    await _schedule(database, "due.now", PAST)
+
+    async with database.session() as session:
+        claimed = await DueWorkRepository(session).claim(
+            "dispatcher-a", NOW, withheld=frozenset({"task.run", "recap.weekly"})
+        )
+
+    assert [work.kind for work in claimed] == ["due.now"]
+    waiting = [row for row in await _rows(database) if row.kind != "due.now"]
+    assert len(waiting) == 2
+    assert all(row.claimed_at is None and row.claimed_by is None for row in waiting)
+    assert all(row.attempts == 0 for row in waiting)
+
+    async with database.session() as session:
+        resumed = await DueWorkRepository(session).claim("dispatcher-a", NOW)
+
+    assert sorted(work.kind for work in resumed) == ["recap.weekly", "task.run"]
+
+
 async def test_a_claim_records_who_holds_it_and_until_when(database: Database) -> None:
     await _schedule(database, "due.now", PAST)
 

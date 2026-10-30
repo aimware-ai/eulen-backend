@@ -70,6 +70,7 @@ from eulen.analytics.jobs import (
     reconcile_cost_ledger,
     roll_usage_windows,
 )
+from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.analytics.sender import OutboxSender
 from eulen.billing.account_rows import BillingAccountRows
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
@@ -621,8 +622,18 @@ class WorkerSettings(WorkerSettingsBase):
     keep_result: int = KEEP_RESULT_SECONDS
 
 
-async def on_startup(ctx: dict[str, Any], queues: Sequence[JobQueue] | None = None) -> None:
+async def on_startup(
+    ctx: dict[str, Any],
+    queues: Sequence[JobQueue] | None = None,
+    served: frozenset[str] | None = None,
+) -> None:
     """Build the collaborators every job in this process shares.
+
+    **A disabled block's collaborators are not built** (`EULEN_MODULAR_MONOLITH.md` §5.3).
+    `served` names the blocks the startup check passed, and is that check's answer when not
+    given. Analytics is the one feature block a deployment can leave out: every other is needed
+    by the kernel's own wiring, directly or through a block that is (`BlockManifest.needs`), so
+    the check has already refused any deployment leaving one of them out.
 
     One database pool and one HTTP client per process, exactly as the `api` role does.
     Built here rather than at import so that a module import opens no sockets, and so
@@ -641,6 +652,8 @@ async def on_startup(ctx: dict[str, Any], queues: Sequence[JobQueue] | None = No
     _reserve_application_keys()
     queue = worker_queue(ctx)
     settings = worker_settings()
+    if served is None:
+        served = frozenset(block.name for block in require_available(MANIFESTS, settings))
     ctx[CONTEXT_SETTINGS] = settings
     ctx[CONTEXT_DATABASE] = Database(settings)
     # §21.4's honest identification, on the one client every outbound call shares — the same
@@ -904,26 +917,27 @@ async def on_startup(ctx: dict[str, Any], queues: Sequence[JobQueue] | None = No
     # run here, and `agent` is out of reach from the blocks by the layer contract
     # (`chat/agent_reads.py`).
     register_agent_reads(AgentQueries())
-    ctx[CONTEXT_ANALYTICS] = AnalyticsJobs(
-        database=ctx[CONTEXT_DATABASE],
-        storage=storage,
-        streams=streams,
-        sender=OutboxSender(
-            ctx[CONTEXT_HTTP],
-            webhook_url=settings.track_a_webhook_url,
-            secret=settings.track_a_shared_secret,
-        ),
-        credits=metering,
-        account_rows=ACCOUNT_ROWS,
-        admission=inference.metered.admission,
-        # §18.8's disclosure ahead of the block reaches a student from the same pass that
-        # reports their windows to Track A — two passes an hour apart could disagree, and
-        # the one that did would be whichever ran second.
-        notifier=notifier,
-        # §24.3's terminal-failure rule reads the same number the queue retries on, so an
-        # export is closed as `failed` by the attempt that is actually the last one.
-        max_tries=MAX_TRIES,
-    )
+    if ANALYTICS.name in served:
+        ctx[CONTEXT_ANALYTICS] = AnalyticsJobs(
+            database=ctx[CONTEXT_DATABASE],
+            storage=storage,
+            streams=streams,
+            sender=OutboxSender(
+                ctx[CONTEXT_HTTP],
+                webhook_url=settings.track_a_webhook_url,
+                secret=settings.track_a_shared_secret,
+            ),
+            credits=metering,
+            account_rows=ACCOUNT_ROWS,
+            admission=inference.metered.admission,
+            # §18.8's disclosure ahead of the block reaches a student from the same pass that
+            # reports their windows to Track A — two passes an hour apart could disagree, and
+            # the one that did would be whichever ran second.
+            notifier=notifier,
+            # §24.3's terminal-failure rule reads the same number the queue retries on, so an
+            # export is closed as `failed` by the attempt that is actually the last one.
+            max_tries=MAX_TRIES,
+        )
 
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
@@ -1022,7 +1036,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "Worker starting",
         extra={"work_queue": queue.name.lower(), "served_queues": [q.name.lower() for q in queues]},
     )
-    asyncio.run(serve(queues, settings, registry))
+    asyncio.run(serve(queues, settings, registry, frozenset(block.name for block in enabled)))
     return 0
 
 
@@ -1030,11 +1044,13 @@ async def serve(
     queues: Sequence[JobQueue],
     settings: AppSettings,
     registry: Mapping[JobQueue, Sequence[Job]],
+    blocks: frozenset[str],
 ) -> None:
     """Run one ARQ worker per queue in this process (`supervise`), each with its own jobs —
     `registry`'s, the enabled blocks' — and concurrency, all sharing one Redis pool and one
     `ctx`, so one database pool and one set of collaborators however many queues the process
-    serves (`SERVED_WITH`)."""
+    serves (`SERVED_WITH`). `blocks` names the enabled blocks, whose collaborators alone are
+    built."""
     pool = await create_pool(redis_settings(settings), default_queue_name=queues[0].value)
     ctx: dict[str, Any] = {"redis": pool}
     workers = [
@@ -1052,7 +1068,7 @@ async def serve(
     warming: list[asyncio.Task[None]] = []
 
     async def startup(context: dict[str, Any]) -> None:
-        await on_startup(context, queues)
+        await on_startup(context, queues, blocks)
         if (task := start_warm_up(queues, context)) is not None:
             warming.append(task)
 

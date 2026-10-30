@@ -47,4 +47,7 @@ MANIFEST: Final = BlockManifest(
             "track_a_webhook_url",
         }
     ),
+    # Imported: the tables the account export reads directly. Handed in: the rows agent,
+    # workspace and billing contribute to it (D6).
+    needs=frozenset({"agent", "billing", "chat", "knowledge", "memory", "workspace"}),
 )

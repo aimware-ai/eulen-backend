@@ -55,7 +55,7 @@ from arq.connections import ArqRedis
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
-from eulen.blocks import JobQueue, require_available, seeders
+from eulen.blocks import JobQueue, require_available, seeders, withheld_jobs
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.observability import configure_observability
@@ -135,12 +135,26 @@ def job_id(work: DueWork) -> str:
 
 
 class Dispatcher:
-    """Claims due work and hands it to the worker."""
+    """Claims due work and hands it to the worker.
 
-    def __init__(self, database: Database, queue: ArqRedis, identity: str) -> None:
+    `withheld` names the jobs of blocks this deployment disables (`eulen.blocks.withheld_jobs`):
+    their rows are left where they are rather than claimed, because no worker registers those
+    jobs and a dispatched row is deleted. A block switched off keeps the work it had scheduled —
+    a student's scheduled task included — and switching it back on resumes it (§5.3).
+    """
+
+    def __init__(
+        self,
+        database: Database,
+        queue: ArqRedis,
+        identity: str,
+        *,
+        withheld: frozenset[str] = frozenset(),
+    ) -> None:
         self._database = database
         self._queue = queue
         self._identity = identity
+        self._withheld = withheld
         self._stopping = asyncio.Event()
 
     async def poll_once(self, now: datetime | None = None) -> int:
@@ -154,7 +168,11 @@ class Dispatcher:
         instant = now if now is not None else datetime.now(UTC)
 
         async with self._database.session() as session:
-            claimed = list(await DueWorkRepository(session).claim(self._identity, instant))
+            claimed = list(
+                await DueWorkRepository(session).claim(
+                    self._identity, instant, withheld=self._withheld
+                )
+            )
 
         dispatched = 0
         for work in claimed:
@@ -263,7 +281,7 @@ async def serve(settings: AppSettings) -> None:
     that exhausted its retries comes back on the next restart rather than staying gone. A
     schedule has to exist before anything is due, which is why the scheduler seeds it rather
     than the worker that runs it — a sweeper that only scheduled its own successor would never
-    have a first run.
+    have a first run. A disabled block is neither seeded nor dispatched: its rows wait (§5.3).
     """
     blocks = require_available(MANIFESTS, settings)
     database = Database(settings)
@@ -271,7 +289,9 @@ async def serve(settings: AppSettings) -> None:
     for seed in seeders(blocks):
         await seed(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
-    dispatcher = Dispatcher(database, queue, dispatcher_identity())
+    dispatcher = Dispatcher(
+        database, queue, dispatcher_identity(), withheld=withheld_jobs(MANIFESTS, blocks)
+    )
 
     def request_stop(_signal: int, _frame: FrameType | None) -> None:
         dispatcher.stop()

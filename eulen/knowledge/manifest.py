@@ -116,4 +116,7 @@ MANIFEST: Final = BlockManifest(
             Vendor.TAVILY,
         }
     ),
+    # Handed in: chat's attachment ingestor and store, and workspace's Library store, which the
+    # ingestion jobs and the stalled-ingestion sweep work through.
+    needs=frozenset({"chat", "workspace"}),
 )

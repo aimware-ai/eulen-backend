@@ -62,6 +62,7 @@ from eulen.agent import study_groups
 from eulen.agent.queries import AgentQueries
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
 from eulen.agent.runtime import build_agent_runtime
+from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
 from eulen.analytics.runtime import build_analytics_runtime
 from eulen.analytics.sender import OutboxSender
@@ -117,7 +118,7 @@ contract did."""
 
 
 def _build_lifespan(
-    settings: AppSettings,
+    settings: AppSettings, served: frozenset[str]
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     """Build the lifespan that owns this process's persistence clients (§4).
 
@@ -130,6 +131,12 @@ def _build_lifespan(
     rather than failing to start beside it. In production a *missing* dependency is
     already impossible by then: `config/production.py` narrows the required variables,
     so the process exits during settings construction rather than reaching here.
+
+    **A disabled block's runtime is not built** (`EULEN_MODULAR_MONOLITH.md` §5.3). `served`
+    names the blocks the startup check passed. Analytics is the one feature block a deployment
+    can leave out: every other is needed by the kernel's own wiring, directly or through a block
+    that is (`BlockManifest.needs`), so the startup check has already refused any deployment
+    leaving one of them out.
     """
 
     @asynccontextmanager
@@ -312,24 +319,25 @@ def _build_lifespan(
         # route that serves it is `chat`'s, beneath `workspace`: the route asks through the port
         # it declares, filled here (`chat/attachment_references.py`).
         register_attachment_references(StoredReferences())
-        setattr(
-            app.state,
-            ANALYTICS_STATE_ATTRIBUTE,
-            build_analytics_runtime(
-                settings,
-                database,
-                storage,
-                streams,
-                OutboxSender(
-                    http,
-                    webhook_url=settings.track_a_webhook_url,
-                    secret=settings.track_a_shared_secret,
+        if ANALYTICS.name in served:
+            setattr(
+                app.state,
+                ANALYTICS_STATE_ATTRIBUTE,
+                build_analytics_runtime(
+                    settings,
+                    database,
+                    storage,
+                    streams,
+                    OutboxSender(
+                        http,
+                        webhook_url=settings.track_a_webhook_url,
+                        secret=settings.track_a_shared_secret,
+                    ),
+                    queue,
+                    queue_of,
+                    RateLimiter(redis),
                 ),
-                queue,
-                queue_of,
-                RateLimiter(redis),
-            ),
-        )
+            )
 
         app.state.database = database
         app.state.redis = redis
@@ -429,13 +437,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     # mechanics. The document is still generated on demand (`app.openapi()`), which is what
     # the tests and the wheel check in CI read.
     documented = resolved.environment is not Environment.PRODUCTION
+    # The startup check runs before anything is built, so a block configuration enables but this
+    # image cannot run, or a block that needs one configuration left out, stops the process here
+    # rather than on its first request (§5.3).
+    blocks = require_available(MANIFESTS, resolved)
     app = FastAPI(
         title=API_TITLE,
         version=API_VERSION,
         docs_url="/docs" if documented else None,
         redoc_url=None,
         openapi_url="/openapi.json" if documented else None,
-        lifespan=_build_lifespan(resolved),
+        lifespan=_build_lifespan(resolved, frozenset(block.name for block in blocks)),
     )
     # §21.7's transport hardening. Order matters and is the reverse of what it reads like:
     # Starlette applies middleware outermost-first in *reverse* registration order, so CORS
@@ -452,11 +464,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     )
     cors_middleware(app, resolved.cors_allowed_origins)
     app.add_exception_handler(ApiError, handle_api_error)
-    # Every block's routers, the kernel's first (`eulen/registry.py`): the published ones, then
-    # the machine-only ones outside `/v1` and the schema, authenticated by signed request rather
-    # than bearer token (§19.6). The startup check runs first, so a block configuration enables
-    # but this image cannot run stops the process here rather than on its first request.
-    for router in mounted_routes(require_available(MANIFESTS, resolved)):
+    # Every enabled block's routers, the kernel's first (`eulen/registry.py`): the published ones,
+    # then the machine-only ones outside `/v1` and the schema, authenticated by signed request
+    # rather than bearer token (§19.6).
+    for router in mounted_routes(blocks):
         app.include_router(router)
 
     logger.info(

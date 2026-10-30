@@ -66,4 +66,7 @@ MANIFEST: Final = BlockManifest(
         }
     ),
     actions=frozenset({Action.LIBRARY_INDEXING, Action.WRITER_DRAFT}),
+    # Imported: attachments and the agent query interface, the ingestion pipeline and the
+    # Library's corpus.
+    needs=frozenset({"chat", "knowledge"}),
 )
