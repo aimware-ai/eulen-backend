@@ -1255,10 +1255,10 @@ ignore_imports = [
     # which reaches `knowledge.reembed`'s corpus half downward, and D4 moved §10.13's offline
     # memory harness under `tools/`, outside the layers.
     #
-    # B9 — `agent.router` verifies a skill review with billing's signed-request model, and the
-    # account export reads billing's rows. Signed administrative requests are a kernel concern
-    # (`security.signed_requests` already verifies them); the export reads through billing.
-    "eulen.agent.router -> eulen.billing.admin",
+    # B9 — signed administrative requests are a kernel concern: every operator surface builds
+    # its refusal from `security.signed_requests.operator_signature`, so `agent.router`'s skill
+    # review no longer borrows billing's. The edge left is the account export's read of
+    # billing's rows, which D6's export port closes with B5's and B6's.
     "eulen.analytics.account_export -> eulen.billing.models",
 ]
 
@@ -1659,7 +1659,6 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
-    "eulen.** -> eulen.billing.admin",
     "eulen.** -> eulen.billing.models",
 ]
 
