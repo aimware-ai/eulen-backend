@@ -133,6 +133,7 @@ from eulen.security.jobs import (
 from eulen.services.diagrams import MermaidRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
+from eulen.workspace.card_generation import TaskCards
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
@@ -776,6 +777,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         notifier=notifier,
         settings=settings,
         credits=metering,
+        cards=TaskCards(),
         queue=queue,
         queue_of=queue_of,
         embed=ctx[CONTEXT_CHAT].embed,

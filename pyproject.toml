@@ -1240,9 +1240,6 @@ ignore_imports = [
     # so they stay in `workspace` and are reached through D3's port, as are `agent.tasks`
     # building card sets and `knowledge.jobs` reading Library rows — the workspace's public
     # operations to expose, not its tables to share.
-    "eulen.agent.tasks -> eulen.workspace.card_generation",
-    "eulen.agent.tasks -> eulen.workspace.cards",
-    "eulen.agent.tasks -> eulen.workspace.models",
     "eulen.analytics.account_export -> eulen.workspace.models",
     "eulen.chat.attachment_router -> eulen.workspace.reference_export",
     # B6 — the Dashboard, the recap, the exports and the skill catalogue a turn offers read
