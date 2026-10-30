@@ -72,6 +72,7 @@ from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
 from eulen.blocks import mounted_routes, require_available
 from eulen.chat.agent_reads import register_agent_reads
+from eulen.chat.attachment_references import register_attachment_references
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream
@@ -97,6 +98,7 @@ from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
+from eulen.workspace.reference_export import StoredReferences
 from eulen.workspace.reference_manager import connections as reference_connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
 from eulen.workspace.runtime import build_secret_box, build_workspace_runtime
@@ -302,6 +304,10 @@ def _build_lifespan(
         # kept out of `agent` by the layer contract, so the reads are registered here
         # rather than imported there (`chat/agent_reads.py`).
         register_agent_reads(AgentQueries())
+        # §16.4. An attached paper's reference list is `workspace`'s export, and the attachment
+        # route that serves it is `chat`'s, beneath `workspace`: the route asks through the port
+        # it declares, filled here (`chat/attachment_references.py`).
+        register_attachment_references(StoredReferences())
         setattr(
             app.state,
             ANALYTICS_STATE_ATTRIBUTE,
@@ -333,6 +339,7 @@ def _build_lifespan(
             register_streams(None)
             register_departure(None)
             register_agent_reads(None)
+            register_attachment_references(None)
             await chat.hub.close()
             if queue is not None:
                 await queue.aclose()

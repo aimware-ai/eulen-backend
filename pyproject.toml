@@ -1235,17 +1235,13 @@ ignore_imports = [
     # (`eulen.services.labels`), and the eight edges that pointed here went with them.
     # `retention` keeps the Dashboard, the streak and the recap.
     # B5 — §16.4.1's diagram rendering and the pagination cursor are on the tier now
-    # (`eulen.services.diagrams`, `eulen.services.pagination`), and the seven edges that pointed
-    # here went with them. `chat.attachment_router`'s reference formats read `knowledge.models`,
-    # so they stay in `workspace` and are reached through D3's port, as are `agent.tasks`
-    # building card sets and `knowledge.jobs` reading Library rows — the workspace's public
-    # operations to expose, not its tables to share.
-    "eulen.agent.tasks -> eulen.workspace.card_generation",
-    "eulen.agent.tasks -> eulen.workspace.cards",
-    "eulen.agent.tasks -> eulen.workspace.models",
+    # (`eulen.services.diagrams`, `eulen.services.pagination`), and the workspace's operations
+    # other blocks used are reached through ports they declare and the composition root fills
+    # (D3(a)): `agent.tasks.TaskCardSets` for a run's card sets, `knowledge.jobs.
+    # StalledLibraryItems` for the sweep's Library half, and `chat.attachment_references` for an
+    # attached paper's reference list. The one edge left is the account export's read of the
+    # workspace's rows, which D6's export port closes with B6's and B9's.
     "eulen.analytics.account_export -> eulen.workspace.models",
-    "eulen.chat.attachment_router -> eulen.workspace.reference_export",
-    "eulen.knowledge.jobs -> eulen.workspace.models",
     # B6 — the Dashboard, the recap, the exports and the skill catalogue a turn offers read
     # `agent` through `chat.agent_reads`' query interface. The account export is the one
     # remaining reader of `agent`'s tables, and it stops being one when the export port
@@ -1582,6 +1578,9 @@ allowed_importers = [
 ]
 ignore_imports = [
     "eulen.** -> eulen.chat.agent_reads",
+    # B5: the port and the formats an attached paper's reference list is asked for in, which
+    # `workspace.reference_export` speaks and fills (D3(a)).
+    "eulen.** -> eulen.chat.attachment_references",
     "eulen.** -> eulen.chat.attachments",
     "eulen.** -> eulen.chat.conductor",
     "eulen.** -> eulen.chat.ingestion",

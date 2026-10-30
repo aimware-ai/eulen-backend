@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Final
+from typing import Any, Final, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from arq import ArqRedis
@@ -86,8 +86,6 @@ from eulen.knowledge.sources import SourceRequest
 from eulen.services.labels import label
 from eulen.services.models import NotificationCategory
 from eulen.services.notifications import Notifier
-from eulen.workspace import card_generation, cards
-from eulen.workspace.models import CardSetKind
 
 logger = logging.getLogger(__name__)
 
@@ -545,6 +543,45 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     return occurrence if occurrence > after else None
 
 
+class TaskCardSets[Draft](Protocol):
+    """The card-set operations a deadline-prep run uses, in `workspace`'s words (§16.3, §4.3 B5).
+
+    `workspace` owns card sets, so this module states the three operations it needs rather than
+    importing the package (D3(a)): `workspace.card_generation.TaskCards` satisfies it
+    structurally, and the worker hands one to `TaskCollaborators`. `Draft` is the generated set
+    between the call that makes it and the write that stores it; only `workspace` reads it.
+    """
+
+    async def already_stored(
+        self,
+        session: AsyncSession,
+        owner_user_id: uuid.UUID,
+        *,
+        task_id: uuid.UUID,
+        run_id: uuid.UUID,
+    ) -> bool:
+        """Whether an earlier attempt of this run already stored its set (keyed on the run)."""
+        ...
+
+    async def generate(
+        self, turn: MeteredTurn, *, source_text: str, count: int, language: Language
+    ) -> Draft:
+        """`count` flashcards from `source_text`, on the run's own metered `turn`."""
+        ...
+
+    async def store(
+        self,
+        session: AsyncSession,
+        *,
+        owner_user_id: uuid.UUID,
+        task_id: uuid.UUID,
+        run_id: uuid.UUID,
+        generated: Draft,
+    ) -> None:
+        """Write `generated`, tagged with the task and keyed on the run."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class TaskCollaborators:
     """The worker-process collaborators one scheduled-task run needs."""
@@ -566,6 +603,9 @@ class TaskCollaborators:
 
     settings: AppSettings
     credits: CreditService
+    cards: TaskCardSets[Any]
+    """`workspace`'s card-set operations, for a deadline-prep run's flashcards (§16.3, §4.3 B5)."""
+
     queue: ArqRedis | None = None
     queue_of: Callable[[str], str] | None = None
     """Where a task that launches a Deep Research run hands it to the queue
@@ -1375,34 +1415,25 @@ async def _store_cards(
     precedes it. The lookup is a read of a row on the run's own key, so the common case, where
     there is nothing to find, costs one indexed select.
     """
-    key = card_generation.task_set_key(task_id, run_id)
+    sets = collaborators.cards
     async with collaborators.database.session() as session:
-        existing = await cards.by_idempotency_key(session, author, key)
-    if existing is not None:
+        stored = await sets.already_stored(session, author, task_id=task_id, run_id=run_id)
+    if stored:
         logger.info(
             "A redelivered run found the card set its earlier attempt stored",
             extra={"task_id": str(task_id), "task_run_id": str(run_id)},
         )
         return
     try:
-        generated = await card_generation.generate_on_turn(
-            turn,
-            source_text=source,
-            kind=CardSetKind.FLASHCARDS,
-            count=CARD_COUNT,
-            language=language,
+        generated = await sets.generate(
+            turn, source_text=source, count=CARD_COUNT, language=language
         )
     except Exception:
         logger.warning("Deadline-prep cards could not be generated", exc_info=True)
         return
     async with collaborators.database.session() as session:
-        await card_generation.store_task_set(
-            session,
-            owner_user_id=author,
-            task_id=task_id,
-            run_id=run_id,
-            title=generated.title,
-            generated=generated,
+        await sets.store(
+            session, owner_user_id=author, task_id=task_id, run_id=run_id, generated=generated
         )
 
 

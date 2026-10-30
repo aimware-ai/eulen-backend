@@ -349,6 +349,56 @@ def task_set_key(task_id: uuid.UUID, run_id: uuid.UUID) -> str:
     return f"agent_task:{task_id}:{run_id}"
 
 
+class TaskCards:
+    """`agent.tasks.TaskCardSets`, as `workspace` fills it (§16.3, §4.3 B5, D3(a)).
+
+    The three things a deadline-prep run does with a card set, in this module's own functions:
+    look for the set an earlier attempt of the run stored (`task_set_key`), generate the
+    flashcards on the run's metered turn (`generate_on_turn`), and store them keyed on the run
+    (`store_task_set`). The worker hands one to the task runtime; `agent` imports none of it.
+    """
+
+    async def already_stored(
+        self,
+        session: AsyncSession,
+        owner_user_id: uuid.UUID,
+        *,
+        task_id: uuid.UUID,
+        run_id: uuid.UUID,
+    ) -> bool:
+        key = task_set_key(task_id, run_id)
+        return await cards.by_idempotency_key(session, owner_user_id, key) is not None
+
+    async def generate(
+        self, turn: MeteredTurn, *, source_text: str, count: int, language: Language
+    ) -> GeneratedSet:
+        return await generate_on_turn(
+            turn,
+            source_text=source_text,
+            kind=CardSetKind.FLASHCARDS,
+            count=count,
+            language=language,
+        )
+
+    async def store(
+        self,
+        session: AsyncSession,
+        *,
+        owner_user_id: uuid.UUID,
+        task_id: uuid.UUID,
+        run_id: uuid.UUID,
+        generated: GeneratedSet,
+    ) -> None:
+        await store_task_set(
+            session,
+            owner_user_id=owner_user_id,
+            task_id=task_id,
+            run_id=run_id,
+            title=generated.title,
+            generated=generated,
+        )
+
+
 def set_kind_of(generated: GeneratedSet) -> CardSetKind:
     """Which kind of set these cards are, from the cards themselves (§16.3).
 
@@ -418,6 +468,7 @@ __all__ = [
     "GeneratedCard",
     "GeneratedSet",
     "GenerationRefusedError",
+    "TaskCards",
     "document_text",
     "generate",
     "generate_on_turn",
