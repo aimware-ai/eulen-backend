@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from typing import Final
 
@@ -228,8 +228,10 @@ class DueWorkRepository:
         *,
         limit: int = DEFAULT_CLAIM_LIMIT,
         lease: timedelta = DEFAULT_LEASE,
+        withheld: Collection[str] = (),
     ) -> Sequence[DueWork]:
-        """Take up to `limit` due rows for `dispatcher`, skipping rows others hold.
+        """Take up to `limit` due rows for `dispatcher`, skipping rows others hold and rows of
+        a `withheld` kind — a disabled block's jobs, left untouched until it is enabled again.
 
         Two separate properties, from two separate parts of this statement:
 
@@ -254,6 +256,7 @@ class DueWorkRepository:
                     DueWork.claim_expires_at <= now,
                 )
             )
+            .where(DueWork.kind.not_in(tuple(withheld)))
             .order_by(DueWork.next_run_at)
             .limit(limit)
             .with_for_update(skip_locked=True)

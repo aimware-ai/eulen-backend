@@ -78,4 +78,7 @@ MANIFEST: Final = BlockManifest(
     actions=frozenset({Action.COUNCIL_DELIBERATION, Action.DEEP_RESEARCH, Action.AGENT_TASK}),
     # An agent task's monitoring check reads its pages through Firecrawl (§14).
     vendors=frozenset({Vendor.FIRECRAWL}),
+    # Imported: the turn machinery and its streams, retrieval and fetching. Handed in:
+    # workspace's card sets, which an agent task builds (D3).
+    needs=frozenset({"chat", "knowledge", "workspace"}),
 )

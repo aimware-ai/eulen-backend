@@ -30,12 +30,23 @@ applied to what is installed. Every block is always enabled today, and none requ
 imported module; the check is what a block made optional, or lifted out of an extension point,
 inherits (§5.3, §8).
 
-**A disabled block is not there.** Its routes are not mounted, its recurring work is not
-seeded, and its jobs are not registered: each manifest names the queue class every one of its
-jobs runs on (`QueuedJob`), and a worker registers `queue_functions` of the enabled manifests
-alone (founder, 2026-10-30). `require_registered` stays as the boot check of what a worker
-registers: exactly the enabled blocks' jobs, so a job declared by no block, an enabled block's
-job registered on no queue, or a disabled block's job stops the worker at boot, by name.
+**A disabled block is not there** (founder, 2026-10-30). Its routes are not mounted, its
+recurring work is not seeded, the work it already scheduled is not dispatched
+(`withheld_jobs`), its jobs are not registered, and no role builds its runtime: each manifest
+names the queue class every one of its jobs runs on (`QueuedJob`), and a worker registers
+`queue_functions` of the enabled manifests alone. `require_registered` stays as the boot check
+of what a worker registers: exactly the enabled blocks' jobs, so a job declared by no block, an
+enabled block's job registered on no queue, or a disabled block's job stops the worker at boot,
+by name.
+
+**A block that needs a disabled block stops the process.** `needs` names the blocks a manifest
+cannot run without — the ones its modules import, the ones whose jobs it dispatches by name,
+and the ones whose objects the composition roots hand it — and `require_available` refuses to
+start, naming both, when an enabled manifest needs a block this process does not run. A monolith
+has no block that starts on its own, so the refusal is the process's: switching the dependent off
+as well would remove a block configuration enabled without anyone choosing that.
+`tests/eulen/test_block_needs.py` measures the three kinds of reach and holds every manifest's
+`needs` to exactly what it measured.
 """
 
 from __future__ import annotations
@@ -238,6 +249,13 @@ class BlockManifest:
     process role at startup — the probe §32.44 makes availability rest on. A dotted name locates its
     parent package by importing it."""
 
+    needs: frozenset[str] = frozenset()
+    """The feature blocks this one cannot run without, by name: those whose modules it imports,
+    those whose jobs it dispatches by name, and those whose objects the composition roots hand it
+    (§5.3). The kernel and the tier declare theirs too. Directly needed only — a block a needed
+    block needs is that block's entry — and measured rather than remembered
+    (`tests/eulen/test_block_needs.py`)."""
+
     enabled: Callable[[AppSettings], bool] = always_enabled
     """Whether this deployment's configuration switches the block on. Configuration never makes a
     block available: `require_available` decides that."""
@@ -302,16 +320,42 @@ class UnavailableBlocksError(RuntimeError):
         )
 
 
+class DisabledDependencyError(RuntimeError):
+    """Configuration left out a block an enabled one needs (§5.3).
+
+    Raised at startup for the reason `UnavailableBlocksError` is: the process exits naming each
+    enabled block and the block it needs, instead of serving one that fails on the first request
+    or job reaching a port nobody filled. A monolith has no block that starts by itself, so the
+    refusal is the process's.
+    """
+
+    def __init__(self, unmet: Sequence[tuple[str, str]]) -> None:
+        self.unmet = tuple(unmet)
+        named = "; ".join(f"{block} needs {need}" for block, need in self.unmet)
+        super().__init__(
+            f"Enabled blocks need blocks this process does not run: {named}. Enable what they "
+            "need, or disable the feature blocks that need it."
+        )
+
+
 def require_available(
     manifests: Sequence[BlockManifest], settings: AppSettings
 ) -> tuple[BlockManifest, ...]:
     """The startup check (§5.3): the enabled blocks, in registry order, once each is proven able to
-    run here. Raises `UnavailableBlocksError` naming every enabled block that cannot."""
+    run here. Raises `UnavailableBlocksError` naming every enabled block that cannot, then
+    `DisabledDependencyError` naming every enabled block that needs one this process leaves out —
+    disabled, or registered nowhere."""
     assessed = [(manifest, assess(manifest, settings)) for manifest in manifests]
     unavailable = [found for _, found in assessed if found.state is BlockState.UNAVAILABLE]
     if unavailable:
         raise UnavailableBlocksError(unavailable)
     enabled = tuple(manifest for manifest, found in assessed if found.state is BlockState.AVAILABLE)
+    running = {manifest.name for manifest in enabled}
+    unmet = [
+        (manifest.name, need) for manifest in enabled for need in sorted(manifest.needs - running)
+    ]
+    if unmet:
+        raise DisabledDependencyError(unmet)
     logger.info(
         "Blocks assessed",
         extra={
@@ -341,6 +385,26 @@ def seeders(manifests: Iterable[BlockManifest]) -> tuple[ScheduleSeeder, ...]:
     """Every seeder the scheduler runs at boot, in registry order. Each inserts only its own block's
     rows, so the order decides nothing but which runs first."""
     return tuple(seeder for block in manifests for seeder in block.schedules)
+
+
+def withheld_jobs(
+    manifests: Iterable[BlockManifest], enabled: Iterable[BlockManifest]
+) -> frozenset[str]:
+    """The names of the jobs disabled blocks declare: the scheduled work the due-work dispatcher
+    leaves where it is (§5.3, §24.4).
+
+    A row a block scheduled while it ran — a recurring sweep, or a student's scheduled task —
+    stays in `due_work` untouched while the block is off, rather than being claimed, handed to a
+    worker that registers no such job, failed and deleted. Switching the block back on resumes it.
+    Named by `__qualname__`, the name a job is registered and scheduled under.
+    """
+    served = {entry.job for block in enabled for entry in block.jobs}
+    return frozenset(
+        entry.job.__qualname__
+        for block in manifests
+        for entry in block.jobs
+        if entry.job not in served
+    )
 
 
 def queue_functions(manifests: Iterable[BlockManifest]) -> dict[JobQueue, tuple[Job, ...]]:

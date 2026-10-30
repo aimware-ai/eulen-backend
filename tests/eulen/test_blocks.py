@@ -35,6 +35,7 @@ from eulen.blocks import (
     BlockKind,
     BlockManifest,
     BlockState,
+    DisabledDependencyError,
     FixedEnablementError,
     JobQueue,
     JobRegistryMismatchError,
@@ -46,6 +47,7 @@ from eulen.blocks import (
     require_available,
     require_registered,
     seeders,
+    withheld_jobs,
 )
 from eulen.data.engine import Database
 from eulen.main import create_app
@@ -165,6 +167,90 @@ def test_the_startup_check_returns_the_enabled_blocks_in_registry_order(
     )
 
     assert [block.name for block in require_available(blocks, settings)] == ["a", "c"]
+
+
+def test_an_enabled_block_that_needs_a_disabled_one_stops_the_process_naming_both(
+    settings: AppSettings,
+) -> None:
+    """The founder's ruling of 2026-10-30: a block that needs a disabled block's port refuses to
+    start and names both. No block starts by itself in one process, so the process does not
+    start — the dependent is not quietly switched off with its provider."""
+    blocks = (
+        BlockManifest(name="provider", enabled=_never),
+        BlockManifest(name="consumer", needs=frozenset({"provider"})),
+        BlockManifest(name="bystander"),
+    )
+
+    with pytest.raises(DisabledDependencyError) as raised:
+        require_available(blocks, settings)
+
+    assert raised.value.unmet == (("consumer", "provider"),)
+    assert "consumer needs provider" in str(raised.value)
+
+
+def test_the_refusal_names_every_unmet_need_of_every_enabled_manifest(
+    settings: AppSettings,
+) -> None:
+    """The kernel's needs are asked too, and every pair is named at once, in registry order."""
+    blocks = (
+        BlockManifest(name="kernel", kind=BlockKind.KERNEL, needs=frozenset({"b", "a"})),
+        BlockManifest(name="a", enabled=_never),
+        BlockManifest(name="b", enabled=_never),
+        BlockManifest(name="c", needs=frozenset({"a"})),
+    )
+
+    with pytest.raises(DisabledDependencyError) as raised:
+        require_available(blocks, settings)
+
+    assert raised.value.unmet == (("kernel", "a"), ("kernel", "b"), ("c", "a"))
+
+
+def test_a_disabled_blocks_own_needs_ask_nothing(settings: AppSettings) -> None:
+    """Switching off a block and everything that needs it is a deployment that starts."""
+    blocks = (
+        BlockManifest(name="provider", enabled=_never),
+        BlockManifest(name="consumer", enabled=_never, needs=frozenset({"provider"})),
+        BlockManifest(name="other", needs=frozenset({"kept"})),
+        BlockManifest(name="kept"),
+    )
+
+    assert [block.name for block in require_available(blocks, settings)] == ["other", "kept"]
+
+
+def test_a_need_no_registry_lists_stops_the_process(settings: AppSettings) -> None:
+    """A block registered nowhere exists in no process, so a port only it fills is never filled."""
+    with pytest.raises(DisabledDependencyError, match="lonely needs nowhere"):
+        require_available((BlockManifest(name="lonely", needs=frozenset({"nowhere"})),), settings)
+
+
+def test_an_unavailable_block_is_refused_before_a_need_is_asked(settings: AppSettings) -> None:
+    """A missing install is the deploy's defect and names what to install; it is reported first."""
+    blocks = (
+        BlockManifest(name="broken", requires=("eulen_no_such_module",)),
+        BlockManifest(name="off", enabled=_never),
+        BlockManifest(name="consumer", needs=frozenset({"off"})),
+    )
+
+    with pytest.raises(UnavailableBlocksError):
+        require_available(blocks, settings)
+
+
+def test_a_disabled_blocks_scheduled_work_is_withheld_and_no_other() -> None:
+    """The dispatcher leaves a disabled block's rows where they are (§5.3), by the name each job is
+    scheduled under, and withholds nothing while every block is enabled."""
+    on = BlockManifest(name="on", jobs=(QueuedJob(_job, JobQueue.SCHEDULED),))
+    off = BlockManifest(
+        name="off",
+        enabled=_never,
+        jobs=(
+            QueuedJob(_other_job, JobQueue.SCHEDULED),
+            QueuedJob(_third_job, JobQueue.LONG_RUNNING),
+        ),
+    )
+
+    assert withheld_jobs((on, off), (on,)) == {"_other_job", "_third_job"}
+    assert withheld_jobs((on, off), (on, off)) == frozenset()
+    assert withheld_jobs(MANIFESTS, MANIFESTS) == frozenset()
 
 
 def test_published_routers_mount_before_any_internal_one() -> None:

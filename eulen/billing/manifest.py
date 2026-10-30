@@ -49,4 +49,7 @@ MANIFEST: Final = BlockManifest(
             "stripe_webhook_secret",
         }
     ),
+    # Handed in: the notifier the seat sweep's seven-day notice goes out through, which delivers
+    # in-app on chat's notification stream.
+    needs=frozenset({"chat"}),
 )

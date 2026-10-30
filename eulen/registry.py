@@ -67,6 +67,10 @@ KERNEL: Final = BlockManifest(
         "eulen/inference/tools.py",
         "eulen/inference/wire.py",
     ),
+    # Handed in: billing's Stripe catalogue, which the capabilities endpoint reads plans from,
+    # and the account departures agent and workspace register for their study groups and
+    # reference-manager connections. So no deployment can disable any of the three.
+    needs=frozenset({"agent", "billing", "workspace"}),
 )
 """Context assembly and the one metered provider path, metering, identity and entitlement, and the
 platform beneath them (§3.1). Fixed: it cannot be disabled, and it owns every setting no block

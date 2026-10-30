@@ -18,4 +18,7 @@ MANIFEST: Final = BlockManifest(
     routes=(memory_router,),
     prompts=("eulen/memory/lifecycle.py",),
     actions=frozenset({Action.MEMORY_EMBEDDING}),
+    # Imported: the corpus and its re-embedding. Handed in: chat's embedding dispatch, the job a
+    # stored fact is embedded by.
+    needs=frozenset({"chat", "knowledge"}),
 )

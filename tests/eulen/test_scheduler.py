@@ -34,9 +34,11 @@ from sqlalchemy import select
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
+from eulen import scheduler as scheduler_module
 from eulen.blocks import JobQueue
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
+from eulen.registry import MANIFESTS
 from eulen.scheduler import (
     MAX_BACKOFF_DOUBLINGS,
     POLL_INTERVAL,
@@ -238,6 +240,29 @@ async def test_a_jobs_reference_travels_with_it_because_the_row_does_not(
     [definition] = await queue.queued_jobs(queue_name=JobQueue.SCHEDULED.value)
     assert definition.kwargs is not None
     assert definition.kwargs["_due_work_reference"] == reference
+
+
+async def test_a_disabled_blocks_due_work_waits_rather_than_being_dispatched(
+    database: Database, queue: ArqRedis
+) -> None:
+    """§5.3: no worker registers a disabled block's job, and a dispatched row is deleted — so
+    dispatching it would fail the job and lose the schedule. The row stays, unclaimed, and the
+    rest of the batch is dispatched as before."""
+    async with database.session() as session:
+        await schedule_due_work(session, "run_scheduled_task", PAST)
+        await schedule_due_work(session, "memory.consolidate", PAST)
+
+    dispatcher = Dispatcher(
+        database, queue, "dispatcher-a", withheld=frozenset({"run_scheduled_task"})
+    )
+
+    assert await dispatcher.poll_once(NOW) == 1
+    [definition] = await queue.queued_jobs(queue_name=JobQueue.SCHEDULED.value)
+    assert definition.function == "memory.consolidate"
+    async with database.session() as session:
+        [waiting] = (await session.execute(select(DueWork))).scalars().all()
+    assert waiting.kind == "run_scheduled_task"
+    assert waiting.claimed_at is None
 
 
 async def test_work_that_is_not_yet_due_is_left_alone(database: Database, queue: ArqRedis) -> None:
@@ -490,6 +515,41 @@ async def test_serve_runs_the_dispatcher_until_it_is_signalled(
     finally:
         for number, handler in original.items():
             signal.signal(number, handler)
+
+
+async def test_serve_withholds_exactly_a_disabled_blocks_jobs(
+    database_settings: AppSettings, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What `serve` hands the dispatcher: none withheld while every block is enabled, and every job
+    of a disabled block when one is — the block a deployment can disable today is analytics."""
+    settings = database_settings.model_copy(update={"redis_url": redis_url})
+    withheld: list[frozenset[str]] = []
+
+    class Recording(Dispatcher):
+        async def run(self) -> None:
+            withheld.append(self._withheld)
+
+    original = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    monkeypatch.setattr(scheduler_module, "Dispatcher", Recording)
+    analytics = next(manifest for manifest in MANIFESTS if manifest.name == "analytics")
+    try:
+        await serve(settings)
+        monkeypatch.setattr(
+            scheduler_module,
+            "MANIFESTS",
+            tuple(
+                dataclasses.replace(manifest, enabled=lambda _settings: False)
+                if manifest is analytics
+                else manifest
+                for manifest in MANIFESTS
+            ),
+        )
+        await serve(settings)
+    finally:
+        for number, handler in original.items():
+            signal.signal(number, handler)
+
+    assert withheld == [frozenset(), {entry.job.__qualname__ for entry in analytics.jobs}]
 
 
 async def _until(condition: Callable[[], object], timeout: float = 15.0) -> None:
