@@ -22,9 +22,10 @@ import json
 import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
@@ -49,6 +50,7 @@ from eulen.chat.models import (
     TurnRequestMode,
     TurnRequestStatus,
 )
+from eulen.data.base import Base
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.memory.models import (
@@ -59,6 +61,7 @@ from eulen.memory.models import (
 )
 from eulen.observability.redaction import REDACTED
 from eulen.services.models import Notification, NotificationCategory
+from eulen.worker import ACCOUNT_ROWS
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -239,7 +242,7 @@ async def test_the_archive_holds_every_table_section_25_4_names(session: AsyncSe
     """A table quietly missing is a question the capability can no longer answer."""
     user_id = await seed(session)
 
-    archive = await account_export.assemble(session, user_id)
+    archive = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
     files = entries(archive.as_zip())
 
     assert account_export.MANIFEST_NAME in files
@@ -257,7 +260,7 @@ async def test_soft_deleted_messages_and_superseded_memories_are_included(
     """
     user_id = await seed(session)
 
-    files = entries((await account_export.assemble(session, user_id)).as_zip())
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
 
     assert any(row["deleted_at"] is not None for row in rows(files["messages.jsonl"]))
     assert any(row["status"] == "superseded" for row in rows(files["user_memories.jsonl"]))
@@ -299,7 +302,7 @@ async def test_messages_written_in_another_students_shared_thread_are_the_subjec
     )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
     exported = {row["content"] for row in rows(files["messages.jsonl"])}
 
     assert "The subject's turn in a shared thread" in exported
@@ -356,7 +359,7 @@ async def test_another_members_words_in_the_subjects_shared_thread_are_not(
     )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
     exported = {row["content"] for row in rows(files["messages.jsonl"])}
 
     assert "The subject's own words" in exported
@@ -391,7 +394,7 @@ async def test_what_the_subject_queued_is_theirs_even_if_it_never_became_a_messa
         )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
 
     assert [row["content"] for row in rows(files["turn_requests.jsonl"])] == [
         "Withdrawn before its turn"
@@ -440,7 +443,7 @@ async def test_the_subjects_part_in_a_study_group_is_exported_and_nobody_elses(
     )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
 
     assert {row["name"] for row in rows(files["study_groups.jsonl"])} == {
         "The other's group",
@@ -461,7 +464,7 @@ async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
     """
     user_id = await seed(session)
 
-    archive = await account_export.assemble(session, user_id)
+    archive = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
 
     assert set(archive.manifest["object_storage_keys"]) == {
         "attachments",
@@ -486,8 +489,8 @@ async def test_the_archive_is_deterministic_for_unchanged_data(session: AsyncSes
     """
     user_id = await seed(session)
 
-    first = await account_export.assemble(session, user_id)
-    second = await account_export.assemble(session, user_id)
+    first = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
+    second = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
 
     assert first.as_zip() == second.as_zip()
 
@@ -503,7 +506,7 @@ async def test_credential_shaped_columns_are_redacted(session: AsyncSession) -> 
     """
     user_id = await seed(session)
 
-    files = entries((await account_export.assemble(session, user_id)).as_zip())
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
     generation = rows(files["generations.jsonl"])[0]
 
     assert generation["idempotency_key"] == REDACTED
@@ -518,7 +521,7 @@ async def test_embeddings_are_replaced_by_the_fact_that_there_was_one(
     """A vector is a regenerable index artifact, not a record of anything that happened."""
     user_id = await seed(session)
 
-    files = entries((await account_export.assemble(session, user_id)).as_zip())
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
     memory = rows(files["user_memories.jsonl"])[0]
 
     assert "embedding" not in memory
@@ -541,7 +544,7 @@ def test_the_archive_names_every_table_the_schema_has() -> None:
     import eulen.main  # noqa: F401 — registers every mapped table, as the app does
     from eulen.data.base import Base
 
-    carried = {name for name, _ in account_export.extracts(uuid.uuid4())}
+    carried = {name for name, _ in account_export.extracts(uuid.uuid4(), ACCOUNT_ROWS)}
     decided = carried | set(account_export.OUT_OF_SCOPE)
 
     assert carried == set(EXPECTED_TABLES)
@@ -552,6 +555,61 @@ def test_the_archive_names_every_table_the_schema_has() -> None:
         "a table cannot be both carried and excluded"
     )
     assert all(reason.strip() for reason in account_export.OUT_OF_SCOPE.values())
+
+
+def test_every_contributed_table_is_the_contributing_blocks_own() -> None:
+    """D6(a): `agent`, `workspace` and `billing` hand in their own rows, so a block contributes
+    only tables its own models map — never one it would have had to reach sideways for."""
+    owner = {
+        mapper.class_.__tablename__: mapper.class_.__module__.split(".")[1]
+        for mapper in Base.registry.mappers
+    }
+    subject = uuid.uuid4()
+
+    for block in ACCOUNT_ROWS:
+        name = type(block).__module__.split(".")[1]
+        assert {owner[table] for table in block.tables(subject)} == {name}, name
+
+
+class _Rows:
+    """A contribution of fixed tables, to drive the composition checks."""
+
+    def __init__(self, tables: dict[str, Any]) -> None:
+        self._tables = tables
+
+    def tables(self, subject_user_id: uuid.UUID) -> dict[str, Any]:
+        return self._tables
+
+    def storage_keys(self, subject_user_id: uuid.UUID) -> dict[str, Any]:
+        return {}
+
+
+def test_a_table_no_block_contributes_is_refused_by_name() -> None:
+    """Without `billing`'s contribution the archive would silently lack its three tables; the
+    export refuses instead, naming the first one it could not place."""
+    without_billing = tuple(
+        rows for rows in ACCOUNT_ROWS if type(rows).__module__ != "eulen.billing.account_rows"
+    )
+
+    with pytest.raises(account_export.ContributionError, match="no block contributed"):
+        account_export.extracts(uuid.uuid4(), without_billing)
+
+
+def test_a_table_contributed_twice_is_refused() -> None:
+    subject = uuid.uuid4()
+    first = next(iter(ACCOUNT_ROWS[0].tables(subject).items()))
+
+    with pytest.raises(account_export.ContributionError, match="two blocks"):
+        account_export.extracts(subject, (*ACCOUNT_ROWS, _Rows(dict([first]))))
+
+
+def test_a_contribution_the_archive_does_not_place_is_refused() -> None:
+    """A block adding a table the export's list does not place would put rows in the archive no
+    one reviewed; refused, so the list stays the decision `OUT_OF_SCOPE`'s rule makes it."""
+    stray = _Rows({"an_unreviewed_table": select(User)})
+
+    with pytest.raises(account_export.ContributionError, match="placed nowhere"):
+        account_export.extracts(uuid.uuid4(), (*ACCOUNT_ROWS, stray))
 
 
 async def test_a_connection_secret_never_reaches_the_archive(session: AsyncSession) -> None:
@@ -575,7 +633,7 @@ async def test_a_connection_secret_never_reaches_the_archive(session: AsyncSessi
     )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, user_id)).as_zip())
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
     [connection] = rows(files["reference_manager_connections.jsonl"])
     whole_archive = b"".join(files.values())
 
@@ -661,7 +719,7 @@ async def test_the_card_reference_and_writer_tables_are_the_subjects_own(
     )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
 
     assert [row["title"] for row in rows(files["card_sets.jsonl"])] == ["mine set"]
     assert [row["prompt"] for row in rows(files["cards.jsonl"])] == ["mine prompt"]
@@ -723,7 +781,7 @@ async def test_a_librarys_passages_are_exported_without_the_text_index(
     await session.refresh(stored, ["search_vector"])
     await session.commit()
 
-    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
 
     assert [row["title"] for row in rows(files["corpus_documents.jsonl"])] == ["Lecture 4"]
     [chunk] = rows(files["corpus_chunks.jsonl"])
@@ -768,7 +826,7 @@ async def test_an_unknown_subject_is_an_error_rather_than_an_empty_archive(
 ) -> None:
     """An empty archive would look like an account with no activity."""
     with pytest.raises(account_export.SubjectNotFoundError):
-        await account_export.assemble(session, uuid.uuid4())
+        await account_export.assemble(session, uuid.uuid4(), ACCOUNT_ROWS)
 
 
 # ------------------------------------------------------- soft-deleted, and flagged ---
@@ -786,7 +844,7 @@ async def test_a_soft_deleted_account_is_exported_and_flagged(session: AsyncSess
     user.deleted_at = datetime.now(UTC)
     await session.flush()
 
-    archive = await account_export.assemble(session, user_id)
+    archive = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
 
     assert archive.subject_deleted is True
     assert archive.manifest["subject_deleted"] is True
@@ -880,7 +938,7 @@ async def test_a_run_stores_the_archive_and_closes_the_audit_row(
     )
     at = datetime.now(UTC)
 
-    completed = await account_export.run(session, storage, row, at=at)
+    completed = await account_export.run(session, storage, row, at=at, rows=ACCOUNT_ROWS)
 
     assert completed.status is AccountExportStatus.READY
     assert completed.completed_at == at
@@ -902,12 +960,12 @@ async def test_a_second_run_returns_the_finished_row_untouched(
     row = await account_export.request(
         session, subject_user_id=user_id, requested_by="ops@aimware", reason="investigation"
     )
-    first = await account_export.run(session, storage, row, at=datetime.now(UTC))
+    first = await account_export.run(session, storage, row, at=datetime.now(UTC), rows=ACCOUNT_ROWS)
     key = first.storage_key
     completed_at = first.completed_at
 
     second = await account_export.run(
-        session, storage, row, at=datetime.now(UTC) + timedelta(hours=1)
+        session, storage, row, at=datetime.now(UTC) + timedelta(hours=1), rows=ACCOUNT_ROWS
     )
 
     assert second.storage_key == key
@@ -971,7 +1029,7 @@ async def test_workspace_records_are_included_and_a_connections_tokens_are_redac
     )
     await session.commit()
 
-    files = entries((await account_export.assemble(session, user_id)).as_zip())
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
 
     (connection,) = rows(files["reference_manager_connections.jsonl"])
     assert connection["external_account_id"] == "4242"

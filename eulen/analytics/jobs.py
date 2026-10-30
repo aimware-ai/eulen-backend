@@ -138,6 +138,11 @@ class AnalyticsJobs:
     streams: AnalyticsStreams
     sender: OutboxSender
     credits: CreditService
+    account_rows: Sequence[account_export.AccountRows]
+    """The blocks' shares of the account export (D6(a)): `agent`, `workspace` and `billing`
+    hand their own tables in, because `analytics` may not read them
+    (`eulen.worker.ACCOUNT_ROWS`)."""
+
     admission: AdmissionController | None = None
     """§25.3's queue metrics live in Redis. Optional because the five Postgres-derived
     metrics are worth computing in a deployment that cannot reach it, and because
@@ -613,7 +618,9 @@ async def run_account_export(ctx: dict[str, Any], export_id: str) -> str:
             if row is None:
                 return "missing"
             try:
-                completed = await account_export.run(session, jobs.storage, row, at=at)
+                completed = await account_export.run(
+                    session, jobs.storage, row, at=at, rows=jobs.account_rows
+                )
             except account_export.SubjectNotFoundError:
                 await account_export.fail(session, row, reason="subject_not_found", at=at)
                 return "subject_not_found"

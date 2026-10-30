@@ -234,6 +234,7 @@ def with_memory_sink(jobs: analytics_jobs.AnalyticsJobs, stream: TinybirdStream)
             ),
             sender=jobs.sender,
             credits=jobs.credits,
+            account_rows=jobs.account_rows,
         )
     )
 
