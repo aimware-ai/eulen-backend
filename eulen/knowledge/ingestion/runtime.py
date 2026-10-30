@@ -173,6 +173,19 @@ class IngestionRuntime:
         """
         return self.pipeline.accepted_types()
 
+    def extension_states(self) -> dict[str, bool]:
+        """Whether each document engine this process built can run (§3.3,
+        `EULEN_MODULAR_MONOLITH.md` §5.3): the routes the pipeline serves, which are its parsers'
+        own `available()`, and Grobid's. OCR is the image route, which exists only where an engine
+        is configured and its SDK imports."""
+        routes = self.pipeline.available_routes()
+        return {
+            "ocr": IngestionRoute.IMAGE in routes,
+            "parser.structural": IngestionRoute.STRUCTURAL in routes,
+            "parser.transcription": IngestionRoute.AUDIO in routes,
+            "parser.grobid": self.grobid.available(),
+        }
+
 
 def build_ocr_engine(settings: AppSettings) -> OcrEngine | None:
     """The configured OCR engine, or `None` where none is (§10.3.4, §32.44).

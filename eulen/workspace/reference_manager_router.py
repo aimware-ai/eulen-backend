@@ -36,7 +36,7 @@ from eulen.security.secretbox import SecretBoxError
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
 from eulen.workspace.models import ReferenceManagerVendor
 from eulen.workspace.reference_manager import connections, mendeley, zotero
-from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
+from eulen.workspace.runtime import runtime_of
 
 logger = logging.getLogger(__name__)
 
@@ -97,26 +97,6 @@ def _request_token_context(state: str) -> str:
     return f"zotero-request-token:{state}"
 
 
-def _zotero_offered(runtime: WorkspaceRuntime) -> bool:
-    """Zotero is offered only where its application is configured **and** there is a key to
-    encrypt the student's token with: a connection is refused rather than stored in the clear."""
-    return (
-        runtime.secrets is not None
-        and runtime.zotero_client_id is not None
-        and runtime.zotero_client_secret is not None
-        and runtime.zotero_redirect_uri is not None
-    )
-
-
-def _mendeley_offered(runtime: WorkspaceRuntime) -> bool:
-    return (
-        runtime.secrets is not None
-        and runtime.mendeley_client_id is not None
-        and runtime.mendeley_client_secret is not None
-        and runtime.mendeley_redirect_uri is not None
-    )
-
-
 class ConnectionView(BaseModel):
     """A connection's health. Never a token, or anything derived from one."""
 
@@ -153,8 +133,8 @@ async def list_reference_managers(request: Request, principal: PrincipalDep) -> 
     views: list[VendorView] = []
     async with runtime.database.session() as session:
         for vendor, offered in (
-            (ReferenceManagerVendor.ZOTERO, _zotero_offered(runtime)),
-            (ReferenceManagerVendor.MENDELEY, _mendeley_offered(runtime)),
+            (ReferenceManagerVendor.ZOTERO, runtime.zotero_offered),
+            (ReferenceManagerVendor.MENDELEY, runtime.mendeley_offered),
         ):
             row = await connections.find(session, principal.user_id, vendor)
             views.append(
@@ -224,7 +204,7 @@ async def connect_zotero(
 ) -> ConnectionResponse:
     runtime = runtime_of(request)
     if (
-        not _zotero_offered(runtime)
+        not runtime.zotero_offered
         or runtime.secrets is None
         or runtime.zotero_client_id is None
         or runtime.zotero_client_secret is None
@@ -333,7 +313,7 @@ async def connect_mendeley(
 ) -> ConnectionResponse:
     runtime = runtime_of(request)
     if (
-        not _mendeley_offered(runtime)
+        not runtime.mendeley_offered
         or runtime.mendeley_client_id is None
         or runtime.mendeley_redirect_uri is None
     ):

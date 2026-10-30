@@ -95,6 +95,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+DIAGRAMS_EXTENSION: Final = "diagrams"
+"""The name the tier's manifest declares the diagram renderer under (§3.3)."""
+
 MERMAID_DIRECTIVES: Final[tuple[str, ...]] = (
     "flowchart",
     "graph",
@@ -1030,6 +1033,11 @@ class MermaidRenderer:
     browser_url: str | None
     timeout_seconds: float
 
+    def extension_states(self) -> dict[str, bool]:
+        """The diagram extension's state for a role's startup line: whether there is a browser to
+        draw in. Unavailable is never an error (§32.44): diagrams then carry their source."""
+        return {DIAGRAMS_EXTENSION: self.browser_url is not None}
+
     async def render(self, specs: Sequence[MermaidSpec]) -> list[RenderedDiagram | None]:
         """Each specification's picture, in order, or `None` where there is none.
 
@@ -1116,6 +1124,7 @@ async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | 
 
 
 __all__ = [
+    "DIAGRAMS_EXTENSION",
     "FENCE_LANGUAGES",
     "MAX_ANSWER_SVG_CHARACTERS",
     "MERMAID_CONFIG",

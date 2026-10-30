@@ -34,9 +34,10 @@ rather than an inconsistency.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Final
 
 import httpx2
@@ -126,6 +127,12 @@ class KnowledgeRuntime:
     reads a discovered one down. A check used to call the hosted scraper directly, which was the
     one route from a URL a student typed to the network that skipped all three."""
 
+    extension_checks: Mapping[str, Callable[[], bool]]
+    """Each extension this layer holds (§3.3), and the implementation's own answer to whether it
+    can run: a provider's `available()` less the deployment's disabled vendors, the web search
+    rung's `available()` with its price, a fetch rung's `is_configured`, whether a reranker was
+    built at all, and the visual embedder's `is_configured`. What `extension_states` reads."""
+
     def budget(self) -> DescentBudget:
         """A fresh budget for one turn (§10.1.1 requirement 2).
 
@@ -133,6 +140,11 @@ class KnowledgeRuntime:
         would mean the second turn in a process inherits the first turn's remaining time.
         """
         return DescentBudget(rung_ceiling=self.rung_ceiling, seconds=self.descent_seconds)
+
+    def extension_states(self) -> dict[str, bool]:
+        """Whether each extension this layer holds can run now (`EULEN_MODULAR_MONOLITH.md`
+        §5.3), as each implementation answers it."""
+        return {name: check() for name, check in self.extension_checks.items()}
 
 
 def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
@@ -447,21 +459,22 @@ def build_knowledge_runtime(
             rerank_ceiling=settings.retrieval_rerank_candidates,
         )
 
+    # Rung 3 is billed per session minute; like the scraper above, a browser Eulen has no
+    # catalogued price for is never reached (§18.3).
+    browser = BrowserFetcher(
+        (
+            settings.browser_cdp_url
+            if metering.prices_vendor(Vendor.HOSTED_BROWSER, datetime.now(UTC))
+            else None
+        ),
+        policy=policy,
+    )
     ladder = FetchLadder(
         policy=policy,
         host_throttle=build_host_throttle(settings, redis),
         firecrawl=firecrawl,
         pacer=pacer,
-        # Rung 3 is billed per session minute; like the scraper above, a browser Eulen has no
-        # catalogued price for is never reached (§18.3).
-        browser=BrowserFetcher(
-            (
-                settings.browser_cdp_url
-                if metering.prices_vendor(Vendor.HOSTED_BROWSER, datetime.now(UTC))
-                else None
-            ),
-            policy=policy,
-        ),
+        browser=browser,
     )
 
     registry = SourceRegistry()
@@ -484,26 +497,25 @@ def build_knowledge_runtime(
         )
     )
     registry.register(corpus_rung(library.personal_material))
-    registry.register(
-        AcademicSource(
-            providers=academic,
-            pacer=pacer,
-            database=database,
-            metering=metering,
-            reranker=reranker,
-            resolver=resolver,
-            english_configuration=settings.retrieval_text_search_config_en,
-            arabic_configuration=settings.retrieval_text_search_config_ar,
-            candidate_limit=settings.retrieval_candidate_limit,
-            disabled=disabled,
-            authenticated=authenticated_providers(settings),
-            rerank_ceiling=settings.retrieval_rerank_candidates,
-            arabic_rerank_ceiling=settings.retrieval_rerank_candidates_arabic,
-            enrichment=enrichment_providers(settings),
-            enrichment_grace_seconds=settings.retrieval_enrichment_grace_seconds,
-            preprints=preprints,
-        )
+    scholarly = AcademicSource(
+        providers=academic,
+        pacer=pacer,
+        database=database,
+        metering=metering,
+        reranker=reranker,
+        resolver=resolver,
+        english_configuration=settings.retrieval_text_search_config_en,
+        arabic_configuration=settings.retrieval_text_search_config_ar,
+        candidate_limit=settings.retrieval_candidate_limit,
+        disabled=disabled,
+        authenticated=authenticated_providers(settings),
+        rerank_ceiling=settings.retrieval_rerank_candidates,
+        arabic_rerank_ceiling=settings.retrieval_rerank_candidates_arabic,
+        enrichment=enrichment_providers(settings),
+        enrichment_grace_seconds=settings.retrieval_enrichment_grace_seconds,
+        preprints=preprints,
     )
+    registry.register(scholarly)
     registry.register(
         PaperPassageSource(
             firecrawl=firecrawl,
@@ -524,20 +536,19 @@ def build_knowledge_runtime(
             preprints=preprints,
         )
     )
-    registry.register(
-        websearch.WebSearchSource(
-            provider=search,
-            ladder=ladder,
-            cache=WebCache(ttl=timedelta(hours=settings.web_cache_ttl_hours)),
-            database=database,
-            reranker=reranker,
-            metering=metering,
-            pacer=pacer,
-            english_configuration=settings.retrieval_text_search_config_en,
-            arabic_configuration=settings.retrieval_text_search_config_ar,
-            disabled=disabled,
-        )
+    web = websearch.WebSearchSource(
+        provider=search,
+        ladder=ladder,
+        cache=WebCache(ttl=timedelta(hours=settings.web_cache_ttl_hours)),
+        database=database,
+        reranker=reranker,
+        metering=metering,
+        pacer=pacer,
+        english_configuration=settings.retrieval_text_search_config_en,
+        arabic_configuration=settings.retrieval_text_search_config_ar,
+        disabled=disabled,
     )
+    registry.register(web)
 
     return KnowledgeRuntime(
         router=Router(
@@ -557,6 +568,19 @@ def build_knowledge_runtime(
         pacer=pacer,
         preprints=preprints,
         ladder=ladder,
+        # Every answer is the implementation's own, read when a role reports (§5.3): nothing
+        # here restates a rule an implementation already applies.
+        extension_checks={
+            **{
+                f"academic.{provider.name}": partial(scholarly.asks, provider)
+                for provider in academic
+            },
+            "websearch": web.available,
+            "fetch.firecrawl": lambda: firecrawl.is_configured,
+            "fetch.browser": lambda: browser.is_configured,
+            "reranker": lambda: not isinstance(reranker, rerank.NoReranker),
+            "embedding.visual": lambda: visual_embedder.is_configured,
+        },
     )
 
 

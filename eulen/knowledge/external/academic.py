@@ -365,7 +365,7 @@ class AcademicSource:
         DOAJ, Crossref and PubMed need no key at all. The rung is unavailable only when
         nothing in it is, which in practice means a deployment that has disabled the lot.
         """
-        return any(self._enabled(provider) for provider in self._providers)
+        return any(self.asks(provider) for provider in self._providers)
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Consult the academic stack within this rung's share of the budget (§10.11)."""
@@ -458,7 +458,10 @@ class AcademicSource:
             latency_ms=elapsed_ms(started, time.monotonic()),
         )
 
-    def _enabled(self, provider: AcademicProvider) -> bool:
+    def asks(self, provider: AcademicProvider) -> bool:
+        """Whether a descent asks `provider`: it is available, and this deployment has not
+        disabled it. What `available` and each fan-out filter by, and what a role reports as the
+        provider's state (`EULEN_MODULAR_MONOLITH.md` §5.3)."""
         return provider.available() and provider.name not in self._disabled
 
     def _log_dispositions(self, harvest: _Harvest) -> None:
@@ -538,7 +541,7 @@ class AcademicSource:
         Each renders it into its own syntax; none of them re-derives it, which is what keeps the
         per-turn query budget a property of the turn rather than of whichever provider ran last.
         """
-        usable = [provider for provider in self._providers if self._enabled(provider)]
+        usable = [provider for provider in self._providers if self.asks(provider)]
         if not usable:
             return _Harvest(candidates=(), outcomes=())
 

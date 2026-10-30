@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import ast
 import importlib
+import logging
 import pkgutil
 import tomllib
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
@@ -29,6 +31,7 @@ from fastapi import APIRouter
 import eulen
 from config import Environment, load_settings
 from config.base import AppSettings
+from config.production import ProductionSettings
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.blocks import (
@@ -36,12 +39,17 @@ from eulen.blocks import (
     BlockManifest,
     BlockState,
     DisabledDependencyError,
+    Extension,
     FixedEnablementError,
     JobQueue,
     JobRegistryMismatchError,
     QueuedJob,
+    RequiredExtensionError,
+    Unavailable,
     UnavailableBlocksError,
+    UndeclaredExtensionError,
     assess,
+    assess_extensions,
     mounted_routes,
     queue_functions,
     require_available,
@@ -251,6 +259,78 @@ def test_a_disabled_blocks_scheduled_work_is_withheld_and_no_other() -> None:
     assert withheld_jobs((on, off), (on,)) == {"_other_job", "_third_job"}
     assert withheld_jobs((on, off), (on, off)) == frozenset()
     assert withheld_jobs(MANIFESTS, MANIFESTS) == frozenset()
+
+
+@dataclass(frozen=True)
+class _Reporting:
+    """A collaborator that holds extensions, as a role's built runtimes do."""
+
+    states: Mapping[str, bool]
+
+    def extension_states(self) -> Mapping[str, bool]:
+        return self.states
+
+
+_REQUIRED = Extension(name="ocr", point="OcrEngine", unavailable=Unavailable.REFUSES)
+
+
+def test_a_role_reports_each_extension_it_built_as_the_implementation_answers(
+    settings: AppSettings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """D5's default (b): an extension that cannot run is started without, and said so, in the one
+    line a role logs. A collaborator holding none is skipped, and one a role never built is not
+    this role's to report."""
+    block = BlockManifest(
+        name="a",
+        extensions=(
+            Extension(name="runs", point="P"),
+            Extension(name="cannot", point="P"),
+            Extension(name="elsewhere", point="P"),
+        ),
+    )
+
+    with caplog.at_level(logging.INFO, logger="eulen.blocks"):
+        found = assess_extensions(
+            (block,), (_Reporting({"runs": True, "cannot": False}), object()), settings
+        )
+
+    assert found == {"runs": True, "cannot": False}
+    [line] = [record for record in caplog.records if record.message == "Extensions assessed"]
+    assert line.__dict__["extensions_available"] == ["runs"]
+    assert line.__dict__["extensions_unavailable"] == ["cannot"]
+
+
+def test_an_extension_no_manifest_declares_stops_the_process(settings: AppSettings) -> None:
+    """Undeclared, nothing records D5's answer for it, so the role refuses rather than decide by
+    omission."""
+    with pytest.raises(UndeclaredExtensionError, match="stray"):
+        assess_extensions((BlockManifest(name="a"),), (_Reporting({"stray": True}),), settings)
+
+
+def test_production_refuses_to_start_without_an_extension_it_cannot_honestly_run_without() -> None:
+    """D5's (a): hosted OCR keeps failing closed."""
+    production = ProductionSettings.model_construct()
+    block = BlockManifest(name="a", extensions=(_REQUIRED,))
+
+    with pytest.raises(RequiredExtensionError, match="ocr"):
+        assess_extensions((block,), (_Reporting({"ocr": False}),), production)
+    assert assess_extensions((block,), (_Reporting({"ocr": True}),), production) == {"ocr": True}
+
+
+def test_outside_production_a_required_extension_that_cannot_run_only_warns(
+    settings: AppSettings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A checkout runs without the hosted engine (§30.3), and the line says what production would
+    refuse."""
+    block = BlockManifest(name="a", extensions=(_REQUIRED,))
+
+    with caplog.at_level(logging.WARNING, logger="eulen.blocks"):
+        assert assess_extensions((block,), (_Reporting({"ocr": False}),), settings) == {
+            "ocr": False
+        }
+
+    [warning] = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert warning.__dict__["extensions_required"] == ["ocr"]
 
 
 def test_published_routers_mount_before_any_internal_one() -> None:

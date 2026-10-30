@@ -81,7 +81,14 @@ from eulen.billing.jobs import (
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
-from eulen.blocks import Job, JobQueue, queue_functions, require_available, require_registered
+from eulen.blocks import (
+    Job,
+    JobQueue,
+    assess_extensions,
+    queue_functions,
+    require_available,
+    require_registered,
+)
 from eulen.chat.agent_reads import register_agent_reads
 from eulen.chat.ingestion import AttachmentIngestor, AttachmentStore
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
@@ -804,9 +811,8 @@ async def on_startup(
     # §17.4's deliverer, shared by Council, agent tasks and §17's own jobs. One object,
     # because a notification that reached the stream from one construction and the mailer
     # from another would be two half-deliveries (`services/notifications.py`).
-    notifier = build_notifier(
-        ctx[CONTEXT_DATABASE], agent_notifications, build_mailer(settings, ctx[CONTEXT_HTTP])
-    )
+    mailer = build_mailer(settings, ctx[CONTEXT_HTTP])
+    notifier = build_notifier(ctx[CONTEXT_DATABASE], agent_notifications, mailer)
     # §32.101's seat sweep: the seven-day notice goes out through the same deliverer, and the
     # fallback charge through the same gateway the webhook path records it with.
     ctx[CONTEXT_SEATS] = SeatLifecycle(
@@ -853,6 +859,10 @@ async def on_startup(
 
     # §16.1–§16.4, sharing the ingestion pipeline and Grobid client every ingestion job
     # already holds rather than loading a second structural parser (§32.28).
+    diagrams = MermaidRenderer(
+        browser_url=settings.diagram_render_browser_url,
+        timeout_seconds=settings.diagram_render_timeout_seconds,
+    )
     ctx[CONTEXT_WORKSPACE_JOBS] = WorkspaceJobs(
         database=ctx[CONTEXT_DATABASE],
         storage=storage,
@@ -883,10 +893,7 @@ async def on_startup(
         # A Library upload's hold is closed by its job, and the last attempt has to recognise
         # itself to close it rather than raise into silence.
         max_tries=MAX_TRIES,
-        diagrams=MermaidRenderer(
-            browser_url=settings.diagram_render_browser_url,
-            timeout_seconds=settings.diagram_render_timeout_seconds,
-        ),
+        diagrams=diagrams,
         diagram_max_characters=settings.diagram_max_characters,
     )
 
@@ -938,6 +945,15 @@ async def on_startup(
             # export is closed as `failed` by the attempt that is actually the last one.
             max_tries=MAX_TRIES,
         )
+
+    # D5 for the extensions this process built (§5.3): each implementation's own answer, in one
+    # line, and production stops here without one it cannot honestly run without — so a worker
+    # that would accept a scanned upload and then refuse it never starts serving.
+    assess_extensions(
+        (block for block in MANIFESTS if block.name in served),
+        (knowledge, ingestion, mailer, diagrams),
+        settings,
+    )
 
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:

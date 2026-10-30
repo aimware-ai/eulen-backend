@@ -52,16 +52,16 @@ as well would remove a block configuration enabled without anyone choosing that.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from importlib.util import find_spec
-from typing import Any, NamedTuple, assert_never
+from typing import Any, NamedTuple, Protocol, assert_never, runtime_checkable
 
 from fastapi import APIRouter
 
-from config.base import AppSettings
+from config.base import AppSettings, Environment
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
@@ -195,6 +195,51 @@ class FixedEnablementError(ValueError):
         super().__init__(f"The {kind} manifest {name!r} cannot be disabled; drop its `enabled`.")
 
 
+class Unavailable(StrEnum):
+    """What a role does with an extension it built that cannot run (D5, §5.3)."""
+
+    DEGRADES = "degrades"
+    """Start without it and log its state, as §32.44 degrades today: D5's default, (b)."""
+
+    REFUSES = "refuses"
+    """Refuse to start in production: D5's (a), for an extension production cannot honestly run
+    without. Outside production the role starts and warns, so a checkout runs (§30.3)."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Extension:
+    """One implementation behind an extension point a block owns (§3.3), as its manifest declares
+    it.
+
+    Declared rather than probed here: whether it can run is the implementation's own answer, read
+    off the collaborator a role built (`ReportsExtensions`) — configuration, a price in force, an
+    installed SDK, whatever that implementation needs. Asking it anywhere else would restate its
+    rule, and asking in a process that does not build it would answer for a different image
+    (§32.44's probe belongs to the process that answers).
+    """
+
+    name: str
+    """The name a built collaborator reports it under."""
+
+    point: str
+    """The extension point it sits behind, as §3.3 names it."""
+
+    unavailable: Unavailable = Unavailable.DEGRADES
+    """D5's answer for it when it is built and cannot run."""
+
+
+@runtime_checkable
+class ReportsExtensions(Protocol):
+    """A collaborator a role builds that holds extensions, answering for each whether it can run.
+
+    Each answer is the implementation's own — `available()`, `is_configured`, or the rule its
+    builder applied — read at the moment the role reports, so the startup line says what this
+    process will actually use.
+    """
+
+    def extension_states(self) -> Mapping[str, bool]: ...
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BlockManifest:
     """Everything one block contributes to the running system (§5.1)."""
@@ -255,6 +300,11 @@ class BlockManifest:
     (§5.3). The kernel and the tier declare theirs too. Directly needed only — a block a needed
     block needs is that block's entry — and measured rather than remembered
     (`tests/eulen/test_block_needs.py`)."""
+
+    extensions: tuple[Extension, ...] = ()
+    """The implementations behind the extension points the block owns, which configuration
+    switches on and off (§3.3). Each role reports the ones it built (`assess_extensions`), and
+    `tests/eulen/test_extensions.py` holds the list to what the roles report."""
 
     enabled: Callable[[AppSettings], bool] = always_enabled
     """Whether this deployment's configuration switches the block on. Configuration never makes a
@@ -366,6 +416,80 @@ def require_available(
         },
     )
     return enabled
+
+
+class UndeclaredExtensionError(RuntimeError):
+    """A built collaborator reported an extension no enabled manifest declares (§3.3).
+
+    A wiring defect, refused at startup: an extension nobody declared is one nothing records the
+    D5 answer for, so whether a deployment may run without it would be decided by omission.
+    """
+
+    def __init__(self, names: Sequence[str]) -> None:
+        self.names = tuple(names)
+        super().__init__(
+            f"Extensions reported by no enabled block's manifest: {', '.join(self.names)}. "
+            "Declare each in the manifest of the block that owns its extension point."
+        )
+
+
+class RequiredExtensionError(RuntimeError):
+    """Production built an extension it cannot honestly run without, and it cannot run (D5 (a)).
+
+    Raised at startup, so the process exits naming the extension instead of accepting work it
+    would refuse once a student was waiting on it.
+    """
+
+    def __init__(self, names: Sequence[str]) -> None:
+        self.names = tuple(names)
+        super().__init__(
+            f"Production cannot run without these extensions, and they cannot run here: "
+            f"{', '.join(self.names)}."
+        )
+
+
+def assess_extensions(
+    manifests: Iterable[BlockManifest], built: Iterable[object], settings: AppSettings
+) -> dict[str, bool]:
+    """D5 for the extensions this role built (§5.3): each one's own answer, logged as one line.
+
+    `manifests` are the enabled blocks and `built` the collaborators the role assembled; a
+    collaborator holding extensions reports them (`ReportsExtensions`). An extension a role does
+    not build is not this role's to report. One that cannot run is started without and logged
+    (`Unavailable.DEGRADES`), except that production refuses to start without one it cannot
+    honestly run without (`Unavailable.REFUSES`), raising `RequiredExtensionError`. A reported
+    name no manifest declares raises `UndeclaredExtensionError`.
+    """
+    declared = {
+        extension.name: extension for manifest in manifests for extension in manifest.extensions
+    }
+    states: dict[str, bool] = {}
+    for collaborator in built:
+        if isinstance(collaborator, ReportsExtensions):
+            states.update(collaborator.extension_states())
+    undeclared = sorted(set(states) - set(declared))
+    if undeclared:
+        raise UndeclaredExtensionError(undeclared)
+    logger.info(
+        "Extensions assessed",
+        extra={
+            "extensions_available": sorted(name for name, runs in states.items() if runs),
+            "extensions_unavailable": sorted(name for name, runs in states.items() if not runs),
+        },
+    )
+    required = sorted(
+        name
+        for name, runs in states.items()
+        if not runs and declared[name].unavailable is Unavailable.REFUSES
+    )
+    if required:
+        if settings.environment is Environment.PRODUCTION:
+            raise RequiredExtensionError(required)
+        logger.warning(
+            "Extensions production cannot run without are unavailable here",
+            extra={"extensions_required": required},
+        )
+    return states
 
 
 def mounted_routes(manifests: Iterable[BlockManifest]) -> tuple[APIRouter, ...]:
