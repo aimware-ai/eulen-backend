@@ -53,6 +53,16 @@ STATE_ATTRIBUTE: Final = "chat"
 """Where the runtime lives on `app.state`."""
 
 
+class IngestionNotBuiltError(RuntimeError):
+    """The ingestion layer was asked for in a process that built none (WP-R)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This process built no ingestion runtime: only the API and a worker serving an "
+            "ingestion job build one (eulen/worker.py's on_startup)."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ChatRuntime:
     """Everything a conversation route needs, built once per process."""
@@ -83,12 +93,18 @@ class ChatRuntime:
     key it is given and knows nothing about who is asking (§32.21).
     """
 
-    ingestion: IngestionRuntime
-    """§10.3's ingestion layer, for the accepted-type registry.
+    ingestion: IngestionRuntime | None
+    """§10.3's ingestion layer, for the accepted-type registry — read through
+    `require_ingestion`, never directly.
 
     Read by `GET /v1/capabilities/attachments` to publish only the types this deployment's
     engines can actually process (§7.6, §32.44) — the same object the worker's ingestion job
     runs the pipeline from, so what is offered and what can be ingested cannot disagree.
+
+    **`None` in a worker that serves no ingestion job** (WP-R, founder 2026-10-30). Building it
+    probes the structural parser by importing it, which in a worker image is about eleven
+    seconds and 280 MiB of model libraries; only the API and the long-running worker use it,
+    and only they build it (`eulen/worker.py`'s `on_startup`).
     """
 
     knowledge: KnowledgeRuntime
@@ -117,6 +133,17 @@ class ChatRuntime:
     registry here would be a cycle. The process that builds this runtime already has it,
     and hands over the resolver itself rather than a copy of any answer, so a dispatch
     from here can never name a queue the registry does not."""
+
+    def require_ingestion(self) -> IngestionRuntime:
+        """The ingestion layer, or `IngestionNotBuiltError` where this process built none.
+
+        Loud by design: a route or job reaching it in a role that does not build it is a
+        composition defect, and answering it with no accepted types would be a wrong answer
+        rather than a degraded one.
+        """
+        if self.ingestion is None:
+            raise IngestionNotBuiltError
+        return self.ingestion
 
     async def dispatch_embedding(self, memory_id: uuid.UUID) -> None:
         """Queue a fact's embedding, charged to the student who wrote it (§11.4, §18.9).
@@ -160,7 +187,7 @@ def build_chat_runtime(
     redis: RedisConnection,
     inference: InferenceRuntime,
     knowledge: KnowledgeRuntime,
-    ingestion: IngestionRuntime,
+    ingestion: IngestionRuntime | None,
     storage: ObjectStorage,
     queue: ArqRedis | None,
     queue_of: Callable[[str], str] | None,

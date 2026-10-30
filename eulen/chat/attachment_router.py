@@ -241,7 +241,7 @@ async def read_attachment_capabilities(
     """
     runtime = runtime_of(request)
     return AttachmentCapabilities(
-        accepted=tuple(_accepted(entry) for entry in runtime.ingestion.accepted_types())
+        accepted=tuple(_accepted(entry) for entry in runtime.require_ingestion().accepted_types())
     )
 
 
@@ -267,7 +267,7 @@ async def create_attachment(
     accounts = accounts_runtime_of(request)
 
     entry = by_mime(body.mime)
-    offered = {accepted.mime for accepted in runtime.ingestion.accepted_types()}
+    offered = {accepted.mime for accepted in runtime.require_ingestion().accepted_types()}
     if entry is None or entry.mime not in offered:
         raise errors.attachment_rejected()
     if body.bytes > entry.max_bytes:
@@ -299,7 +299,9 @@ async def create_attachment(
         principal.entitlements.subscription,
         action=Action.ATTACHMENT_PROCESSING,
         now=now,
-        hold=one_page_hold(accounts.credits, runtime.ingestion.pipeline.ocr_engine_name, now),
+        hold=one_page_hold(
+            accounts.credits, runtime.require_ingestion().pipeline.ocr_engine_name, now
+        ),
     )
     if admission.reservation is None:
         # §18.8's hard block, carrying its binding window and exact reset instant. Nothing has
