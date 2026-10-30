@@ -1395,6 +1395,12 @@ ignore_imports = [
     "eulen.** -> eulen.accounts.dependencies",
     "eulen.** -> eulen.accounts.entitlements",
     "eulen.** -> eulen.accounts.errors",
+    # The public kernel event API's closed vocabulary, published on purpose. Every cost-ledger
+    # row carries an `Activity`, and `CostEvent` and `CreditService`'s platform and vendor
+    # recorders take one. A block that names development spend imports it from here
+    # (`knowledge.ingestion.bakeoff` labels its run report with it), and so does the tooling
+    # under `tools/` that `root_packages` leaves out: `tools.spend` files Group D's spend under
+    # it, and `tools.ledger` sums by it.
     "eulen.** -> eulen.accounts.events.activity",
     "eulen.** -> eulen.accounts.events.memory_outbox",
     "eulen.** -> eulen.accounts.events.outbox",

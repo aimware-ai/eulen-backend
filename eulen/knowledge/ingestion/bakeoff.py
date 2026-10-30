@@ -61,6 +61,7 @@ from pathlib import Path
 from random import Random
 from typing import Any, Final
 
+from eulen.accounts.events.activity import Activity
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
     OcrEngine,
@@ -72,18 +73,17 @@ from eulen.knowledge.text import ARABIC_SUBTAG
 
 logger = logging.getLogger(__name__)
 
-ACTIVITY: Final = "ocr_bakeoff"
-"""§18.9 Group D's activity name for this run, as §32.72 fixes it.
+ACTIVITY: Final = Activity.OCR_BAKEOFF
+"""§18.9 Group D's activity for this run, as §32.72 fixes it.
 
 A dimension on §25.2's cost stream rather than a `purpose`, because a bake-off creates no
 `generations` row and §9.4's closed enum admits no member that could never appear in the
 column.
 
-It is `Activity.OCR_BAKEOFF`'s wire value, and `tools/ocr_bakeoff.py` files this run's spend
-against it on §25.2's stream — per **page** for the hosted engine that bills that way, per
-token for the one on `INFERENCE_BASE_URL`. The string stays here as a plain constant rather
-than as the enum because this module is on the ingestion image's dependency path and the
-bake-off must remain runnable without the analytics package; a test holds the two equal.
+`tools/ocr_bakeoff.py` files this run's spend against it on §25.2's stream — per **page** for
+the hosted engine that bills that way, per token for the one on `INFERENCE_BASE_URL`. It is
+the kernel's own member, not a copy of its wire value, so the run report and the stream cannot
+name the run differently.
 """
 
 
@@ -667,7 +667,7 @@ class EngineReport:
     """Everything §10.3.4 requires recorded about one engine."""
 
     engine: str
-    activity: str = ACTIVITY
+    activity: Activity = ACTIVITY
     scores: tuple[CaseScore, ...] = field(default_factory=tuple)
     pages: int = 0
     seconds: float = 0.0

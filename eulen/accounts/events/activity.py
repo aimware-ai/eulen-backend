@@ -29,6 +29,12 @@ request-path call carries and the only one a student's turn can.
 to exist with a `user_id` and a non-`product` activity, and the development-spend
 recorder refuses to be built for `product`. Neither path can produce the other's rows by
 accident, which is what makes §18.9's register a measurement rather than a filing habit.
+
+**A public kernel event API, published on purpose** (`pyproject.toml`'s `accounts-surface`).
+Whoever names spend that is not a student's does it with a member, through `CostEvent` or
+`CreditService`'s platform and vendor recorders, and `tools.ledger` reads it back. A block
+imports the member rather than copying its wire value (`knowledge.ingestion.bakeoff` labels
+its run report with `OCR_BAKEOFF`), and so does the development tooling under `tools/`.
 """
 
 from __future__ import annotations
