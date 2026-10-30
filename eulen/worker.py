@@ -633,7 +633,7 @@ async def on_startup(
     `served` names the blocks the startup check passed, and is that check's answer when not
     given. Analytics is the one feature block a deployment can leave out: every other is needed
     by the kernel's own wiring, directly or through a block that is (`BlockManifest.needs`), so
-    the check refuses a deployment without it before this runs.
+    the check has already refused any deployment leaving one of them out.
 
     One database pool and one HTTP client per process, exactly as the `api` role does.
     Built here rather than at import so that a module import opens no sockets, and so

@@ -135,8 +135,8 @@ def _build_lifespan(
     **A disabled block's runtime is not built** (`EULEN_MODULAR_MONOLITH.md` §5.3). `served`
     names the blocks the startup check passed. Analytics is the one feature block a deployment
     can leave out: every other is needed by the kernel's own wiring, directly or through a block
-    that is (`BlockManifest.needs`), so the startup check refuses a deployment without it before
-    this runs.
+    that is (`BlockManifest.needs`), so the startup check has already refused any deployment
+    leaving one of them out.
     """
 
     @asynccontextmanager
