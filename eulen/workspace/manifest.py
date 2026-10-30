@@ -65,6 +65,9 @@ MANIFEST: Final = BlockManifest(
             "zotero_redirect_uri",
         }
     ),
+    # D7: declared, and not yet in `[tool.eulen.model_experience].paths`, which waits for D9's
+    # one calibration run at the end of Phase 1 so the hold record is measured once.
+    prompts=("eulen/workspace/card_generation.py", "eulen/workspace/drafting.py"),
     actions=frozenset({Action.LIBRARY_INDEXING, Action.WRITER_DRAFT}),
     # Imported: attachments and the agent query interface, the ingestion pipeline and the
     # Library's corpus.

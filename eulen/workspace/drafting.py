@@ -31,6 +31,24 @@ instead of buying a second answer.
 not charged for: a refusal inside the block releases the reservation whole and records what the
 provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block would charge
 for an answer nothing came of.
+
+## Model Experience
+
+**Model-visible text:** Region A's stable prefix, then one user message (`_instruction_message`):
+the document's kind and title; either the whole document as JSON (at most
+`WHOLE_DOCUMENT_CHARACTERS`) or, for a targeted edit, its outline and the addressed region; the
+student's instruction (at most `MAX_INSTRUCTION_CHARACTERS`); and the rules a revision keeps. The
+response model's schema rides in `response_format`, or in a trailing user message on the
+structured-call fallback (`inference/structured.py`).
+
+**Token effect:** measured with `inference/tokens.py`: 88 tokens of scaffolding for a
+whole-document draft and 122 for a targeted one, around the document or region and the
+instruction, which dominate. Targeting sends the outline and one region instead of the document,
+which is what makes a small edit cost little. One call per draft, charged to the student
+(`WRITER_DRAFT`).
+
+**KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
+request is one trailing user message.
 """
 
 from __future__ import annotations

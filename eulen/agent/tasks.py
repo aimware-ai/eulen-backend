@@ -22,6 +22,25 @@ one-shot** schedule is *frozen* — the occurrence is neither run nor advanced, 
 re-upgrade resumes exactly where it was and no occurrence is silently consumed
 (`_freeze`). Nothing about either is written on the downgrade itself: dormancy stays
 computed.
+
+## Model Experience
+
+**Model-visible text:** two calls, each Region A's stable prefix and then one user message. A
+changed page's digest: `MONITORING_DIGEST_TEMPLATE`, with the page's address and its new excerpt
+(at most `monitoring.EXCERPT_CHARACTERS`, 600 characters) between the grounding delimiters. A
+deadline-prep run: the passage block retrieval returned (`knowledge/passages.py`), then
+`DEADLINE_PREP_INSTRUCTION_TEMPLATE` around the student's instruction, then the run's clock line
+and, for a deadline-scheduled task, the deadline between `DEADLINE_OPEN` and `DEADLINE_CLOSE`
+(`_prep_framing`). Either is prefaced by the task's skill body when the task invokes one (§15.2).
+
+**Token effect:** measured with the request path's own tokenizer (`inference/tokens.py`). The
+digest's fixed text is 88 tokens around an excerpt of at most about 150. The prep run's fixed
+instruction is 45 tokens and its framing 37 without a deadline or 73 with one, beside the
+student's instruction and the passages, which dominate. One call per run that reaches the model,
+charged to the task (§18.9).
+
+**KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and
+everything here is one trailing user message, so the prefix is read from cache (§9.4, §32.32).
 """
 
 from __future__ import annotations

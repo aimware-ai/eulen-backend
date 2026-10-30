@@ -572,11 +572,23 @@ def _declaring_modules() -> set[str]:
     }
 
 
+AWAITING_CALIBRATION = frozenset(
+    {
+        "eulen/agent/tasks.py",
+        "eulen/workspace/card_generation.py",
+        "eulen/workspace/drafting.py",
+    }
+)
+"""D7's declarations (founder, 2026-10-29): written and listed in their manifests' `prompts`, and
+not yet in `[tool.eulen.model_experience].paths`, because listing a module enters the hold
+record's fingerprint and D9's one paid calibration run at the end of Phase 1 is what measures them
+(`EULEN_MODULAR_MONOLITH.md` §7). That run moves them into `paths` and empties this set."""
+
+
 def test_the_manifests_list_exactly_the_model_visible_modules() -> None:
     """Each block's `prompts` is the modules of its own that declare what they put in front of the
-    model. Together they cover `[tool.eulen.model_experience].paths` and more: seven declaring
-    modules are not listed there, because listing one enters the hold record's fingerprint
-    (`EULEN_MODULAR_MONOLITH.md` §7, D9)."""
+    model. Together they are `[tool.eulen.model_experience].paths` and exactly the declarations
+    still awaiting D9's calibration run."""
     configured = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     paths = configured["tool"]["eulen"]["model_experience"]["paths"]
     declared = [prompt for manifest in MANIFESTS for prompt in manifest.prompts]
@@ -584,6 +596,7 @@ def test_the_manifests_list_exactly_the_model_visible_modules() -> None:
     assert len(declared) == len(set(declared))
     assert set(declared) == _declaring_modules()
     assert set(paths) <= set(declared)
+    assert set(declared) - set(paths) == AWAITING_CALIBRATION
     for manifest in MANIFESTS:
         for prompt in manifest.prompts:
             module = ".".join(Path(prompt).with_suffix("").parts)

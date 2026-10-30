@@ -17,6 +17,20 @@ predicates is the point: a second copy of the gate is a second place for it to b
 typing and rather than an agent task's output, and §16.3's `CardSetCreator` exists precisely so
 a client can say which of the three produced a set. A set an agent task produces carries its
 `source_task_id`; one a skill produces carries no task.
+
+## Model Experience
+
+**Model-visible text:** Region A's stable prefix, then one user message (`_request`): the source
+passages in a fenced block (at most `MAX_SOURCE_CHARACTERS`), how many cards and of which kind,
+and the rules a card keeps. `GeneratedSet`'s schema rides in `response_format`, or in a trailing
+user message on the structured-call fallback (`inference/structured.py`).
+
+**Token effect:** measured with `inference/tokens.py`: 93 tokens of instruction around the
+source, which dominates (up to 40,000 characters). The schema is 323 tokens, paid only on the
+fallback. One call per generated set.
+
+**KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
+request is one trailing user message.
 """
 
 from __future__ import annotations
