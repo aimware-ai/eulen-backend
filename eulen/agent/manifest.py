@@ -58,6 +58,9 @@ MANIFEST: Final = BlockManifest(
             "scheduled_task_dormant_recheck_minutes",
             "skill_body_max_characters",
             "skill_list_max_entries",
+            # The skill-review surface's own operator secret, read by `agent.router`'s
+            # signed-request dependency (§15.4, §4.3 B9).
+            "skill_review_api_secret",
             "study_group_invite_ttl_hours",
             "study_group_max_members",
             "study_group_max_owned",

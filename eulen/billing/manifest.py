@@ -40,9 +40,6 @@ MANIFEST: Final = BlockManifest(
             "billing_price_cache_seconds",
             "institutional_card_fallback_enabled",
             "overage_price_multiplier",
-            # Read by `billing/admin.py`'s signed-request verifier on `agent.router`'s behalf;
-            # it moves with that verifier (§4.3, B9).
-            "skill_review_api_secret",
             "stripe_price_escape_month",
             "stripe_price_escape_year",
             "stripe_price_mach_month",

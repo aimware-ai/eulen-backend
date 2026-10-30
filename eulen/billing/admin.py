@@ -224,28 +224,14 @@ def _admin_secret(request: Request) -> str | None:
     return runtime_of(request).settings.admin_api_secret
 
 
-def _skill_review_secret(request: Request) -> str | None:
-    return runtime_of(request).settings.skill_review_api_secret
-
-
 require_signed_request = operator_signature(_admin_secret, surface="admin")
 """Refuse anything that is not a valid signed request to the administrative surface — the one
 surface that mints paid subscriptions — before its payload is parsed
 (`security.signed_requests.operator_signature`, which every operator surface's refusal is)."""
 
-require_skill_review_request = operator_signature(_skill_review_secret, surface="skill_review")
-"""Refuse anything that is not a valid signed request to the skill-review surface (§15.4).
-
-The same scheme and the same posture as `require_signed_request`, against a **different
-secret**: listing a community skill and minting paid subscription seats are two authorities,
-and one credential should not carry both."""
-
 
 SignedRequest = Depends(require_signed_request)
 """The dependency every administrative route on this surface declares."""
-
-SkillReviewRequest = Depends(require_skill_review_request)
-"""The dependency the community-skill review route declares (§15.4)."""
 
 
 @router.post(
