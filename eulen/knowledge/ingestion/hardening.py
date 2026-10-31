@@ -353,10 +353,13 @@ def sanitise_pdf(data: bytes) -> bytes:
     otherwise seal as the complete document it is not (`_check_ends_at_a_revision`).
     """
     from pypdf import PdfReader, PdfWriter
-    from pypdf.errors import PdfReadError
+    from pypdf.errors import PyPdfError
 
     _check_ends_at_a_revision(data)
-    unreadable = (PdfReadError, ValueError, OSError, KeyError, RecursionError)
+    # `PyPdfError`, not `PdfReadError`: the bounds `pypdf` puts on the work a file can ask of
+    # it — page-tree depth, cross-reference entries, decoded bytes — raise `LimitReachedError`,
+    # a sibling of `PdfReadError`, and a file built to reach one is this module's to refuse.
+    unreadable = (PyPdfError, ValueError, OSError, KeyError, RecursionError)
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
