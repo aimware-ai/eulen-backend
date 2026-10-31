@@ -47,7 +47,7 @@ RUN set -eux; \
 # marks its interpreter as externally managed; nothing else in this image uses it.
 ARG PYJWT_VERSION=2.15.1
 ARG CRYPTOGRAPHY_VERSION=50.0.2
-ARG HTTPX2_VERSION=2.13.1
+ARG HTTPX2_VERSION=2.16.0
 ARG SENTRY_SDK_VERSION=2.68.0
 RUN python3 -m pip install --no-cache-dir --break-system-packages \
         "pyjwt[crypto]==${PYJWT_VERSION}" \
