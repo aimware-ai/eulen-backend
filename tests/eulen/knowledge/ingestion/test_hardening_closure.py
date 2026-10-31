@@ -22,7 +22,7 @@ import zipfile
 from typing import Any
 
 import pytest
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, get_configuration
 from pypdf.generic import (
     ArrayObject,
     DictionaryObject,
@@ -202,6 +202,40 @@ def test_a_pdf_with_more_pages_than_any_document_is_refused(
 
     with pytest.raises(SanitisationError, match="pages"):
         sanitise_pdf(_written(writer))
+
+
+def _pdf_with_page_tree_depth(depth: int) -> bytes:
+    """One blank page under `depth` nested `/Pages` nodes, written by hand: `PdfWriter`
+    flattens a page tree, and the nesting is the point."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
+    for level in range(depth):
+        parent = b"" if level == 0 else b" /Parent %d 0 R" % (level + 1)
+        objects.append(b"<< /Type /Pages /Kids [%d 0 R] /Count 1%s >>" % (level + 3, parent))
+    objects.append(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 200 200] >>" % (depth + 1))
+    body = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for number, content in enumerate(objects, start=1):
+        offsets.append(len(body))
+        body += b"%d 0 obj\n%s\nendobj\n" % (number, content)
+    xref = len(body)
+    body += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    body += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    body += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref,
+    )
+    return bytes(body)
+
+
+def test_a_pdf_past_one_of_pypdfs_own_bounds_is_refused_rather_than_escaping() -> None:
+    """`pypdf` bounds the work a file can ask of it and raises `LimitReachedError`, which is
+    not a `PdfReadError`. Escaping the sanitiser, it was a defect to the upload job: retried on
+    the same file, then recorded as `interrupted` rather than `not_sanitisable`."""
+    deepest = get_configuration().page_tree_maximum_depth
+    assert len(PdfReader(io.BytesIO(sanitise_pdf(_pdf_with_page_tree_depth(deepest)))).pages) == 1
+
+    with pytest.raises(SanitisationError, match="LimitReachedError"):
+        sanitise_pdf(_pdf_with_page_tree_depth(deepest + 1))
 
 
 # ------------------------------------------------------------------- the containers ---
