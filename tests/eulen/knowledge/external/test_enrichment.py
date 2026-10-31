@@ -51,13 +51,19 @@ def baseline_providers() -> list[StubProvider]:
 
 
 def enrichment_provider(
-    name: str, doi: str, *, delay: float = 0.0, fails: bool = False
+    name: str,
+    doi: str,
+    *,
+    delay: float = 0.0,
+    fails: bool = False,
+    after: asyncio.Event | None = None,
 ) -> SlowStub:
     return SlowStub(
         name,
         candidates=(candidate(doi, f"From {name}", f"{name} " * 30),),
         delay=delay,
         fails=fails,
+        after=after,
     )
 
 
@@ -69,6 +75,10 @@ class SlowStub(StubProvider):
     cancelled: list[str] = field(default_factory=list)
     rate_limited_in: frozenset[str] = frozenset()
     """The languages it answers with a `429` that states no wait."""
+    after: asyncio.Event | None = None
+    """When given, its `delay` starts only once this is set, so it is timed from another stub."""
+    answered: asyncio.Event | None = None
+    """Set the moment it has answered, for a stub timed from it."""
 
     async def search(
         self,
@@ -80,15 +90,20 @@ class SlowStub(StubProvider):
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
         try:
+            if self.after is not None:
+                await self.after.wait()
             await asyncio.sleep(self.delay)
         except asyncio.CancelledError:
             self.cancelled.append(policy.language)
             raise
         if policy.language in self.rate_limited_in:
             raise ProviderRateLimitedError(self.provider_name, status=429, retry_after=None)
-        return await super().search(
+        found = await super().search(
             plan, policy=policy, language=language, limit=limit, timeout=timeout
         )
+        if self.answered is not None:
+            self.answered.set()
+        return found
 
 
 class RefusingGate:
@@ -423,20 +438,40 @@ async def test_an_abandoned_unit_is_recorded_as_such_and_is_not_a_failure() -> N
 
 
 async def test_the_grace_is_waited_after_the_baseline_not_before_it() -> None:
-    """The enrichment provider takes 0.25 s and the baseline 0.2 s: with a grace of 0.1 s the
-    unit — 0.05 s behind — is delivered, with 0.02 s it is not."""
-    baseline = [
-        SlowStub("openalex", candidates=(candidate("10.1/a", "Alpha", "alpha " * 30),), delay=0.2),
-        SlowStub("crossref", candidates=(candidate("10.1/b", "Beta", "beta " * 30),), delay=0.2),
-    ]
-    core = enrichment_provider("core", "10.9/core", delay=0.25)
+    """The baseline takes 0.2 s. A unit that answers 0.05 s after it is delivered with a grace of
+    0.15 s — shorter than the baseline, so it can only have been waited for after the baseline —
+    and one that answers 0.5 s after it is abandoned when a grace of 0.02 s runs out.
 
-    generous = await rung(*baseline, core, enrichment=frozenset({"core"}), grace=0.1)._harvest(
-        request()
-    )
-    stingy = await rung(*baseline, core, enrichment=frozenset({"core"}), grace=0.02)._harvest(
-        request()
-    )
+    Each unit is timed from the baseline's answer rather than from the start of the turn, and each
+    margin is wide: two clocks set 0.05 s apart lost that race on a loaded machine, where the
+    baseline itself answered late."""
+
+    def baseline(answered: asyncio.Event) -> list[StubProvider]:
+        return [
+            SlowStub(
+                "openalex",
+                candidates=(candidate("10.1/a", "Alpha", "alpha " * 30),),
+                delay=0.2,
+                answered=answered,
+            ),
+            SlowStub(
+                "crossref",
+                candidates=(candidate("10.1/b", "Beta", "beta " * 30),),
+                delay=0.2,
+                answered=answered,
+            ),
+        ]
+
+    first, second = asyncio.Event(), asyncio.Event()
+    behind = enrichment_provider("core", "10.9/core", delay=0.05, after=first)
+    far_behind = enrichment_provider("core", "10.9/core", delay=0.5, after=second)
+
+    generous = await rung(
+        *baseline(first), behind, enrichment=frozenset({"core"}), grace=0.15
+    )._harvest(request())
+    stingy = await rung(
+        *baseline(second), far_behind, enrichment=frozenset({"core"}), grace=0.02
+    )._harvest(request())
 
     assert generous.delivered == ("core",)
     assert stingy.delivered == ()
