@@ -25,7 +25,7 @@ from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding
 
 PAGE: Final = 256
-"""Rows embedded per request — the bound `knowledge.ingest.EMBEDDING_BATCH` measured."""
+"""Rows embedded per request — the bound `knowledge.corpus.EMBEDDING_BATCH` measured."""
 
 RecordFn = Callable[[Sequence[ModelCall]], Awaitable[None]]
 

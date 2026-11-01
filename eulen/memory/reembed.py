@@ -50,8 +50,7 @@ from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.runtime import build_inference_client
-from eulen.knowledge.corpus import EmbedManyFn
-from eulen.knowledge.ingest import build_embedder
+from eulen.knowledge.corpus import EmbedManyFn, build_embedder
 from eulen.knowledge.reembed import PAGE, RecordFn, reembed_corpus
 from eulen.memory import service as memory_service
 from eulen.memory.models import MemoryStatus, UserMemory

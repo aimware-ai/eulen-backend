@@ -32,11 +32,12 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.knowledge.corpus import EmbedManyFn
-from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
-from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline
 from eulen.knowledge.ingestion.upload import (
+    Extraction,
+    GrobidClient,
     IngestErrorReason,
+    Pipeline,
     UploadIngestor,
     UploadOutcome,
     UploadSubject,

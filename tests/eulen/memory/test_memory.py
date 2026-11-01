@@ -1241,7 +1241,7 @@ async def test_a_vector_the_column_cannot_hold_is_refused_by_name(
     A vector the `vector(1024)` column cannot hold is refused *before* the row is built, so a
     harness or a tool handing over a vector from its own evidence fails by name rather than as
     a pgvector error inside a transaction that then rolls back. The production callers cannot
-    reach it: their vectors come through `ingest.build_embedder`, which drops an unstorable
+    reach it: their vectors come through `corpus.build_embedder`, which drops an unstorable
     answer as the same degradation it already applies to a short reply.
     """
     from eulen.knowledge.corpus import UnstorableEmbeddingError

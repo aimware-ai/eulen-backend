@@ -691,11 +691,17 @@ class UploadJob:
         await self.ingestor.metering.close(subscription, reservation, succeeded=succeeded)
 
 
+# `Extraction`, `GrobidClient` and `Pipeline` are this door's own vocabulary: `UploadIngestor`'s
+# fields and `UploadStore.mark_ready` name them, so the two stores that fill those fields take
+# them from here rather than reaching the pipeline and GROBID modules behind the door.
 __all__ = [
     "GROBID_MAXIMUM_PAGES",
     "UPLOAD_GRACE_SECONDS",
+    "Extraction",
+    "GrobidClient",
     "IngestErrorReason",
     "ObjectNotUploadedError",
+    "Pipeline",
     "Requeue",
     "UploadIngestor",
     "UploadJob",

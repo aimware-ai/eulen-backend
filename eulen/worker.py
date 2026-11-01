@@ -107,11 +107,11 @@ from eulen.data.redis import (
     RedisNotConfiguredError,
 )
 from eulen.inference.runtime import build_inference_runtime
+from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
     RetractionSweep,
 )
-from eulen.knowledge.ingest import build_embedder
 from eulen.knowledge.ingestion.jobs import (
     CONTEXT_INGESTION,
     INGESTION_JOB_TIMEOUT_SECONDS,

@@ -770,7 +770,7 @@ class BookLibraryIngestor:
         chunks lexically rankable, which is §11.6's degradation rather than a failed ingestion.
 
         **A vector the schema cannot hold drops the document's vectors, all of them** — the
-        same all-or-nothing rule `ingest.build_embedder` applies to a short reply, and for the
+        same all-or-nothing rule `corpus.build_embedder` applies to a short reply, and for the
         same reason: half-embedded, the document's embedded chunks would outrank its own
         unembedded ones on the vector arm for no reason but which batch they fell in. Without
         this check the vector reaches the write, where pgvector refuses it and the whole

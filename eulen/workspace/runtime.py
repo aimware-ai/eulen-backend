@@ -23,8 +23,7 @@ from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, Claims, RedisConnection
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
-from eulen.knowledge import ingest as batch_embed
-from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.corpus import EmbedManyFn, build_embedder
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.security.secretbox import SecretBox, SecretBoxError, parse_keys
@@ -173,9 +172,7 @@ def build_workspace_runtime(
     `chat/runtime.py`'s `build_chat_runtime` gives for sharing one embedder and one
     generation stream.
     """
-    embed: EmbedManyFn | None = batch_embed.build_embedder(
-        inference.metered.client, settings.embedding_model
-    )
+    embed: EmbedManyFn | None = build_embedder(inference.metered.client, settings.embedding_model)
     ingestor = LibraryIngestor(
         database=database,
         storage=storage,
