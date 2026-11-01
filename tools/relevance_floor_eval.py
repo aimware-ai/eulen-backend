@@ -67,7 +67,7 @@ from eulen.accounts.pricing.readiness import meter_for
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_client
 from eulen.knowledge import ranking
-from eulen.knowledge.ingest import build_embedder
+from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.silos import Silo
 from tools import clients, spend

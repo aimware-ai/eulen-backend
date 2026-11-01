@@ -71,7 +71,7 @@ from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.visual_embedding import provider_input_type
-from eulen.knowledge.corpus import Embedded, EmbedManyFn
+from eulen.knowledge.corpus import Embedded, EmbedManyFn, build_embedder
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -589,7 +589,7 @@ async def text_rankings(
     from eulen.data.objects import ObjectStorage
     from eulen.inference.client import CredentialReference, InferenceClient
     from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, output_caps
-    from eulen.knowledge import ingest, library, rerank
+    from eulen.knowledge import library, rerank
     from eulen.knowledge.ingestion.batch import BookLibraryIngestor
     from eulen.knowledge.ingestion.manifest import ManifestEntry
     from eulen.knowledge.sources import SourceRequest
@@ -620,7 +620,7 @@ async def text_rankings(
         context_window_tokens=settings.inference_context_window_tokens,
         http_client=httpx.AsyncClient(event_hooks={"response": [count]}, timeout=120),
     )
-    embed = ingest.build_embedder(client, settings.embedding_model)
+    embed = build_embedder(client, settings.embedding_model)
     if embed is None:
         raise RuntimeError("EMBEDDING_MODEL is not configured, so the text arm cannot run.")
 

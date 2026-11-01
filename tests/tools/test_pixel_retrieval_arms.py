@@ -404,7 +404,7 @@ TEXT = "photosynthesis converts light into chemical energy"
 class _Inference:
     """The text embedder's provider, answered in-process with deterministic vectors.
 
-    `is_configured` is what `ingest.build_embedder` reads to decide the arm exists at all, and
+    `is_configured` is what `corpus.build_embedder` reads to decide the arm exists at all, and
     `embed` is the one call both the ingestor's chunk vectors and the query vector go through.
     """
 

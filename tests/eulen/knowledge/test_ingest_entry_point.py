@@ -21,7 +21,7 @@ import pytest
 from config import Environment, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen.inference.client import InferenceClient
-from eulen.knowledge import ingest
+from eulen.knowledge import corpus, ingest
 from eulen.knowledge.ingestion.batch import BatchReport, DocumentOutcome
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS, VISUAL_EMBEDDING_DIMENSIONS
 from tests.eulen.inference.conftest import CONTEXT_WINDOW, OUTPUT_CAPS
@@ -127,8 +127,8 @@ def test_no_embedding_model_means_no_embedder(settings: AppSettings) -> None:
         context_window_tokens=CONTEXT_WINDOW,
     )
 
-    assert ingest.build_embedder(client, None) is None
-    assert ingest.build_embedder(client, "bge-m3") is None
+    assert corpus.build_embedder(client, None) is None
+    assert corpus.build_embedder(client, "bge-m3") is None
 
 
 async def test_an_unreachable_provider_degrades_to_no_vectors(
@@ -152,7 +152,7 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
         context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
     )
-    embed = ingest.build_embedder(client, "bge-m3")
+    embed = corpus.build_embedder(client, "bge-m3")
     assert embed is not None
 
     embedded = await embed(("a chunk of a textbook",))
@@ -189,7 +189,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
         context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
     )
-    embed = ingest.build_embedder(client, "bge-m3")
+    embed = corpus.build_embedder(client, "bge-m3")
     assert embed is not None
 
     embedded = await embed(("first chunk", "second chunk"))
@@ -246,7 +246,7 @@ async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> N
     textbook is thousands of chunks: sent whole, the refusal became `None` and the book was
     indexed lexically only. Batched, every chunk gets its own vector, in order."""
     seen: list[int] = []
-    embed = ingest.build_embedder(_route(limit=1024, seen=seen), "bge-m3")
+    embed = corpus.build_embedder(_route(limit=1024, seen=seen), "bge-m3")
     assert embed is not None
     chunks = tuple(f"chunk {i}" for i in range(2_600))
 
@@ -254,7 +254,7 @@ async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> N
 
     assert embedded.vectors is not None
     assert [vector[0] for vector in embedded.vectors] == [float(i) for i in range(2_600)]
-    assert max(seen) <= ingest.EMBEDDING_BATCH
+    assert max(seen) <= corpus.EMBEDDING_BATCH
     assert sum(seen) == 2_600
     assert len(embedded.calls) == len(seen)
 
@@ -262,7 +262,7 @@ async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> N
 async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
     """Callers zip vectors onto chunks; a short reply would shift every later vector onto
     the wrong chunk, which is worse than having none."""
-    embed = ingest.build_embedder(_route(limit=1024, short_by=1), "bge-m3")
+    embed = corpus.build_embedder(_route(limit=1024, short_by=1), "bge-m3")
     assert embed is not None
 
     embedded = await embed(tuple(f"chunk {i}" for i in range(10)))
@@ -274,10 +274,10 @@ async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
 async def test_one_refused_batch_embeds_nothing_rather_than_half_a_document() -> None:
     """All or nothing: a half-embedded book would rank its embedded chunks above its own
     unembedded ones on the vector arm."""
-    embed = ingest.build_embedder(_route(limit=ingest.EMBEDDING_BATCH - 1), "bge-m3")
+    embed = corpus.build_embedder(_route(limit=corpus.EMBEDDING_BATCH - 1), "bge-m3")
     assert embed is not None
 
-    embedded = await embed(tuple(f"chunk {i}" for i in range(ingest.EMBEDDING_BATCH + 5)))
+    embedded = await embed(tuple(f"chunk {i}" for i in range(corpus.EMBEDDING_BATCH + 5)))
     assert embedded.vectors is None
     assert embedded.calls == ()
 
@@ -344,7 +344,7 @@ async def test_a_vector_the_schema_cannot_store_embeds_nothing(broken: list[floa
     which is the degradation `build_embedder` already applies to a short reply; the call is
     still reported, because the provider was paid whether or not its answer was usable.
     """
-    embed = ingest.build_embedder(_answering(broken), "bge-m3")
+    embed = corpus.build_embedder(_answering(broken), "bge-m3")
     assert embed is not None
 
     embedded = await embed(("a chunk of a textbook",))

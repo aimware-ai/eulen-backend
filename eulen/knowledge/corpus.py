@@ -28,18 +28,20 @@ enforced in the schema actually needs.
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Final
 
 from sqlalchemy import ColumnElement, bindparam, literal, or_, select, update
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.ledger import ModelCall
+from eulen.accounts.ledger import ComputePurpose, ModelCall
+from eulen.inference.client import InferenceClient, InferenceError
 from eulen.inference.tokens import count_text
 from eulen.knowledge import text as text_config
 from eulen.knowledge.models import (
@@ -53,6 +55,8 @@ from eulen.knowledge.models import (
     PageEmbeddingRole,
 )
 from eulen.knowledge.silos import Coverage, Silo
+
+logger = logging.getLogger(__name__)
 
 HALF_PRECISION_MAXIMUM: Final = 65504.0
 """The largest magnitude a `halfvec` column holds *exactly* — binary16's largest finite value.
@@ -85,7 +89,7 @@ class UnstorableEmbeddingError(ValueError):
     failure `tessera/EVALUATION.md` problem 4 records: a bad vector aborting `_retain_pages`
     and taking a document's chunks with it.
 
-    The provider paths never reach this. `ingest.build_embedder` and
+    The provider paths never reach this. `build_embedder` and
     `ingest.build_page_embedder` drop an unstorable vector as the degradation they already
     have (a document without vectors, a page without a vector), and `batch.py` leaves the
     page — or the document's vectors — out before writing. This is the last line of defence
@@ -135,6 +139,83 @@ of chunks and an embedding endpoint takes an array — one round trip per batch 
 one per paragraph, on the workload §18.9 Group C calls the largest single item on the
 platform-cost register.
 """
+
+EMBEDDING_BATCH: Final = 256
+"""The most chunks one embeddings request carries.
+
+**Measured on the configured route, not assumed:** it answers 1,024 inputs and refuses 2,048
+with a 422 (`eval/launch/pixel_retrieval.json`). A textbook is thousands of chunks, and every
+caller hands this function a whole document — so before the bound, a large book's single
+request was refused, the refusal became `None`, and the book was indexed lexically only
+behind one warning. 256 sits well inside the limit and keeps each request's payload bounded
+whatever the chunk size.
+"""
+
+
+def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | None:
+    """How a batch of chunks becomes vectors, or `None` where nothing can make one.
+
+    `None` rather than a function that raises, so the absence is a value the ingestor branches
+    on instead of an exception every call site has to catch (§32.44). A corpus ingested without
+    embeddings is a corpus §10.5's lexical arm still ranks — §11.6's degradation applied to the
+    two arms rather than a run that failed.
+
+    **Sent in `EMBEDDING_BATCH`-sized requests, and all or nothing.** A document either gets a
+    vector for every chunk or none: half-embedded, its embedded chunks would outrank its own
+    unembedded ones on the vector arm for no reason but which batch they fell in. A reply with
+    a different number of vectors than texts is refused for the same reason — the callers zip
+    vectors onto chunks, and a short reply would put every vector after the gap on the wrong
+    chunk.
+
+    **Every batch the provider answered is reported, whatever happened after it** (§18.9): a
+    document whose third batch failed still paid for its first two, and the caller charges
+    them to whoever caused the work.
+    """
+    if model is None or not client.is_configured:
+        return None
+
+    async def embed(texts: Sequence[str]) -> Embedded:
+        vectors: list[list[float]] = []
+        calls: list[ModelCall] = []
+        try:
+            for start in range(0, len(texts), EMBEDDING_BATCH):
+                batch = texts[start : start + EMBEDDING_BATCH]
+                started = datetime.now(UTC)
+                answered = await client.embed(batch, model=model)
+                calls.append(answered.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started))
+                if len(answered.vectors) != len(batch):
+                    logger.warning(
+                        "Embedding answered the wrong number of vectors; the document is "
+                        "indexed lexically only",
+                        extra={
+                            "embedding_sent": len(batch),
+                            "embedding_received": len(answered.vectors),
+                        },
+                    )
+                    return Embedded(vectors=None, calls=tuple(calls))
+                if not all(
+                    storable_embedding(vector, dimensions=EMBEDDING_DIMENSIONS)
+                    for vector in answered.vectors
+                ):
+                    # A vector the column cannot hold — a wrong length, a `NaN`, an overflow —
+                    # is refused here rather than at the write, where it would abort the
+                    # transaction that also holds the document's chunks
+                    # (`tessera/EVALUATION.md` problem 4). All or nothing, for the reason the
+                    # count check above is: half-embedded, the embedded chunks would outrank
+                    # the document's own unembedded ones on the vector arm.
+                    logger.warning(
+                        "Embedding answered a vector this schema cannot store; the document "
+                        "is indexed lexically only",
+                        extra={"embedding_dimensions": EMBEDDING_DIMENSIONS},
+                    )
+                    return Embedded(vectors=None, calls=tuple(calls))
+                vectors.extend(answered.vectors)
+        except InferenceError:
+            logger.warning("Embedding unavailable; the corpus is indexed lexically only")
+            return Embedded(vectors=None, calls=tuple(calls))
+        return Embedded(vectors=tuple(vectors), calls=tuple(calls))
+
+    return embed
 
 
 @dataclass(frozen=True, slots=True)
@@ -639,6 +720,7 @@ async def chunk_texts_readable(
 
 
 __all__ = [
+    "EMBEDDING_BATCH",
     "FLOAT4_MAXIMUM",
     "HALF_PRECISION_MAXIMUM",
     "CitableChunk",
@@ -651,6 +733,7 @@ __all__ = [
     "add_document",
     "add_embedding",
     "add_page_embedding",
+    "build_embedder",
     "chunk_texts",
     "chunk_texts_readable",
     "coverage",
