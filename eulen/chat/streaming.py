@@ -285,6 +285,15 @@ resets every idle timer between them."""
 
 KEEP_ALIVE_SECONDS: Final = 15.0
 
+SSE_MEDIA_TYPE: Final = "text/event-stream"
+SSE_HEADERS: Final[dict[str, str]] = {
+    "Cache-Control": "no-cache",
+    # Proxies that buffer an SSE response defeat the whole point of one, and this is the
+    # header the common ones honour. A generation that arrived all at once at the end
+    # would be indistinguishable from a very slow non-streaming request.
+    "X-Accel-Buffering": "no",
+}
+
 
 def _key(generation_id: str) -> str:
     return namespaced_key(KeyRole.GENERATION_STREAM, generation_id)

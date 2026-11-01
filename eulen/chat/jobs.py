@@ -44,7 +44,7 @@ from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime, memory_lexing
-from eulen.chat.turn import wire_history
+from eulen.chat.service import wire_history
 from eulen.inference.client import InferenceError, InferenceRequest, answer_of
 from eulen.inference.reasoning import effort_for
 from eulen.inference.tokens import count_text

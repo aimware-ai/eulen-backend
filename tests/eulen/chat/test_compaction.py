@@ -31,7 +31,8 @@ from eulen.chat.compaction import (
 )
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread
-from eulen.chat.turn import Prepared, TurnRunner, wire_history
+from eulen.chat.service import wire_history
+from eulen.chat.turn import Prepared, TurnRunner
 from eulen.inference import context as assembly
 from eulen.inference.client import Completion, InferenceRequest, ProviderError, Usage
 from eulen.inference.context import VERBATIM_TAIL

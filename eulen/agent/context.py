@@ -37,8 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.chat.models import Message, Thread
-from eulen.chat.service import active_path, author_of
-from eulen.chat.turn import wire_history
+from eulen.chat.service import active_path, author_of, wire_history
 from eulen.inference.wire import Message as WireMessage
 
 UNNAMED_PARTICIPANT: Final = "a participant"
@@ -58,7 +57,7 @@ async def conversation(
     Reads the thread's current active path (its present, not a fork's past) and returns the
     tail of it, already rendered as wire messages: user turns (labelled by author in a shared
     thread) and assistant turns, with deleted rows and empty answers dropped by
-    `chat.turn.wire_history`, exactly as an ordinary turn's history is. The current request is
+    `chat.service.wire_history`, exactly as an ordinary turn's history is. The current request is
     **not** part of this — the caller appends its own question after it.
     """
     thread = await session.get(Thread, thread_id)

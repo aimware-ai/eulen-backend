@@ -82,10 +82,11 @@ from eulen.agent.schemas import (
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
-from eulen.chat.router import MAX_PAGE_SIZE, SSE_HEADERS, SSE_MEDIA_TYPE, THREAD_PAGE_SIZE
-from eulen.chat.schemas import ThreadPage, ThreadResponse
+from eulen.chat.schemas import MAX_PAGE_SIZE, THREAD_PAGE_SIZE, ThreadPage, ThreadResponse
 from eulen.chat.streaming import (
     KEEP_ALIVE,
+    SSE_HEADERS,
+    SSE_MEDIA_TYPE,
     TERMINAL,
     Event,
     GenerationStream,

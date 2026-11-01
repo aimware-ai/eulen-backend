@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -66,6 +66,9 @@ from eulen.chat.models import (
     TurnRequest,
     TurnRequestStatus,
 )
+from eulen.inference import context as assembly
+from eulen.inference.wire import Attachment as WireAttachment
+from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage
 
 logger = logging.getLogger(__name__)
@@ -696,6 +699,42 @@ async def active_path(session: AsyncSession, thread_id: uuid.UUID) -> list[Messa
             path.append(chosen)
         cursor = chosen.id
     return path
+
+
+def wire_history(
+    path: Sequence[Message],
+    *,
+    label: Callable[[Message], str] | None = None,
+    attachments: Mapping[uuid.UUID, tuple[WireAttachment, ...]] | None = None,
+) -> tuple[WireMessage, ...]:
+    """The active path as wire messages — §8.2's region C.
+
+    `system_note` rows are dropped rather than translated: they are Eulen's own
+    interjections to the student (§5.6), not turns the model produced or was given, and
+    §9.3's wire vocabulary has no role for one. Assistant rows carry their
+    `reasoning_content` back, which is §9.3's round-trip rule met from storage.
+
+    **An assistant row with no content is dropped too.** It is an answer that never came —
+    a provider failure, or a turn stopped before its first word (§7.9) — and handing the
+    model an empty turn of its own would tell it that it once said nothing.
+
+    `label`, given for a shared thread, marks each student message with who sent it
+    (`assembly.attributed`, §16.5.1). `attachments` are the files each student message carried,
+    rendered in place inside it (§9.3) — so a thread about a file keeps the file in view, and the
+    prefix stays stable while the thread's attachments do.
+    """
+    wire: list[WireMessage] = []
+    for row in path:
+        if row.role is MessageRole.USER:
+            content = row.content if label is None else assembly.attributed(row.content, label(row))
+            wire.append(WireMessage.user(content, (attachments or {}).get(row.id, ())))
+        elif row.role is MessageRole.ASSISTANT and row.content:
+            wire.append(
+                WireMessage.assistant_from_provider(
+                    row.content, reasoning_content=row.reasoning_content
+                )
+            )
+    return tuple(wire)
 
 
 async def lineage(session: AsyncSession, message: Message) -> list[Message]:
