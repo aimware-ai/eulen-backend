@@ -787,7 +787,7 @@ async def page_vectors(
     with_text: bool,
 ) -> dict[PageKey, np.ndarray]:
     """Every page of every document, embedded; cached per document and variant."""
-    from eulen.knowledge.ingestion.ocr import render_pages
+    from eulen.knowledge.ingestion.render import render_pages
 
     variant = "image-text" if with_text else "image"
     vectors: dict[PageKey, np.ndarray] = {}

@@ -38,11 +38,7 @@ from typing import Any, Final
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_NOTES, EXPORT_REFERENCES
 from eulen.accounts.models import Language
-
-# Through `ingestion.ocr`, not `ingestion.render`: `ocr` is on the knowledge surface's allow
-# list and `render` deliberately is not — B11 moved the shared half into the package, where
-# the engines reach it directly, and `ocr` re-exports it for the callers that are outside.
-from eulen.knowledge.ingestion.ocr import render_pages
+from eulen.knowledge.ingestion.render import render_pages
 from eulen.services.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.services.xml_text import xml_safe
 from eulen.workspace.export.bidi import is_rtl

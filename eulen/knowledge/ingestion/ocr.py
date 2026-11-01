@@ -4,9 +4,8 @@ an engine to declare (§7.6, §7.7, §10.3.2, §10.3.4, §10.4, §22.1).
 **The shared half lives in `render.py`, beside the protocol (B11).** Rendering pages and
 converting an engine's pixels into fractions are what every engine needs, so they live
 outside this module and `azure_ocr.py` reaches them there rather than through the local
-engine. `render_pages` stays importable from this module because `ingestion.ocr` is the
-frozen public surface the export writer and the offline tools already read it through; its
-definition is `render.py`'s.
+engine. So do the callers outside the package, the export writer and the offline tools:
+`render.py` is the module the knowledge surface publishes for page rendering.
 
 **Handwriting is a declared engine capability, not a route** (§7.6). A photograph of lecture
 notes and a photograph of a printed page are the same bytes with the same signature, so
@@ -237,8 +236,4 @@ __all__ = [
     "TEXT_SCORE_FLOOR",
     "OcrParser",
     "RapidOcrEngine",
-    # Re-exported for the callers outside this package that read it through the frozen public
-    # surface (`workspace/export/pdf_export.py`, `tools/pixel_retrieval.py`); see the module
-    # docstring.
-    "render_pages",
 ]
