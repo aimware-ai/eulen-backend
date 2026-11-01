@@ -1526,7 +1526,6 @@ ignore_imports = [
     "eulen.** -> eulen.knowledge.external.preprint_resolution",
     "eulen.** -> eulen.knowledge.external.preprints",
     "eulen.** -> eulen.knowledge.external.sanitize",
-    "eulen.** -> eulen.knowledge.ingest",
     "eulen.** -> eulen.knowledge.ingestion.grobid",
     "eulen.** -> eulen.knowledge.ingestion.metering",
     "eulen.** -> eulen.knowledge.ingestion.ocr",
