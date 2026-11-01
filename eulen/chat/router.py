@@ -72,7 +72,14 @@ from eulen.chat.schemas import (
     TurnRequestPatch,
     TurnRequestResponse,
 )
-from eulen.chat.streaming import KEEP_ALIVE, TERMINAL, NotificationStream, ThreadActivity
+from eulen.chat.streaming import (
+    KEEP_ALIVE,
+    SSE_HEADERS,
+    SSE_MEDIA_TYPE,
+    TERMINAL,
+    NotificationStream,
+    ThreadActivity,
+)
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
 from eulen.services.diagrams import inline_diagrams
@@ -80,15 +87,6 @@ from eulen.services.diagrams import inline_diagrams
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["chat"])
-
-SSE_MEDIA_TYPE: Final = "text/event-stream"
-SSE_HEADERS: Final[dict[str, str]] = {
-    "Cache-Control": "no-cache",
-    # Proxies that buffer an SSE response defeat the whole point of one, and this is the
-    # header the common ones honour. A generation that arrived all at once at the end
-    # would be indistinguishable from a very slow non-streaming request.
-    "X-Accel-Buffering": "no",
-}
 
 THREAD_PAGE_SIZE: Final = 30
 MAX_PAGE_SIZE: Final = 100
