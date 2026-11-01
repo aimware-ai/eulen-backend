@@ -82,6 +82,7 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.chat import attachment_context, compaction, service, streaming
 from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
+from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
 from eulen.inference import context as assembly
@@ -401,42 +402,6 @@ def research_suggestion_applies(
     silently — the exact thing the auto-suggested door exists to prevent.
     """
     return routing.escalation_applies(access) and decision.deep_research_score >= threshold
-
-
-def wire_history(
-    path: Sequence[MessageRow],
-    *,
-    label: Callable[[MessageRow], str] | None = None,
-    attachments: Mapping[uuid.UUID, tuple[WireAttachment, ...]] | None = None,
-) -> tuple[WireMessage, ...]:
-    """The active path as wire messages — §8.2's region C.
-
-    `system_note` rows are dropped rather than translated: they are Eulen's own
-    interjections to the student (§5.6), not turns the model produced or was given, and
-    §9.3's wire vocabulary has no role for one. Assistant rows carry their
-    `reasoning_content` back, which is §9.3's round-trip rule met from storage.
-
-    **An assistant row with no content is dropped too.** It is an answer that never came —
-    a provider failure, or a turn stopped before its first word (§7.9) — and handing the
-    model an empty turn of its own would tell it that it once said nothing.
-
-    `label`, given for a shared thread, marks each student message with who sent it
-    (`assembly.attributed`, §16.5.1). `attachments` are the files each student message carried,
-    rendered in place inside it (§9.3) — so a thread about a file keeps the file in view, and the
-    prefix stays stable while the thread's attachments do.
-    """
-    wire: list[WireMessage] = []
-    for row in path:
-        if row.role is MessageRole.USER:
-            content = row.content if label is None else assembly.attributed(row.content, label(row))
-            wire.append(WireMessage.user(content, (attachments or {}).get(row.id, ())))
-        elif row.role is MessageRole.ASSISTANT and row.content:
-            wire.append(
-                WireMessage.assistant_from_provider(
-                    row.content, reasoning_content=row.reasoning_content
-                )
-            )
-    return tuple(wire)
 
 
 def translate(event: StreamEvent, record: TurnRecord) -> list[Event]:

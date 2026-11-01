@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.chat import service
 from eulen.chat.models import Message, MessageRole, Thread
-from eulen.chat.turn import wire_history
+from eulen.chat.service import wire_history
 from eulen.data.engine import Database
 
 pytestmark = pytest.mark.usefixtures("database")
