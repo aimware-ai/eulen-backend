@@ -216,15 +216,6 @@ class Deferral:
 
 
 ALLOWANCES: Final[tuple[Allowance, ...]] = (
-    # Reached by uvicorn's import string, not by a call: `Procfile:53` and `railway.json:7`
-    # both start `uvicorn eulen.main:create_app --factory`, and `eulen/main.py`'s docstring
-    # states that the factory exists precisely so there is no module-level `app`.
-    Allowance(
-        path="eulen/main.py",
-        name="create_app",
-        kind="function",
-        reason="the ASGI factory uvicorn imports by string (`eulen.main:create_app`)",
-    ),
     # `http.server` dispatches by method name: `BaseHTTPRequestHandler` defines no `do_POST`
     # or `do_GET` to override, and calls whichever `do_<COMMAND>` the subclass has through
     # `getattr`. (`log_message`, `handle_starttag` and the like are different: the base class
