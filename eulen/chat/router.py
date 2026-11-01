@@ -36,7 +36,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Final
+from typing import Annotated
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -57,6 +57,8 @@ from eulen.chat.models import (
 from eulen.chat.models import TurnRequest as TurnRequestRow
 from eulen.chat.runtime import ChatRuntime, runtime_of
 from eulen.chat.schemas import (
+    MAX_PAGE_SIZE,
+    THREAD_PAGE_SIZE,
     CitationResponse,
     GenerationResponse,
     MessagePatch,
@@ -87,9 +89,6 @@ from eulen.services.diagrams import inline_diagrams
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["chat"])
-
-THREAD_PAGE_SIZE: Final = 30
-MAX_PAGE_SIZE: Final = 100
 
 
 def _message(

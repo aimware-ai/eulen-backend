@@ -246,6 +246,10 @@ class ThreadResponse(BaseModel):
         )
 
 
+THREAD_PAGE_SIZE: Final = 30
+MAX_PAGE_SIZE: Final = 100
+
+
 class ThreadPage(BaseModel):
     """A cursor-paginated page of threads (§26.3)."""
 
