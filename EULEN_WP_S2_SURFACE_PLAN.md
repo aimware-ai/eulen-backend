@@ -12,6 +12,7 @@
 - **No module the hold record fingerprints is edited.** Two routes edit modules D7 declared that are still awaiting D9's calibration run (`agent/tasks.py`, `workspace/card_generation.py`). The package carrying them, S2c, must merge **before** that paid run, or be split (§8).
 - **The contracts tighten in two ways**, both in one final package owned by the `pyproject.toml` owner. Eight entries leave and one arrives. And, as recommended, each entry names the blocks allowed to use it. The second change closes a gap: no tool currently holds MM §2.3's claim that every entry on a block surface has an outside importer (§6.3).
 - **The proposed contracts were run against today's code** (§6.4). Today's surfaces in the scoped form pass, with 139 ignored imports. The target surfaces break on exactly the 13 sites §5 re-routes and nowhere else.
+- **Review addendum (§12):** local test capability and the one paid dispatch, S2c's construction sites and its verbatim checks, the route-table/OpenAPI tool, the `env.py` guard, and the count question.
 - **Five decisions are the founder's** (§10). The largest is whether to accept this evidence-based target in place of the MM §3.2 targets. As written, those targets cannot be reached: two of the modules they would make private are ports, and a port is public by construction (§4.4).
 
 ---
@@ -424,7 +425,7 @@ Routes land first, contracts last. That is possible because the `eulen.**` entri
 ### Verification each package runs (local, bounded, no Actions)
 
 1. `ruff check`, `ruff format --check`, `mypy` as CI invokes it (`--all-groups`), and `lint-imports` (21 kept).
-2. The tests named under each package, plus the suites of every module whose imports change. Service-free tests run locally. Those that need Postgres or Redis (`test_library*.py`, the ingestion and agent job suites) run on the local Postgres + pgvector and Redis stack where it is available. Any storage-backed file the pull-request gate ignores is dispatched on the PR head only with the founder's approval, because that run is paid.
+2. The tests named under each package, plus the suites of every module whose imports change. **Locally, only service-free tests run.** This machine has no Postgres, Redis, Docker or WSL (§12.1), so every Postgres-, Redis- or bucket-backed test skips here and is proved in CI only. The PR gate runs the Postgres- and Redis-backed ones. The bucket-backed files it ignores get the one approved dispatch of §12.1.
 3. For S2a and S2c, F7's route-table and OpenAPI identity.
 4. `python -m tools.model_experience .` and `tests/tools/test_economics_calibration.py -k shipped_record` stay green. For S2a, S2b and S2z this proves no fingerprinted byte moved. For S2c, see §8.
 
@@ -451,7 +452,7 @@ The record fingerprints the full LF-normalised bytes of every module in `[tool.e
 
 | Risk | Where | Mitigation |
 |---|---|---|
-| A double constructs `AgentRuntime` or `TaskCollaborators` with `firecrawl=` and its `knowledge` double lacks `.firecrawl` | S2c | grep every construction site in `tests/` and `tools/` before the change; run the agent suites whole, not a selection |
+| A double constructs `AgentRuntime` or `TaskCollaborators` with `firecrawl=` and its `knowledge` double lacks `.firecrawl` | S2c | every site is listed in §12.2; a leftover keyword fails `mypy` (`call-arg`, which the sites' `type: ignore[arg-type]` does not cover) and raises `TypeError` at construction |
 | A re-export does not stop a caller importing any other name in `ingestion.upload`'s namespace | S2b | Python cannot prevent it; `__all__` states the door's vocabulary, which this codebase already treats as the public surface (`writer_content`, 62b3a957) |
 | `unavailable_scope_ids` carries the no-probe rule ("one answer for every reason") | S2c | moved verbatim with `_standing_for`; `test_library_scopes.py` and `test_library.py` move their imports, not their assertions; needs Postgres |
 | Storage-backed tests the PR gate skips | S2b, S2c | dispatch the skipped files on the PR head, with the founder's approval (paid) |
@@ -481,3 +482,103 @@ The record fingerprints the full LF-normalised bytes of every module in `[tool.e
 2. **`migrations/env.py` is outside grimp's graph** (§2). Escalated as FD5.
 3. **The brief's surface count does not reproduce** on `caeb51fb` (§1). Flagged for the founder to confirm the intended cut. This plan uses the measured 45 modules and 139 edges.
 4. **Two docstring pointers go stale once S2b lands:** `knowledge/ingestion/ocr.py`'s reason for re-exporting `render_pages`, and `knowledge/reembed.py:28`'s citation of `knowledge.ingest.EMBEDDING_BATCH`. Both are corrected inside S2b, not left behind.
+5. **The PR gate's ignore count is stated wrongly in two places** (§12.6). Escalated to the `ci.yml` owner.
+
+---
+
+## 12. Addendum — review round 1 (2026-11-01)
+
+### 12.1 Local test capability, and the one paid dispatch
+
+**What this machine supports, checked rather than assumed:**
+- no Postgres service, and no `C:\Program Files\PostgreSQL`, which the October private-copy recipe copied from;
+- no Redis service or binary;
+- no `docker`;
+- WSL not installed ("The Windows Subsystem for Linux is not installed").
+
+The fixtures skip without their service: `postgres_url` and `redis_url` without `DATABASE_URL` and `REDIS_URL` (`tests/conftest.py:193–195`, `:313–315`), and `object_storage_environment` without the four bucket variables (`:371–372`). This matches the standing rule: fast, service-free tests run locally, and everything backed by a service runs in CI. So **storage-backed tests skip locally and are proved in CI only.**
+
+**A sample run here,** six service-free files plus `knowledge/test_library_scopes.py` (`pytest -r s`, no services): 66 passed, 8 skipped in 2.7 s. All 8 skips are `test_library_scopes.py` ("DATABASE_URL is not set"). In other words, the no-probe tests S2c depends on cannot run on this machine.
+
+**Classification.** A test file is in scope when it imports a module the package edits or names a moved symbol. Its needs are the storage fixtures its tests reach through the fixture graph, read from source as `tests/eulen/test_ci_live_provider.py` does. A "storage" file still runs its service-free tests locally. "PR gate" means `Test (pull request)`, which has Postgres (`pgvector/pgvector:pg18`) and Redis services but no bucket.
+
+| Package | Service-free (run locally) | Storage, run by the PR gate | Storage, **ignored** by the PR gate (needs the bucket) |
+|---|---|---|---|
+| S2b (63 files) | 12: `knowledge/external/test_pdf.py`, `knowledge/ingestion/test_{bakeoff,capture_advisory,checkpoint,ocr_window,pipeline,pipeline_closure,upload_logic}.py`, `memory/test_reembed_command.py`, `workspace/export/test_{export_text,pdf}.py`, `tests/tools/test_ocr_bakeoff.py` | 39: `agent/test_{research_jobs,research_tools,run_lifecycle,shared_threads,study_groups}.py`, `chat/test_{grounded_turn,ingestion_failures,jobs,route_edges,turn_library_scope}.py`, `knowledge/external/test_materialise.py`, `knowledge/ingestion/test_{ocr (Redis only),pages,runtime}.py`, `knowledge/test_{candidate_recall,citation_authorization,corpus,ingest_entry_point,library,library_scopes,licence_gate,lifecycle,page_ranking,stalled_ingestions,visual_page_source}.py`, `memory/test_{memory,reembed}.py`, `workspace/test_{cards_routes,drafting_routes,indexing,library,library_import_lifecycle,library_lifecycle,pagination_lists,reference_connection_jobs,writer,writer_citations,writer_routes}.py`, `tests/tools/test_pixel_retrieval_arms.py` | **12**: `chat/test_ingestion.py`, `knowledge/ingestion/test_batch.py`, `knowledge/ingestion/test_jobs.py`, `knowledge/test_jobs.py`, `workspace/test_erase.py`, `workspace/test_export_formats.py`, `workspace/test_export_lifecycle.py`, `workspace/test_exports.py`, `workspace/test_library_ingestion.py`, `workspace/test_library_routes.py`, `workspace/test_reference_import_jobs.py`, `workspace/test_reference_manager_routes.py` |
+| S2c (25 files) | 4: `chat/test_broker_degradation.py`, `chat/test_reattached_outcomes.py`, `knowledge/test_scope.py`, `workspace/test_card_generation.py` | 21: `accounts/test_authorization.py`, `agent/test_{group_limits,group_routes,research_jobs,research_routes,research_tools,run_recovery,shared_threads,skill_privacy,skill_routes,study_groups,task_jobs,task_routes}.py`, `chat/test_turn_queue.py`, `knowledge/test_{library,library_scopes,runtime (Redis only),visual_page_source}.py`, `test_worker.py`, `workspace/test_card_sets_from_tasks.py`, `workspace/test_cards_routes.py` | **0** |
+
+The paths are relative to `tests/eulen/` unless prefixed `tests/`. S2a, measured the same way, has one ignored file, `workspace/test_exports.py`, which is already in S2b's twelve.
+
+**The S2b ingestion files are not run locally by this plan.** `test_pipeline*.py` and `test_bakeoff.py` load the parser stack, and this machine has crashed under unbounded local runs before. Each runs alone, bounded by a timeout, or goes to CI.
+
+**Minimum paid dispatch: one run.**
+- **Head:** a `verify/wp-s2` branch that merges the S2a, S2b and S2c heads after each one's PR gate is green. `verify/*` has run against the `ci` environment before (run 40890174387). Pushing it starts nothing, because `ci.yml`'s `push` trigger is `main` only.
+- **Command:** `gh workflow run ci.yml --ref verify/wp-s2 -f tests="<the 12 files above>"`.
+- **Pass:** green, with 0 skipped among those files (`-r s` prints any skip).
+- **Cost:** comparable scoped dispatches (runs 40443938720 and 40807768494) took about 15 minutes wall-clock and 16–19 runner-minutes across Lint, Audit, Type check, Test, Build and Evidence, with no inference spend: no live-provider module is selected, and calibration is off. The only external activity is a handful of bucket operations. Neither the repository nor this project's records state a dollar rate per runner-minute, so the estimate is given in runner-minutes.
+- **Approval:** needs the founder's go before it is dispatched. Nothing has been triggered.
+
+If the founder prefers one run per package, it is one run for S2b, because S2c needs none and S2a's file is in S2b's set. But S2a's change to `test_exports.py`'s subject is then unproved until S2a is in a dispatched head, which is why the combined branch is recommended.
+
+### 12.2 S2c hardening
+
+**Every construction and reader site** (grep over `eulen/`, `tests/` and `tools/`, `AgentRuntime(`, `TaskCollaborators(`, `\.firecrawl\b`, `replace(`):
+
+| Site | What it does | Change |
+|---|---|---|
+| `eulen/agent/runtime.py:127` (`build_agent_runtime`) | constructs `AgentRuntime(…, firecrawl=knowledge.firecrawl)` (l.134) | drop the keyword |
+| `eulen/worker.py:843` | constructs `TaskCollaborators(…, firecrawl=knowledge.firecrawl)` (l.849) | drop the keyword (worker owner) |
+| `tests/eulen/agent/test_run_recovery.py:360` | `AgentRuntime(…, firecrawl=None)` (l.367); nothing in recovery reads it | drop the keyword |
+| `tests/eulen/agent/test_task_jobs.py:237` (`_collaborators`) | `TaskCollaborators(…, knowledge=replace(runtime.knowledge, ladder=…), firecrawl=chosen)`, where `chosen` may be a double that differs from `runtime.knowledge.firecrawl` (l.236, l.242–243) | `knowledge=replace(runtime.knowledge, ladder=ladder or _ladder(chosen), firecrawl=chosen)`, and `chosen = firecrawl if firecrawl is not None else runtime.knowledge.firecrawl`. That keeps the double where `tasks.py:1008` now reads it |
+| `eulen/agent/router.py:748` | reads `runtime.firecrawl.is_configured` | `runtime.knowledge.firecrawl` |
+| `eulen/agent/tasks.py:1008` † | reads `collaborators.firecrawl` | `collaborators.knowledge.firecrawl` |
+| `tests/eulen/agent/test_task_routes.py:140` | monkeypatches `FirecrawlClient.is_configured` on the class | unchanged: the same class is reached through `knowledge.firecrawl` |
+| `tests/eulen/agent/conftest.py:172` and the `agent` fixtures | build through `build_agent_runtime` | follow the builder |
+
+No tool constructs either class, and the only `replace()` of either is the `test_task_jobs.py` row. **Both safety nets fire on a missed site.** `mypy --strict` reports a removed keyword as `call-arg`, which the test sites' `type: ignore[arg-type]` does not suppress, and a frozen dataclass raises `TypeError` on an unexpected keyword at construction.
+
+**The verbatim check for `unavailable_scope_ids`,** run in the package and pasted into the PR description, follows B11's "byte-identical by AST" precedent (MM §4.3). Parse `knowledge/library.py` at the base commit and `knowledge/scope.py` at the head. Then require `ast.dump(node, include_attributes=False)` to be equal for three nodes: the `unavailable_scope_ids` and `_standing_for` function definitions and the `_LIBRARY_ITEMS` assignment. Docstrings are included in the comparison. Also require that `resolve_scope`'s dump is unchanged in `library.py` and that `library.py` at the head defines none of the three. `_standing_for` keeps its name, so the move stays verbatim, and `library.py` imports it from `scope`.
+
+**The assertions-unchanged check.** Read `tests/eulen/knowledge/test_library.py` and `test_library_scopes.py` at the base commit, apply exactly one textual substitution, `library.unavailable_scope_ids` → `scope.unavailable_scope_ids`, and parse. Then require the same set of test and fixture functions as the head, with an identical `ast.dump` for every one. Only the import block may differ. The tests stay in their files. These are the no-probe rule's tests (`test_library.py:844–903`, `test_library_scopes.py:199–213`), and they need Postgres, so the PR gate proves them (§12.1).
+
+**Split fallback if D9 must run first.**
+- No reconciliation extractor covers `agent/tasks.py` or `workspace/card_generation.py` (`_MODEL_FACING`, `tools/economics_calibration.py:996`). So once D9 has listed them, any edit to either needs a paid re-measure.
+- Neither `library` nor `firecrawl` can go private without one of those two edits: `card_generation` imports `library` and `tasks` imports `firecrawl`.
+- **The fallback is therefore to defer S2c whole.** S2z narrows to **40** modules (chat 8, knowledge 29, memory 3), and a follow-up S2c plus S2z′ lands with the next re-measure.
+- Optionally, S2c's parts that touch no D7 file can land before D9 to shrink the later diff: the `scope` move and `chat/conductor.py`, and `AgentRuntime.firecrawl`. That narrows nothing on its own.
+
+### 12.3 The route-table and OpenAPI tool
+
+- **Path:** `tools/route_surface.py`, with `tests/tools/test_route_surface.py`. **Owner:** S2a, the first package that needs F7. S2c reuses it.
+- **How it is run:** `python -m tools.route_surface dump OUT.json` in a checkout of each tree (base and head, for example two worktrees), then `python -m tools.route_surface compare BASE.json HEAD.json`. It exits 0 on identity, and otherwise prints JSON pointers to each difference (at most 50) and exits 1.
+- **What it reads:** `create_app(load_settings(Environment.TEST))`, without a lifespan, so nothing connects (as `tests/eulen/test_main.py:239` already does). FastAPI 0.143 keeps each included router as one `app.routes` entry (`original_router`). A naive walk sees 22 entries; the first prototype did exactly that. So the tool flattens the tree the way `tests/eulen/accounts/test_authorization.py:98`'s `_walk` does.
+- **Output:** JSON holding, per route in mount order, `router`, `kind`, `path` (with prefix), sorted `methods`, `name`, `endpoint` (`module:qualname`) and `include_in_schema`; the OpenAPI document; and the SHA-256 of that document serialised exactly as Starlette's `JSONResponse` serves it (`ensure_ascii=False`, `separators=(",", ":")`, key order kept). So "identical" means byte-identical as served.
+- **Dependencies:** stdlib, `fastapi`, `config`, `eulen.main`. Nothing new.
+- **Prototype run on `caeb51fb`** (scratchpad, not committed): **140 routes across 19 routers** (137 `APIRoute`, 3 `Route`; 124 in schema; 94 OpenAPI paths), OpenAPI SHA-256 `a286c8a5…3cb4`. That matches MM §5.5's 140 routes and 19 routers. Two dumps compared identical. A copy with one route name and one OpenAPI leaf changed exited 1, naming `/routes/5/name` and `/openapi/info/version`.
+- **Its test,** service-free: two dumps are equal; `compare` flags a mutated route field and a mutated OpenAPI leaf, with exit codes 0 and 1. It is needed because `[tool.coverage.run]` measures `tools/` against the 95 % floor, `mypy --strict` covers `tools/`, and the dead-code gate reads it.
+
+**The surface-measurement scripts: not committed, by recommendation.** Under FD3(b), the scoped contract is the standing measurement: `unmatched_ignore_imports_alerting = error` fails an entry whose consumer left, and `lint-imports` prints the ignored-import counts §6.4 cites. A second tool would restate it. Under FD3(a), commit one `tools/surface_edges.py` (grimp plus AST edges, and the names used) with a test, owned by S2z. The scratchpad that holds the current scripts is volatile: a restart empties it. If the founder wants §5's table regenerable before S2z, the scripts can be added to this plan branch as evidence (under `eval/`), not as shipped tools.
+
+### 12.4 A guard on `migrations/env.py` (supports FD5(a))
+
+The existing test, `tests/eulen/test_package_layout.py::test_the_migration_environment_imports_every_mapped_model`, holds completeness: every mapped table is in `MAPPED_MODELS`. Nothing holds the converse, that `env.py` imports nothing else from the application.
+
+**Proposed:** `test_the_migration_environment_imports_only_mapped_models`, beside it in the same file, owned by S2z. It reads `env.py` by AST, never importing it (its existing helper explains why), and asserts four things:
+
+1. Every `eulen` import is a module-level, absolute `from … import`; there is no `import eulen…` form.
+2. Names from `eulen.data.base` ⊆ `{"Base"}`, and names from `eulen.data.engine` ⊆ `{"DatabaseNotConfiguredError", "normalise_database_url"}`.
+3. Every other imported name, looked up on its module, is a class that subclasses `eulen.data.base.Base` and has `__table__`.
+4. The set of imported model names equals `MAPPED_MODELS`.
+
+Each failure names the line and symbol. **The prototype** (scratchpad) holds on `caeb51fb`. Given a copy with `from eulen.chat.service import readable` inserted, it reports `l.70: eulen.chat.service.readable is not a mapped model`. It is service-free and costs one import of the model modules, which the neighbouring test already pays.
+
+### 12.5 The brief's "33 modules / 72 places"
+
+**It cannot be determined from the code.** The surface measures the same at `a820890b`, `ee6b8e9b` (#78, WP-S), `6ee0404a` (#84) and `caeb51fb`: 45 modules and 139 edges. Searching every combination found no exact match. The combinations were five importer sets (all blocks, blocks plus roles, top tier, top tier plus roles, chat/knowledge/memory), the seven non-empty subsets of the three target blocks, four exclusions (none, table modules, ports, both), and six units (edges, statements, names, block→module pairs, importing modules, files). The closest results:
+- 33 modules / 73 edges, with importers "top tier plus process roles" and targets "knowledge and memory". No sensible reading produces that cut.
+- Among readings someone might have intended: the top tier into all three blocks, table modules excluded, gives 33 modules / 76 edges / 75 statements.
+- Today's block→module pairs number 74.
+
+### 12.6 One more finding (CLAUDE.md §8.8)
+
+`ci.yml`'s comment ("Seventeen modules … sixteen reach `object_storage_environment`") and the `CREDENTIAL_MODULES` docstring in `tests/eulen/test_ci_live_provider.py` ("Sixteen … The seventeenth") undercount by one. The set holds **18**: 17 bucket-backed modules plus `test_live_provider.py`. The guard test passes (23 passed locally), because it compares sets, not prose. The fix is two numbers. `ci.yml` is a workflow file, so the fix belongs to its owner. It is escalated here rather than edited, because this task is planning only.
