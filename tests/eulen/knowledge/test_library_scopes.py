@@ -32,7 +32,7 @@ from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
-from eulen.knowledge.scope import Scope, ScopeKind
+from eulen.knowledge.scope import Scope, ScopeKind, unavailable_scope_ids
 from eulen.knowledge.sources import SourceRequest
 
 pytestmark = pytest.mark.usefixtures("database")
@@ -196,7 +196,7 @@ async def test_a_scope_naming_another_students_document_steps_the_rung_aside(
 ) -> None:
     """An explicit scope is not an authorization: the tenant predicate still applies.
 
-    Two layers hold the same line. At submission, `library.unavailable_scope_ids` reports the
+    Two layers hold the same line. At submission, `unavailable_scope_ids` reports the
     entry as unusable — one answer for "does not exist", "is someone else's", "was deleted" and
     "is not cleared", so a student cannot probe which identifiers belong to someone else
     (`c6b0666`). At retrieval, a rung that holds none of what was named steps aside —
@@ -210,7 +210,7 @@ async def test_a_scope_naming_another_students_document_steps_the_rung_aside(
             session, kind=DocumentKind.USER_UPLOAD, owner=other, title="Theirs"
         )
         scope = Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(theirs,))
-        refused = await library.unavailable_scope_ids(session, scope, user_id=owner)
+        refused = await unavailable_scope_ids(session, scope, user_id=owner)
 
     outcome = await _rung(database, owned=True).search(_request(user_id=owner, scope=scope))
 

@@ -233,14 +233,17 @@ def _collaborators(
     """Exactly the collaborators `eulen/worker.py` parks under `CONTEXT_TASKS` — with a
     credit service that prices Firecrawl where a test fetches through it (`priced`), and a
     fetch ladder whose first rung is scripted (`_Rung1`) and whose hosted rung is the double."""
-    chosen = firecrawl if firecrawl is not None else runtime.firecrawl
+    chosen = firecrawl if firecrawl is not None else runtime.knowledge.firecrawl
     return tasks.TaskCollaborators(
         database=runtime.database,
         client=runtime.client,
         structured=runtime.structured,
         admission=runtime.admission,
-        knowledge=replace(runtime.knowledge, ladder=ladder or _ladder(chosen)),
-        firecrawl=chosen,  # type: ignore[arg-type]
+        knowledge=replace(
+            runtime.knowledge,
+            ladder=ladder or _ladder(chosen),
+            firecrawl=chosen,  # type: ignore[arg-type]
+        ),
         notifications=runtime.notifications,
         notifier=runtime.notifier,
         settings=runtime.settings,

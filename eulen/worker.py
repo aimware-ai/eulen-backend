@@ -846,7 +846,6 @@ async def on_startup(
         structured=inference.metered.structured,
         admission=inference.metered.admission,
         knowledge=knowledge,
-        firecrawl=knowledge.firecrawl,
         notifications=agent_notifications,
         notifier=notifier,
         settings=settings,

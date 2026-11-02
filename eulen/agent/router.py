@@ -746,7 +746,7 @@ def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None
     if task.kind is not TaskKind.RECURRING_MONITORING:
         return None
     now = datetime.now(UTC)
-    if not runtime.firecrawl.is_configured or not runtime.credits.prices_vendor(
+    if not runtime.knowledge.firecrawl.is_configured or not runtime.credits.prices_vendor(
         Vendor.FIRECRAWL, now
     ):
         return Decimal(0)

@@ -57,9 +57,8 @@ from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message as WireMessage
-from eulen.knowledge import library as rungs
 from eulen.knowledge import ranking
-from eulen.knowledge.models import CorpusChunk
+from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk
 from eulen.workspace import cards, writer_content
 from eulen.workspace.models import (
     CardKind,
@@ -181,7 +180,7 @@ async def library_item_text(
     """
     statement = ranking.eligible(
         select(CorpusChunk.text).order_by(CorpusChunk.order_index),
-        kinds=rungs.RETRIEVABLE_KINDS,
+        kinds=RETRIEVABLE_KINDS,
         user_id=owner_user_id,
         document_ids=(document_id,),
     )

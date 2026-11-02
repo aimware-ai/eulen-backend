@@ -153,6 +153,20 @@ class DocumentKind(StrEnum):
     """A fetched page, extracted and cached (§10.9, §10.10)."""
 
 
+RETRIEVABLE_KINDS: Final[tuple[DocumentKind, ...]] = (
+    DocumentKind.BOOK,
+    DocumentKind.USER_UPLOAD,
+    DocumentKind.PAPER,
+    DocumentKind.WEB,
+)
+"""Every kind a saved Library item can stand for: a book-library chapter, the student's own
+upload or imported reference, a retrieved paper, a cached page. What a caller that reads one
+named item directly — card generation from a Library item — admits; retrieval itself reads
+each through the rung that holds it. A fixed tuple rather than "all kinds", so a kind added
+later is a deliberate decision to make it readable this way, not a silent widening.
+"""
+
+
 class CapabilityState(StrEnum):
     """§10.11's four-plus-one states, returned by every source and recorded per turn.
 
@@ -1106,6 +1120,7 @@ class RetrievalEvent(Base):
 
 __all__ = [
     "EMBEDDING_DIMENSIONS",
+    "RETRIEVABLE_KINDS",
     "VISUAL_EMBEDDING_DIMENSIONS",
     "CapabilityState",
     "CorpusChunk",

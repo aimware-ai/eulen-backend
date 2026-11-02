@@ -89,7 +89,6 @@ from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, names
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference import context as assembly
 from eulen.inference.wire import Message as WireMessage
-from eulen.knowledge import library
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
 
@@ -454,7 +453,7 @@ async def submit(
         if carried and not await attachment_context.owned(session, user.id, carried):
             # Another student's file, or none at all: the same answer for both (§21.2).
             raise errors.not_found()
-        if unavailable := await library.unavailable_scope_ids(session, scope, user_id=user.id):
+        if unavailable := await scoping.unavailable_scope_ids(session, scope, user_id=user.id):
             raise errors.scope_unavailable(unavailable)
         running = await _running(session, thread.id)
         if mode is TurnRequestMode.STEER and running is not None:

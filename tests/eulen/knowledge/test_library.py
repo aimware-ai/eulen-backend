@@ -24,7 +24,7 @@ from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
-from eulen.knowledge.scope import Scope, ScopeKind
+from eulen.knowledge.scope import Scope, ScopeKind, unavailable_scope_ids
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceRequest
 from eulen.workspace.models import LibraryItem, LibraryItemKind
 from tests.eulen.knowledge.test_corpus import unit_vector
@@ -841,7 +841,7 @@ async def test_a_scope_naming_only_what_the_student_can_read_is_available(
             session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=book
         )
 
-        unavailable = await library.unavailable_scope_ids(
+        unavailable = await unavailable_scope_ids(
             session,
             Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(upload, bookmark, book)),
             user_id=student,
@@ -870,7 +870,7 @@ async def test_every_unreadable_item_is_unavailable_whatever_the_reason(
         )
         wanted = (theirs, their_bookmark, own_uncleared, uuid.uuid4())
 
-        unavailable = await library.unavailable_scope_ids(
+        unavailable = await unavailable_scope_ids(
             session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=wanted), user_id=student
         )
 
@@ -884,7 +884,7 @@ async def test_only_the_unreadable_ids_are_named_in_the_order_given(database: Da
         await _library_item(session, student, kind=LibraryItemKind.UPLOAD, item_id=upload)
         missing = uuid.uuid4()
 
-        unavailable = await library.unavailable_scope_ids(
+        unavailable = await unavailable_scope_ids(
             session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(missing, upload)), user_id=student
         )
 
@@ -900,4 +900,4 @@ async def test_only_a_library_scope_is_checked_here(
     async with database.session() as session:
         student = await _new_student(session)
 
-        assert await library.unavailable_scope_ids(session, scope, user_id=student) == ()
+        assert await unavailable_scope_ids(session, scope, user_id=student) == ()
