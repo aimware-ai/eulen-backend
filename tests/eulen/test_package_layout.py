@@ -207,3 +207,81 @@ def test_the_migration_environment_imports_every_mapped_model() -> None:
     assert covered == set(Base.metadata.tables), (
         "every mapped table's model must appear in env.py's MAPPED_MODELS"
     )
+
+
+MIGRATION_KERNEL_NAMES: dict[str, frozenset[str]] = {
+    "eulen.data.base": frozenset({"Base"}),
+    "eulen.data.engine": frozenset({"DatabaseNotConfiguredError", "normalise_database_url"}),
+}
+"""What `env.py` may take from the application besides models: the declarative base, and the
+two URL helpers it connects with. Anything else it imported would reach past the composition
+root's one purpose."""
+
+
+def _migration_environment_violations(source: str) -> tuple[list[str], set[str]]:
+    """Each way `source` (an `env.py`) imports from `eulen` other than a mapped model, and the
+    model names it imports.
+
+    Read by AST, never imported, for the reason `_listed_in_the_migration_environment` gives.
+    The modules it names are imported, to look each name up, which is no more than the
+    completeness test above already does.
+    """
+    from eulen.data.base import Base
+
+    tree = ast.parse(source)
+    module_level = {id(node) for node in tree.body}
+    violations: list[str] = []
+    models: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "eulen" or alias.name.startswith("eulen."):
+                    violations.append(
+                        f"l.{node.lineno}: `import {alias.name}`; use `from … import`"
+                    )
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level:
+            violations.append(f"l.{node.lineno}: relative import; env.py imports absolutely")
+            continue
+        module = node.module or ""
+        if module != "eulen" and not module.startswith("eulen."):
+            continue
+        if id(node) not in module_level:
+            violations.append(f"l.{node.lineno}: {module} is imported below module level")
+            continue
+        if module in MIGRATION_KERNEL_NAMES:
+            extra = {alias.name for alias in node.names} - MIGRATION_KERNEL_NAMES[module]
+            violations.extend(
+                f"l.{node.lineno}: {module}.{name} is not one of the names env.py may take from "
+                "the kernel"
+                for name in sorted(extra)
+            )
+            continue
+        imported = importlib.import_module(module)
+        for alias in node.names:
+            value = getattr(imported, alias.name, None)
+            if isinstance(value, type) and issubclass(value, Base) and hasattr(value, "__table__"):
+                models.add(alias.asname or alias.name)
+            else:
+                violations.append(f"l.{node.lineno}: {module}.{alias.name} is not a mapped model")
+    return violations, models
+
+
+def test_the_migration_environment_imports_only_mapped_models() -> None:
+    """The converse of the completeness test above: `env.py` is the composition root that sees
+    every block's tables (FD5(a), `EULEN_MODULAR_MONOLITH.md` §2.5), and that is all it may be.
+
+    It has no `__init__.py` above it, so `grimp` — and with it every import contract — never
+    sees the file. This test is what keeps it from becoming a back door: every `eulen` import
+    is a module-level, absolute `from … import`; from the kernel it takes only
+    `MIGRATION_KERNEL_NAMES`; every other name it imports is a mapped model; and the models it
+    imports are exactly `MAPPED_MODELS`.
+    """
+    violations, models = _migration_environment_violations(ALEMBIC_ENV.read_text(encoding="utf-8"))
+
+    assert not violations, violations
+    assert models == _listed_in_the_migration_environment(), (
+        "env.py must import exactly the models it lists in MAPPED_MODELS"
+    )

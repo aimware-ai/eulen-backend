@@ -1161,6 +1161,13 @@ DEP004 = [
 #    grows only by an edit here, in the pull request that needs it, where a reviewer reads it.
 #    The process roles and the block registry they read are allowed importers of everything,
 #    because composing every package is what they are for.
+#    **`chat`, `knowledge` and `memory` name each entry's consumers** (FD3(b), WP-S2z):
+#    `"eulen.agent.** -> eulen.chat.conductor"` rather than `"eulen.** -> …"`. An `eulen.**`
+#    entry is also matched by its own block's internal imports, so it stays matched after its
+#    last outside consumer leaves and the module stays published for no one. A scoped entry is
+#    matched by its named consumer only: when that consumer stops importing it, the entry fails
+#    as unmatched; and a block that starts importing a published module it is not named for
+#    fails as broken until this file names it (§2.3, §4.2).
 # 3. **Interchangeability** — `independence` over the implementations at one extension point
 #    (§3.3), so no provider, parser, engine or renderer reaches another.
 #
@@ -1515,43 +1522,55 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
-    "eulen.** -> eulen.knowledge.citations",
-    "eulen.** -> eulen.knowledge.corpus",
-    "eulen.** -> eulen.knowledge.events",
-    "eulen.** -> eulen.knowledge.external.boundary",
-    "eulen.** -> eulen.knowledge.external.credibility",
-    "eulen.** -> eulen.knowledge.external.fetch",
-    "eulen.** -> eulen.knowledge.external.firecrawl",
-    "eulen.** -> eulen.knowledge.external.guard",
-    "eulen.** -> eulen.knowledge.external.preprint_resolution",
-    "eulen.** -> eulen.knowledge.external.preprints",
-    "eulen.** -> eulen.knowledge.external.sanitize",
-    "eulen.** -> eulen.knowledge.ingestion.grobid",
-    "eulen.** -> eulen.knowledge.ingestion.metering",
-    "eulen.** -> eulen.knowledge.ingestion.ocr",
-    "eulen.** -> eulen.knowledge.ingestion.pipeline",
-    "eulen.** -> eulen.knowledge.ingestion.registry",
+    "eulen.agent.** -> eulen.knowledge.citations",
+    "eulen.chat.** -> eulen.knowledge.citations",
+    "eulen.workspace.** -> eulen.knowledge.citations",
+    "eulen.agent.** -> eulen.knowledge.corpus",
+    "eulen.chat.** -> eulen.knowledge.corpus",
+    "eulen.memory.** -> eulen.knowledge.corpus",
+    "eulen.workspace.** -> eulen.knowledge.corpus",
+    "eulen.chat.** -> eulen.knowledge.events",
+    "eulen.agent.** -> eulen.knowledge.external.boundary",
+    "eulen.workspace.** -> eulen.knowledge.external.credibility",
+    "eulen.agent.** -> eulen.knowledge.external.fetch",
+    "eulen.agent.** -> eulen.knowledge.external.guard",
+    "eulen.workspace.** -> eulen.knowledge.external.preprint_resolution",
+    "eulen.workspace.** -> eulen.knowledge.external.preprints",
+    "eulen.chat.** -> eulen.knowledge.external.sanitize",
+    "eulen.chat.** -> eulen.knowledge.ingestion.metering",
+    "eulen.workspace.** -> eulen.knowledge.ingestion.metering",
+    "eulen.chat.** -> eulen.knowledge.ingestion.registry",
+    "eulen.workspace.** -> eulen.knowledge.ingestion.registry",
     # B11: page rendering lives here, beside the `OcrEngine` protocol, and the export writer
     # renders a PDF's pages through it. It replaces `ingestion.ocr`'s re-export, which was the
     # door this function used to be reached through (WP-S2b).
-    "eulen.** -> eulen.knowledge.ingestion.render",
-    "eulen.** -> eulen.knowledge.ingestion.runtime",
-    "eulen.** -> eulen.knowledge.ingestion.upload",
-    "eulen.** -> eulen.knowledge.library",
-    "eulen.** -> eulen.knowledge.lifecycle",
-    "eulen.** -> eulen.knowledge.models",
-    "eulen.** -> eulen.knowledge.passages",
-    "eulen.** -> eulen.knowledge.ranking",
+    "eulen.workspace.** -> eulen.knowledge.ingestion.render",
+    "eulen.chat.** -> eulen.knowledge.ingestion.runtime",
+    "eulen.workspace.** -> eulen.knowledge.ingestion.runtime",
+    "eulen.chat.** -> eulen.knowledge.ingestion.upload",
+    "eulen.workspace.** -> eulen.knowledge.ingestion.upload",
+    "eulen.workspace.** -> eulen.knowledge.lifecycle",
+    "eulen.analytics.** -> eulen.knowledge.models",
+    "eulen.chat.** -> eulen.knowledge.models",
+    "eulen.workspace.** -> eulen.knowledge.models",
+    "eulen.agent.** -> eulen.knowledge.passages",
+    "eulen.chat.** -> eulen.knowledge.passages",
+    "eulen.workspace.** -> eulen.knowledge.ranking",
     # B8: the corpus half of §32.14's re-embedding, which `memory.reembed`'s command runs beside
     # the facts' half — the command sits in `memory`, above both stores.
-    "eulen.** -> eulen.knowledge.reembed",
-    "eulen.** -> eulen.knowledge.retrieval",
-    "eulen.** -> eulen.knowledge.routing",
-    "eulen.** -> eulen.knowledge.runtime",
-    "eulen.** -> eulen.knowledge.scope",
-    "eulen.** -> eulen.knowledge.silos",
-    "eulen.** -> eulen.knowledge.sources",
-    "eulen.** -> eulen.knowledge.text",
+    "eulen.memory.** -> eulen.knowledge.reembed",
+    "eulen.agent.** -> eulen.knowledge.retrieval",
+    "eulen.chat.** -> eulen.knowledge.retrieval",
+    "eulen.chat.** -> eulen.knowledge.routing",
+    "eulen.agent.** -> eulen.knowledge.runtime",
+    "eulen.chat.** -> eulen.knowledge.runtime",
+    "eulen.chat.** -> eulen.knowledge.scope",
+    "eulen.chat.** -> eulen.knowledge.silos",
+    "eulen.agent.** -> eulen.knowledge.sources",
+    "eulen.chat.** -> eulen.knowledge.sources",
+    "eulen.agent.** -> eulen.knowledge.text",
+    "eulen.memory.** -> eulen.knowledge.text",
+    "eulen.workspace.** -> eulen.knowledge.text",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1567,9 +1586,11 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
-    "eulen.** -> eulen.memory.lifecycle",
-    "eulen.** -> eulen.memory.models",
-    "eulen.** -> eulen.memory.service",
+    # FD2(a): the judge's vocabulary `chat.jobs` drives the post-turn memory job with (B7).
+    "eulen.chat.** -> eulen.memory.lifecycle",
+    "eulen.analytics.** -> eulen.memory.models",
+    "eulen.chat.** -> eulen.memory.models",
+    "eulen.chat.** -> eulen.memory.service",
 ]
 
 [[tool.importlinter.contracts]]
@@ -1585,18 +1606,23 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
-    "eulen.** -> eulen.chat.agent_reads",
+    "eulen.agent.** -> eulen.chat.agent_reads",
+    "eulen.retention.** -> eulen.chat.agent_reads",
+    "eulen.workspace.** -> eulen.chat.agent_reads",
     # B5: the port and the formats an attached paper's reference list is asked for in, which
     # `workspace.reference_export` speaks and fills (D3(a)).
-    "eulen.** -> eulen.chat.attachment_references",
-    "eulen.** -> eulen.chat.attachments",
-    "eulen.** -> eulen.chat.conductor",
-    "eulen.** -> eulen.chat.models",
-    "eulen.** -> eulen.chat.router",
-    "eulen.** -> eulen.chat.schemas",
-    "eulen.** -> eulen.chat.service",
-    "eulen.** -> eulen.chat.streaming",
-    "eulen.** -> eulen.chat.turn",
+    "eulen.workspace.** -> eulen.chat.attachment_references",
+    "eulen.analytics.** -> eulen.chat.attachments",
+    "eulen.workspace.** -> eulen.chat.attachments",
+    "eulen.agent.** -> eulen.chat.conductor",
+    "eulen.agent.** -> eulen.chat.models",
+    "eulen.analytics.** -> eulen.chat.models",
+    "eulen.retention.** -> eulen.chat.models",
+    "eulen.workspace.** -> eulen.chat.models",
+    "eulen.agent.** -> eulen.chat.schemas",
+    "eulen.agent.** -> eulen.chat.service",
+    "eulen.workspace.** -> eulen.chat.service",
+    "eulen.agent.** -> eulen.chat.streaming",
 ]
 
 [[tool.importlinter.contracts]]
