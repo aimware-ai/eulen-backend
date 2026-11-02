@@ -98,7 +98,6 @@ from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
 from eulen.knowledge import passages, retrieval
-from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
@@ -610,7 +609,6 @@ class TaskCollaborators:
     structured: StructuredOutput
     admission: AdmissionController
     knowledge: KnowledgeRuntime
-    firecrawl: FirecrawlClient
     notifications: NotificationStream
     notifier: Notifier
     """§17.4's two-channel deliverer (Phase 12).
@@ -1005,7 +1003,7 @@ async def _run_monitoring(
     # failure signal. What is held for the student is therefore the *ceiling* — one hosted read's
     # worst case — and what is charged is what the check actually used, which is usually nothing.
     # A deployment with no hosted fetch still checks pages the cheap rung can read.
-    firecrawl = collaborators.firecrawl
+    firecrawl = collaborators.knowledge.firecrawl
     hosted_ceiling = firecrawl.scrape_credit_bound if firecrawl.is_configured else 0
     bound = (
         collaborators.credits.vendor_credits(Vendor.FIRECRAWL, hosted_ceiling, datetime.now(UTC))

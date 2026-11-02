@@ -28,7 +28,6 @@ from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient
 from eulen.inference.runtime import InferenceRuntime
 from eulen.inference.structured import StructuredOutput
-from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.services.notifications import Notifier
 
@@ -46,7 +45,6 @@ class AgentRuntime:
     admission: AdmissionController
     credits: CreditService
     knowledge: KnowledgeRuntime
-    firecrawl: FirecrawlClient
     stream: GenerationStream
     """Per-run reattachment, keyed by a Deep Research run's or Council session's own
     id — the same mechanism `eulen/chat/streaming.py::GenerationStream` already gives
@@ -131,7 +129,6 @@ def build_agent_runtime(
         admission=inference.metered.admission,
         credits=inference.metered.credits,
         knowledge=knowledge,
-        firecrawl=knowledge.firecrawl,
         stream=stream,
         notifications=notifications,
         notifier=notifier,

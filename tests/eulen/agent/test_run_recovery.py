@@ -364,7 +364,6 @@ def _runtime(world: World, queue: Any) -> Any:
         admission=world.admission,  # type: ignore[arg-type]
         credits=world.credits,
         knowledge=world.knowledge,
-        firecrawl=None,  # type: ignore[arg-type]
         stream=world.stream,  # type: ignore[arg-type]
         notifications=world.notifications,  # type: ignore[arg-type]
         notifier=world.notifier,  # type: ignore[arg-type]
