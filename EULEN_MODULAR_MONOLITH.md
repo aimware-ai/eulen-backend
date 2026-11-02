@@ -2,7 +2,7 @@
 
 **Status:** Phase 0 complete on `main` (2026-10-28). It is the foundation Phase 1's parallel work stands on: what the system is today, where its boundaries are, how a block declares itself, which contracts hold it, which known violations are baselined, and what must be frozen before parallel work starts.
 
-**Phase 1 status (2026-10-30).** Every family in the violation catalogue is resolved, and the `layers` baseline is empty: 71 ignored imports at the end of Phase 0, **0** now (§4.3). The platform-services tier exists (§3.4). Each block's jobs name their queue, and the worker derives its registry from the manifests (WP-J, §5.2). A worker builds the ingestion runtime only when it serves an ingestion job (WP-R, §2.1). Each block's frozen surface is narrowed to what other packages actually import (WP-S, §3.2). The config-gated extensions are on the manifest (WP-E, §3.3), and a disabled block is absent everywhere (§5.3). Still open: narrowing the remaining surfaces to their target interfaces. Sections 2 to 6 below describe Phase 0's measurement; where Phase 1 changed a fact, the section says so.
+**Phase 1 status (2026-10-30).** Every family in the violation catalogue is resolved, and the `layers` baseline is empty: 71 ignored imports at the end of Phase 0, **0** now (§4.3). The platform-services tier exists (§3.4). Each block's jobs name their queue, and the worker derives its registry from the manifests (WP-J, §5.2). A worker builds the ingestion runtime only when it serves an ingestion job (WP-R, §2.1). Each block's frozen surface is narrowed to what other packages actually import (WP-S, §3.2). The config-gated extensions are on the manifest (WP-E, §3.3), and a disabled block is absent everywhere (§5.3). **WP-S part 2 (2026-11-02, #94, #95, #96 and WP-S2z):** `chat`, `knowledge` and `memory` are at their target interfaces, 45 → 38 published modules, and each entry names the blocks that consume it, so the claim in §2.3 is now held by tool for those three surfaces (§3.2, §4.1). Still open: D9's calibration run (§7). Sections 2 to 6 below describe Phase 0's measurement; where Phase 1 changed a fact, the section says so.
 
 **What it does not change.** No behaviour. The API mounts the same 140 routes from the same 19 routers in the same order, and its OpenAPI document is byte-identical (§5.5). The worker registers the same 34 jobs and the scheduler seeds the same 10 schedules. Nothing moved between packages. The one source refactor (B1, §4.3) replaced an import with the resolver its neighbours were already injected with.
 
@@ -73,7 +73,9 @@ Columns are ordered by the target layering (§3). Everything below the diagonal 
 
 - **The kernel's hubs.** `eulen.data.engine` is imported from 57 modules outside `data`, and `eulen.data.redis` from 27. Within `accounts`, `subscriptions` and `ledger` are each imported from 35 outside modules, `models` from 34, `credits` from 31, `errors` from 28 and `metering` from 21. `eulen.inference.client` is imported from 20 and `wire` from 17. These counts include the process roles. This is the kernel working as intended: every block meters, authenticates and stores through it.
 - **The surprise hub.** `eulen.analytics.vendors` is imported from 16 modules across accounts, knowledge and agent. It is the price catalogue's unit vocabulary living in a feature block (B2). Resolved in Phase 1: the vocabulary is `accounts.pricing.vendors`, beneath every importer.
-- **De facto public surfaces.** 112 modules are imported by some other package. By package: knowledge 32 (of 94 modules), accounts 20 (of 32), inference 12 (of 13), chat 10 (of 16), security 7, data 6, analytics 6, workspace 6 (of 44), memory 3, observability 3, retention 3, agent 2 (of 20), billing 2. Phase 0 freezes these exact sets (§4.1): Phase 1 can shrink them, never silently grow them. **After Phase 1 (WP-S, #78):** 108 published modules. Kernel: accounts 28 (B2 and B3 moved the vocabulary and the event port in), inference 12, security 7, data 6, observability 3. Tier: services 7. Blocks: knowledge 32, chat 10, memory 3, and agent, workspace, retention, billing and analytics 0. Every entry on every surface, kernel and block, has an importer outside its package. The last one without, the kernel's `accounts.events.activity`, stays published on purpose: it is the closed vocabulary of the kernel's event API, and every cost-ledger row carries an `Activity`. `knowledge.ingestion.bakeoff` now labels its run report with `Activity.OCR_BAKEOFF` instead of a copy of its wire value, which it had kept for a reason B3 removed: the enum used to live in analytics, above knowledge. The tooling under `tools/` imports it too. `pyproject.toml` and the module's docstring record why.
+- **De facto public surfaces.** 112 modules are imported by some other package. By package: knowledge 32 (of 94 modules), accounts 20 (of 32), inference 12 (of 13), chat 10 (of 16), security 7, data 6, analytics 6, workspace 6 (of 44), memory 3, observability 3, retention 3, agent 2 (of 20), billing 2. Phase 0 freezes these exact sets (§4.1): Phase 1 can shrink them, never silently grow them. **After Phase 1 (WP-S, #78):** 108 published modules. Kernel: accounts 28 (B2 and B3 moved the vocabulary and the event port in), inference 12, security 7, data 6, observability 3. Tier: services 7. Blocks: knowledge 32, chat 10, memory 3, and agent, workspace, retention, billing and analytics 0. Every entry on every surface, kernel and block, has an importer outside its package. The last one without, the kernel's `accounts.events.activity`, stays published on purpose: it is the closed vocabulary of the kernel's event API, and every cost-ledger row carries an `Activity`. `knowledge.ingestion.bakeoff` now labels its run report with `Activity.OCR_BAKEOFF` instead of a copy of its wire value, which it had kept for a reason B3 removed: the enum used to live in analytics, above knowledge. The tooling under `tools/` imports it too. `pyproject.toml` and the module's docstring record why. **After WP-S part 2 (#94, #95, #96, WP-S2z):** 101 published modules. The blocks are knowledge 27, chat 8 and memory 3 (§3.2), and the kernel and the tier are unchanged. Other blocks import those 38 modules along 127 importer→module edges, down from 139.
+- **For chat, knowledge and memory, the claim above is now held by tool, not by measurement** (FD3(b)). Their entries name each consuming block, so an entry whose consumer leaves fails `lint-imports` as unmatched, and a block that starts importing a published module it is not named for fails as broken (§4.1).
+- **The kernel and tier surfaces keep the `eulen.** -> X` form.** There the claim is true when measured. The tier's is also held by `tests/eulen/test_services.py`. The kernel's is held by nothing: an `eulen.**` entry is also matched by its own package's internal imports, so it cannot go unmatched.
 
 ### 2.4 Shared state
 
@@ -122,6 +124,10 @@ The two module-global hooks (`register_streams`, `register_departure`) are inver
 
 **Cross-block ORM reads**, where one block queries another's tables directly: workspace reads accounts, knowledge and chat models; agent reads chat, retention and workspace; retention reads chat and agent; memory reads chat; knowledge reads memory and workspace; analytics reads every block for the account export. Each one is an import in the baseline (§4.3), so the contracts already list them. Phase 1 put every cross-block read that ran against the layers behind a port the reader declares. The account export now takes agent's, workspace's and billing's rows from those blocks' own `account_rows` modules (D6), so no baseline entry remains for any of them. Moving the migrations into blocks is **not** proposed: one Alembic history across blocks is simpler, and the parallel-revision hazard is handled by a freeze rule (§8.1, F5).
 
+**`eulen/data/migrations/env.py` is Alembic's composition root, outside the contracts by construction** (FD5(a), 2026-11-01). Autogenerate reads `Base.metadata`, so `env.py` imports every block's models, `knowledge.external.models` among them, which no surface publishes. `eulen/data/migrations/` has no `__init__.py`, so `grimp` never sees the file and no contract describes it. That is deliberate: it is a script Alembic runs, not a module any process imports, and bringing it into the graph would mean listing it as an allowed importer on every surface. Two tests in `tests/eulen/test_package_layout.py` hold it instead:
+- `test_the_migration_environment_imports_every_mapped_model`: it imports every model, so autogenerate never proposes dropping a table;
+- `test_the_migration_environment_imports_only_mapped_models`: it imports nothing else. Every `eulen` import is a module-level `from … import`; from the kernel it takes only `Base` and the two URL helpers; and the models it imports are exactly `MAPPED_MODELS`.
+
 ---
 
 ## 3. Boundaries
@@ -145,13 +151,22 @@ Four kinds of code, and the difference is what may change and who may plug in.
 
 ### 3.2 The feature blocks
 
-Each block is one package and declares itself in its own `manifest.py` (§5). The table gives each block's de facto interface, frozen by its `protected` contract, and the narrower target its Phase 1 owner works toward. The surface column is the one in force after Phase 1 (WP-S, #78); Phase 0's set follows it where it differed.
+Each block is one package and declares itself in its own `manifest.py` (§5). The table gives each block's de facto interface, frozen by its `protected` contract, and the narrower target its Phase 1 owner works toward. The surface column is the one in force after Phase 1 (WP-S, #78; for chat, knowledge and memory, WP-S part 2); Phase 0's set follows it where it differed.
+
+**Chat, knowledge and memory are at their target** (FD1(a), 2026-11-01). The target column for those three is the evidence-based layout the founder approved for WP-S part 2, measured from the import graph. It replaced this table's earlier targets. Those targets could not be reached: they would have made two ports private, and a port is public by construction. They would also have closed 19 modules that each have a legitimate downward consumer, behind a facade with a single user. A module stays public when it is one of these:
+- a port the block declares;
+- the block's runtime;
+- an operations module other blocks call;
+- the table vocabulary other blocks query read-only;
+- a value vocabulary that crosses the boundary in a signature.
+
+Each entry names the blocks that consume it (FD3(b), §4.1).
 
 | Block | Owns (§ of the architecture) | Frozen public surface | Target interface |
 |---|---|---|---|
-| `chat` | threads, turns, attachments, streaming, post-turn jobs (§7, §8.6, §11.3) | `agent_reads`, `attachment_references`, `attachments`, `conductor`, `models`, `router`, `schemas`, `service`, `streaming`, `turn`. Phase 0's set had `ingestion` and `runtime` and neither port | `service` (thread and turn operations), `streaming` (reattachment), read-only `models` for the account export; `router` and `turn` private |
-| `knowledge` | retrieval, sources, citations, corpus, ingestion pipeline (§10) | 32 modules | `retrieval` and `sources` (the `Source` port), `corpus` and `passages` (grounding), `citations`, `ingestion.registry` and `ingestion.pipeline`, `runtime` |
-| `memory` | the memory panel and lifecycle (§11) | `lifecycle`, `models`, `service` | `service`; `lifecycle` private once B7 inverts it |
+| `chat` | threads, turns, attachments, streaming, post-turn jobs (§7, §8.6, §11.3) | 8: `agent_reads`, `attachment_references`, `attachments`, `conductor`, `models`, `schemas`, `service`, `streaming`. #78's set also had `router` and `turn`; Phase 0's had `ingestion` and `runtime` and neither port | **reached** (WP-S2a, #95): the two ports (B5, B6); `service` (the message DAG, delivery, sharing, `wire_history`), `conductor` (the turn queue's `publish_turns`, `depart`) and `streaming` (streams and events, with the SSE constants); `models` and `attachments` read-only; `schemas` (`ThreadPage`, `ThreadResponse`, the page sizes). `router` and `turn` are private |
+| `knowledge` | retrieval, sources, citations, corpus, ingestion pipeline (§10) | 27: `runtime`, `retrieval`, `sources`, `passages`, `citations`, `routing`, `scope`, `silos`, `events`; `corpus`, `models`, `lifecycle`, `reembed`, `ranking`, `text`; `ingestion.{upload, registry, runtime, metering, render}`; `external.{fetch, boundary, guard, sanitize, credibility, preprints, preprint_resolution}`. #78's set had 32 | **reached** (WP-S2b #94, WP-S2c #96): grounding a turn, the corpus, the upload door both upload stores share, and reading external content. `ingest` (a process entry), `library` (a `retrieval-sources` implementation), `ingestion.ocr` (a `document-engines` implementation), `ingestion.pipeline`, `ingestion.grobid` and `external.firecrawl` are private |
+| `memory` | the memory panel and lifecycle (§11) | 3: `lifecycle`, `models`, `service` | **reached**: `service`, `models`, and `lifecycle` as the judge's vocabulary `chat.jobs` drives. B7 moved the turn-row rules into `chat.jobs` rather than into `memory`, so `lifecycle` stays public (FD2(a)) |
 | `agent` | Deep Research, Council, tasks, skills, study groups (§12–§16.5) | none to other blocks. Phase 0's set was `models` and `skills`; B6 and D6 replaced both readers with ports | reached: the query interface over runs is `chat.agent_reads` (B6), and the skill catalogue read is beneath `chat` |
 | `workspace` | Library, Writer, cards, diagrams, exports, reference managers (§16) | none to other blocks. Phase 0's set was `card_generation`, `cards`, `diagrams`, `models`, `pagination` and `reference_export` | reached: card sets, Library reads and reference lists are behind D3(a)'s ports, and `diagrams` and `pagination` are on the tier (B5) |
 | `retention` | Dashboard, streak, recap (§17) | — (B4 moved delivery, its rows and the task-label rule beneath the blocks) | — |
@@ -238,7 +253,7 @@ A twelfth package, `eulen/services/`, holds the code two or more blocks need and
    - `observability`
 
    "Exhaustive" means a new top-level package or module fails until it is placed.
-3. **Fourteen surface contracts** (protected), one per package. Another package may import only that package's frozen public modules (§3.2). The process roles and the registry are allowed to import everything.
+3. **Fourteen surface contracts** (protected), one per package. Another package may import only that package's frozen public modules (§3.2). The process roles and the registry are allowed to import everything. **`chat`, `knowledge` and `memory` name each entry's consumers** (`"eulen.agent.** -> eulen.chat.conductor"`, FD3(b)). An `eulen.** -> X` entry is also matched by `X`'s own block, so it can never go unmatched. A scoped entry can, and it does when its consumer leaves; a block it does not name breaks the contract. Both directions were mutation-checked when the form was adopted (WP-S2z).
 4. **Five extension-point contracts** (independence): academic providers, retrieval sources, reference-manager vendors, document engines, export renderers.
 
 `TYPE_CHECKING` imports count. `tests/eulen/test_package_layout.py` still holds the two cross-cutting packages by reading each file's own import statements. The `layers` contract now holds the same rule more strictly, indirect imports included, and whether to retire the older check is D8.
@@ -249,7 +264,7 @@ Both directions were checked when the contracts were written: all 20 hold on `ma
 
 - **Resolving a violation:** remove its `ignore_imports` line in the same change. A stale line fails the run (`unmatched_ignore_imports_alerting = error`), so forgetting is impossible.
 - **Adding a violation:** never. A change that needs a new upward import is a design question for the block's owner and the kernel's, not a baseline entry.
-- **Growing a surface:** an edit to that package's `ignore_imports`, in the pull request that needs it, with the reason in the description.
+- **Growing a surface:** an edit to that package's `ignore_imports`, in the pull request that needs it, with the reason in the description. On the scoped surfaces (chat, knowledge, memory), a new *consumer* of an already-published module is the same edit: one line naming that block. A consumer that stops importing a module removes its line, or the run fails as unmatched.
 - **A new module or package:** give it a layer. The contract is exhaustive, so it fails until you do.
 
 ### 4.3 The violation catalogue
@@ -410,6 +425,14 @@ These were open while Phase 0 was written. The founder decided all nine on 2026-
 - **WP-R (a):** described in §2.1.
 - **`eulen/inference/prompt.py`'s docstring pointer** to the diagram module's old path is left as it is until the next hold-record re-measure. The module is fingerprinted and has no `_MODEL_FACING` extractor, so editing any of its text stales the record (D9's mechanism). The stale pointer is tracked here so it is not forgotten.
 
+**Decided 2026-11-01, founder, on the WP-S part 2 plan's five open decisions (FD1–FD5):**
+
+- **FD1 (a):** the evidence-based 38-module target replaces §3.2's earlier targets (§3.2).
+- **FD2 (a):** `memory.lifecycle` stays public, as the judge's vocabulary `chat.jobs` drives.
+- **FD3 (b):** the chat, knowledge and memory surfaces name each entry's consumer blocks (§4.1). The kernel and tier surfaces keep `eulen.**`.
+- **FD4 (a):** WP-S2c merged before D9's calibration run, so its edits to two D7 modules (`agent/tasks.py`, `workspace/card_generation.py`) cost no re-measure. **D9's run is still to come and still needs the founder's approval.**
+- **FD5 (a):** `migrations/env.py` is recorded as Alembic's composition root, outside the graph by construction and held by test (§2.5).
+
 ---
 
 ## 8. Phase 1
@@ -449,6 +472,6 @@ Each package has one owner and a stated set of files. The order is constrained o
 | WP-J | the queue class into the manifest, so the worker derives `QUEUE_FUNCTIONS` (the `JobQueue` enum moves beneath the blocks) | — | `eulen/worker.py`, serial | **done** (#69, #71) |
 | WP-R | per-block startup hooks, so each role builds only what it serves | WP-J | the process roles, serial | **done** (#77) |
 | WP-E | config-gated extensions onto the manifest's availability (§3.3) | D5, WP-B2 | `knowledge/runtime.py` | **done** (#84): every extension declared on its block's manifest, reported by the role that builds it; D5's (a) list is hosted OCR |
-| WP-S | each block narrows its frozen surface to its target interface (§3.2) | that block's B-items | that block only | **started** (#78): every block surface narrowed to its outside importers; narrowing to the target interfaces (§3.2) remains |
+| WP-S | each block narrows its frozen surface to its target interface (§3.2) | that block's B-items | that block only | **done**. #78 narrowed every block surface to its outside importers. Part 2 brought chat, knowledge and memory to their target interfaces (§3.2), with scoped entries: S2a #95, S2b #94, S2c #96, and S2z. Every other block's surface was already empty |
 
 **What parallelises safely from day one:** WP-B10, WP-B11, WP-B6, WP-B9 (once D6 is decided) and each block's WP-S. **What is serial:** the kernel packages and the tier (WP-B2 → WP-B3 → WP-P → WP-B4), and WP-J then WP-R, which own the process roles. WP-B5 also waits for WP-P, because the renderer it moves has nowhere to go until the tier exists.
