@@ -96,19 +96,6 @@ named id belonging to another student a document that does not exist for this on
 document's kind whichever rung finds it (`sources.disclosure_for`).
 """
 
-RETRIEVABLE_KINDS: Final[tuple[DocumentKind, ...]] = (
-    DocumentKind.BOOK,
-    DocumentKind.USER_UPLOAD,
-    DocumentKind.PAPER,
-    DocumentKind.WEB,
-)
-"""Every kind a saved Library item can stand for: a book-library chapter, the student's own
-upload or imported reference, a retrieved paper, a cached page. What a caller that reads one
-named item directly — card generation from a Library item — admits; retrieval itself reads
-each through the rung that holds it. A fixed tuple rather than "all kinds", so a kind added
-later is a deliberate decision to make it readable this way, not a silent widening.
-"""
-
 LEXICAL_QUERY_CHARACTERS: Final = 4_000
 """The most of a turn the lexical arm searches for (`_lexical_query`).
 
@@ -848,7 +835,6 @@ def book_library_visual(
 __all__ = [
     "BOOK_KINDS",
     "PERSONAL_KINDS",
-    "RETRIEVABLE_KINDS",
     "SAVED_KINDS",
     "CorpusSource",
     "VisualPageSource",
