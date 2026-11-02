@@ -24,6 +24,11 @@ an enum with three members is not.
 means "what this student is studying", which the account already knows; a Library item or
 an attachment named without an id is a narrowing that narrows to nothing, and a turn
 scoped to nothing would retrieve nothing while looking like it had been scoped.
+
+**A scope the student cannot use is refused at submission, from here** (`unavailable_scope_ids`).
+The conductor asks before a turn is queued; the Library rungs (`library.resolve_scope`) resolve
+an item to its document through the same lookup, `_standing_for`, so the two cannot disagree
+about what an item stands for.
 """
 
 from __future__ import annotations
@@ -32,6 +37,11 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+
+from sqlalchemy import column, or_, select, table
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge.models import CorpusDocument
 
 COURSE_CONTEXT: str = "course_context"
 """The one non-identifier token §10.6 admits.
@@ -133,6 +143,59 @@ def of(kind: str | None, ids: Sequence[uuid.UUID] | None) -> Scope | None:
     return Scope(kind=resolved, ids=identifiers)
 
 
+_LIBRARY_ITEMS = table(
+    "library_items", column("id"), column("user_id"), column("bookmarked_document_id")
+)
+"""`library_items`, referenced **by name rather than by import**, as `lifecycle.py` references
+`message_citations`: `workspace` depends on `knowledge`, and the retrieval path must not invert
+that. Only the three columns that resolve a scope identifier to a document."""
+
+
+async def _standing_for(
+    session: AsyncSession, identifiers: tuple[uuid.UUID, ...], user_id: uuid.UUID
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Each Library identifier, and the document it stands for (`resolve_scope`)."""
+    found = await session.execute(
+        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
+            _LIBRARY_ITEMS.c.id.in_(identifiers), _LIBRARY_ITEMS.c.user_id == user_id
+        )
+    )
+    standing = {row.id: row.bookmarked_document_id or row.id for row in found}
+    return {identifier: standing.get(identifier, identifier) for identifier in identifiers}
+
+
+async def unavailable_scope_ids(
+    session: AsyncSession, scope: Scope | None, *, user_id: uuid.UUID
+) -> tuple[uuid.UUID, ...]:
+    """The identifiers in a Library-item `scope` that this student cannot read, in the order given.
+
+    Checked when a turn is submitted, so a scope that could only ever step aside as
+    `scope_excluded` is refused while the student can still act on it. **One answer for every
+    reason**: an item that does not exist, that is another student's, that was deleted, or whose
+    document is not cleared for use (§10.3.1) is the same entry here. Telling them apart would
+    let a student probe which identifiers belong to someone else. It is the predicate
+    retrieval applies (`ranking.eligible`): cleared, and ownerless or the student's own.
+    """
+    if scope is None or scope.kind is not ScopeKind.LIBRARY_ITEM:
+        return ()
+    standing_for = await _standing_for(session, scope.ids, user_id)
+    readable = set(
+        await session.scalars(
+            select(CorpusDocument.id).where(
+                CorpusDocument.id.in_(tuple(set(standing_for.values()))),
+                CorpusDocument.licence_cleared_at.is_not(None),
+                or_(
+                    CorpusDocument.owner_user_id.is_(None),
+                    CorpusDocument.owner_user_id == user_id,
+                ),
+            )
+        )
+    )
+    return tuple(
+        identifier for identifier, document in standing_for.items() if document not in readable
+    )
+
+
 __all__ = [
     "COURSE_CONTEXT",
     "EmptyScopeError",
@@ -140,4 +203,5 @@ __all__ = [
     "ScopeKind",
     "UnscopedIdsError",
     "of",
+    "unavailable_scope_ids",
 ]
