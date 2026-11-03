@@ -10,6 +10,8 @@ that `build` cannot run without it.
 from __future__ import annotations
 
 import re
+import tomllib
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +69,20 @@ def test_both_audits_read_every_platforms_pins_not_the_runners() -> None:
         command = _command("audit", audit)
         assert command.startswith(f'for requirements in "$RUNNER_TEMP"/audit-{name}-*.txt; do')
         assert '--requirement "$requirements"' in command, name
+
+
+def test_the_lock_pins_one_release_of_each_package_on_every_platform() -> None:
+    """#98's other half: the lock forked `transformers` into 5.8.1 for macOS and 5.16.1 for
+    everywhere else, and the macOS release carried two advisories nobody saw. A fork like that
+    is a release this project runs somewhere without having chosen it, so it fails here and is
+    unified or decided. Two builds of one release are not a fork: the local label after `+`
+    names a build (`torch 2.14.1` for macOS, `2.14.1+cpu` from the CPU index elsewhere)."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    releases: dict[str, set[str]] = defaultdict(set)
+    for package in lock["package"]:
+        releases[package["name"]].add(package["version"].split("+")[0])
+
+    assert {name: sorted(seen) for name, seen in releases.items() if len(seen) > 1} == {}
 
 
 def test_both_audits_read_every_package_and_use_the_pinned_scanner() -> None:
