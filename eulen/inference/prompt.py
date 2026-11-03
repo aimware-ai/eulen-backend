@@ -141,7 +141,7 @@ DIAGRAMS: Final = (
     "format or explain how the diagram is drawn."
 )
 """§16.4.1: a diagram is a specification in text, which the model must write in the one
-shape Eulen validates, draws and exports (`eulen/workspace/diagrams.py`).
+shape Eulen validates, draws and exports (`eulen/services/diagrams.py`).
 
 Here rather than in any one surface's prompt because every surface that answers in prose —
 chat, Council, Deep Research, agent tasks — shares region A, and a diagram is as useful in a
