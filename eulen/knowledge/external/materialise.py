@@ -173,6 +173,25 @@ def _digest(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+def _changes(
+    document: CorpusDocument, candidate: ExternalCandidate, *, digest: str, preprint: bool
+) -> bool:
+    """Whether meeting this stored document again writes anything to it.
+
+    These are the three things `materialise`'s reuse branch can change: the preprint label, the
+    body (a digest that differs, or none recorded yet) and the title. A fourth there needs a
+    fourth here. Missing one would corrupt nothing, because the write still happens, but it
+    would happen without `corpus.lock_lexeme_statistics` held first, and that order is what
+    the lock is for.
+    """
+    title = candidate.title.strip()
+    return (
+        document.preprint != preprint
+        or document.content_sha256 != digest
+        or bool(title and document.title != title)
+    )
+
+
 async def materialise(
     session: AsyncSession,
     candidate: ExternalCandidate,
@@ -207,6 +226,13 @@ async def materialise(
     # silence must not decide the label either way.
     preprint = is_preprint(candidate.canonical_id) or candidate.registrant_preprint is True
     chunks: Sequence[CorpusChunk]
+
+    if document is None or _changes(document, candidate, digest=digest, preprint=preprint):
+        # Before this candidate's first write, so the turn holds no document, chunk or
+        # statistics row while it waits
+        # (`corpus.lock_lexeme_statistics`). A stored, unchanged result writes nothing and
+        # waits for no one.
+        await corpus.lock_lexeme_statistics(session)
 
     if document is None:
         document = await corpus.add_document(
@@ -383,10 +409,11 @@ async def _materialise_isolated(
 ) -> tuple[Passage, ...]:
     """`materialise` in a SAVEPOINT, once more if another turn wrote the document first.
 
-    A retry rather than a loop, because the race resolves in one step: the losing insert
-    waited on the document's primary key until the winner committed, so a second attempt
-    finds that document and takes the reuse path. A second conflict is not this race, and
-    propagates.
+    A retry rather than a loop, because the race resolves in one step. The loser read no
+    document, waited until the winner committed, and its insert then met the winner's key, so
+    a second attempt finds that document and takes the reuse path. Where it waits is
+    `corpus.lock_lexeme_statistics`, which `materialise` takes before inserting. A second
+    conflict is not this race, and propagates.
     """
 
     async def attempt() -> tuple[Passage, ...]:

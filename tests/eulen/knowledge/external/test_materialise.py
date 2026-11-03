@@ -768,8 +768,9 @@ async def test_a_document_another_turn_is_writing_is_reused_rather_than_lost(
     database: Database,
 ) -> None:
     """**Two turns meeting one uncached paper at the same moment.** The second finds no
-    document, inserts, and waits on the primary key until the first commits. It must then
-    reuse what the first wrote — not log a failure and lose the passage."""
+    document and waits, on the statistics lock it takes before inserting, until the first
+    commits. Its insert then meets the first's key. It must then reuse what the first wrote —
+    not log a failure and lose the passage."""
     item = candidate("doi:10.1/shared")
 
     async def second_turn() -> tuple[Passage, ...]:
