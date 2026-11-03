@@ -200,12 +200,17 @@ of every turn's measured cost rather than a turn of their own.
 """
 
 UNIT_ATTEMPTS: Final = 3
-"""How many times a unit is run when the provider was unavailable for it.
+"""How many times a unit is run when the provider was unavailable for it, or answered nothing.
 
 A multi-hour measurement must not be lost to a provider's bad minute, and a unit is a fresh
-thread, so running it again measures the same turns. Only that one error is repeated: a
-unit that failed any other way failed for a reason running it again would not change.
-Turns of an attempt that failed are never indexed, so they cannot reach a record.
+thread, so running it again measures the same turns. Two errors are repeated (`RETRIED`).
+`provider_unavailable` is the bad minute. `empty_response` is a call that completed with no
+answer text and no tool call. The student is charged nothing, the hold is released, and the
+student's own message is kept so that their edit is the retry (`ErrorCode.EMPTY_RESPONSE`).
+A turn that answered on its next attempt is therefore the turn a student pays for. Runs
+41667618582 and 41691030415 each lost the whole measurement to one such turn. A unit that
+failed any other way failed for a reason running it again would not change. Turns of an
+attempt that failed are never indexed, so they cannot reach a record.
 
 Three rather than two because the first full run lost a unit to a transient availability
 failure twice in a row, and the cost of the third attempt is a rounding error against
@@ -214,6 +219,9 @@ twice would add a few percent, while a run that ends incomplete is four hours sp
 nothing and a measurement that cannot be calibrated from (`derive` refuses it)."""
 
 PROVIDER_UNAVAILABLE: Final = "provider_unavailable"
+EMPTY_RESPONSE: Final = "empty_response"
+RETRIED: Final = tuple(f": {code}" for code in (PROVIDER_UNAVAILABLE, EMPTY_RESPONSE))
+"""How a failure `UNIT_ATTEMPTS` repeats ends: `_run_unit` names a turn's error code last."""
 
 DEFAULT_SEED: Final = 20260921
 DEFAULT_CONCURRENCY: Final = 4
@@ -1319,9 +1327,7 @@ async def measure(
                                             scenario=scenario,
                                             user_id=students[key],
                                         )
-                                        if failure is None or not failure.endswith(
-                                            f": {PROVIDER_UNAVAILABLE}"
-                                        ):
+                                        if failure is None or not failure.endswith(RETRIED):
                                             break
                             except Exception as error:
                                 reason = f"{error!r}{_origin(error)}"
