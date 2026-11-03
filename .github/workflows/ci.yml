@@ -914,14 +914,14 @@ jobs:
   # ran a test. Isolating untrusted code by *topology* rather than by policy is the stronger
   # arrangement anyway — the job cannot read a secret because it is never given one.
   #
-  # **Seventeen modules need what a pull request cannot have**, and they are ignored by name:
-  # sixteen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
+  # **Eighteen modules need what a pull request cannot have**, and they are ignored by name:
+  # seventeen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
   # real bucket, and `test_live_provider.py` is §32.10's reproduction against the real route.
-  # The sixteen include the modules that name `storage`/`storage_settings` directly and the
-  # ones that take `bucket`, `stored`, `with_storage` or `written`, which are built on it.
+  # The seventeen include the modules that name it, `storage` or `storage_settings` directly and
+  # the ones that take `bucket`, `stored`, `with_storage` or `written`, which are built on it.
   # Every other test runs. The coverage *report* is printed and the floor is not enforced, for
   # the reason a scoped dispatch skips it too: one aggregate percentage over a suite with those
-  # seventeen omitted measures the omission. `test` enforces the floor on `main`, against the
+  # eighteen omitted measures the omission. `test` enforces the floor on `main`, against the
   # full suite, before anything is released.
   #
   # The ignores are derived from the source in `tests/eulen/test_ci_live_provider.py` — a module

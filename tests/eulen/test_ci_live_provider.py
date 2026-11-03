@@ -205,9 +205,9 @@ CREDENTIAL_MODULES = {
 }
 """Every module that cannot run without a real bucket or the live provider.
 
-Sixteen of them reach a fixture that skips when the four variables are absent — not only the
-five that name one directly, since `bucket`, `stored`, `with_storage` and `written` are built
-on `object_storage_environment` and inherit its skip. The seventeenth,
+Seventeen of them reach a fixture that skips when the four variables are absent — not only the
+eleven that name one directly, since `bucket`, `stored`, `with_storage` and `written` are built
+on `object_storage_environment` and inherit its skip. The eighteenth,
 `test_live_provider.py`, is §32.10's reproduction against the real route. A pull request
 reaches none of them; the `test` job reaches all of them with the credentials present.
 
