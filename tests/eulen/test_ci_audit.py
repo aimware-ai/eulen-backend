@@ -29,13 +29,14 @@ def _step(job: str, name: str) -> dict[str, Any]:
 
 
 def _command(job: str, name: str) -> str:
-    return " ".join(str(_step(job, name)["run"]).split())
+    """The step's script on one line, with the shell's `\\` line continuations removed."""
+    return " ".join(str(_step(job, name)["run"]).replace("\\\n", " ").split())
 
 
 def test_the_deployed_set_is_audited_with_no_exception() -> None:
     command = _command("audit", "pip-audit the deployed set")
 
-    assert "audit-deployed.txt" in command
+    assert '"$RUNNER_TEMP"/audit-deployed-*.txt' in command
     assert "--ignore-vuln" not in command
 
 
@@ -47,7 +48,25 @@ def test_the_deployed_set_is_what_the_images_install() -> None:
     assert "uv sync --frozen --group ingest" in procfile
     assert "uv sync --frozen " in procfile
     assert "--no-dev --group ingest" in export
-    assert "audit-deployed.txt" in export
+    assert "export-deployed.txt" in export
+
+
+def test_both_audits_read_every_platforms_pins_not_the_runners() -> None:
+    """#98: a marker false on the Linux runner made pip-audit skip the line, so both exports go
+    through `tools/audit_requirements.py`, and each audit loops over every file it writes."""
+    export = _command("audit", "Export the deployed set and every group")
+
+    for name, audit in (
+        ("deployed", "pip-audit the deployed set"),
+        ("all-groups", "pip-audit every dependency group"),
+    ):
+        assert (
+            "python tools/audit_requirements.py "
+            f'"$RUNNER_TEMP/export-{name}.txt" "$RUNNER_TEMP/audit-{name}"'
+        ) in export, name
+        command = _command("audit", audit)
+        assert command.startswith(f'for requirements in "$RUNNER_TEMP"/audit-{name}-*.txt; do')
+        assert '--requirement "$requirements"' in command, name
 
 
 def test_both_audits_read_every_package_and_use_the_pinned_scanner() -> None:

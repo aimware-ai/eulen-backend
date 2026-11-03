@@ -506,12 +506,25 @@ jobs:
       #
       # The scanner is pinned by version for the same reason the lockfile is pinned by hash:
       # an audit whose findings move with the tool is not one whose pass means anything.
+      #
+      # **Every platform's pins, not this runner's (#98).** An exported line keeps its
+      # environment marker, and pip-audit silently skips a line whose marker is false on the
+      # machine it runs on. This job runs on Linux, so macOS `transformers` 5.8.1 was never read
+      # and its two advisories went unreported. `tools/audit_requirements.py` removes the
+      # markers and splits the result into files that pin each package at most once, because
+      # the scanner refuses a package pinned twice and `torch` is locked as one build for macOS
+      # and another for everywhere else. `-1.txt` holds every package; later files hold the
+      # other builds.
       - name: Export the deployed set and every group
         run: |
           uv export --frozen --no-dev --group ingest --no-hashes --no-emit-project \
-            --output-file "$RUNNER_TEMP/audit-deployed.txt"
+            --output-file "$RUNNER_TEMP/export-deployed.txt"
           uv export --frozen --all-groups --no-hashes --no-emit-project \
-            --output-file "$RUNNER_TEMP/audit-all-groups.txt"
+            --output-file "$RUNNER_TEMP/export-all-groups.txt"
+          uv run --no-project --python 3.13 python tools/audit_requirements.py \
+            "$RUNNER_TEMP/export-deployed.txt" "$RUNNER_TEMP/audit-deployed"
+          uv run --no-project --python 3.13 python tools/audit_requirements.py \
+            "$RUNNER_TEMP/export-all-groups.txt" "$RUNNER_TEMP/audit-all-groups"
 
       # **OSV, and `--strict`, for both runs.** pip-audit's default source is PyPI's own
       # advisory feed, and measured against this lock it is the weaker one twice over: it did
@@ -521,10 +534,11 @@ jobs:
       # silently and with it fails. `--strict` here turns "could not be audited" into a
       # failure rather than a warning, which is what makes a pass mean the whole set.
       - name: pip-audit the deployed set
-        run: >-
-          uvx --from "pip-audit==2.10.1" pip-audit
-          --requirement "$RUNNER_TEMP/audit-deployed.txt"
-          --no-deps --disable-pip --strict -s osv
+        run: |
+          for requirements in "$RUNNER_TEMP"/audit-deployed-*.txt; do
+            uvx --from "pip-audit==2.10.1" pip-audit --requirement "$requirements" \
+              --no-deps --disable-pip --strict -s osv
+          done
 
       # The two ignores below are the only accepted advisories, both without a published fix
       # and both reachable only from development trees (neither package is in the deployed
@@ -537,12 +551,13 @@ jobs:
       # this job. Review both by 2026-11-18, or as soon as either project ships a fixed
       # release: an exception without a date is a decision nobody is asked to revisit.
       - name: pip-audit every dependency group
-        run: >-
-          uvx --from "pip-audit==2.10.1" pip-audit
-          --requirement "$RUNNER_TEMP/audit-all-groups.txt"
-          --no-deps --disable-pip --strict -s osv
-          --ignore-vuln PYSEC-2026-2447
-          --ignore-vuln PYSEC-2026-3046
+        run: |
+          for requirements in "$RUNNER_TEMP"/audit-all-groups-*.txt; do
+            uvx --from "pip-audit==2.10.1" pip-audit --requirement "$requirements" \
+              --no-deps --disable-pip --strict -s osv \
+              --ignore-vuln PYSEC-2026-2447 \
+              --ignore-vuln PYSEC-2026-3046
+          done
 
   type-check:
     name: Type check
