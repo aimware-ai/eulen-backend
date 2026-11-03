@@ -935,10 +935,11 @@ def test_measure_never_puts_more_actions_on_a_student_than_the_product_allows(
     ("failure", "attempts", "listed"),
     [
         ("chem turn 2: provider_unavailable", calibration.UNIT_ATTEMPTS, 1),
+        ("chem turn 2: empty_response", calibration.UNIT_ATTEMPTS, 1),
         ("chem turn 2: rate_limited", 1, 1),
     ],
 )
-def test_only_an_unavailable_provider_is_run_again(
+def test_only_an_unavailable_provider_or_an_empty_answer_is_run_again(
     api_settings: AppSettings,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -946,8 +947,10 @@ def test_only_an_unavailable_provider_is_run_again(
     attempts: int,
     listed: int,
 ) -> None:
-    """A provider's bad minute must not cost a multi-hour measurement its unit; anything
-    else failed for a reason a second run would not change, and is listed as it was."""
+    """A provider's bad minute, or a call that completed with no answer, must not cost a
+    multi-hour measurement its unit. Neither is charged, and the student's retry is the turn
+    they pay for. Anything else failed for a reason a second run would not change, and is
+    listed as it was."""
     from tests.tools.product_path import Provider, harness_settings, recorded_route
 
     settings = harness_settings(api_settings)
