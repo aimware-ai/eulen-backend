@@ -1053,6 +1053,13 @@ paths = [
     "eulen/agent/toolloop.py",
     "eulen/chat/compaction.py",
     "eulen/chat/titles.py",
+    # D7's three declarations: an agent task's monitoring digest and deadline-prep framing, the
+    # Writer's drafting request and the card-generation request. Each was declared in Phase 1 and
+    # measured with the request path's own tokenizer, and listed in its block's `prompts`. They join
+    # this list in D9's calibration run, for the reason the seven above did.
+    "eulen/agent/tasks.py",
+    "eulen/workspace/card_generation.py",
+    "eulen/workspace/drafting.py",
 ]
 
 # ---------------------------------------------------------------------------
