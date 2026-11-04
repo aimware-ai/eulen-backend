@@ -1316,16 +1316,17 @@ The commit that records a re-measurement carries those bytes; `git show <that br
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
 it produced is committed here.
 
-**The measurement in force** is run `39805817397` — measured 2026-10-22 at `9961d6f`
-(`fix/tier2-followups`), with a clean tree, 108 units and 324 turns, 2,008 model calls, **no failed
-unit** — for provider `deepinfra`, model `deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. It
-derives to holds of **3 / 6 / 6** credits at Low / Medium / High, with a post-turn retention of 1. It
-supersedes run `39650097952` (2026-10-21 at `5f29390`, PR #21), whose holds were 4 / 6 / 6: this
-branch changed what `knowledge/routing.py` and `knowledge/citations.py` send, and added the router's
-output bound to the cost settings, which the staleness gate refuses to hold against an older record.
-Run `39647114871` (3 / 5 / 6, PR #22) was never in force. 108 real turns per dial put the 95th
-percentile between two of them, so a hold moves by up to a credit from one run to the next on either
-count. The committed record is the number in force rather than any figure quoted here.
+**The measurement in force** is run `41823358126` — measured 2026-11-04 at `66231864`
+(`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,
+**no failed unit** — for provider `deepinfra`, model `deepseek-ai/DeepSeek-V4-Flash-0731`, tier
+`standard`. It derives to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
+retention of 1. It supersedes run `40890174387` (2026-10-29 at `052e6d40`, PR #64), whose holds were
+3 / 6 / 7: this branch added `agent/tasks.py`, `workspace/card_generation.py` and
+`workspace/drafting.py` to the fingerprinted modules and corrected a docstring in
+`inference/prompt.py`, which the staleness gate refuses to hold against an older record. 108 real
+turns per dial put the 95th percentile between two of them, so a hold moves by up to a credit from
+one run to the next on either count. The committed record is the number in force rather than any
+figure quoted here.
 
 **A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
