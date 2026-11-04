@@ -364,6 +364,43 @@ async def add_chunk(
     return chunk
 
 
+_LEXEME_STATISTICS_LOCK: Final = "corpus-lexeme-statistics"
+"""What `lock_lexeme_statistics` is keyed on: the shared corpus's statistics as a whole."""
+
+
+async def lock_lexeme_statistics(session: AsyncSession) -> None:
+    """Take the shared lexeme statistics for this transaction, before writing any of them.
+
+    **Why every writer takes one lock first.** A chunk's words are one upsert into
+    `corpus_lexeme_frequencies` and its total another into `corpus_lexeme_totals`, and a writer
+    holds each row it counted until it commits. Two writers that each count more than one
+    chunk then take the same rows in opposite orders, and Postgres breaks the cycle by aborting
+    one of them (hold-calibration run 41648773612, 2026-11-03: a turn lost an external result to
+    it). Taken first, this lock means a statistics row is only ever held by the one transaction
+    holding the lock, so those rows can no longer be part of a cycle. Writers of one
+    configuration already waited for each other, on its total row from their first chunk to
+    their commit. They now wait before their first row instead of in the middle of their own.
+
+    **One lock for the whole corpus, not one per configuration**, because a chunk's
+    configuration follows its own text (`text.configuration`'s `sample`), so one transaction can
+    count chunks in both. Two per-configuration locks taken in chunk order would be a cycle of
+    their own. The price is that an Arabic writer now also waits for an English one.
+
+    **A caller that writes more than statistics takes it before its first corpus write**
+    (`external.materialise`). A turn that inserted a document and then waited here would hold
+    that document's key while the holder might be about to write the same document.
+
+    Transaction-scoped (`pg_advisory_xact_lock`), so it ends with the commit or the rollback and
+    there is nothing to release. Taking it again in the same transaction returns at once, so
+    each writer takes it without knowing whether its caller already has. Keyed the way
+    `workspace/jobs.py` keys a student's imports.
+    """
+    await session.execute(
+        sql_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": _LEXEME_STATISTICS_LOCK},
+    )
+
+
 async def _count_in(session: AsyncSession, *, configuration: str, body: str) -> None:
     """One chunk's lexemes, counted into `corpus_lexeme_frequencies` and its total.
 
@@ -395,7 +432,11 @@ async def _count_in(session: AsyncSession, *, configuration: str, body: str) -> 
     `regconfig` cast is wanted, `:name` where a text value is — because one parameter used
     in both positions is typed by the cast and then fails every text comparison beside it
     (`operator does not exist: text = regconfig`, measured).
+
+    **Under `lock_lexeme_statistics`**, taken here before either statement, so every writer
+    holds it before it holds a statistics row.
     """
+    await lock_lexeme_statistics(session)
     await session.execute(
         sql_text(
             """
@@ -441,10 +482,25 @@ async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.U
     positive count. A phantom decrement — a chunk written around `add_chunk` and later
     retired — can take a real row to zero early and no further, which is the smallest
     distortion that invariant's violation can cause.
+
+    **Under `lock_lexeme_statistics`, and only where a counted chunk departs.** A student's
+    own document was never counted, so its retirement touches no statistics row. Without
+    that check its supersession or purge would wait behind a book's ingestion for nothing.
     """
     if not chunk_ids:
         return
     parameters = {"ids": list(chunk_ids)}
+    counted = await session.scalar(
+        sql_text(
+            "SELECT EXISTS (SELECT 1 FROM corpus_chunks AS c "
+            "JOIN corpus_documents AS d ON d.id = c.document_id AND d.owner_user_id IS NULL "
+            "WHERE c.id IN :ids AND c.superseded_at IS NULL AND c.search_config IS NOT NULL)"
+        ).bindparams(bindparam("ids", expanding=True)),
+        parameters,
+    )
+    if not counted:
+        return
+    await lock_lexeme_statistics(session)
     # Only chunks `_count_in` counted: those of a document that belongs to no one.
     # The lexemes being retired, one row per (configuration, lexeme) with the number of
     # departing chunks carrying it — the count matters because one `UPDATE` matches each
@@ -737,6 +793,7 @@ __all__ = [
     "chunk_texts",
     "chunk_texts_readable",
     "coverage",
+    "lock_lexeme_statistics",
     "retire_chunk_lexemes",
     "storable_embedding",
 ]

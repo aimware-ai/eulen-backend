@@ -37,7 +37,7 @@ from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind
-from tests.conftest import until_waiting_on_a_lock
+from tests.conftest import LOCK_WAIT_TIMEOUT_SECONDS, until_waiting_on_a_lock
 
 NOW = datetime(2026, 8, 28, 12, 0, tzinfo=UTC)
 
@@ -768,8 +768,9 @@ async def test_a_document_another_turn_is_writing_is_reused_rather_than_lost(
     database: Database,
 ) -> None:
     """**Two turns meeting one uncached paper at the same moment.** The second finds no
-    document, inserts, and waits on the primary key until the first commits. It must then
-    reuse what the first wrote — not log a failure and lose the passage."""
+    document and waits, on the statistics lock it takes before inserting, until the first
+    commits. Its insert then meets the first's key. It must then reuse what the first wrote —
+    not log a failure and lose the passage."""
     item = candidate("doi:10.1/shared")
 
     async def second_turn() -> tuple[Passage, ...]:
@@ -798,6 +799,75 @@ async def test_a_document_another_turn_is_writing_is_reused_rather_than_lost(
             .where(CorpusDocument.id == document_identity("doi:10.1/shared"))
         )
     assert documents == 1
+
+
+async def test_two_turns_meeting_one_new_document_take_turns_rather_than_deadlocking(
+    database: Database,
+) -> None:
+    """**The second cycle the corpus statistics allowed.** The first turn has written one result,
+    so it holds the statistics rows it counted. The second writes a document the first has not
+    reached yet, then waits for those rows. The first then meets that same document and waits on
+    the key the second holds. Each waits for the other, and Postgres aborts one. The second must
+    wait before it writes anything, so the first writes the document and the second reuses it."""
+    shared = candidate("doi:10.1/shared")
+
+    async def second_turn() -> tuple[Passage, ...]:
+        async with database.session() as session:
+            return await materialise_all(
+                session,
+                [shared],
+                disclosure=SourceKind.ACADEMIC.disclosure,
+                english_configuration="english",
+                arabic_configuration="arabic",
+                now=NOW,
+            )
+
+    async with database.session() as first:
+        await write(first, candidate("doi:10.1/first"))
+        racing = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+        await write(first, shared)
+    passages = await racing
+
+    assert passages
+    assert {p.document_id for p in passages} == {document_identity("doi:10.1/shared")}
+    async with database.session() as session:
+        documents = await session.scalar(
+            select(func.count())
+            .select_from(CorpusDocument)
+            .where(CorpusDocument.id == document_identity("doi:10.1/shared"))
+        )
+    assert documents == 1
+
+
+async def test_a_turn_that_only_reuses_stored_results_does_not_wait_for_a_writer(
+    database: Database,
+) -> None:
+    """A turn whose results are all stored and unchanged writes nothing, so it must not queue
+    behind a writer: another turn's new pages, or a book being ingested with its embedding calls
+    inside the transaction. Whatever orders the writers must be taken before a write, never at
+    the start of every turn."""
+    stored = candidate("doi:10.1/stored")
+    async with database.session() as setup:
+        await write(setup, stored)
+
+    async def reusing_turn() -> tuple[Passage, ...]:
+        async with database.session() as session:
+            return await materialise_all(
+                session,
+                [stored],
+                disclosure=SourceKind.ACADEMIC.disclosure,
+                english_configuration="english",
+                arabic_configuration="arabic",
+                now=NOW,
+            )
+
+    async with database.session() as writer:
+        await write(writer, candidate("doi:10.1/new"))
+        passages = await asyncio.wait_for(reusing_turn(), timeout=LOCK_WAIT_TIMEOUT_SECONDS)
+
+    assert passages
+    assert {p.document_id for p in passages} == {document_identity("doi:10.1/stored")}
 
 
 @pytest.mark.parametrize("kind", [DocumentKind.PAPER, DocumentKind.WEB])

@@ -17,6 +17,7 @@ asked with a real model on Tier 2's schedule.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import uuid
@@ -46,6 +47,7 @@ from eulen.knowledge.models import (
 )
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import Consultation, SourceKind, SourceOutcome
+from tests.conftest import until_waiting_on_a_lock
 
 ENGLISH = "Mitosis separates the chromosomes into two identical sets."
 ARABIC = "الانقسام المتساوي يفصل الكروموسومات إلى مجموعتين متطابقتين داخل النواة."
@@ -158,6 +160,59 @@ async def test_a_chunks_lexemes_are_counted_in_on_the_way_in(session: AsyncSessi
 
     assert counts == [1, 1, 2], "the shared word counts for both chunks, the singles for one"
     assert total == 2
+
+
+async def test_two_writers_counting_one_word_take_turns_rather_than_deadlocking(
+    database: Database,
+) -> None:
+    """**The deadlock hold-calibration run 41648773612 met (2026-11-03).** A chunk's words are
+    one upsert and the total another, and a writer holds every row it counted until it commits.
+    Here the first writer has counted a chunk and holds the total. The second counts a word and
+    then waits for that total, and the first then counts the second's word. Each waits for the
+    other, so Postgres aborts one, and the turn it belonged to lost an external result. Both
+    must complete, and the statistics must count all three chunks exactly once."""
+    async with database.session() as setup:
+        first_id = (await _document(setup)).id
+        second_id = (await _document(setup)).id
+
+    async def second_writer() -> None:
+        async with database.session() as session:
+            document = await session.get(CorpusDocument, second_id)
+            assert document is not None
+            await _chunk(session, document, "zymurgy")
+
+    async with database.session() as first:
+        document = await first.get(CorpusDocument, first_id)
+        assert document is not None
+        await _chunk(first, document, "quantum")
+        racing = asyncio.create_task(second_writer())
+        await until_waiting_on_a_lock(database)
+        await corpus.add_chunk(
+            first,
+            document,
+            body="zymurgy",
+            order_index=1,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+    await racing
+
+    async with database.session() as session:
+        counts = sorted(
+            (
+                await session.execute(
+                    select(CorpusLexemeFrequency.chunk_count).where(
+                        CorpusLexemeFrequency.config_name == "english"
+                    )
+                )
+            ).scalars()
+        )
+        total = await session.scalar(
+            select(CorpusLexemeTotal.chunk_count).where(CorpusLexemeTotal.config_name == "english")
+        )
+
+    assert counts == [1, 2], "the shared word counted once per chunk, the other word once"
+    assert total == 3
 
 
 async def test_a_students_own_document_never_moves_the_shared_statistics(
