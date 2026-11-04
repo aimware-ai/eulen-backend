@@ -46,8 +46,9 @@ CROSS_CUTTING = ("observability", "data")
 Two, and each is a layer the eleven areas use rather than one of them. `observability`
 is what they all emit through (§25). `data` is what they all store through (§4) —
 Postgres, Redis and object storage, plus §24.4's one scheduling mechanism. Neither holds
-domain code, and the dependency direction for both is one-way, which
-`test_cross_cutting_packages_depend_on_no_functional_area` below holds them to.
+domain code, and the dependency direction for both is one-way. The `layers` contract holds
+that for every module `grimp` sees, and
+`test_the_files_no_contract_sees_depend_on_no_functional_area` below for the files it cannot.
 
 A third entry is an architecture change, not a convenience: §1's boundary is eleven
 functional areas, and anything else claiming to be cross-cutting has to earn it by being
@@ -135,23 +136,47 @@ exclusion is only safe because something asserts the imports are *complete*.
 """
 
 
-@pytest.mark.parametrize("package", CROSS_CUTTING)
-def test_cross_cutting_packages_depend_on_no_functional_area(package: str) -> None:
-    """The dependency direction is one-way: every area may log and store, and neither
-    the logging layer nor the storage layer knows any area exists.
+def _outside_the_import_graph(path: Path) -> bool:
+    """Whether `grimp`, and with it every import contract, never sees `path`.
 
-    A reversal here is what turns a cross-cutting layer into an extra participant in the
-    domain, and it happens one convenient import at a time — a storage module reaching
-    for an `accounts` type to annotate a column, a log helper importing a `chat` enum to
-    format a field.
+    `grimp` builds its graph from regular packages, so a module is in it only when every
+    directory from its own up to `eulen/` has an `__init__.py`. `eulen/data/migrations/` has
+    none (FD5(a), `EULEN_MODULAR_MONOLITH.md` §2.5), so neither `env.py` nor any migration
+    beneath it is in the graph.
     """
-    offenders: list[str] = []
-    for path in sorted((EULEN / package).rglob("*.py")):
-        if path == ALEMBIC_ENV:
-            continue
-        for module in _imported_modules(path):
-            if any(module.startswith(f"eulen.{area}") for area in FUNCTIONAL_AREAS):
-                offenders.append(f"{path.name} imports {module}")
+    directory = path.parent
+    while directory != EULEN:
+        if not (directory / "__init__.py").exists():
+            return True
+        directory = directory.parent
+    return False
+
+
+def test_the_files_no_contract_sees_depend_on_no_functional_area() -> None:
+    """The one-way rule for the cross-cutting files that the `layers` contract cannot hold.
+
+    Every area may log and store, and neither the logging layer nor the storage layer knows
+    any area exists. For every module `grimp` sees, the `layers` contract holds that more
+    strictly than reading import statements can, indirect imports included, so D8
+    (`EULEN_MODULAR_MONOLITH.md` §7) retired the older check that read those modules. This test
+    reads the rest. Today that is the migrations under `eulen/data/migrations/versions/`, which
+    import nothing an area owns, so that each still means what it did on the day it ran. `env.py`
+    is excluded, and its own two tests below hold it.
+    """
+    paths = [
+        path
+        for package in CROSS_CUTTING
+        for path in sorted((EULEN / package).rglob("*.py"))
+        if path != ALEMBIC_ENV and _outside_the_import_graph(path)
+    ]
+    assert paths, "every cross-cutting file is in the import graph now, so this test can go"
+
+    offenders = [
+        f"{path.name} imports {module}"
+        for path in paths
+        for module in sorted(_imported_modules(path))
+        if any(module.startswith(f"eulen.{area}") for area in FUNCTIONAL_AREAS)
+    ]
 
     assert not offenders, offenders
 

@@ -614,8 +614,9 @@ dev = [
     "deptry>=0.24",
     # The block boundaries (`EULEN_MODULAR_MONOLITH.md` §4), held mechanically by
     # `[tool.importlinter]` below and run in CI's lint job as `lint-imports`. `ruff`'s `TID`
-    # bans relative imports and nothing more; `tests/eulen/test_package_layout.py` holds the two
-    # cross-cutting packages by reading each file's own import statements. Neither can say that
+    # bans relative imports and nothing more; `tests/eulen/test_package_layout.py` held the two
+    # cross-cutting packages by reading each file's own import statements, and since D8 reads
+    # only the files `grimp` cannot see. Neither can say that
     # one package reaches another *through* a third, nor list the edges that already break a
     # boundary so that a new one fails while the known ones are worked off. It brings `grimp`,
     # the graph builder; both 2026-09-04 releases, the newest outside the seven-day cooldown
@@ -1228,7 +1229,8 @@ layers = [
     "blocks",
     # The kernel (§3.1): fixed code, never pluggable. Context assembly and the one metered
     # provider path; metering, identity and entitlement; transport and abuse controls; then
-    # the two cross-cutting packages `tests/eulen/test_package_layout.py` already holds.
+    # the two cross-cutting packages. Their migrations are outside the graph, so
+    # `tests/eulen/test_package_layout.py` holds those instead (D8).
     "inference",
     "accounts",
     "security",
