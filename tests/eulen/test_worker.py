@@ -467,11 +467,13 @@ def test_a_disabled_blocks_jobs_are_not_registered(monkeypatch: pytest.MonkeyPat
 
 
 def test_arq_refuses_a_worker_with_no_functions() -> None:
-    """The reason the `Procfile` keeps `worker` commented, asserted rather than believed.
+    """Why a queue no enabled block puts work on gets no `Procfile` entry, shown at the library.
 
-    If ARQ ever stopped raising here, the entry could be uncommented and this test would
-    say so by failing — which is the right way round. A comment in a `Procfile` claiming
-    something about a library is a comment that rots; this does not.
+    `run` raises `EmptyQueueRegistryError` for such a queue before a worker is built, so the entry
+    stays out and nothing ever starts it. This asserts the failure that guard pre-empts — ARQ
+    refuses a worker with no functions — rather than a comment claiming it. If ARQ ever stopped
+    raising here, the guard would be standing in front of nothing, and this test would say so by
+    failing.
     """
     with pytest.raises(RuntimeError, match="at least one function"):
         Worker(functions=[], queue_name=JobQueue.LONG_RUNNING.value)

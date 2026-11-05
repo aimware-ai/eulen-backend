@@ -1328,6 +1328,16 @@ turns per dial put the 95th percentile between two of them, so a hold moves by u
 one run to the next on either count. The committed record is the number in force rather than any
 figure quoted here.
 
+**That measurement is stale against the configuration the product now ships.** On 2026-11-05 the
+founder doubled the output caps — wire `medium` 32,000 → 64,000, `high` 48,000 → 96,000 and `max`
+64,000 → 128,000; wire `low` stayed 16,000 — and raised the request timeout to 1,200 s. Two
+model-visible modules moved with the change: `workspace/card_generation.py` raises the claim lease
+above the longer call bound, and `workspace/drafting.py` changes a docstring only. The paid
+re-measurement is **deferred until the founder authorizes it explicitly**, and the deferral is
+recorded in `eval/economics/holds/deferred_remeasurement.json`, read by
+`tools.economics_calibration.deferred_remeasurement()`. Until it runs, the holds of 4 / 6 / 6 are
+those of the configuration the record was measured under, not the one the product now runs.
+
 **A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
 `inputs`: that configuration's cost-shaping settings and a digest of every declared model-visible
@@ -1352,11 +1362,22 @@ with its evidence, cannot be the whole gate:
   `calibration.env` and its `modules` against the current tree, and fails naming the record to
   re-measure. **This is the gate that fires on an ordinary pull request**: change a model-visible
   module, the registry (`[tool.eulen.model_experience]`), the context budget, an output cap, the
-  reasoning ladder or a retrieval model, and re-measure or the suite stays red.
+  reasoning ladder or a retrieval model, and re-measure or the suite stays red — unless a declared
+  deferral covers exactly this staleness, below.
 - The startup comparison above covers a *deployment* that differs from the record, which no test can
   reach.
 - §25.3's hold overrun rate stays the net under both: a record that is stale but somehow uncompared
   still shows up as turns charged beyond their hold.
+
+**A third exit exists, and only while a decision stands behind it.** The same test also reads
+`eval/economics/holds/deferred_remeasurement.json` through
+`tools.economics_calibration.deferred_remeasurement()`, and skips the comparison only while that
+file names the same record path and `sha256`, the configuration the record itself holds, and exactly
+the drifted module set. Any further change voids it and the gate fails again. **A deferral is not
+`reconciled.json`:** it defers by founder decision rather than proving anything, it is not an
+executable proof that a module's model-facing surface is unchanged, and it is never a licence to
+re-measure without authorization. The record it names is left as measured and visibly stale rather
+than re-derived or edited to look current.
 
 **A module whose bytes moved while what it sends did not.** The `modules` digests are taken over
 whole files, so they move for a docstring, a log line or an added dependency — an edit that leaves
