@@ -109,7 +109,7 @@ Format per item: source location, proof of rejection, conflict with a decision w
 
 #### R11. Distinguishing a `max_tokens` stop from a finished answer
 - Source: `.changes/acp-max-tokens-stop-reason.md`.
-- Proof: measured incidence of a turn reaching its output bound in Eulen's recorded chat-path turns, `eval/thinking/runs/{primary,holdout,layout-ab}.jsonl`: 982 completed turns with usage; maxima of `generation_output_tokens` by wire effort: `medium` 14,176 (cap 32,000), `high` 27,530 (cap 48,000), `max` 35,358 (cap 64,000), `low` 17,007 (config default 16,000; that answer's last sentence is complete). Caps from `config/base.py:341-359`. 0 turns at a production cap. In `eval/launch/load_test_256k/responses.jsonl`, 7 of 240 responses carry `finish_reason` `length` under the test's own deliberately small bound.
+- Proof: measured incidence of a turn reaching its output bound in Eulen's recorded chat-path turns, `eval/thinking/runs/{primary,holdout,layout-ab}.jsonl`: 982 completed turns with usage; maxima of `generation_output_tokens` by wire effort: `medium` 14,176 (cap 32,000 when these runs were recorded, 64,000 since 2026-11-05), `high` 27,530 (48,000, now 96,000), `max` 35,358 (64,000, now 128,000), `low` 17,007 (config default 16,000, unchanged; that answer's last sentence is complete). Caps from `config/base.py`. 0 turns at a production cap. In `eval/launch/load_test_256k/responses.jsonl`, 7 of 240 responses carry `finish_reason` `length` under the test's own deliberately small bound.
 
 #### R12. Distinguishing a truncated JSON reply from a malformed one
 - Source: `crates/pa-core/src/refinement/planner.rs:19,55-101` (`TRUNCATED_JSON_ERROR`, `is_incomplete_json`, `extract_json_object`).

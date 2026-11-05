@@ -102,16 +102,17 @@ produce rows one review surface renders, and a student may copy a model's card i
 their own. Bounds the list only; the floor of two is the shape rule's
 (`cards.CardShapeError`), applied where a card's coherence is judged rather than here."""
 
-CLAIM_LEASE: Final = timedelta(minutes=15)
+CLAIM_LEASE: Final = timedelta(minutes=25)
 """How long one generation may hold its claim before the lease lapses (§16.3, §18.5).
 
 **Derived from the longest call this backend allows, with room to write afterwards.** A
-structured call is bounded by `inference_request_timeout_seconds` — ten minutes by default — and
-the set is written inside the same hold, so a quarter of an hour covers a call that ran to its
-own timeout plus the write that follows. Sizing it longer would not make the claim stronger, only
-slower to recover from a worker that died holding it; sizing it shorter would let a live attempt
-be duplicated, which is the one thing the claim exists to prevent. The route and the task path
-read this one number, so a deployment that lengthens the call timeout has one place to move."""
+structured call is bounded by `inference_request_timeout_seconds` — twenty minutes by default —
+and the set is written inside the same hold, so twenty-five minutes covers a call that ran to
+its own timeout plus the write that follows. Sizing it longer would not make the claim stronger,
+only slower to recover from a worker that died holding it; sizing it shorter would let a live
+attempt be duplicated, which is the one thing the claim exists to prevent. The route and the
+task path read this one number, so a deployment that lengthens the call timeout has one place
+to move."""
 
 
 class GenerationRefusedError(ValueError):

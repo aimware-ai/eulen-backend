@@ -1,0 +1,35 @@
+{
+  "record": "eulen/accounts/pricing/calibration/deepinfra/standard/deepseek-ai--DeepSeek-V4-Flash-0731.json",
+  "record_sha256": "35ecd9efd91936f7fe93a66dcd4392bf9b21fca3295c639c496494776ab489da",
+  "configuration": {
+    "context_budget_tokens": 262144,
+    "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+    "inference_attachment_byte_budget": 262144,
+    "inference_max_output_tokens_high": 48000,
+    "inference_max_output_tokens_low": 16000,
+    "inference_max_output_tokens_max": 64000,
+    "inference_max_output_tokens_medium": 32000,
+    "inference_max_output_tokens_router": 4096,
+    "ingestion_chunk_characters": 1400,
+    "ingestion_chunk_overlap_characters": 150,
+    "ladder": {
+      "high": "max",
+      "internal": "low",
+      "low": "medium",
+      "medium": "high"
+    },
+    "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "provider": "deepinfra",
+    "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B",
+    "retrieval_top_k": 8,
+    "service_tier": "standard",
+    "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2"
+  },
+  "modules": {
+    "eulen/workspace/card_generation.py": "ab6f6afa6ceb69ffa88dcdd79dcf535958f44c1a2ed6696ff5986f532f9e55bc",
+    "eulen/workspace/drafting.py": "441ecac4c82e10358976e636c6be6224412cb0c1510faa8c6f3d3fde5f5f0625"
+  },
+  "reason": "The founder doubled the output caps on 2026-11-05 (Low 32,000 to 64,000, Medium 48,000 to 96,000, High 64,000 to 128,000) and raised the request bound to 1,200 s, so this record's holds were measured under a configuration the product no longer has. Two model-visible modules moved with it: `card_generation.py` raises the claim lease above the longer call bound, and `drafting.py` changes a docstring only. Re-measurement costs provider spend and was deferred by the same decision, so the record stays as measured and visibly stale rather than being re-derived or edited to look current.",
+  "authorized_by": "Founder, 2026-11-05: do not run paid calibration; defer it until explicit authorization.",
+  "voided_by": "any change to the record this file names (or to the record it is replaced with), to the configuration it records, or to the set of modules whose digests differ — after which the check is performed again and fails until the record is re-measured or this deferral is rewritten for the new state."
+}

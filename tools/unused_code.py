@@ -319,6 +319,12 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
     ),
     Allowance(
         path="tools/economics_calibration.py",
+        name="deferred_remeasurement",
+        kind="function",
+        reason="reads `deferred_remeasurement.json` for the suite that checks its staleness",
+    ),
+    Allowance(
+        path="tools/economics_calibration.py",
         name="_model_facing_surface",
         kind="function",
         reason="recomputes a reconciled module's model-facing digest, for that proof",

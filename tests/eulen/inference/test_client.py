@@ -332,9 +332,11 @@ async def test_a_stream_that_never_answers_fails_instead_of_running_forever() ->
 async def test_a_stream_inside_the_deadline_is_untouched() -> None:
     """The guard must bound the pathological case and nothing else.
 
-    900 s was chosen because over 504 measured turns it would have fired on two, and on
-    none at the production default. A deadline that clipped ordinary turns would be
-    trading a rare silent stall for a common honest failure, which is a worse bargain.
+    The deadline is sized to the rung's own output cap (`inference_stream_deadline_seconds_*`
+    — 1,600 s at the Low dial, 2,400 at Medium, 3,200 at High), which is above the worst turn
+    every rung was measured to take (`eval/thinking/REPORT.md` §3.5: 657 s at wire `high`,
+    874 s at wire `max`). A deadline that clipped ordinary turns would be trading a rare
+    silent stall for a common honest failure, which is a worse bargain.
     """
     client = build_client(
         lambda _: stream_response(
@@ -349,6 +351,73 @@ async def test_a_stream_inside_the_deadline_is_untouched() -> None:
     events = [event async for event in client.stream(chat())]
 
     assert any(isinstance(event, Finished) for event in events)
+
+
+# ------------------------------------------- which clock bounds which rung (§20.5) ---
+#
+# A stream's bound is resolved per request rather than per client: the three rungs a
+# student's dial reaches each carry a deadline sized to their own output cap, because a
+# longer answer needs longer and one number cannot be both tight at the cheapest rung and
+# sufficient at the dearest. The fallback covers every other effort — the internal `low`
+# rung the router, the memory judge and titling run on.
+
+
+def test_a_rungs_own_deadline_takes_precedence_over_the_fallback() -> None:
+    client = build_client(
+        stream_deadline_seconds=30.0,
+        stream_deadlines={ReasoningEffort.HIGH: 2_400.0},
+    )
+
+    assert client.stream_deadline(chat(effort=ReasoningEffort.HIGH)) == 2_400.0
+
+
+def test_a_rung_with_no_deadline_of_its_own_takes_the_fallback() -> None:
+    client = build_client(
+        stream_deadline_seconds=1_800.0,
+        stream_deadlines={ReasoningEffort.HIGH: 2_400.0},
+    )
+
+    assert client.stream_deadline(chat(effort=ReasoningEffort.LOW)) == 1_800.0
+
+
+def test_a_client_with_neither_bound_has_no_stream_deadline() -> None:
+    assert build_client().stream_deadline(chat()) is None
+
+
+async def test_a_rung_bounded_by_its_own_deadline_outlives_the_fallback() -> None:
+    """The resolution reaches the clock: the fallback would have fired on this stream.
+
+    Asserted through behaviour rather than through the attribute, because the value being
+    right is only half of it — `stream` has to arm the clock the request resolves to.
+    """
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "answer"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=100)),
+            ]
+        ),
+        stream_deadline_seconds=0.01,
+        stream_deadlines={ReasoningEffort.HIGH: 30.0},
+    )
+
+    events = [event async for event in client.stream(chat(effort=ReasoningEffort.HIGH))]
+
+    assert any(isinstance(event, Finished) for event in events)
+
+
+async def test_a_rung_with_no_deadline_of_its_own_is_still_bounded_by_the_fallback() -> None:
+    client = build_client(
+        lambda _: httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=_OpenBody(b"")
+        ),
+        stream_deadline_seconds=0.2,
+        stream_deadlines={ReasoningEffort.HIGH: 30.0},
+    )
+
+    with pytest.raises(ProviderTimeoutError):
+        async for _ in client.stream(chat(effort=ReasoningEffort.LOW)):
+            pass
 
 
 # ------------------------------------ deadline ownership across the yield (§20.5) ---

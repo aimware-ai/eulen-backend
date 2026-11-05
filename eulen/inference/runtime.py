@@ -103,6 +103,7 @@ def build_inference_client(
         ),
         timeout_seconds=settings.inference_request_timeout_seconds,
         stream_deadline_seconds=settings.inference_stream_deadline_seconds,
+        stream_deadlines=stream_deadlines(settings),
         max_retries=settings.inference_max_retries,
         attachment_byte_budget=settings.inference_attachment_byte_budget,
         max_output_tokens=(
@@ -117,6 +118,22 @@ def output_caps(settings: AppSettings) -> dict[str, int]:
     """The `max_tokens` every wire effort carries, from the settings surface
     (`eulen.accounts.pricing.bounds`) — the one mapping every `InferenceClient` is built with."""
     return {effort: output_cap(settings, effort) for effort in ReasoningEffort}
+
+
+def stream_deadlines(settings: AppSettings) -> dict[ReasoningEffort, float]:
+    """The total stream deadline each wire effort has of its own, in seconds.
+
+    The three rungs a student's dial reaches are the three `output_caps` sizes, and each is
+    sized to its own cap (`config.base.inference_stream_deadline_seconds_*`) so that a
+    longer answer cannot run past the clock that bounds it. Every other effort — the
+    internal `low` rung the router, memory judge and titling use — has no entry and takes
+    `inference_stream_deadline_seconds`, which the client is built with as its fallback.
+    """
+    return {
+        ReasoningEffort.MEDIUM: settings.inference_stream_deadline_seconds_medium,
+        ReasoningEffort.HIGH: settings.inference_stream_deadline_seconds_high,
+        ReasoningEffort.MAX: settings.inference_stream_deadline_seconds_max,
+    }
 
 
 def build_inference_runtime(

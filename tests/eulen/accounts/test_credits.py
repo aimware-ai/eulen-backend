@@ -13,10 +13,12 @@ bucket moves by exactly what the action cost, whatever it held.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -40,14 +42,14 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import User
-from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog
+from eulen.accounts.pricing.catalog import CATALOG_PATH, ModelKey, PriceCatalog
 from eulen.accounts.pricing.catalog import parse as parse_catalog
+from eulen.accounts.pricing.holds import calibration_path
 from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from tools import economics_calibration as calibration
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -56,16 +58,41 @@ CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 
 
 def _the_calibrated_deployment(settings: AppSettings) -> AppSettings:
-    """The deployment the shipped record describes.
+    """The deployment the shipped record describes, built from the record itself.
 
-    A record is measured under `eval/economics/calibration.env`, so a settings object that does
-    not carry that file describes a *different* deployment. In this suite it is the retrieval
-    models that differ, because nothing sets them here — which the startup report is right to
-    name, and which is not what these two tests are about: one is about silence for a deployment
-    that *is* the record's, the other about the difference being named.
+    The record names every setting that decides a turn's tokens (`serving_configuration`), so
+    applying its own `inputs.configuration` is what makes a settings object the measured one.
+    Building it from `calibration.env` plus this build's defaults instead would describe the
+    record only for as long as those two agreed — which they did until the output caps doubled
+    on 2026-11-05, and which was never the record's statement to make.
+
+    A key that names no setting is dropped, so the three the record renames (`provider`,
+    `model`, `service_tier` become `inference_*`) are mapped first and the derived `ladder` —
+    which no setting holds — falls out of the filter.
     """
+    record = json.loads(_shipped_record(settings).read_text(encoding="utf-8"))
+    renamed = {
+        "provider": "inference_provider",
+        "model": "inference_model",
+        "service_tier": "inference_service_tier",
+    }
     return settings.model_copy(
-        update={**calibration.declared_configuration(), "inference_model": CHAT_MODEL}
+        update={
+            renamed.get(name, name): value
+            for name, value in record["inputs"]["configuration"].items()
+            if renamed.get(name, name) in AppSettings.model_fields
+        }
+    )
+
+
+def _shipped_record(settings: AppSettings) -> Path:
+    """The record filed under the key this deployment bills — the one its holds are read from."""
+    return calibration_path(
+        ModelKey(
+            provider=settings.inference_provider,
+            model=CHAT_MODEL,
+            service_tier=settings.inference_service_tier,
+        )
     )
 
 

@@ -184,6 +184,39 @@ def reconciliations() -> Mapping[str, Mapping[str, str]]:
     return modules
 
 
+DEFERRED_REMEASUREMENT: Final = DIRECTORY / "deferred_remeasurement.json"
+"""A founder decision to carry the shipped record's staleness until a measurement is authorized.
+
+Doubling the output caps (2026-11-05) makes every committed record stale in its `configuration`
+half while no module has changed, and a record can only be made current by measuring again, which
+costs provider spend. Re-measurement was therefore deferred explicitly, and the decision is
+written down here rather than expressed as a lenient test: the file names the record it is about,
+the record's digest, the configuration the record holds and the exact modules whose bytes have
+moved, so it goes void by itself — a replaced record, a hand-edited deferral, or a third drifting
+module all leave it describing a state this tree is no longer in, and the gate then fails as
+before. It excuses nothing beyond that comparison: no other test reads it.
+"""
+
+
+def deferred_remeasurement() -> Mapping[str, Any] | None:
+    """The declared deferral, or `None` when the shipped record's re-measurement is not deferred.
+
+    A reader and not a rule, for the reason `reconciliations()` is one: whether the file still
+    covers the tree is a question about the record and about git, which only the suite can answer.
+    The shape is checked here so that a malformed file is a named error rather than a skip on a
+    technicality.
+    """
+    if not DEFERRED_REMEASUREMENT.exists():
+        return None
+    document: dict[str, Any] = json.loads(DEFERRED_REMEASUREMENT.read_text(encoding="utf-8"))
+    expected = {"record", "record_sha256", "configuration", "modules", "reason", "authorized_by"}
+    if missing := expected - set(document):
+        raise ValueError(f"{DEFERRED_REMEASUREMENT} does not name {sorted(missing)}")
+    if not isinstance(document["configuration"], dict) or not isinstance(document["modules"], dict):
+        raise ValueError(f"{DEFERRED_REMEASUREMENT} needs `configuration` and `modules` mappings")
+    return document
+
+
 EXIT_OK: Final = 0
 EXIT_INCOMPLETE: Final = 1
 EXIT_UNRUNNABLE: Final = 2

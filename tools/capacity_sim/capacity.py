@@ -59,8 +59,9 @@ GROWTH_SESSIONS: Final[Mapping[str, int]] = {
     "optimistic_mature": 84_601,
 }
 """`EULEN_UNIT_ECONOMICS.md` §11.2's peak-concurrent-session table."""
-OUTPUT_CAPS: Final[Mapping[str, int]] = {"low": 16_000, "medium": 32_000, "high": 48_000}
-"""`max_tokens` at each wire effort a student's dial reaches (`config/base.py`)."""
+OUTPUT_CAPS: Final[Mapping[str, int]] = {"low": 64_000, "medium": 96_000, "high": 128_000}
+"""`max_tokens` on the answer call at each dial: the cap of the wire effort `DIAL_WIRE` sends the
+dial to (`config/base.py`)."""
 DIAL_WIRE: Final[Mapping[str, str]] = {"low": "medium", "medium": "high", "high": "max"}
 DRAWS: Final = 200_000
 

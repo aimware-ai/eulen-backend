@@ -1010,6 +1010,7 @@ class InferenceClient:
         credential: CredentialReference,
         timeout_seconds: float,
         stream_deadline_seconds: float | None = None,
+        stream_deadlines: Mapping[ReasoningEffort, float] | None = None,
         max_retries: int,
         attachment_byte_budget: int,
         max_output_tokens: Mapping[str, int],
@@ -1023,6 +1024,10 @@ class InferenceClient:
         serialization layer is at the transport: a stub one layer up would verify the stub
         rather than the bytes. Left unset, the SDK builds and owns its own pool, which is
         what every deployment does.
+
+        `stream_deadlines` is `{wire effort: seconds}` for the rungs with a deadline of
+        their own; `stream_deadline_seconds` is the fallback for every other, and for a
+        client built with neither a stream simply has no total bound (`stream_deadline`).
         """
         self._base_url = base_url
         self._model = model
@@ -1030,6 +1035,7 @@ class InferenceClient:
         self._timeout = timeout_seconds
         self._attachment_byte_budget = attachment_byte_budget
         self._stream_deadline = stream_deadline_seconds
+        self._stream_deadlines = dict(stream_deadlines or {})
         missing = set(ReasoningEffort) - set(max_output_tokens)
         if missing:
             raise ValueError(f"No output cap for efforts {sorted(missing)}.")
@@ -1159,6 +1165,17 @@ class InferenceClient:
             return cap
         return min(cap, request.max_output_tokens)
 
+    def stream_deadline(self, request: InferenceRequest) -> float | None:
+        """How long `request` may stream for: its rung's deadline, else the fallback.
+
+        A rung with no entry of its own takes `stream_deadline_seconds`, and a client built
+        with neither has no total bound at all. The resolution lives here rather than at
+        each call site so that every streamed call is bounded by one rule (§20.5), and so
+        that the deadline a call carries is the one its own output cap was sized against
+        (`config.base.inference_stream_deadline_seconds_*`).
+        """
+        return self._stream_deadlines.get(request.effort, self._stream_deadline)
+
     def prepare(self, request: InferenceRequest) -> dict[str, Any]:
         """§9.3's ordering: capability, then credential, then payload."""
         if self._client is None:
@@ -1228,9 +1245,11 @@ class InferenceClient:
         caller, because a caller that could omit it is a caller that will: a stream
         without usage settles against nothing, and §18.6 and §25.2 both depend on it.
 
-        **The deadline bounds the provider's reads, and nothing else**
-        (`stream_deadline_seconds`), because the transport timeout is a between-bytes gap
-        and bounds nothing here. See that setting for the measurement that motivated it.
+        **The deadline bounds the provider's reads, and nothing else** (`stream_deadline`),
+        because the transport timeout is a between-bytes gap and bounds nothing here. The
+        bound is the request's own rung's (`stream_deadline(request)`), so a High turn is
+        allowed the time its 128,000-token cap needs rather than the fallback's; see
+        `config.base.inference_stream_deadline_seconds` for the derivation.
 
         **It is an absolute instant held by this stream, not a context around the whole
         iteration.** An `asyncio.timeout` spanning the `yield`s belongs to whichever task is
@@ -1250,11 +1269,8 @@ class InferenceClient:
         finish_reason: str | None = None
         provider_request_id: str | None = None
         served: str | None = None
-        deadline = (
-            None
-            if self._stream_deadline is None
-            else asyncio.get_running_loop().time() + self._stream_deadline
-        )
+        seconds = self.stream_deadline(request)
+        deadline = None if seconds is None else asyncio.get_running_loop().time() + seconds
         chunks: AsyncStream[ChatCompletionChunk] | None = None
 
         try:

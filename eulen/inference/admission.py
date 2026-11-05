@@ -13,8 +13,9 @@ that dies mid-call returns its slot when the lease lapses rather than shrinking 
 until someone notices.
 
 **A lease is renewed while it is held, so it can never lapse under a live call.** It used to
-live a fixed `inference_request_timeout_seconds` + 30 s, but a streamed call is bounded by
-`inference_stream_deadline_seconds` instead, which is longer: the capacity simulation
+live a fixed `inference_request_timeout_seconds` + 30 s, but a streamed call is bounded by its
+rung's stream deadline instead (`InferenceClient.stream_deadline`, 1,600 to 3,200 s), which is
+longer: the capacity simulation
 (`eval/launch/capacity_sim/REPORT.md` §4.3) watched 107 requests reach the provider above
 its 200-request limit, every one while a stream older than its lease was still running —
 the slot had been handed on while DeepInfra still counted it. Now the holder refreshes its

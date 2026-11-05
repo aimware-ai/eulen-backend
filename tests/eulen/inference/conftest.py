@@ -17,7 +17,7 @@ environment.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +25,7 @@ import httpx
 
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference, InferenceClient
+from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.runtime import output_caps
 
 BASE_URL = "https://inference.test/v1"
@@ -185,6 +186,7 @@ def build_client(
     attachment_byte_budget: int = ATTACHMENT_BYTE_BUDGET,
     max_retries: int = 0,
     stream_deadline_seconds: float | None = None,
+    stream_deadlines: Mapping[ReasoningEffort, float] | None = None,
     context_window_tokens: int = CONTEXT_WINDOW,
 ) -> InferenceClient:
     """An `InferenceClient` answered by `handler`, recording what it sent.
@@ -193,7 +195,9 @@ def build_client(
     by the SDK, and a test asserting on failure classification would be asserting on the
     third attempt. `context_window_tokens` is overridable for the same kind of reason: an
     overflow classification is a comparison against it, and a test of that comparison needs a
-    window small enough to exceed with a readable prompt.
+    window small enough to exceed with a readable prompt. `stream_deadline_seconds` and
+    `stream_deadlines` are the fallback and the per-rung overrides, exactly as
+    `build_inference_client` passes them.
     """
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -212,6 +216,7 @@ def build_client(
         ),
         timeout_seconds=5.0,
         stream_deadline_seconds=stream_deadline_seconds,
+        stream_deadlines=stream_deadlines,
         max_retries=max_retries,
         attachment_byte_budget=attachment_byte_budget,
         max_output_tokens=OUTPUT_CAPS,

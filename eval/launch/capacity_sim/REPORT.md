@@ -229,7 +229,10 @@ provider as over 200 in flight**, 6 turns failed with `provider_unavailable`. Al
 while calls older than 630 s were still streaming: the admission lease lives
 `inference_request_timeout_seconds` + 30 s = **630 s** (`eulen/inference/runtime.py:143`), but a
 streamed call may run to `inference_stream_deadline_seconds` = **900 s**, so a long stream's lease
-expires and its slot is handed to another request while DeepInfra still counts it.
+expires and its slot is handed to another request while DeepInfra still counts it. (Those are the
+values this run simulated under. Since 2026-11-05 the request timeout is 1,200 s and a stream is
+bounded by its own rung's deadline — 1,600 / 2,400 / 3,200 s, 1,800 s as the fallback — and the
+lease is renewed while it is held, which is the fix this finding produced.)
 
 **Over Railway's 15-minute request limit**: 599 turns in `spike`, 132 in `stepped-replicate`, 51
 in `soak` would have had their SSE stream cut in production.

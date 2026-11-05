@@ -74,7 +74,8 @@ exclusion of video is what makes audio the type that reaches it.
 DeepInfra publishes no limit for its Whisper route, so one was measured (2026-10-06,
 `eval/launch/whisper_limits.json`): every container this registry accepts, and a single
 209,715,200-byte upload, were transcribed. The route is not what bounds the figure; the call's own
-600 s timeout is, at about 29 times real time.
+timeout is, at about 29 times real time — 1,200 s since 2026-11-05
+(`inference_request_timeout_seconds`, roughly 9.6 hours of audio), 600 s when the probe ran.
 """
 
 
