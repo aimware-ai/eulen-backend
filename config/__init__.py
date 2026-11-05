@@ -11,6 +11,10 @@ two rules as every declared variable (§32.66):
   (`HOSTED_MARKER`), an absent value is an error naming itself. A service whose variables were
   never set refuses to start, instead of running the local profile behind a public address —
   without `REQUIRED_IN_PRODUCTION`, and with the API's internal documentation served.
+- **A hosted process runs only `production`.** Where `HOSTED_MARKER` is present, a named
+  `local` or `test` is refused by name as well: the marker identifies a deployed service, so
+  any other profile would run it behind a public address without `REQUIRED_IN_PRODUCTION` and
+  with the API's internal documentation served.
 - **Blank is an error, never a fallback.** `EULEN_ENV=""` names itself in the failure
   rather than quietly booting the local profile in production.
 - **An unrecognised value is an error**, naming the three valid profiles. Silently
@@ -46,8 +50,10 @@ HOSTED_MARKER = "RAILWAY_ENVIRONMENT_ID"
 a developer's machine or in CI. Railway provides it to every service
 (docs.railway.com/reference/variables). The backend never acts on its value, only on its
 presence, and it is not a setting: nothing an operator configures carries a vendor's name
-(§32.66). Moving platforms means naming the new one's marker here; until then the guard is simply
-absent, never a false refusal."""
+(§32.66). A process carrying it is a deployed one, so `resolve_environment` accepts only
+`production` there; every other profile, absent included, is refused. Moving platforms means
+naming the new one's marker here; until then the guard is simply absent, never a false
+refusal."""
 
 logger = logging.getLogger(__name__)
 
@@ -85,20 +91,42 @@ class UnsetHostedEnvironmentError(RuntimeError):
         )
 
 
+class NonProductionHostedEnvironmentError(RuntimeError):
+    """A hosted process named a profile other than `production`.
+
+    The marker says the process is deployed; `local` and `test` require none of the production
+    variables and serve the API's internal documentation, so a public service running either is
+    the silent fallback §32.66 refuses.
+    """
+
+    def __init__(self, environment: Environment) -> None:
+        self.environment = environment
+        super().__init__(
+            f"{ENVIRONMENT_VARIABLE}={environment.value!r} names a profile that is not "
+            f"production, and {HOSTED_MARKER} says this process is hosted. "
+            f"Set {ENVIRONMENT_VARIABLE}=production on every service; a hosted process runs only "
+            "the production profile."
+        )
+
+
 def resolve_environment() -> Environment:
     """Resolve `EULEN_ENV` to a profile, defaulting to `local` when it is absent outside a hosted
-    process."""
+    process, and requiring `production` inside one."""
     raw = os.environ.get(ENVIRONMENT_VARIABLE)
+    hosted = bool(os.environ.get(HOSTED_MARKER, "").strip())
     if raw is None:
-        if os.environ.get(HOSTED_MARKER, "").strip():
+        if hosted:
             raise UnsetHostedEnvironmentError
         return Environment.LOCAL
     if not raw.strip():
         raise BlankConfigurationValueError(ENVIRONMENT_VARIABLE)
     try:
-        return Environment(raw.strip())
+        profile = Environment(raw.strip())
     except ValueError as exc:
         raise UnknownEnvironmentError(raw) from exc
+    if hosted and profile is not Environment.PRODUCTION:
+        raise NonProductionHostedEnvironmentError(profile)
+    return profile
 
 
 def load_settings(environment: Environment | None = None) -> AppSettings:
@@ -193,6 +221,7 @@ __all__ = [
     "Environment",
     "LocalSettings",
     "LogLevel",
+    "NonProductionHostedEnvironmentError",
     "ProductionSettings",
     "ServiceRole",
     "TestSettings",
