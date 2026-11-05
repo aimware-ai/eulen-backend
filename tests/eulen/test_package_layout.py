@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -46,9 +47,8 @@ CROSS_CUTTING = ("observability", "data")
 Two, and each is a layer the eleven areas use rather than one of them. `observability`
 is what they all emit through (§25). `data` is what they all store through (§4) —
 Postgres, Redis and object storage, plus §24.4's one scheduling mechanism. Neither holds
-domain code, and the dependency direction for both is one-way. The `layers` contract holds
-that for every module `grimp` sees, and
-`test_the_files_no_contract_sees_depend_on_no_functional_area` below for the files it cannot.
+domain code, and the dependency direction for both is one-way, which the `layers` contract
+holds for every module in them, the migrations included (D8).
 
 A third entry is an architecture change, not a convenience: §1's boundary is eleven
 functional areas, and anything else claiming to be cross-cutting has to earn it by being
@@ -111,74 +111,61 @@ def test_config_holds_only_the_four_profile_modules() -> None:
     assert modules == {"__init__", "base", "local", "test", "production"}
 
 
-def _imported_modules(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            imported.add(node.module)
-    return imported
-
-
-ALEMBIC_ENV = EULEN / "data" / "migrations" / "env.py"
+ALEMBIC_ENV = EULEN / "data" / "migrations" / "environment" / "env.py"
 """The one file inside a cross-cutting package that imports functional areas, and why.
 
 Alembic's entry point is a *migration harness*, not part of the storage layer's runtime.
 Autogenerate reads `Base.metadata`, which only knows about model modules something has
 imported — so a model whose module this file does not import is a table Alembic
-confidently proposes **dropping**. The import is therefore a requirement of the tool,
-and the exclusion below is narrow to exactly this file rather than to the directory.
+confidently proposes **dropping**. The import is therefore a requirement of the tool. The
+file sits alone in `environment/`, which is not a package, so it is the one module the import
+contracts do not see (FD5(a), D8).
 
-`test_the_migration_environment_imports_every_mapped_model` is the other half: the
-exclusion is only safe because something asserts the imports are *complete*.
+`test_the_migration_environment_imports_every_mapped_model` is the other half: leaving it
+outside the contracts is only safe because something asserts the imports are *complete*.
 """
 
 
-def _outside_the_import_graph(path: Path) -> bool:
-    """Whether `grimp`, and with it every import contract, never sees `path`.
+def _in_a_package(path: Path, root: Path) -> bool:
+    """Whether every directory from `path`'s own up to `root` has an `__init__.py`.
 
-    `grimp` builds its graph from regular packages, so a module is in it only when every
-    directory from its own up to `eulen/` has an `__init__.py`. `eulen/data/migrations/` has
-    none (FD5(a), `EULEN_MODULAR_MONOLITH.md` §2.5), so neither `env.py` nor any migration
-    beneath it is in the graph.
+    That is what puts a module in `grimp`'s graph, and so in front of every import contract.
+    `grimp` builds the graph from regular packages, so a file under a directory without an
+    `__init__.py` is a file no contract sees.
     """
     directory = path.parent
-    while directory != EULEN:
-        if not (directory / "__init__.py").exists():
+    while (directory / "__init__.py").exists():
+        if directory == root:
             return True
         directory = directory.parent
     return False
 
 
-def test_the_files_no_contract_sees_depend_on_no_functional_area() -> None:
-    """The one-way rule for the cross-cutting files that the `layers` contract cannot hold.
+def _import_contract_roots() -> list[Path]:
+    """`[tool.importlinter]`'s `root_packages`: the trees `grimp` builds its graph from."""
+    with (REPOSITORY_ROOT / "pyproject.toml").open("rb") as file:
+        roots: list[str] = tomllib.load(file)["tool"]["importlinter"]["root_packages"]
+    return [REPOSITORY_ROOT / root for root in roots]
 
-    Every area may log and store, and neither the logging layer nor the storage layer knows
-    any area exists. For every module `grimp` sees, the `layers` contract holds that more
-    strictly than reading import statements can, indirect imports included, so D8
-    (`EULEN_MODULAR_MONOLITH.md` §7) retired the older check that read those modules. This test
-    reads the rest. Today that is the migrations under `eulen/data/migrations/versions/`, which
-    import nothing an area owns, so that each still means what it did on the day it ran. `env.py`
-    is excluded, and its own two tests below hold it.
+
+def test_every_module_but_the_migration_environment_is_in_the_import_graph() -> None:
+    """The import contracts see every module in their root packages, the migrations included.
+
+    D8 (`EULEN_MODULAR_MONOLITH.md` §7) retired the AST check that read `observability`'s and
+    `data`'s import statements. The `layers` contract holds the same rule more strictly,
+    indirect imports included, but only for the files in its graph. The migrations were not in
+    it until `migrations/` and `versions/` became packages. This test keeps it that way: a file
+    added under a directory with no `__init__.py` would be a module every contract silently
+    skips. The one exception is `env.py`'s directory, which the two tests below hold instead.
     """
-    paths = [
-        path
-        for package in CROSS_CUTTING
-        for path in sorted((EULEN / package).rglob("*.py"))
-        if path != ALEMBIC_ENV and _outside_the_import_graph(path)
-    ]
-    assert paths, "every cross-cutting file is in the import graph now, so this test can go"
+    outside = sorted(
+        str(path.relative_to(REPOSITORY_ROOT))
+        for root in _import_contract_roots()
+        for path in root.rglob("*.py")
+        if path.parent != ALEMBIC_ENV.parent and not _in_a_package(path, root)
+    )
 
-    offenders = [
-        f"{path.name} imports {module}"
-        for path in paths
-        for module in sorted(_imported_modules(path))
-        if any(module.startswith(f"eulen.{area}") for area in FUNCTIONAL_AREAS)
-    ]
-
-    assert not offenders, offenders
+    assert not outside, outside
 
 
 def _listed_in_the_migration_environment() -> set[str]:
@@ -298,9 +285,9 @@ def test_the_migration_environment_imports_only_mapped_models() -> None:
     """The converse of the completeness test above: `env.py` is the composition root that sees
     every block's tables (FD5(a), `EULEN_MODULAR_MONOLITH.md` §2.5), and that is all it may be.
 
-    It has no `__init__.py` above it, so `grimp` — and with it every import contract — never
-    sees the file. This test is what keeps it from becoming a back door: every `eulen` import
-    is a module-level, absolute `from … import`; from the kernel it takes only
+    Its directory, `environment/`, has no `__init__.py`, so `grimp` — and with it every import
+    contract — never sees the file. This test is what keeps it from becoming a back door: every
+    `eulen` import is a module-level, absolute `from … import`; from the kernel it takes only
     `MIGRATION_KERNEL_NAMES`; every other name it imports is a mapped model; and the models it
     imports are exactly `MAPPED_MODELS`.
     """

@@ -4,8 +4,8 @@ Not one of §1's eleven functional areas, and deliberately so — it is the seco
 cross-cutting package, alongside `observability`. Every functional area stores
 something; none of them owns storage. The dependency direction is the same one-way
 rule: this package imports from no functional area. `tests/eulen/test_package_layout.py`
-holds that it is not one. The `layers` contract holds that its modules import none, and the
-same test holds that for the migrations, which no contract sees.
+holds that it is not one, and the `layers` contract holds that none of its modules, the
+migrations included, imports one.
 
 **What this package is for is portability.** §32.67 decides that no vendor may become
 the platform Eulen is built into, and that decision is only worth anything if it is
