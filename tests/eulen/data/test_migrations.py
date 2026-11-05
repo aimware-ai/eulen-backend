@@ -685,9 +685,9 @@ def test_alembic_does_not_reconfigure_the_root_logger() -> None:
     Asserted against the parsed module rather than its text, so that `env.py` explaining
     *why* it does not call `fileConfig` is not itself a failure.
     """
-    source = (REPOSITORY_ROOT / "eulen" / "data" / "migrations" / "env.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        REPOSITORY_ROOT / "eulen" / "data" / "migrations" / "environment" / "env.py"
+    ).read_text(encoding="utf-8")
     called = {
         node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
         for node in ast.walk(ast.parse(source))
