@@ -368,5 +368,9 @@ def test_a_worker_without_the_collaborators_fails_loudly() -> None:
     a student whose upload never became ready."""
     from eulen.knowledge.ingestion.jobs import _jobs
 
+    # A worker that serves no pipeline job never sets the key at all (WP-R), so the absent
+    # case is the one that actually reaches the guard.
+    with pytest.raises(RuntimeError, match="ingestion collaborators"):
+        _jobs({})
     with pytest.raises(RuntimeError, match="ingestion collaborators"):
         _jobs({CONTEXT_INGESTION: object()})

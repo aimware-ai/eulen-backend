@@ -105,8 +105,8 @@ class IngestionJobs:
 
 
 def _jobs(ctx: dict[str, Any]) -> IngestionJobs:
-    jobs = ctx[CONTEXT_INGESTION]
-    if not isinstance(jobs, IngestionJobs):  # pragma: no cover — wiring defect
+    jobs = ctx.get(CONTEXT_INGESTION)
+    if not isinstance(jobs, IngestionJobs):
         raise RuntimeError("The worker context carries no ingestion collaborators.")
     return jobs
 
