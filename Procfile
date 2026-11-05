@@ -1,4 +1,4 @@
-# The seven process roles one codebase runs as (§30.1), declared from the first deploy so
+# The four process roles one codebase runs as (§30.1), declared from the first deploy so
 # the process split is legible in the deployment manifest rather than discovered later.
 #
 # All seven entries are now live. The remaining commented note is about *which dependency

@@ -1375,8 +1375,9 @@ with its evidence, cannot be the whole gate:
 file names the same record path and `sha256`, the configuration the record itself holds, and exactly
 the drifted module set. Any further change voids it and the gate fails again. **A deferral is not
 `reconciled.json`:** it defers by founder decision rather than proving anything, it is not an
-executable proof that a module's model-facing surface is unchanged, and it is never a licence to
-re-measure without authorization. The record it names is left as measured and visibly stale rather
+executable proof that a module's model-facing surface is unchanged, and a deferral that stops
+matching — the gate going red again — is not a licence to run the paid re-measurement: only the
+founder's explicit authorization is. The record it names is left as measured and visibly stale rather
 than re-derived or edited to look current.
 
 **A module whose bytes moved while what it sends did not.** The `modules` digests are taken over

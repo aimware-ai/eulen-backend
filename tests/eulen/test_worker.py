@@ -469,9 +469,9 @@ def test_a_disabled_blocks_jobs_are_not_registered(monkeypatch: pytest.MonkeyPat
 def test_arq_refuses_a_worker_with_no_functions() -> None:
     """Why a queue no enabled block puts work on gets no `Procfile` entry, shown at the library.
 
-    `run` raises `EmptyQueueRegistryError` for such a queue before a worker is built, so the entry
-    stays out and nothing ever starts it. This asserts the failure that guard pre-empts — ARQ
-    refuses a worker with no functions — rather than a comment claiming it. If ARQ ever stopped
+    `main` raises `EmptyQueueRegistryError` for such a queue before `serve` builds any worker, so
+    the entry stays out and nothing ever starts it. This asserts the failure that guard pre-empts —
+    ARQ refuses a worker with no functions — rather than a comment claiming it. If ARQ ever stopped
     raising here, the guard would be standing in front of nothing, and this test would say so by
     failing.
     """
