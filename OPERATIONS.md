@@ -32,9 +32,10 @@ somebody is looking at.
 
 **Every Python service sets `EULEN_ENV=production`**, the workers, the scheduler and `ingest`
 as well as `api`: Railway reads variables per service, and `railway.json` carries none, so set it
-once as a shared variable. A hosted process without it refuses to start rather than running the
-local profile, which requires none of the production secrets and serves the API's internal
-documentation. The deploy log names the variable (`config/__init__.py`, `HOSTED_MARKER`).
+once as a shared variable. A hosted process runs only `production`: without it, or with `local`
+or `test`, it refuses to start rather than running a profile that requires none of the production
+secrets and serves the API's internal documentation. The deploy log names the variable
+(`config/__init__.py`, `HOSTED_MARKER`).
 
 ### The diagram browser
 

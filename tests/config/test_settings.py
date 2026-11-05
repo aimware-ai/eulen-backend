@@ -22,6 +22,7 @@ from config import (
     Environment,
     LocalSettings,
     LogLevel,
+    NonProductionHostedEnvironmentError,
     ProductionSettings,
     UnknownEnvironmentError,
     UnsetHostedEnvironmentError,
@@ -60,15 +61,40 @@ def test_a_hosted_process_with_no_profile_selector_refuses_to_start(
         load_settings()
 
 
-@pytest.mark.parametrize("profile", list(Environment))
-def test_a_hosted_process_runs_the_profile_it_names(
+def test_a_hosted_process_runs_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one profile a deployed process may name."""
+    monkeypatch.setenv(HOSTED_MARKER, "7a4c1f0e-environment")
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, Environment.PRODUCTION.value)
+
+    assert resolve_environment() is Environment.PRODUCTION
+
+
+@pytest.mark.parametrize("profile", [Environment.LOCAL, Environment.TEST])
+def test_a_hosted_process_refuses_any_other_profile(
     monkeypatch: pytest.MonkeyPatch, profile: Environment
 ) -> None:
-    """The marker only removes the fallback; a named profile is honoured as anywhere else."""
+    """A named `local` or `test` is refused where the marker says the process is deployed: it
+    would serve the API's internal documentation and require none of the production variables."""
     monkeypatch.setenv(HOSTED_MARKER, "7a4c1f0e-environment")
     monkeypatch.setenv(ENVIRONMENT_VARIABLE, profile.value)
 
-    assert resolve_environment() is profile
+    with pytest.raises(NonProductionHostedEnvironmentError) as excinfo:
+        resolve_environment()
+    message = str(excinfo.value)
+    assert profile.value in message
+    assert HOSTED_MARKER in message
+    assert f"Set {ENVIRONMENT_VARIABLE}=production" in message
+
+
+def test_a_hosted_process_with_a_blank_profile_is_still_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blank is checked before the hosted rule, so it names itself, as outside a hosted process."""
+    monkeypatch.setenv(HOSTED_MARKER, "7a4c1f0e-environment")
+    monkeypatch.setenv(ENVIRONMENT_VARIABLE, "   ")
+
+    with pytest.raises(BlankConfigurationValueError):
+        resolve_environment()
 
 
 def test_a_blank_hosted_marker_is_no_marker(monkeypatch: pytest.MonkeyPatch) -> None:
