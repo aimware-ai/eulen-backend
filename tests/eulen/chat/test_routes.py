@@ -385,6 +385,9 @@ async def test_a_reattachment_from_a_last_event_id_resumes_without_a_gap_or_a_re
         if kind == EventKind.DELTA.value
     ]
     assert [text for _, text in deltas] == list(chunks), "the stub streams one delta per chunk"
+    assert all(event_id is not None for event_id, _ in deltas), (
+        "a frame without an id cannot be resumed from, so the replay below would prove nothing"
+    )
     cursor = deltas[1][0]
 
     resumed = await api.get(path, headers={**bearer(TOKEN), "Last-Event-ID": str(cursor)})
