@@ -98,11 +98,17 @@ def answering(
     reasoning: Sequence[str] = (),
     reasoning_tokens: int | None = None,
     recorder: Recorder | None = None,
+    pace: float | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """A transport that streams `chunks` and reports usage, in the provider's own shape.
 
     `reasoning_tokens` is the `completion_tokens_details` breakdown, absent by default
     because the real route omits it on about a third of responses — see `usage_payload`.
+
+    `pace` is the wait between chunks. Without it the whole answer is already in the
+    response, so §7.5's `STREAM_BATCH_WINDOW` delivers it as **one** delta: still a real
+    stream, but one no test can reattach to mid-answer. A test that needs the client to see
+    several deltas spaces them wider than that window.
     """
     pieces = list(chunks) if chunks else [ANSWER]
 
@@ -122,7 +128,16 @@ def answering(
                 )
             )
         )
-        return stream_response(payload)
+        if pace is None:
+            return stream_response(payload)
+
+        async def content() -> AsyncIterator[bytes]:
+            for position, chunk in enumerate(payload):
+                if position:
+                    await asyncio.sleep(pace)
+                yield sse_frame(chunk)
+
+        return httpx.Response(200, content=content(), headers={"content-type": "text/event-stream"})
 
     return respond
 

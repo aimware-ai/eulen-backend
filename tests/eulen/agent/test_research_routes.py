@@ -460,6 +460,19 @@ async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
     return uuid.UUID(created.json()["id"])
 
 
+async def _cancel_and_release(api: httpx2.AsyncClient, session_id: uuid.UUID) -> None:
+    """Cancel a session no worker holds, which returns its whole opening hold (§29.2).
+
+    A council opening reserves the worst case at the output cap, so the number of sessions
+    that can be open at once is a question about the 5-hour window — and one a test about
+    something else should not be the thing to discover. The row stays, cancelled, so
+    anything reading the session's own history is unchanged.
+    """
+    cancelled = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(TOKEN))
+    assert cancelled.status_code == status.HTTP_200_OK, cancelled.text
+    assert cancelled.json()["status"] == CouncilStatus.CANCELLED.value
+
+
 async def test_a_council_session_is_reserved_and_dispatched(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -587,8 +600,10 @@ async def test_a_council_session_list_pages_by_cursor(
     await _escape(api, identity, subscribe)
     oldest = await _council(api)
     await _backdate(agent, oldest, days=2)
+    await _cancel_and_release(api, oldest)
     middle = await _council(api)
     await _backdate(agent, middle, days=1)
+    await _cancel_and_release(api, middle)
     newest = await _council(api)
 
     first = await api.get("/v1/council/sessions?limit=2", headers=bearer(TOKEN))

@@ -368,7 +368,7 @@ async def test_a_reattachment_from_a_last_event_id_resumes_without_a_gap_or_a_re
     would lose one — so both are asserted, not just the text.
     """
     chunks = ("Mitosis ", "is how ", "one cell ", "becomes two.")
-    install(api_app, answering(chunks=chunks))
+    install(api_app, answering(chunks=chunks, pace=0.25))
     thread_id = await _thread(api)
     await _send(api, thread_id, "what is mitosis?")
 
