@@ -53,7 +53,7 @@ migration describes the schema as it was on the day it ran, and importing an app
 constant would let a future edit silently change what an old migration means — the value
 here has to be the one this migration actually created. It is also what keeps
 `eulen/data/` free of any functional-area import (§1's one-way dependency rule), which
-`tests/eulen/test_package_layout.py` holds against the tree.
+the `layers` contract in `pyproject.toml` holds against the tree, migrations included (D8).
 
 `tests/eulen/data/test_migrations.py` asserts the two agree, so a change to one without
 the other fails rather than drifting.

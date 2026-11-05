@@ -29,7 +29,8 @@ already sealed is left as it is, so a re-run, or a re-run after a partial one, i
   runtime is the safety net.
 - **The envelope and the associated data are repeated here, not imported.** A migration must
   mean the same thing after the application has changed, and `eulen/data` may import no
-  functional area (`tests/eulen/test_package_layout.py`). So this carries its own small copy of
+  functional area (the `layers` contract in `pyproject.toml` holds that, migrations
+  included — D8). So this carries its own small copy of
   `eulen/security/secretbox.py`'s format, built directly on `cryptography`, and
   `tests/eulen/data/test_migrations.py` opens what it seals with the application's own code and
   the reverse, which is what keeps the two honest.
