@@ -9,13 +9,13 @@ restating or excerpting it. Apart from that amendment, nothing in it is this rep
 | | |
 |---|---|
 | Source | `aimware-ai/aimware-backend` (private), root `AIMWARE_CONCEPT.md` |
-| Commit | `a93edc9fd6e9e1cf15ff28041fb95dae046a78f4` (`main`, taken 2026-10-16) |
-| Git blob SHA (this copy, amended) | `cb459137a2eb6934b68bad746438fd1bb55edb07` |
-| Content SHA-256 (this copy, amended) | `724bd43db9ff59253b2c9df1b1c7f2e402bb114449ecc4176b914db3c20555b4` (LF) |
-| Size (this copy, amended) | 54,740 bytes, 572 lines |
-| Upstream git blob SHA at that commit | `525cad6da26271dd8e47b40589e398c8f8a541de` |
-| Upstream content SHA-256 at that commit | `6f529dc1ffa9ea93ec30c1daae5dff6624b36a391154f0ab503791daace94e81` (LF) |
-| Upstream size at that commit | 54,208 bytes, 570 lines |
+| Commit | `3648dd6a484d9db73be45102c04a8111ad60b849` (`main`, taken 2026-11-06) |
+| Git blob SHA (this copy, amended) | `01cb31b34c23b11d3f604fbd3bc8623f080b486a` |
+| Content SHA-256 (this copy, amended) | `4c8d3e5c43af6394cc6ef503ee6d64a9bee910b69808854394955877450aac95` (LF) |
+| Size (this copy, amended) | 54,799 bytes, 572 lines |
+| Upstream git blob SHA at that commit | `7d3e6a120e89ae62d8432cafe3bbcce37aab6d8e` |
+| Upstream content SHA-256 at that commit | `f089c72a484a08cbc5714cc3033d53595ddad33d303aad44655c5148f6f6f955` (LF) |
+| Upstream size at that commit | 54,267 bytes, 570 lines |
 
 **The copy does not change what governs.** A founder decision governs whether or not
 either document has caught up (`EULEN_BACKEND_ARCHITECTURE.md`, "Precedence"); the
@@ -37,7 +37,7 @@ on the committed Postgres (`EULEN_BACKEND_ARCHITECTURE.md` §11.1,
 §32.67 (platform portability — no exclusive hosting dependency) and its "Precedence"
 table.
 
-The pinned bytes above are unchanged from `a93edc9` except for the one amendment recorded
+The pinned bytes above are unchanged from `3648dd6` except for the one amendment recorded
 below: the upstream blob stays recorded in the table, and the divergence on Supabase is
 stated in this note — not by an edit to the copy. A refresh of the pin from upstream that picks up the same
 correction makes this paragraph historical; until then, read the two lines named above as
@@ -47,13 +47,14 @@ superseded rather than as decisions.
 `[DECIDED — revisitable]`, recording the Founder's clarification of 2026-10-20 that the
 memory-mechanism decision (no new database, no third-party memory framework) is revisitable
 on proven benefit by Founder decision. The decision's content is unchanged and nothing else
-in the file differs from upstream at `a93edc9`. Upstream's copy does not carry the paragraph;
-a refresh that replaces this file drops it unless upstream carries it too.
+in the file differs from upstream at `3648dd6`. Upstream's copy does not carry the paragraph;
+a refresh that replaces this file drops it unless upstream carries it too, so the
+2026-11-06 refresh re-applied it in the same place.
 
 **Verify the copy** — it must hash to the amended blob above:
 
 ```
-git hash-object AIMWARE_CONCEPT.md   # cb459137a2eb6934b68bad746438fd1bb55edb07
+git hash-object AIMWARE_CONCEPT.md   # 01cb31b34c23b11d3f604fbd3bc8623f080b486a
 ```
 
 **Check whether upstream has moved** past the pinned commit:
@@ -63,11 +64,11 @@ git ls-remote https://github.com/aimware-ai/aimware-backend.git main
 ```
 
 **Refresh** — `ref=` pins the revision, so this reproduces exactly the upstream copy
-recorded above (blob `525cad6da26271dd8e47b40589e398c8f8a541de`, without the local amendment); to take a newer revision, replace the SHA with the new commit and update this table
+recorded above (blob `7d3e6a120e89ae62d8432cafe3bbcce37aab6d8e`, without the local amendment); to take a newer revision, replace the SHA with the new commit and update this table
 and the citations in the same commit:
 
 ```
 gh api -H 'Accept: application/vnd.github.raw' \
-  'repos/aimware-ai/aimware-backend/contents/AIMWARE_CONCEPT.md?ref=a93edc9fd6e9e1cf15ff28041fb95dae046a78f4' \
+  'repos/aimware-ai/aimware-backend/contents/AIMWARE_CONCEPT.md?ref=3648dd6a484d9db73be45102c04a8111ad60b849' \
   > AIMWARE_CONCEPT.md
 ```

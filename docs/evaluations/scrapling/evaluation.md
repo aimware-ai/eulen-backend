@@ -10,7 +10,7 @@
 | Runtime used for every measurement | Python 3.13.16; versions from `uv.lock`: lxml 6.1.2 (libxml2 2.14.6), curl-cffi 0.16.2 (libcurl 8.21.0-IMPERSONATE), playwright 1.62.0, trafilatura 2.2.0, tinycss2 1.5.1, httpx2 2.12.0, htmldate 1.10.0; Chromium 141.0.7390.37 (build 1194) driven over CDP; Linux 6.18.44, 4 CPUs |
 | Scrapling environment | Python 3.13.16 virtual environment; `scrapling[fetchers,rag]` plus `mcp` 2.3.0, `scrapy`, `IPython`; lxml, curl-cffi, playwright, tld, anyio, orjson, click, beautifulsoup4, httpx, pytest pinned to our lock; resolved by uv: patchright 1.64.1, browserforge 1.2.4, msgspec 0.22.0, protego 0.7.0, w3lib 2.5.0, cssselect 1.6.0, markdownify 1.2.3 |
 | Network | Outbound HTTPS to hosts outside the session allowlist is refused (`CONNECT` answered 403). Every fetch probe ran against a local server. |
-| Prior record | `doc/repo-research/GROUP2_SCRAPLING_AGENTREACH.md` (v0.4.14, 2026-08-20) and `EULEN_REPO_RESEARCH_SYNTHESIS.md` rows 18 and 53 |
+| Prior record | `docs/evaluations/diligence/GROUP2_SCRAPLING_AGENTREACH.md` (v0.4.14, 2026-08-20) and `EULEN_REPO_RESEARCH_SYNTHESIS.md` rows 18 and 53 |
 
 Source permalink base used below: `https://github.com/D4Vinci/Scrapling/blob/7a684934907a8c7feaafe9ff1ccfd9d45cc26faf/`.
 

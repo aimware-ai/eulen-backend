@@ -11,7 +11,7 @@
 | Runtime used for every measurement of our code | Python 3.13.9 (`.python-version` 3.13; `requires-python >=3.13,<3.14`), Windows 11 Pro 10.0.26300, the project `.venv` (`tiktoken` 0.14.0), our modules imported from the worktree |
 | Source environments | octop-browser 1.0.0: Python 3.13.9 virtual environment, `pydantic` 2.14.1, `websockets` 17.2, `aiohttp` 3.14.5, `mcp` 2.3.0, `pytest` 9.1.1. octop-memory 1.0.1: Python 3.13.9 virtual environment from its `uv.lock` dev group, `pytest` 9.0.3, `click` 8.4.1, `langgraph` 1.2.1, `psycopg` 3.3.4. Tencent Python SDK: Python 3.13.9 with `httpx`. Tencent Node services: not run (see Unverified in section 3) |
 | Spend and network | No inference, embedding or other billed request was made. Every measurement of our code used recorded evidence in the repository or local execution. Sources were cloned over HTTPS |
-| Prior records | `doc/MEMORY_EVAL_TENCENTDB_AGENT_MEMORY.md` (2026-08-18, Tencent release 2.0.0 to 2.0.1-beta.2), `EULEN_MEMORY_ARCHITECTURE.md` §2, `EULEN_BACKEND_ARCHITECTURE.md:1134`; `origin/research/scrapling:scrapling/evaluation.md` (rung-3 findings F3 to F5) |
+| Prior records | `docs/evaluations/memory/MEMORY_EVAL_TENCENTDB_AGENT_MEMORY.md` (2026-08-18, Tencent release 2.0.0 to 2.0.1-beta.2), `EULEN_MEMORY_ARCHITECTURE.md` §2, `EULEN_BACKEND_ARCHITECTURE.md:1134`; `origin/research/scrapling:scrapling/evaluation.md` (rung-3 findings F3 to F5) |
 
 Source permalink bases used below:
 `https://github.com/TencentCloud/TencentDB-Agent-Memory/blob/e9a82935b52741e0c798c75326e90b7144eb4d5f/`,
