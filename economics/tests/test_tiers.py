@@ -41,7 +41,7 @@ def test_bucket_split_fractions_applied_correctly():
 
 
 def test_5day_to_5hour_ratio_stays_in_the_benchmark_range():
-    # doc/COMPARABLE_USAGE_BENCHMARKS.md Sec 5.5: the 5-day:5-hour ratio should sit in
+    # COMPARABLE_USAGE_BENCHMARKS.md Sec 5.5: the 5-day:5-hour ratio should sit in
     # the 3.0-3.5x range to absorb a realistic multi-day exam-period pattern. The decided
     # windows keep the chosen 3.25x to within a credit.
     config = default_config()

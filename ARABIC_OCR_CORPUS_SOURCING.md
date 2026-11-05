@@ -63,7 +63,7 @@ advertised anywhere on the offered surfaces.
 reached the same conclusion and recorded it as a gap rather than an assumption: *"e-Marefa …
 Confirmed to exist and be substantial (~7M records, ~400K full-text Arabic articles), but it is
 an institutional-subscription database product (comparable to EBSCO), not a public API — no
-self-service programmatic access route was found."* (`doc/ACADEMIC_SOURCE_RESEARCH.md` §3.11).
+self-service programmatic access route was found."* (`ACADEMIC_SOURCE_RESEARCH.md` §3.11).
 
 **Conclusion — e-Marefa content is excluded from the corpus.** Two conditions the directive set
 are not met: the materials cannot be lawfully accessed for this purpose without a subscription
@@ -226,4 +226,4 @@ the harder label and its `note` says so.
 [Algerian Scientific Journal Platform](https://asjp.cerist.dz/) ·
 [KITAB-Bench](https://github.com/mbzuai-oryx/KITAB-Bench) ·
 [KITAB-Bench paper](https://arxiv.org/abs/2502.14949) ·
-`doc/ACADEMIC_SOURCE_RESEARCH.md` §3.11
+`ACADEMIC_SOURCE_RESEARCH.md` §3.11

@@ -156,7 +156,7 @@ Pre-screening only. Nothing below was run, installed, tested, benchmarked or imp
 
 ### 17 — MEDIUM — https://github.com/langchain-ai/langgraph
 - MIT. PyPI 1.2.16 (2026-10-16), 281 releases. Advertises durable execution, human-in-the-loop interrupts, short- and long-term memory and persistence.
-- Eulen's durable runs are bespoke: lease-fenced executors, per-round checkpoints and resumable jobs (`eulen/agent/runs.py`, `eulen/agent/checkpoint.py`, §12.3). No recorded gap that LangGraph fills was found. `doc/MEMORY_EVAL_LANGCHAIN.md` found its `Store` usable outside the graph engine but inside the `langgraph` package family.
+- Eulen's durable runs are bespoke: lease-fenced executors, per-round checkpoints and resumable jobs (`eulen/agent/runs.py`, `eulen/agent/checkpoint.py`, §12.3). No recorded gap that LangGraph fills was found. `docs/evaluations/memory/MEMORY_EVAL_LANGCHAIN.md` found its `Store` usable outside the graph engine but inside the `langgraph` package family.
 - Trade-off: §11.1 and §27 ("would pull Eulen's clean bespoke routing toward a graph-execution model it does not need"). Many candidate sources here build on it.
 
 ### 18 — MEDIUM — https://github.com/langchain-ai/deepagents
@@ -182,7 +182,7 @@ Pre-screening only. Nothing below was run, installed, tested, benchmarked or imp
 
 ### 23 — LOW — https://github.com/langchain-ai/langchain
 - MIT. PyPI 1.4.6 (2026-10-14), 523 releases. Model and tool abstractions and integrations.
-- Eulen's inference layer is deliberately thin over `openai` and `instructor` (§32.9, `[ARCHITECTURE]`); no recorded gap that LangChain fills was found; it is already in `uv.lock` transitively. Trade-off: §11.1 and §27; `doc/MEMORY_EVAL_LANGCHAIN.md` is the prior evaluation.
+- Eulen's inference layer is deliberately thin over `openai` and `instructor` (§32.9, `[ARCHITECTURE]`); no recorded gap that LangChain fills was found; it is already in `uv.lock` transitively. Trade-off: §11.1 and §27; `docs/evaluations/memory/MEMORY_EVAL_LANGCHAIN.md` is the prior evaluation.
 
 ### 24 — LOW — https://github.com/monid-ai/monid
 - MIT (2026). TypeScript/Deno declarative connector framework behind a hosted gateway: "OpenRouter for agent tools", 2,000+ tools across 72+ providers, free `discover` and `inspect`, billed `run`, per-call usage metering.
@@ -193,7 +193,7 @@ Pre-screening only. Nothing below was run, installed, tested, benchmarked or imp
 
 ### 26 — LOW — https://github.com/allenai/olmocr
 - Apache-2.0. PyPI `olmocr` 0.4.27 (2026-03-12), `requires_python >=3.11`. 7B VLM converting PDFs and images to Markdown; GPU for local inference or a remote vLLM `--server` mode; ships olmOCR-Bench (7,000+ cases over 1,400 documents).
-- Eulen: the ingestion OCR engine was selected by the Arabic acceptance gate as Azure AI Document Intelligence (§10.3.4, `eval/ocr/acceptance-v1`). `doc/repo-research/GROUP3_PIXELRAG_UNLIMITEDOCR.md` records olmOCR as fine-tuned on English with Arabic not supported; `eval/ocr/README.md` records DeepInfra deprecating its olmOCR checkpoints. `olmocr[gpu]` pulls CUDA wheels, which §28 excludes (2026-10-18).
+- Eulen: the ingestion OCR engine was selected by the Arabic acceptance gate as Azure AI Document Intelligence (§10.3.4, `eval/ocr/acceptance-v1`). `docs/evaluations/diligence/GROUP3_PIXELRAG_UNLIMITEDOCR.md` records olmOCR as fine-tuned on English with Arabic not supported; `eval/ocr/README.md` records DeepInfra deprecating its olmOCR checkpoints. `olmocr[gpu]` pulls CUDA wheels, which §28 excludes (2026-10-18).
 
 ### 27 — LOW — https://github.com/exa-labs/crewAI
 - MIT (crewAI, Inc. copyright); a fork of crewAI. Upstream `crewai` on PyPI is 1.15.28 (2026-10-20), 476 releases. What the fork changes is unverified from its README, which is upstream's.

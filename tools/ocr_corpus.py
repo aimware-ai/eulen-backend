@@ -37,7 +37,7 @@ real substitute: genuine scans of genuine Arabic books, at page scale, with the 
 scanner produces. It is a substitute, and the report says so rather than letting a reader
 assume otherwise.
 
-**Sourcing follows `doc/ARABIC_OCR_CORPUS_SOURCING.md`, the Arcif/e-Marefa investigation.**
+**Sourcing follows `ARABIC_OCR_CORPUS_SOURCING.md`, the Arcif/e-Marefa investigation.**
 Its conclusion is that e-Marefa's full text is subscription-only with no programmatic route,
 so it cannot be lawfully reproduced into a measurement corpus and is excluded; Arcif supplies
 the *frame* — which Arabic academic journals and disciplines are canonical — without being a
@@ -69,7 +69,7 @@ from typing import Any, Final
 
 CASES_FILE: Final = "cases.json"
 
-SOURCING_FILE: Final = "doc/ARABIC_OCR_CORPUS_SOURCING.md"
+SOURCING_FILE: Final = "ARABIC_OCR_CORPUS_SOURCING.md"
 """Where the corpus's sourcing decision is written down — the Arcif/e-Marefa investigation and
 the lawful-access conclusion it reached. Recorded in `cases.json` so a reader of a case set can
 find the reasoning without searching, and so a future bucket change is measured against it."""

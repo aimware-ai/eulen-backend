@@ -87,7 +87,7 @@
       "where": "elicit.py:168 reads id|paperId|paper_id|nctId|nct_id; :187 reads url|pdfUrl",
       "first_party_contract": "Paper's fields are elicitId, title, authors, year, abstract, doi, pmid, venue, citedByCount, urls[], studyTypeTags, journalQuartile, fullTextUrl. doi, elicitId and pmid are all nullable.",
       "effect": "Neither `elicitId` nor `pmid` is read. A paper whose `doi` is null therefore has no key: CredibilitySignals.key returns None (credibility.py:124-130) and `_as_candidate` drops it (elicit.py:177-179). `urls[]` and `fullTextUrl` are also ignored, so the stored url falls back to doi.org or is empty. Trials are unaffected: nctId, title, summary and url are all read correctly.",
-      "note": "The repository's own research recorded the correct schema: doc/ACADEMIC_SOURCE_RESEARCH.md:40-44 lists `papers[]` with `elicitId … urls[]`. The code drifted from it.",
+      "note": "The repository's own research recorded the correct schema: ACADEMIC_SOURCE_RESEARCH.md:40-44 lists `papers[]` with `elicitId … urls[]`. The code drifted from it.",
       "fix": "Read `elicitId` and `pmid` into external_ids, and read `fullTextUrl`, or else `urls[0]`, as the url."
     }
   },
@@ -505,7 +505,7 @@
     "tests/eulen/knowledge/external/test_firecrawl.py:38-63",
     "eval/launch/openalex_metered_vs_snapshot.json (counted academic consultation rate)",
     "eval/launch/websearch_provider.json (shared query-set gap, file conventions)",
-    "doc/ACADEMIC_SOURCE_RESEARCH.md §1.1 (the repository's own correct record of Elicit's schema)"
+    "ACADEMIC_SOURCE_RESEARCH.md §1.1 (the repository's own correct record of Elicit's schema)"
   ],
   "code_defects_fixed": {
     "fixed_on": "2026-09-10",

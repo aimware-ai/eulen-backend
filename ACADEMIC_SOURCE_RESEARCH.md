@@ -1,6 +1,6 @@
 # Academic & Scientific Source Research — Eulen Knowledge Layer
 
-**Status:** Source-verified technical research, extending `ELICIT_RESEARCH.md`. Written to
+**Status:** Source-verified technical research, extending `docs/evaluations/competitors/ELICIT_RESEARCH.md`. Written to
 inform Track B (Eulen) backend architecture — specifically the knowledge layer described in
 `AIMWARE_CONCEPT.md` §4.4 (Elicit integration) and §4.10 (web search / Firecrawl), and the
 citation/grounding UX in `EULEN_UX_BLUEPRINT.md` §6.2 and RAG silo fallback in §12.1.
@@ -1037,8 +1037,8 @@ the category. Specifically:
 - **SciSpace** has documented user reports of **predatory-journal papers surfacing in
   recommendations**, broken links, and no journal-quality (Q1–Q4) or methodology filters — a
   concrete, user-observed gap against Consensus specifically on source trustworthiness
-  (`SCISPACE_RESEARCH.md`, line 244).
-- **Consensus**'s counter-approach, already documented in `CONSENSUS_RESEARCH.md` (lines
+  (`docs/evaluations/competitors/SCISPACE_RESEARCH.md`, line 244).
+- **Consensus**'s counter-approach, already documented in `docs/evaluations/competitors/CONSENSUS_RESEARCH.md` (lines
   155–162, 249), is a three-step retrieval/ranking pipeline: (1) hybrid semantic + keyword
   (BM25) relevance scan; (2) **quality re-ranking** of the top ~1,500 candidates using
   "quality signals" — recency, citation count, journal impact — layered on top of raw
@@ -1049,7 +1049,7 @@ the category. Specifically:
   "credibility scoring" mechanism beyond general "reads hundreds of sources" marketing
   framing — an independent reviewer noted it sometimes cites low-authority sources (e.g. a
   Reddit thread) on niche technical queries without flagging them as informal/user-generated
-  (`PERPLEXITY_RESEARCH.md`, lines 159–161) — the absence of a disclosed mechanism, not a
+  (`docs/evaluations/competitors/PERPLEXITY_RESEARCH.md`, lines 159–161) — the absence of a disclosed mechanism, not a
   confirmed absence of one.
 
 Beyond what the prior competitive research already covers, this pass verified the following
@@ -1127,4 +1127,4 @@ among those is an open design decision for the founders/engineering team, not re
 - https://brave.com/search/api/, https://tavily.com/, https://exa.ai/pricing
 - https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement
 - https://researchramp.com/bealls-list-2026-what-it.html, https://en.wikipedia.org/wiki/Cabells%27_Predatory_Reports
-- `ELICIT_RESEARCH.md`, `CONSENSUS_RESEARCH.md`, `SCISPACE_RESEARCH.md`, `PERPLEXITY_RESEARCH.md` (this repository's prior competitive research, cited where their findings inform Part 4.4)
+- `docs/evaluations/competitors/ELICIT_RESEARCH.md`, `docs/evaluations/competitors/CONSENSUS_RESEARCH.md`, `docs/evaluations/competitors/SCISPACE_RESEARCH.md`, `docs/evaluations/competitors/PERPLEXITY_RESEARCH.md` (this repository's prior competitive research, cited where their findings inform Part 4.4)

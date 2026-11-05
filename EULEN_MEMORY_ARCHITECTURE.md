@@ -6,9 +6,9 @@
 otherwise; §2's non-adoption of third-party memory systems and frameworks, and its "no new
 infrastructure", are a trade-off weighed against demonstrated benefit to Eulen, not a bar.
 **Built from:** five independent research passes — a general best-practices survey
-(`doc/MEMORY_BEST_PRACTICES_RESEARCH.md`) and four objective technical evaluations
+(`MEMORY_BEST_PRACTICES_RESEARCH.md`) and four objective technical evaluations
 of `TencentCloud/TencentDB-Agent-Memory`, vLLM, LangChain, and LlamaIndex (each in
-`doc/MEMORY_EVAL_*.md`). Read those for full citations; this document synthesizes
+`docs/evaluations/memory/MEMORY_EVAL_*.md`). Read those for full citations; this document synthesizes
 their converged findings into one proposal.
 
 ---

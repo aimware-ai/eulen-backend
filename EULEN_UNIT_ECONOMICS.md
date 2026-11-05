@@ -9,10 +9,10 @@ DeepSeek-V4-Flash-0731 — with no self-hosted deployment and no training of any
 (`AIMWARE_CONCEPT.md` §4.2.1). §1–§9 carry the cost method and the reasoning behind every
 input; §10 carries the credit values and the decisions behind them; §11 carries the Jordan
 growth/concurrency model and the institutional volume-discount schedule. Built from three
-research passes — `doc/USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost model),
-`doc/INFERENCE_PROVIDER_COMPARISON.md` (real provider pricing), and
-`doc/USAGE_FORECASTING_METHODOLOGY.md` (usage-distribution and worst-case methodology) — and
-calibrated against `doc/COMPARABLE_USAGE_BENCHMARKS.md` (real comparable-product usage
+research passes — `USAGE_LIMIT_RESEARCH.md` (enforcement algorithm + first cost model),
+`INFERENCE_PROVIDER_COMPARISON.md` (real provider pricing), and
+`USAGE_FORECASTING_METHODOLOGY.md` (usage-distribution and worst-case methodology) — and
+calibrated against `COMPARABLE_USAGE_BENCHMARKS.md` (real comparable-product usage
 benchmarks).
 
 **Where the live numbers are:** `economics/` is the executable model and
@@ -98,7 +98,7 @@ against a materially different cost basis.
 
 ### 1.1 The priced input
 
-**Observed** — `doc/INFERENCE_PROVIDER_COMPARISON.md` §2.3, sourced from OpenRouter's live
+**Observed** — `INFERENCE_PROVIDER_COMPARISON.md` §2.3, sourced from OpenRouter's live
 provider telemetry (2026-08-19): **DeepInfra serving DeepSeek-V4-Flash-0731 at $0.08/M input
 tokens, $0.18/M output tokens**, 97.43% measured uptime. This is the recommended
 provider/model combination (`INFERENCE_PROVIDER_COMPARISON.md` §4.2).
@@ -195,7 +195,7 @@ externally-priced action dwarfing chat inference — is not an artifact of which
 
 ## §3. A realistic expected-usage distribution
 
-Full methodology in `doc/USAGE_FORECASTING_METHODOLOGY.md` Part 7.1 — summarized and applied here.
+Full methodology in `USAGE_FORECASTING_METHODOLOGY.md` Part 7.1 — summarized and applied here.
 
 **Recommended construction, three layers, none of them a guess:**
 
@@ -380,7 +380,7 @@ smoothing it over.**
 
 ## §6. The aggregate/concurrent risk — the half that actually matters more
 
-Full methodology in `doc/USAGE_FORECASTING_METHODOLOGY.md` Part 6 — this section applies it
+Full methodology in `USAGE_FORECASTING_METHODOLOGY.md` Part 6 — this section applies it
 directly.
 
 ### 6.1 Why this is the dominant risk, restated plainly
@@ -468,7 +468,7 @@ product at Eulen's stage — that's a business judgment call, not a research fin
 responsible credit allowance should not be computed
 directly against the raw §1–§2 cost figures — it should include headroom for:
 
-- **Provider price changes.** `doc/INFERENCE_PROVIDER_COMPARISON.md` §4.3 notes DeepSeek's own
+- **Provider price changes.** `INFERENCE_PROVIDER_COMPARISON.md` §4.3 notes DeepSeek's own
   pricing changed twice in the two weeks before that report was written, and flags peak/off-peak
   billing pass-through as unconfirmed for any reseller. Managed-provider pricing should be
   treated as **volatile**, not fixed.
@@ -591,7 +591,7 @@ change.
 The founder's directive was explicit: don't declare these numbers final or provisional by default —
 determine whether the Mach allowance is actually *sufficient* for real student usage, using real
 external comparable-product benchmarks where Eulen has none of its own.
-`doc/COMPARABLE_USAGE_BENCHMARKS.md` did that research (WildChat and
+`COMPARABLE_USAGE_BENCHMARKS.md` did that research (WildChat and
 LMSYS-Chat-1M's real conversation-log datasets, LearnLM/Chrysalis tutoring-specific studies, a Harvard
 AI-tutoring session-duration pre-print, and — the single most load-bearing comparable found —
 OpenAI's own real, telemetry-tuned ChatGPT Plus rolling-window rate limit). Its four-scenario
@@ -665,7 +665,7 @@ and its absence should **not** be treated as a reason to block or hedge any curr
 decision. Reasonable external benchmarks and modeled assumptions are the standing basis for every
 number in this document until real data exists.
 
-This is the posture §3, §10.3, and `doc/COMPARABLE_USAGE_BENCHMARKS.md` all run on, stated
+This is the posture §3, §10.3, and `COMPARABLE_USAGE_BENCHMARKS.md` all run on, stated
 explicitly. The recalibration trigger — first 30 days of production, or first 1,000 active users,
 whichever comes first — is the point at which real data *should* start informing this model, not
 a precondition for treating the model as usable before then.
@@ -694,7 +694,7 @@ interpolation, explicitly labeled as such:**
   typically capture 1–5% of their serviceable addressable market in the first few years, with a
   realistic 3-year benchmark closer to ~2% (statsforstartups.com / shno.co market-sizing guidance).
 - **Base anchor:** Khanmigo's own real, sourced engagement floor — only ~15% of students *with
-  product access* use it regularly (`doc/COMPARABLE_USAGE_BENCHMARKS.md` §2.1, Khan Academy's own
+  product access* use it regularly (`COMPARABLE_USAGE_BENCHMARKS.md` §2.1, Khan Academy's own
   redesign announcement). Eulen's direct-to-student distribution (no K-12-style institutional
   gatekeeping standing between the product and the student) plausibly clears this floor at maturity
   under a realistic, non-aggressive scenario.

@@ -552,7 +552,7 @@ class AppSettings(BaseSettings):
     model**; Eulen serves one model with no selector (§1), so the per-model figure is
     the account figure here. **[DECIDED — founder, 2026-08-24, from DeepInfra's
     published rate limits; §20.4 records the capacity as founder-confirmed but no figure
-    reached `doc/INFERENCE_PROVIDER_COMPARISON.md`]**
+    reached `INFERENCE_PROVIDER_COMPARISON.md`]**
 
     Enforced in Redis rather than per process, because the bound belongs to the provider
     and `api` scales horizontally (§30.1): a per-process semaphore under N replicas is

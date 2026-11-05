@@ -1054,7 +1054,7 @@ That distinction decides everything below.
 | Bundle budget | `size-limit` 150 kB for `dist/index.js` |
 
 **Anara is one of the competitors Eulen already researched** —
-`doc/ANARA_RESEARCH.md` exists in this very repository. Anara has open-sourced,
+`docs/evaluations/competitors/ANARA_RESEARCH.md` exists in this very repository. Anara has open-sourced,
 under MIT, the PDF-reading layer of the product Eulen is benchmarking against.
 
 **Full public API** [VERIFIED, `packages/lector/src/index.ts`, read in full]:

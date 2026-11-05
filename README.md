@@ -320,7 +320,7 @@ opposite latency, quality and cost profiles:
   value, an adapter and a move between dependency groups; the pipeline did not
   change, which is the property the engine-agnostic design was built to buy.
   `eval/ocr/README.md` records the run, the losers and the limitations the numbers
-  carry, and `doc/ARABIC_OCR_CORPUS_SOURCING.md` records where the corpus came from
+  carry, and `ARABIC_OCR_CORPUS_SOURCING.md` records where the corpus came from
   — including why e-Marefa's subscription text is excluded as non-reproducible and
   how Arcif frames the Arabic academic journals it represents.
 - **A measured capture-quality standard** (`eulen/knowledge/ingestion/capture.py`,
@@ -776,7 +776,8 @@ The contextual memory layer's architecture: a structured-fact-primary,
 vector-secondary hybrid built bespoke on Postgres, with the storage
 schema, the LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle, precedence
 handling, retrieval bounds, reliability posture, and the write-path security
-boundary. Synthesized from the five memory research passes in `doc/`.
+boundary. Synthesized from the five memory research passes:
+`MEMORY_BEST_PRACTICES_RESEARCH.md` and the four in `docs/evaluations/memory/`.
 
 ### `EULEN_UNIT_ECONOMICS.md`
 
@@ -829,14 +830,15 @@ and the institutional discount sweep — all driven by one swappable, immutable
 `economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md`, the generated report
 carrying the live numbers. See `economics/README.md`.
 
-### `doc/`
+### Research reports
 
-Eighteen underlying research reports. Six are the competitor passes feeding
-the synthesis above; the rest cover the knowledge layer, the inference
-provider comparison, usage limits and forecasting, and the memory-layer
-evaluations.
+The underlying research reports. The six competitor passes feeding the
+synthesis above are in `docs/evaluations/competitors/` and the four
+memory-framework evaluations in `docs/evaluations/memory/`; the reports on
+the knowledge layer, the inference provider comparison, usage limits and
+forecasting, and memory best practices sit at the repository root.
 
-**Competitor research:**
+**Competitor research** (`docs/evaluations/competitors/`):
 
 - **`PERPLEXITY_RESEARCH.md`** — Perplexity's positioning as a general-purpose
   "answer engine" that expanded into Deep Research, Labs, Spaces, and the
@@ -892,7 +894,8 @@ evaluations.
   production memory architectures (MemGPT/Letta, Mem0, Zep/Graphiti,
   Anthropic's memory tool, ChatGPT's saved memories).
 - **`MEMORY_EVAL_TENCENTDB_AGENT_MEMORY.md`**, **`MEMORY_EVAL_LANGCHAIN.md`**,
-  **`MEMORY_EVAL_LLAMAINDEX.md`**, **`MEMORY_EVAL_VLLM.md`** — four
+  **`MEMORY_EVAL_LLAMAINDEX.md`**, **`MEMORY_EVAL_VLLM.md`**
+  (`docs/evaluations/memory/`) — four
   independent technical evaluations of candidate frameworks, each read at
   source-code level where documentation was ambiguous. All four feed
   `EULEN_MEMORY_ARCHITECTURE.md`.

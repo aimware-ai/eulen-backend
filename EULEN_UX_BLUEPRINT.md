@@ -506,7 +506,7 @@ the composer, alongside the reasoning-temperature control (§6.5) — a small "D
 research" action the student can reach for on any query, without waiting for
 Eulen to notice the need. This is the same kind of conscious, deliberate action
 Perplexity's and Anara's own deep-search entry points offer
-(`doc/PERPLEXITY_RESEARCH.md` §5.3, `doc/ANARA_RESEARCH.md` §5, "Agent / Deep
+(`docs/evaluations/competitors/PERPLEXITY_RESEARCH.md` §5.3, `docs/evaluations/competitors/ANARA_RESEARCH.md` §5, "Agent / Deep
 Search") — though unlike either competitor, Eulen keeps exactly one named
 deep-research mode rather than a proliferating set of research/agent surfaces, for
 the reason given at the end of this section. Pressing it doesn't skip
@@ -546,7 +546,7 @@ This sidesteps the two failure modes the competitive research documented on both
 sides: Perplexity's proliferation of separately-named modes that even
 professional reviewers confused (fully manual, and multiplied — Deep Research,
 Labs, Pro Search, and Focus modes all doing adjacent things under different
-names, `EULEN_COMPETITIVE_LANDSCAPE.md` point 3 and `doc/PERPLEXITY_RESEARCH.md`
+names, `EULEN_COMPETITIVE_LANDSCAPE.md` point 3 and `docs/evaluations/competitors/PERPLEXITY_RESEARCH.md`
 §14), and a fully silent escalation that would spend a Mach/Escape student's
 limited quota without their awareness (fully automatic). Adding a manual trigger
 doesn't reopen that risk, because Eulen still exposes exactly one named
@@ -1228,7 +1228,7 @@ an already-decided character, not a second voice being independently invented.
 
 ### 12.7 Academic source infrastructure
 
-Verified via `doc/ACADEMIC_SOURCE_RESEARCH.md` — facts and founder decisions, not
+Verified via `ACADEMIC_SOURCE_RESEARCH.md` — facts and founder decisions, not
 new claims made here.
 
 **Superseded [DECIDED — founder, 2026-09-18]: Elicit is removed as a dependency and

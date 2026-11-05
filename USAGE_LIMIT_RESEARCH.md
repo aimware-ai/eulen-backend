@@ -9,15 +9,15 @@ in `EULEN_UNIT_ECONOMICS.md` §10. Every numeric value in Part 4 below is explic
 **A note on the cost basis used in Part 2.1 and Part 4.** The worked example prices a message by
 amortizing a self-hosted RunPod A100 GPU pod. **Eulen does not self-host** — it serves through a
 managed third-party provider (`AIMWARE_CONCEPT.md` §4.2.1), priced in
-`doc/INFERENCE_PROVIDER_COMPARISON.md`. The self-hosted model is kept here because it is the
+`INFERENCE_PROVIDER_COMPARISON.md`. The self-hosted model is kept here because it is the
 comparison that established how much more expensive self-hosting would be — roughly 16× per
 message (`EULEN_UNIT_ECONOMICS.md` §0) — which is the evidence the managed-provider arrangement
 rests on. Read Part 2.1 and Part 4 as that comparison, not as Eulen's architecture.
 
 **Method.** Sourced via `WebSearch`/`WebFetch` against official documentation, engineering
 blogs, and pricing pages, plus this repository's own prior research
-(`doc/ACADEMIC_SOURCE_RESEARCH.md` Part 4, `doc/ELICIT_RESEARCH.md`, `doc/MEMORY_EVAL_VLLM.md`,
-`EULEN_COMPETITIVE_LANDSCAPE.md` and its six underlying `doc/*_RESEARCH.md` reports). No live
+(`ACADEMIC_SOURCE_RESEARCH.md` Part 4, `docs/evaluations/competitors/ELICIT_RESEARCH.md`, `docs/evaluations/memory/MEMORY_EVAL_VLLM.md`,
+`EULEN_COMPETITIVE_LANDSCAPE.md` and its six underlying `docs/evaluations/competitors/*_RESEARCH.md` reports). No live
 interactive browser automation was used. Every claim is marked **Observed** (directly sourced,
 cited) or **Inference** (this document's own reasoning connecting sourced facts to Eulen's
 situation) — matching the citation discipline of `ACADEMIC_SOURCE_RESEARCH.md` and
@@ -271,7 +271,7 @@ per-unit cost to back into a usage cap.
 A100 80GB is the smallest GPU class with enough VRAM headroom to serve a ~27B-parameter model
 plus a 128K–200K context window's KV cache at meaningful batch size without immediately forcing
 aggressive quantization or multi-GPU tensor parallelism — consistent with
-`doc/MEMORY_EVAL_VLLM.md` Part 3's finding that vLLM's tensor-parallelism and quantization
+`docs/evaluations/memory/MEMORY_EVAL_VLLM.md` Part 3's finding that vLLM's tensor-parallelism and quantization
 features are "directly applicable given the 128K–200K context commitment... unusually large and
 KV-cache-memory-hungry at that model size." Serverless pricing runs 60–95% higher than dedicated
 pods across every listed GPU class specifically because it prices in on-demand availability
@@ -288,7 +288,7 @@ corroborated in kind by
 [markaicode.com/benchmarks/vllm-a100-benchmark](https://markaicode.com/benchmarks/vllm-a100-benchmark/)).
 This figure is offered here as the best available public proxy for a ~27B dense model in a
 self-hosted deployment — a hypothetical Eulen does not operate. It is not a benchmark of
-anything Eulen runs, and it carries real uncertainty of its own: `doc/MEMORY_EVAL_VLLM.md`
+anything Eulen runs, and it carries real uncertainty of its own: `docs/evaluations/memory/MEMORY_EVAL_VLLM.md`
 Part 3 flags that "27B is not among the publicly documented stock Qwen3 release sizes." Treat it
 as a comparison figure, not a budget input.
 
@@ -363,8 +363,8 @@ numbers.
 ### 2.3 Competitor-benchmarked calibration
 
 **Synthesizing the numeric figures already gathered in this repository's six competitor
-reports** (`doc/PERPLEXITY_RESEARCH.md`, `doc/SCISPACE_RESEARCH.md`, `doc/CONSENSUS_RESEARCH.md`,
-`doc/PAPERGUIDE_RESEARCH.md`, `doc/ANARA_RESEARCH.md`, `doc/ELICIT_RESEARCH.md`), all **Observed**
+reports** (`docs/evaluations/competitors/PERPLEXITY_RESEARCH.md`, `docs/evaluations/competitors/SCISPACE_RESEARCH.md`, `docs/evaluations/competitors/CONSENSUS_RESEARCH.md`,
+`docs/evaluations/competitors/PAPERGUIDE_RESEARCH.md`, `docs/evaluations/competitors/ANARA_RESEARCH.md`, `docs/evaluations/competitors/ELICIT_RESEARCH.md`), all **Observed**
 per those reports' own citation discipline, several flagged as internally conflicting across
 sources within those same reports:
 
@@ -543,7 +543,7 @@ fact on its own.
 | **High-reasoning chat message** | Same substrate; extended reasoning trace + longer answer — ASSUMED 6× the token volume of Low | ≈ $0.018/message | **ASSUMED** multiplier | **6** |
 | **Web search call** | Tavily Search ($7/1,000 requests, **Observed**, `ACADEMIC_SOURCE_RESEARCH.md` §4.2 via [exa.ai/pricing](https://exa.ai/pricing)) or Brave Search ($5/1,000 requests, **Observed**, same doc §4.2 via [brave.com/search/api](https://brave.com/search/api/)) | ≈ $0.005–0.007/call | **Observed** API pricing; **ASSUMED** which provider Eulen picks | **~2** *(drawn from the separate web-search quota, per `AIMWARE_CONCEPT.md` §4.6 — not the same pool as the rows above; shown here only for cross-comparison of real cost magnitude)* |
 | **Attachment processing (avg. document)** | Firecrawl `/parse`-equivalent extraction at 1 credit/page (**Observed**, `ACADEMIC_SOURCE_RESEARCH.md` §4.1b, Firecrawl Hobby tier $16/mo ÷ 5,000 credits = $0.0032/credit); ASSUMED average attachment = 5 pages | ≈ $0.016/attachment | **Observed** per-page cost; **ASSUMED** average page count | **~5** |
-| **Deep Research (Elicit-backed) call** | No public per-call Elicit API price exists — Elicit's API is bundled into flat monthly seat pricing ($49/mo Pro, **Observed**, `ELICIT_RESEARCH.md` §10), not metered per-call. ASSUMED: amortize a Pro seat over an ASSUMED 100 Deep-Research-triggering calls/month | ≈ $0.49/call | **ASSUMED** entirely — Elicit discloses no per-call cost; this is a placeholder pending real usage-volume data | **~165** |
+| **Deep Research (Elicit-backed) call** | No public per-call Elicit API price exists — Elicit's API is bundled into flat monthly seat pricing ($49/mo Pro, **Observed**, `docs/evaluations/competitors/ELICIT_RESEARCH.md` §10), not metered per-call. ASSUMED: amortize a Pro seat over an ASSUMED 100 Deep-Research-triggering calls/month | ≈ $0.49/call | **ASSUMED** entirely — Elicit discloses no per-call cost; this is a placeholder pending real usage-volume data | **~165** |
 | **Council deliberation (Escape-exclusive)** | ASSUMED: 4 sub-agents each run at High-reasoning-equivalent cost, plus one synthesis pass at High-reasoning-equivalent cost | ≈ 5 × $0.018 = $0.09/deliberation | **ASSUMED** agent count and per-agent cost | **~30** |
 
 **What this table is and is not.** It demonstrates the *mechanism* — real or best-available cost
@@ -674,7 +674,7 @@ these, are in `EULEN_UNIT_ECONOMICS.md`:
 
 - Real average token volume per Low/Medium/High-reasoning message (ASSUMED 1,500 / 3,750 /
   9,000 tokens) — tested against real comparable-product data in
-  `doc/COMPARABLE_USAGE_BENCHMARKS.md` and found generous rather than thin.
+  `COMPARABLE_USAGE_BENCHMARKS.md` and found generous rather than thin.
 - Real target free-tier COGS ceiling and real target paid-tier gross margins (ASSUMED
   $1.00 flat / 75% / 80%) — still assumptions.
 - Throughput for the self-hosted comparison, currently a 32B-model proxy figure plus an ASSUMED
@@ -693,10 +693,10 @@ these, are in `EULEN_UNIT_ECONOMICS.md`:
 
 - `ACADEMIC_SOURCE_RESEARCH.md` Part 4 (this repository) — Firecrawl, Brave, Tavily, Exa, SerpApi
   pricing
-- `ELICIT_RESEARCH.md` (this repository) — Elicit pricing/plan structure
-- `MEMORY_EVAL_VLLM.md` (this repository) — vLLM/RunPod production-serving fit for a ~27B model
-- `EULEN_COMPETITIVE_LANDSCAPE.md` and `doc/PERPLEXITY_RESEARCH.md`, `doc/SCISPACE_RESEARCH.md`,
-  `doc/CONSENSUS_RESEARCH.md`, `doc/PAPERGUIDE_RESEARCH.md`, `doc/ANARA_RESEARCH.md` (this
+- `docs/evaluations/competitors/ELICIT_RESEARCH.md` (this repository) — Elicit pricing/plan structure
+- `docs/evaluations/memory/MEMORY_EVAL_VLLM.md` (this repository) — vLLM/RunPod production-serving fit for a ~27B model
+- `EULEN_COMPETITIVE_LANDSCAPE.md` and `docs/evaluations/competitors/PERPLEXITY_RESEARCH.md`, `docs/evaluations/competitors/SCISPACE_RESEARCH.md`,
+  `docs/evaluations/competitors/CONSENSUS_RESEARCH.md`, `docs/evaluations/competitors/PAPERGUIDE_RESEARCH.md`, `docs/evaluations/competitors/ANARA_RESEARCH.md` (this
   repository) — competitor limit numbers
 - [stripe.com/blog/rate-limiters](https://stripe.com/blog/rate-limiters)
 - [blog.cloudflare.com/counting-things-a-lot-of-different-things](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/)

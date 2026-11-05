@@ -714,7 +714,6 @@ target-version = "py313"
 src = ["."]
 extend-exclude = [
     ".claude", # worktree copies of this repository
-    "doc",     # research reports
     "economics",
     # Markdown, because `ruff format` reformats fenced Python blocks inside it. The
     # research documents quote code verbatim from the repositories they assess, and

@@ -22,8 +22,8 @@ from typing import Final
 ROOT: Final = Path(__file__).resolve().parents[2]
 
 EVALUATIONS: Final = "docs/evaluations/"
-"""Each directory under it is an evaluation of someone else's repository, and cites that
-repository's files."""
+"""Each directory under it evaluates someone else's repository or product, and cites that
+source's own files."""
 
 VENDORED: Final = "vendors/"
 """Vendored services, whose documents name paths relative to their own directory."""
@@ -103,7 +103,7 @@ def _documents(tracked: frozenset[str]) -> list[str]:
         if name.endswith(".md")
         and not name.endswith(".provenance.md")
         and name not in pinned
-        and not name.startswith((EVALUATIONS, VENDORED, "doc/repo-research/"))
+        and not name.startswith((EVALUATIONS, VENDORED))
     )
 
 

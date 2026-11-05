@@ -47,7 +47,7 @@ suspicion is resolved at the boundary where context exists, never silently at th
 **Preprocessing boundaries are stated here, not implied by the code.** We correct orientation
 from EXIF (the one transform that is lossless and unambiguous) and we strip metadata before
 anything leaves the process (§21.1, and the data-minimisation decision in
-`doc/ARABIC_OCR_CORPUS_SOURCING.md`'s companion record). We do **not** deskew, descreen,
+`ARABIC_OCR_CORPUS_SOURCING.md`'s companion record). We do **not** deskew, descreen,
 binarise or resample a page that clears the resolution floor: each is a destructive transform
 whose effect on recognition was never measured, and §10.3.2's branch means a born-digital page
 never reaches this path to be damaged by one. A capture that needs those transforms is a

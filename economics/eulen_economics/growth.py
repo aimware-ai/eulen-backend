@@ -73,7 +73,7 @@ class Milestone(str, Enum):
 #    years; a realistic 3-year benchmark is roughly 2% (statsforstartups.com /
 #    shno.co market-sizing guidance). This anchors CONSERVATIVE.
 #  - Khanmigo's own real, sourced engagement floor: only ~15% of students
-#    *with product access* use it regularly (doc/COMPARABLE_USAGE_BENCHMARKS.md
+#    *with product access* use it regularly (COMPARABLE_USAGE_BENCHMARKS.md
 #    Sec 2.1, Khan Academy's own redesign announcement). Eulen's direct-to-
 #    student distribution (no K-12-style institutional gatekeeping) plausibly
 #    clears this floor at maturity under a realistic, non-aggressive scenario
@@ -200,7 +200,7 @@ def estimate_capacity_at_milestone(
         seasonal_multiplier_at_peak=seasonal_multiplier_at_peak,
         assumed_capacity_tokens_per_second=None,
         # DeepInfra's own concurrency ceiling remains an unconfirmed gap
-        # (doc/INFERENCE_PROVIDER_COMPARISON.md) -- not filled in by
+        # (INFERENCE_PROVIDER_COMPARISON.md) -- not filled in by
         # assumption here, consistent with the existing exam-period scenario.
     )
 

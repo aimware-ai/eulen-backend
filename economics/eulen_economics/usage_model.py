@@ -1,6 +1,6 @@
 """Per-user usage distribution, seasonal demand curve, and action mix.
 
-Source: doc/USAGE_FORECASTING_METHODOLOGY.md Part 7.1's recommended
+Source: USAGE_FORECASTING_METHODOLOGY.md Part 7.1's recommended
 three-layer construction:
 
   1. Distribution shape -- heavy right-skewed (log-normal), calibrated to a
@@ -68,7 +68,7 @@ class UsageDistributionParams:
 # ASSUMED 8x-15x Enterprise-SaaS-comparable band.
 DEFAULT_P95_TO_P50_RATIO = 11.0
 
-# Observed (doc/USAGE_FORECASTING_METHODOLOGY.md Sec 3.1, NBER/OpenAI):
+# Observed (USAGE_FORECASTING_METHODOLOGY.md Sec 3.1, NBER/OpenAI):
 # ~3.7 messages/user/day population AVERAGE for a general AI chat product --
 # used here as an anchor for Eulen's off-peak MEDIAN, per that document's
 # explicit instruction not to treat it as Eulen's expected steady-state
@@ -86,7 +86,7 @@ def seasonal_multiplier(
     flat at 1.0x after (or for any day outside the ramp window).
 
     `peak_multiplier` defaults to 2.35 -- the midpoint of the sourced
-    128%-141% climb (i.e. ~2.28x-2.41x of baseline), doc/
+    128%-141% climb (i.e. ~2.28x-2.41x of baseline),
     USAGE_FORECASTING_METHODOLOGY.md Sec 3.2/Sec 5.2.
     """
     if days_before_exam < 0 or days_before_exam > ramp_days:

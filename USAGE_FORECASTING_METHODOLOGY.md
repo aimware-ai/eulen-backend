@@ -1,7 +1,7 @@
 # Usage-Forecasting Methodology — Estimating Eulen's Usage Distribution Before Launch
 
 **Status:** The pre-launch usage-distribution methodology behind Eulen's credit sizing —
-specifically the sub-problem `doc/USAGE_LIMIT_RESEARCH.md` Part 2.2 identified but explicitly
+specifically the sub-problem `USAGE_LIMIT_RESEARCH.md` Part 2.2 identified but explicitly
 declined to solve: *"this methodology requires real usage data Eulen does not yet have... it is
 fundamentally a post-launch calibration tool, not a pre-launch one."* This document is that
 pre-launch problem, worked from first principles. It does not carry the shipped numbers (those
@@ -676,7 +676,7 @@ per-user worst case:
    found no way to resolve that fraction from public data.
 2. Convert peak concurrent users into an Erlang-shaped traffic-intensity figure (concurrent
    sessions × average per-session inference time, Part 6.3), using whichever throughput/cost
-   inputs describe the serving arrangement in force (`doc/INFERENCE_PROVIDER_COMPARISON.md` for
+   inputs describe the serving arrangement in force (`INFERENCE_PROVIDER_COMPARISON.md` for
    the managed provider Eulen actually uses; `USAGE_LIMIT_RESEARCH.md` Part 2.1/4.1's RunPod A100
    pricing, vLLM throughput proxy and 3× duty-cycle discount only for the self-hosted
    comparison) — **re-run at peak-concurrency utilization instead
@@ -720,7 +720,7 @@ until one exists.
 
 - `USAGE_LIMIT_RESEARCH.md` (this repository) — enforcement algorithm, cost-based/competitor-based
   calibration, percentile-sizing precedent, credit-weighting formula
-- `EULEN_COMPETITIVE_LANDSCAPE.md` and underlying `doc/*_RESEARCH.md` reports (this repository) —
+- `EULEN_COMPETITIVE_LANDSCAPE.md` and underlying `docs/evaluations/competitors/*_RESEARCH.md` reports (this repository) —
   competitor limit structures, the "Coffee Break" cliff-edge finding
 - [hivebrite.io/glossary/90-9-1-rule](https://hivebrite.io/glossary/90-9-1-rule/)
 - [wbcomdesigns.com/power-user-curve-online-community](https://wbcomdesigns.com/power-user-curve-online-community)

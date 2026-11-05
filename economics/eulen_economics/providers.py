@@ -67,7 +67,7 @@ def deepinfra_pricing() -> ProviderPricing:
     )
 
 
-# Observed: doc/USAGE_LIMIT_RESEARCH.md Part 2.1 / Part 4.1. RunPod A100
+# Observed: USAGE_LIMIT_RESEARCH.md Part 2.1 / Part 4.1. RunPod A100
 # 80GB PCIe Secure Cloud pod pricing, and a 32B-class-model throughput proxy
 # via vLLM. NOT AN ACTIVE PLAN -- Eulen does not self-host
 # (AIMWARE_CONCEPT.md Sec 4.2.1), on the strength of this figure's own
@@ -80,7 +80,7 @@ RUNPOD_A100_SELF_HOSTED = SelfHostedGpuEconomics(
     peak_throughput_tokens_per_sec=577.0,
     duty_cycle_discount=3.0,
     source_note=(
-        "Observed: doc/USAGE_LIMIT_RESEARCH.md Part 2.1 (RunPod A100 80GB "
+        "Observed: USAGE_LIMIT_RESEARCH.md Part 2.1 (RunPod A100 80GB "
         "PCIe Secure Cloud, $1.39/hr; throughput proxy from a 32B-class "
         "model benchmark, not Eulen's actual checkpoint). Duty-cycle "
         "discount of 3.0x is ASSUMED, within the 3x-5x range an independent "
@@ -136,7 +136,7 @@ def default_action_assumptions() -> ActionAssumptions:
         # It is the old weight's dollar basis (663 credits at $0.000738855), kept as the
         # simulator's assumption until Sec 25.2's ledger has measured runs to replace it.
         deep_research_cost_usd=0.49,
-        # ASSUMED: doc/EULEN_UX_BLUEPRINT.md Sec 7.6 Council spec -- 4
+        # ASSUMED: EULEN_UX_BLUEPRINT.md Sec 7.6 Council spec -- 4
         # independent agents plus 1 synthesis pass, each at High-reasoning
         # equivalent cost.
         council_agent_count=4,
@@ -149,7 +149,7 @@ def default_action_assumptions() -> ActionAssumptions:
 # ---------------------------------------------------------------------------
 
 def default_tiers() -> dict[str, TierEconomics]:
-    # Observed + Inference: doc/COMPARABLE_USAGE_BENCHMARKS.md Sec 5.4/5.5. The
+    # Observed + Inference: COMPARABLE_USAGE_BENCHMARKS.md Sec 5.4/5.5. The
     # original 1/6 + 0.45 split (still visible below as the derivation's
     # starting point) produces a 5-day:5-hour ratio of exactly 1/0.45 = 2.222x.
     # That research pass found the 5-hour bucket generously sized against every

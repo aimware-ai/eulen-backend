@@ -1,5 +1,5 @@
 """The token-bucket enforcement algorithm recommended in
-doc/USAGE_LIMIT_RESEARCH.md Part 1.4: two independent, continuously-
+USAGE_LIMIT_RESEARCH.md Part 1.4: two independent, continuously-
 refilling buckets (5-hour, 5-day) per pool per user, checked and debited
 together on every request (most-restrictive-wins), plus a separate,
 non-time-based overage ledger drawn down only after a pool's own two
@@ -56,7 +56,7 @@ class Pool(str, Enum):
 class TokenBucket:
     """One rolling-window bucket. Capacity regenerates continuously (not in
     a lump at a reset instant), matching Anthropic's own stated token-bucket
-    design for its Messages API (doc/USAGE_LIMIT_RESEARCH.md Part 1.3)."""
+    design for its Messages API (USAGE_LIMIT_RESEARCH.md Part 1.3)."""
 
     capacity: float
     window_seconds: float

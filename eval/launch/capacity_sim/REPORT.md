@@ -27,7 +27,7 @@ verdict is unchanged: 200 is still only a documented default, and demand still o
 
 | Claim in the repository | Where | What backs it | Status |
 |---|---|---|---|
-| "DeepInfra's concurrency capacity has been confirmed by the founders" | `EULEN_BACKEND_ARCHITECTURE.md` §20.4; `doc/INFERENCE_PROVIDER_COMPARISON.md` | `AIMWARE_CONCEPT.md` §4.8.1 — **not in this repository**; `config/base.py` itself notes "no figure reached `doc/INFERENCE_PROVIDER_COMPARISON.md`" | **Unverifiable here** |
+| "DeepInfra's concurrency capacity has been confirmed by the founders" | `EULEN_BACKEND_ARCHITECTURE.md` §20.4; `INFERENCE_PROVIDER_COMPARISON.md` | `AIMWARE_CONCEPT.md` §4.8.1 — **not in this repository**; `config/base.py` itself notes "no figure reached `INFERENCE_PROVIDER_COMPARISON.md`" | **Unverifiable here** |
 | 200 concurrent requests per model | `config/base.py` (`inference_max_concurrency`), `EULEN_UNIT_ECONOMICS.md` §6.3, §9, §11.2 | DeepInfra's public page, re-read 2026-10-10 (`docs.deepinfra.com/account/rate-limits`): "Every account has a default limit of 200 concurrent requests per model" | **Verified as a documented default** — not a guarantee |
 | 429 above the limit | same page | Exceeding the limit returns HTTP 429 with a "Rate limited" message (paraphrase of the page) | Verified (documented) |
 | 429 *below* the limit | same page | "You may occasionally receive 429 errors when a model becomes very busy, even if you're under the limit" | Verified (documented); **frequency unknown** |
@@ -35,7 +35,7 @@ verdict is unchanged: 200 is still only a documented default, and demand still o
 | SLA / guaranteed capacity | same page | None stated. "This limit is sufficient for most production applications" is the only capacity statement | **No SLA published** |
 | `rate_limit` 200 and `tpm_rate_limit` 1,100,000 on the production key | `config/base.py`, `OPERATIONS.md` (read 2026-10-06) | Prose only — **no response body is committed** anywhere in the repository | **Documented claim, not evidence** |
 | TPM "not binding" | same | Inference that the 256K run sent ~8.2M prompt tokens/min without a 429 | Plausible, unproven |
-| Provider uptime | `doc/INFERENCE_PROVIDER_COMPARISON.md` | OpenRouter telemetry: DeepInfra **97.43%** for this model; throughput 31–49 tok/s (third-party) | Third-party, observed |
+| Provider uptime | `INFERENCE_PROVIDER_COMPARISON.md` | OpenRouter telemetry: DeepInfra **97.43%** for this model; throughput 31–49 tok/s (third-party) | Third-party, observed |
 | Behaviour at the 256K input point | `eval/launch/load_test_256k/` | 200/200 streamed requests at 262K tokens, concurrency 1 and 8, 0 failures | **Measured — but at most 8 in flight** |
 | Behaviour near 200 in flight | `eval/launch/load_test.json` | Labelled up to 200, but at most 40 in flight (its own successor README says so) | **Never measured** |
 

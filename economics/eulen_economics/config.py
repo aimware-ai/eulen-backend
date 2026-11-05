@@ -73,7 +73,7 @@ class SelfHostedGpuEconomics(BaseModel):
     """Self-hosted GPU economics (RunPod-shaped) used to derive an effective
     per-million-token price comparable to a metered API provider's pricing.
 
-    Source: doc/USAGE_LIMIT_RESEARCH.md Part 2.1 / Part 4.1. Every field is
+    Source: USAGE_LIMIT_RESEARCH.md Part 2.1 / Part 4.1. Every field is
     independently adjustable -- changing the GPU class, the throughput
     benchmark, or the duty-cycle assumption recomputes the effective price
     automatically via `effective_price_per_million_tokens()`.
@@ -136,7 +136,7 @@ class ReasoningTierTokens(BaseModel):
 class ActionAssumptions(BaseModel):
     """Non-pricing assumptions needed to cost each Eulen action type.
 
-    Source: doc/USAGE_LIMIT_RESEARCH.md Part 3, EULEN_UNIT_ECONOMICS.md
+    Source: USAGE_LIMIT_RESEARCH.md Part 3, EULEN_UNIT_ECONOMICS.md
     Part 2. Every field is ASSUMED pending real Eulen traffic data unless
     stated otherwise at the call site -- see providers.py's
     `default_action_assumptions()` for the source note on each figure.

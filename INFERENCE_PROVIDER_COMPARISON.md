@@ -4,8 +4,8 @@
 off-the-shelf model served by a managed third-party provider (`AIMWARE_CONCEPT.md` §4.2.1).
 Eulen does not self-host and does not train, and no migration to a self-hosted checkpoint is
 planned, so this is the arrangement rather than a stopgap for one. Built per the same
-evidence-based method as `doc/USAGE_LIMIT_RESEARCH.md` (GPU-hour + throughput-proxy cost model)
-and `doc/ACADEMIC_SOURCE_RESEARCH.md` (citation discipline).
+evidence-based method as `USAGE_LIMIT_RESEARCH.md` (GPU-hour + throughput-proxy cost model)
+and `ACADEMIC_SOURCE_RESEARCH.md` (citation discipline).
 
 **Method.** Sourced via `WebSearch`/`WebFetch` against official pricing/documentation pages and
 independent third-party benchmark aggregators (Artificial Analysis, OpenRouter's own provider

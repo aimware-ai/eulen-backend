@@ -1,6 +1,6 @@
 """Aggregate / concurrent demand modeling.
 
-Per doc/USAGE_FORECASTING_METHODOLOGY.md Part 6, this -- not per-user worst
+Per USAGE_FORECASTING_METHODOLOGY.md Part 6, this -- not per-user worst
 case, which is already fully bounded by the token-bucket design -- is
 Eulen's actual dominant solvency risk: how many students are simultaneously
 active and near their ceiling at once during a correlated (exam-period)
@@ -11,7 +11,7 @@ This is intentionally a lightweight, Erlang-flavored estimator, not a full
 queueing-theory simulation -- its job is to turn a growth/seasonality
 assumption into a concrete "tokens/sec required at peak" figure that can be
 checked against a provider's (or self-hosted infrastructure's) throughput,
-exactly the calculation doc/USAGE_FORECASTING_METHODOLOGY.md Sec 6.3
+exactly the calculation USAGE_FORECASTING_METHODOLOGY.md Sec 6.3
 recommends.
 """
 
@@ -45,7 +45,7 @@ def estimate_peak_concurrency(
     EULEN_UNIT_ECONOMICS.md Sec 6.2, point 1. `assumed_capacity_tokens_per_second`
     is optional because, for a shared metered provider like DeepInfra,
     Eulen's actual concurrency ceiling was an unconfirmed gap in
-    doc/INFERENCE_PROVIDER_COMPARISON.md -- pass None to get the required
+    INFERENCE_PROVIDER_COMPARISON.md -- pass None to get the required
     figure without a (currently unverified) capacity comparison.
     """
     if base_active_users < 0:
@@ -81,7 +81,7 @@ def capacity_multiplier_needed(estimate: ConcurrencyEstimate) -> float | None:
     """If capacity is exceeded, how many times current assumed capacity
     would need to be provisioned to absorb this peak without queueing
     growing unboundedly (Shopify's "test to a deliberate multiple of known
-    load" pattern, doc/USAGE_FORECASTING_METHODOLOGY.md Sec 2.2/5.1)."""
+    load" pattern, USAGE_FORECASTING_METHODOLOGY.md Sec 2.2/5.1)."""
     if estimate.utilization_fraction is None:
         return None
     return max(estimate.utilization_fraction, 1.0)

@@ -80,7 +80,7 @@ rather than against zero. The original run's one failure was an oversized phone 
 extended set's English pages do not include it.
 
 **Where the corpus came from, and what could not be used**, is
-`doc/ARABIC_OCR_CORPUS_SOURCING.md`: e-Marefa's subscription text is excluded as impossible to
+`ARABIC_OCR_CORPUS_SOURCING.md`: e-Marefa's subscription text is excluded as impossible to
 reproduce lawfully, and Arcif frames the Arabic journals and disciplines the buckets represent.
 
 Four findings decided it, and only the first is a ranking.
@@ -234,7 +234,7 @@ versioned API rather than a community checkpoint on an aggregator.
 `tools/ocr_corpus.py` assembles it from public datasets — ten buckets, balanced across both
 languages and all three modalities that §33.1 item 1 requires. **The sourcing decision behind
 them, including why e-Marefa's subscription text is excluded and how Arcif frames the Arabic
-academic journals they represent, is `doc/ARABIC_OCR_CORPUS_SOURCING.md`:**
+academic journals they represent, is `ARABIC_OCR_CORPUS_SOURCING.md`:**
 
 | bucket | n | dataset | capture | why |
 |---|---|---|---|---|
@@ -285,7 +285,7 @@ assets out somewhere else.
 ```json
 {
   "name": "acceptance-v1",
-  "sourcing": "doc/ARABIC_OCR_CORPUS_SOURCING.md",
+  "sourcing": "ARABIC_OCR_CORPUS_SOURCING.md",
   "cases": [
     {
       "id": "ar-scanned-004",

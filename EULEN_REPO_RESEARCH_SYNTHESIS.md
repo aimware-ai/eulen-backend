@@ -9,7 +9,7 @@ Eulen's architecture?**
 This document synthesizes four independent, source-level investigations. It
 does not re-derive their evidence; it cross-references, deduplicates, and
 ranks it. **The full evidence — file paths, line numbers, quoted source, API
-responses — lives in the four sub-reports in `doc/repo-research/`.** Treat
+responses — lives in the four sub-reports in `docs/evaluations/diligence/`.** Treat
 this document as the entry point and those as the record.
 
 > **Corrected 2026-10-17.** Three statements about `baidu/Unlimited-OCR` here and in
@@ -22,10 +22,10 @@ this document as the entry point and those as the record.
 
 | Sub-report | Repositories covered |
 |---|---|
-| [`doc/repo-research/GROUP1_QUANTMIND_DEEPSEEK_HARNESS.md`](doc/repo-research/GROUP1_QUANTMIND_DEEPSEEK_HARNESS.md) | `LLMQuant/quant-mind`, `deepseek-ai/deepseek-harness` |
-| [`doc/repo-research/GROUP2_SCRAPLING_AGENTREACH.md`](doc/repo-research/GROUP2_SCRAPLING_AGENTREACH.md) | `D4Vinci/Scrapling`, `Panniantong/Agent-Reach` |
-| [`doc/repo-research/GROUP3_PIXELRAG_UNLIMITEDOCR.md`](doc/repo-research/GROUP3_PIXELRAG_UNLIMITEDOCR.md) | `StarTrail-org/PixelRAG`, `baidu/Unlimited-OCR` |
-| [`doc/repo-research/GROUP4_PDFCN_OPENDATALOADER.md`](doc/repo-research/GROUP4_PDFCN_OPENDATALOADER.md) | `shadcn-labs/pdfcn`, `opendataloader-project/opendataloader-pdf` |
+| [`docs/evaluations/diligence/GROUP1_QUANTMIND_DEEPSEEK_HARNESS.md`](docs/evaluations/diligence/GROUP1_QUANTMIND_DEEPSEEK_HARNESS.md) | `LLMQuant/quant-mind`, `deepseek-ai/deepseek-harness` |
+| [`docs/evaluations/diligence/GROUP2_SCRAPLING_AGENTREACH.md`](docs/evaluations/diligence/GROUP2_SCRAPLING_AGENTREACH.md) | `D4Vinci/Scrapling`, `Panniantong/Agent-Reach` |
+| [`docs/evaluations/diligence/GROUP3_PIXELRAG_UNLIMITEDOCR.md`](docs/evaluations/diligence/GROUP3_PIXELRAG_UNLIMITEDOCR.md) | `StarTrail-org/PixelRAG`, `baidu/Unlimited-OCR` |
+| [`docs/evaluations/diligence/GROUP4_PDFCN_OPENDATALOADER.md`](docs/evaluations/diligence/GROUP4_PDFCN_OPENDATALOADER.md) | `shadcn-labs/pdfcn`, `opendataloader-project/opendataloader-pdf` |
 
 **Evidence discipline, carried forward from all four sub-reports:**
 `[VERIFIED]` — read directly in source/API/paper by the researching agent.
@@ -111,7 +111,7 @@ just a title … exactly where the claim came from."* Across the four reports:
 - **`@anaralabs/lector`** (MIT, discovered during the complementary-package
   sweep for Group 4, not one of the eight assigned repos) is a headless React
   PDF viewer — open-sourced by **Anara, a competitor Eulen has already
-  researched** (`doc/ANARA_RESEARCH.md`) — whose public type
+  researched** (`docs/evaluations/competitors/ANARA_RESEARCH.md`) — whose public type
   `HighlightRect = {pageNumber, top, left, height, width}` and
   `scrollToHighlightRects()` API compose **directly** with opendataloader-pdf's
   bounding-box output via a documented coordinate transform (PDF-point,
@@ -915,7 +915,7 @@ since run**: `eval/ocr/acceptance-v1` scores fourteen engines over 120
 capture-labelled cases, Azure AI Document Intelligence is the engine it selected,
 and `eulen/knowledge/ingestion/capture.py` is the measured capture-quality standard
 that §33.1 item 1 calls the irreversible variable (`eval/ocr/README.md`,
-`doc/ARABIC_OCR_CORPUS_SOURCING.md`).
+`ARABIC_OCR_CORPUS_SOURCING.md`).
 
 ---
 
