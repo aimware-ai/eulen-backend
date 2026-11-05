@@ -685,6 +685,13 @@ default**, and both must be re-derived if that default ever moves. 600 s covers 
 `high` turn and would have failed 1 of 72 measured turns; 900 s would have failed none at
 the default and 2 of 504 overall.
 
+**The two values above are the ones this sweep decided, and neither is current.** The output
+bounds were doubled on 2026-11-05 (16,000 / 64,000 / 96,000 / 128,000 tokens by wire effort),
+which is what the deadlines now follow: `inference_request_timeout_seconds` is **1,200 s**, and
+a stream is bounded by its own rung's deadline — **1,600 / 2,400 / 3,200 s** at wire `medium`,
+`high` and `max`, with 1,800 s as the fallback for the internal rung. `config/base.py` is the
+record; §3.5's measurements are unchanged by any of it.
+
 **§3.6 is no longer open.** It was escalated when this report was written and the
 architectural authority was granted on 2026-09-22; superseding is implemented as a general
 lifecycle mechanism (`eulen/knowledge/lifecycle.py`, migration `0015`), and the regression

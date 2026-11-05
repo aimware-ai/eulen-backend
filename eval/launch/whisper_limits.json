@@ -15,7 +15,7 @@
   ],
   "caveats": [
     "One sample per size, each a synthetic tone rather than speech. Whisper's decode time depends on how much text it emits, so speech may be slower than 29x real time; the figure is a lower bound on the time, not a measurement of Arabic lectures.",
-    "Eulen's transcription call is bounded by inference_request_timeout_seconds (600 s). At 29x real time that is about 4.8 hours of audio, and a 200 MB file of compressed audio can be longer (7 hours at 64 kbps MP3), so the byte cap does not guarantee the call finishes inside its timeout."
+    "Eulen's transcription call is bounded by inference_request_timeout_seconds (1,200 s since 2026-11-05; 600 s when this probe ran). At 29x real time that is about 9.6 hours of audio, and a 200 MB file of compressed audio can be longer (7 hours at 64 kbps MP3), so the byte cap does not guarantee the call finishes inside its timeout."
   ],
   "results": [
     {

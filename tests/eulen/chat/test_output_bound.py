@@ -62,7 +62,7 @@ from tests.eulen.inference.conftest import (
 TOKEN = "output-bound-student"
 
 CAP = OUTPUT_CAPS[WIRE_EFFORT[DEFAULT_REASONING_TEMPERATURE].value]
-"""The `max_tokens` the default dial's turn carries — `medium` → wire `high`, 48,000.
+"""The `max_tokens` the default dial's turn carries — `medium` → wire `high`, 96,000.
 
 Read from the suite's own cap mapping rather than written out, because what these tests
 assert is the *relationship* between the cap and what the provider reported; a literal here

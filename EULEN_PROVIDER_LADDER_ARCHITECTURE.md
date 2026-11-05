@@ -124,8 +124,9 @@ Lanes are configured by slot, never by vendor name (§30.3). Vendor facts are co
 | `INFERENCE_LADDER_RETRY_BUDGET_BURST` | 20 | §11. |
 
 The existing `INFERENCE_BASE_URL`, `INFERENCE_API_KEY`, `INFERENCE_MODEL`, `INFERENCE_PROVIDER`
-and `INFERENCE_MAX_CONCURRENCY` are removed. `INFERENCE_REQUEST_TIMEOUT_SECONDS` (600),
-`INFERENCE_STREAM_DEADLINE_SECONDS` (900) and `INFERENCE_ADMISSION_AGING_SECONDS` (30) apply to
+and `INFERENCE_MAX_CONCURRENCY` are removed. `INFERENCE_REQUEST_TIMEOUT_SECONDS` (1,200),
+the rung's `INFERENCE_STREAM_DEADLINE_SECONDS_*` (1,600 / 2,400 / 3,200, with 1,800 as the
+fallback) and `INFERENCE_ADMISSION_AGING_SECONDS` (30) apply to
 every lane.
 
 Startup validation (`config/base.py`, a model validator) refuses a configuration where:
@@ -251,7 +252,8 @@ Every OpenRouter attempt carries:
 
 ### 5.3 Leases
 
-- Lease TTL: `INFERENCE_STREAM_DEADLINE_SECONDS + 30` = 930 s for every attempt, streamed or not.
+- Lease TTL: the attempt's stream deadline + 30 s — 3,230 s at the longest rung (`_max`) — for every
+  attempt, streamed or not.
 - A lease is released when the attempt ends (success, failure, cancellation, deadline). Expiry
   reclaims only leases of dead processes.
 - A lease names its lane; it is held in both the global set and the lane set and released from
@@ -418,7 +420,7 @@ resets it (`eulen.inference.admission.reset_lane`); the cooldown does not apply.
 | `connection` | connect error, reset, `RemoteProtocolError` before first token | yes | yes | yes |
 | `first_token_deadline` | §10.1 | yes | no | yes |
 | `request_timeout` | `INFERENCE_REQUEST_TIMEOUT_SECONDS` elapsed | yes | no | no |
-| `stream_deadline` | `INFERENCE_STREAM_DEADLINE_SECONDS` elapsed | yes | no | no |
+| `stream_deadline` | the rung's `INFERENCE_STREAM_DEADLINE_SECONDS_*` elapsed | yes | no | no |
 | `mid_stream` | connection error after first token | yes | no | no (V7) |
 | `auth` | 401, 403 | yes (§8.2) | no | yes |
 | `rejected` | other 4xx | no | no | no |
@@ -671,7 +673,7 @@ Global: `waiting`, `global_in_flight`, `retry_budget_tokens`, `calls_failed_no_l
 | Lane order | deepseek (1), deepinfra (2), openrouter (3) |
 | Pool capacity | 600 / 180 / 80 |
 | Global capacity | 300 |
-| Lease TTL | 930 s |
+| Lease TTL | the attempt's stream deadline + 30 s (930 s at the old universal 900 s; 3,230 s at `_max`) |
 | Breaker trip | ≥ 20 attempts and ≥ 30% failures in 60 s; or ≥ 10 first-token deadlines in 60 s; or any `auth` |
 | Cooldown | 30 × 2^(trips−1) s, max 600 s, ±10% jitter |
 | Half-open probes | 3 in flight; 3 consecutive successes |

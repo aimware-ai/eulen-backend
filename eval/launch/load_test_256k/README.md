@@ -35,7 +35,7 @@ the estimate.
   enough to certify a low single-digit rate.
 - **Latency vs. the control:** 256K prefill costs ≈5.6× the 24K prefill at the median
   (12.1 s vs 2.16 s TTFT), and a maxed request stays two orders of magnitude inside the
-  600 s request timeout / 900 s stream deadline.
+  1,200 s request timeout / 3,200 s longest stream deadline.
 - **Throughput (live-measured):** the 8-concurrent arm sustained 0.52 completed requests/s.
 
 ## The caveat that matters: caching was only partly defeated

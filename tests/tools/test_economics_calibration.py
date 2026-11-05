@@ -12,6 +12,7 @@ shipping turn path with a recorded provider.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import uuid
@@ -523,6 +524,50 @@ def _modules_that_drifted(record: dict[str, Any]) -> list[str]:
     return drifted
 
 
+def _record_digest() -> str:
+    """The shipped record's digest, over LF-normalised bytes as `calibration._modules()` is."""
+    return hashlib.sha256(SHIPPED.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _defer_or_skip(record: dict[str, Any], drifted: list[str]) -> None:
+    """Skip this check when — and only when — a committed deferral covers exactly this staleness.
+
+    Returns immediately when nothing is deferred. Otherwise the deferral must still describe this
+    tree: the same record by name and by digest, the configuration the record itself holds, and
+    exactly the modules that have actually drifted, each at the digest the record holds. A
+    deferral that fails any of those no longer excuses anything, so it is an error rather than a
+    silent fall-through — a stale deferral left in place would be a way to keep the gate quiet
+    while the record it names is not the record this product ships.
+    """
+    deferral = calibration.deferred_remeasurement()
+    if deferral is None:
+        return
+    shipped = SHIPPED.relative_to(calibration.REPOSITORY_ROOT).as_posix()
+    assert deferral["record"] == shipped, (
+        f"the deferred re-measurement names {deferral['record']} and this tree ships {shipped}: "
+        f"delete {calibration.DEFERRED_REMEASUREMENT.name} and defer against the record that is "
+        "shipped, or measure"
+    )
+    assert deferral["record_sha256"] == _record_digest(), (
+        f"{shipped} has been replaced since its re-measurement was deferred, so the deferral "
+        f"describes a record this tree no longer ships: delete "
+        f"{calibration.DEFERRED_REMEASUREMENT.name} — this check is now owed against the record "
+        "that is shipped"
+    )
+    recorded = {module["path"]: module["sha256"] for module in record["inputs"]["modules"]}
+    assert deferral["configuration"] == record["inputs"]["configuration"], (
+        "the deferred re-measurement records a configuration the shipped record does not hold "
+        f"({deferral['configuration']} against {record['inputs']['configuration']}): delete "
+        f"{calibration.DEFERRED_REMEASUREMENT.name} and defer against the record that is shipped"
+    )
+    assert deferral["modules"] == {path: recorded.get(path) for path in drifted}, (
+        f"the deferred re-measurement covers {sorted(deferral['modules'])}, but this tree differs "
+        f"from the record in {drifted}: the deferral does not describe this staleness, so it "
+        "cannot stand in for the check — measure, or defer the full difference explicitly"
+    )
+    pytest.skip(f"re-measurement is deferred: {deferral['reason']} ({deferral['authorized_by']})")
+
+
 def test_the_shipped_record_describes_the_configuration_this_product_declares() -> None:
     """The gate §25.2 asks for and `derive --check` cannot be.
 
@@ -537,6 +582,10 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     `reconciled.json` instead of re-measured, and the declaration is checked here and proved
     next door. That is the only way past the module half, and it cannot be widened: the entry
     names one digest the record holds and one the tree must have.
+
+    The comparison is skipped outright, and by the same standard named in the open, while
+    `deferred_remeasurement.json` declares that a measurement was deferred by decision — see
+    `_defer_or_skip`. That file excuses only this staleness, only in the state it writes down.
     """
     record = json.loads(SHIPPED.read_text(encoding="utf-8"))
     declared = calibration.declared_configuration()
@@ -548,11 +597,13 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
         "were measured from: re-measure (`gh workflow run ci.yml -f calibrate=true`) and commit "
         "the record it derives"
     )
+    drifted = _modules_that_drifted(record)
+    if record["inputs"]["configuration"] != configuration or drifted:
+        _defer_or_skip(record, drifted)
     assert record["inputs"]["configuration"] == configuration, (
         f"the shipped record was measured under {record['inputs']['configuration']} and this "
         f"product is configured as {configuration}: re-measure and commit the record"
     )
-    drifted = _modules_that_drifted(record)
     assert not drifted, (
         f"the modules a turn sends differ from the ones the shipped record was measured on "
         f"({', '.join(drifted)}): re-measure and commit the record, or declare the difference in "

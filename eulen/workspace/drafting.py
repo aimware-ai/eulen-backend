@@ -114,8 +114,8 @@ STALE_AFTER: Final = timedelta(hours=1)
 
 A request row is written before the model call, so a process that died between the two leaves one
 `pending` and its key unusable. An hour is far longer than any call this backend makes
-(`inference_request_timeout_seconds` is ten minutes) and far shorter than a student's patience, so
-a retry of a genuinely abandoned request runs rather than failing for ever.
+(`inference_request_timeout_seconds` is twenty minutes) and far shorter than a student's
+patience, so a retry of a genuinely abandoned request runs rather than failing for ever.
 """
 
 

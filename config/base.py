@@ -404,17 +404,26 @@ class AppSettings(BaseSettings):
     own count, and how far the charge exceeded the hold is `credit_ledger.overrun_credits`
     (`eulen/accounts/ledger.py`)."""
 
-    inference_max_output_tokens_medium: int = Field(default=32_000, gt=0)
+    inference_max_output_tokens_medium: int = Field(default=64_000, gt=0)
     """The output bound at wire effort `medium` — a student's Low dial (§9.5, §18.5).
-    Largest measured: 17,475 output tokens (`eval/economics/`, `eval/thinking/`)."""
+    Largest measured: 17,475 output tokens (`eval/economics/`, `eval/thinking/`).
 
-    inference_max_output_tokens_high: int = Field(default=48_000, gt=0)
+    **Doubled from 32,000 on 2026-11-05 [DECIDED — founder]**, with the two rungs above it.
+    The measured maxima are unchanged, so the bound now sits at 3.7 times the largest
+    output this product has ever measured on the rung rather than 1.8. Each rung's bound
+    is paired with a stream deadline sized to it (`inference_stream_deadline_seconds_*`),
+    so a longer answer cannot run past the clock that bounds it."""
+
+    inference_max_output_tokens_high: int = Field(default=96_000, gt=0)
     """The output bound at wire effort `high` — a student's Medium dial, the default.
-    Largest measured: 26,788."""
+    Largest measured: 26,788. **Doubled from 48,000 on 2026-11-05 [DECIDED — founder]**,
+    for the reason the rung below records."""
 
-    inference_max_output_tokens_max: int = Field(default=64_000, gt=0)
+    inference_max_output_tokens_max: int = Field(default=128_000, gt=0)
     """The output bound at wire effort `max` — a student's High dial. Largest measured:
-    35,358. A generation the route stops for room ends with `finish_reason = "length"` —
+    35,358. **Doubled from 64,000 on 2026-11-05 [DECIDED — founder]**, for the reason the
+    rung two below records. A generation the route stops for room ends with
+    `finish_reason = "length"` —
     the provider's own statement that the model ran out of space rather than choosing to
     stop — and the turn is then `truncated`, never `complete` (`eulen/chat/models.py`),
     with the client told so by `output_truncated` on the existing terminal event
@@ -439,17 +448,18 @@ class AppSettings(BaseSettings):
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
 
-    inference_request_timeout_seconds: float = Field(default=600.0, gt=0.0)
+    inference_request_timeout_seconds: float = Field(default=1_200.0, gt=0.0)
     """How long one provider call may take before it is a timeout (§20.5).
 
     A timeout is a provider failure: the turn fails honestly with a retryable state and
     the credit reservation is released, never a student charged for a call that did not
     answer.
 
-    **600 seconds, measured rather than estimated (2026-09-20).** This field read 120 and
-    said that §33.1 item 3's load test "is what replaces this estimate with a
-    measurement". `eval/thinking/` is that measurement, for the dimension the load test
-    did not vary: 504 real academic turns at every reasoning effort the route accepts.
+    **1,200 seconds [DECIDED — founder, 2026-11-05], doubled from 600.** The measurement
+    behind 600 stands: this field read 120, and `eval/thinking/` replaced that estimate
+    with 504 real academic turns at every reasoning effort the route accepts. Doubling it
+    does not re-derive that; it widens the ceiling the measurement set, so that the bound
+    clears every arm rather than the default's p99.
 
     **A streamed turn was never the exposure.** `httpx` reads this as the gap *between*
     bytes, and a generation that keeps emitting never trips it. Three paths call
@@ -465,9 +475,12 @@ class AppSettings(BaseSettings):
     §10.12 degraded it to an uncited answer. The student waited longer and got the worse
     of the two outcomes, and nothing about it looked like a fault.
 
-    600 covers p99 of that distribution and would have failed 1 of the 72 measured turns
-    at the default. Re-derive it from `eval/thinking/statistics-primary.json` if the
-    default effort ever moves: the number is a property of the level, not of the route."""
+    600 covered p99 of that distribution and would have failed 1 of the 72 measured turns
+    at the default. 1,200 clears the worst turn of every arm a dial reaches — 657 s at
+    wire `high` (the Medium dial) and 874 s at wire `max` (the High dial) — so no call
+    this product makes at a student's effort is bounded below what it was measured to
+    take. Re-derive it from `eval/thinking/statistics-primary.json` if the default effort
+    ever moves: the distribution is a property of the level, not of the route."""
 
     inference_max_retries: int = Field(default=2, ge=0)
     """Provider-side retries on a transient failure, before the turn fails (§20.5).
@@ -478,7 +491,7 @@ class AppSettings(BaseSettings):
     provider's side and unmeasurable on this one, which is why the register lists it
     rather than the ledger."""
 
-    inference_stream_deadline_seconds: float = Field(default=900.0, gt=0.0)
+    inference_stream_deadline_seconds: float = Field(default=1_800.0, gt=0.0)
     """A total bound on one streamed generation (§20.5), which nothing else provides.
 
     `inference_request_timeout_seconds` reaches the SDK as a single float, which `httpx`
@@ -492,13 +505,45 @@ class AppSettings(BaseSettings):
     and the consequence for a student is the same either way: an answer that never
     arrives and never fails.
 
-    **900 seconds, chosen against what actually happened.** Over 504 measured turns it
-    would have fired on 2, and on **none** of the 72 at the production default (worst
-    657 s) — so it bounds the pathological tail without touching a turn the product
-    would have completed. A turn that exceeds it fails as `ProviderTimeoutError`: §20.5's
+    **This is the fallback, and what it falls back for.** 1,800 seconds
+    **[DECIDED — founder, 2026-11-05]**, from 900. It bounds a streamed call whose wire
+    effort has no rung of its own — today only `low`, the internal rung, whose 16,000-token
+    bound needs 356 s at the rate below, so the fallback is a bound on a stall rather than
+    on that rung's length. The three rungs a student's dial reaches carry their own
+    deadline (`inference_stream_deadline_seconds_medium`, `_high`, `_max`), and those take
+    precedence; `InferenceClient.stream_deadline` is where the two are resolved.
+
+    **Why a rung gets its own number.** The bound exists to fail a generation the product
+    would not have finished, not to fail one it would have. One value cannot do that once
+    the output bounds differ by 8×: at 900 s the High dial's slowest measured turn finished
+    **26 seconds** inside it (wire `max`, worst 874 s, `eval/thinking/` §3.5), so the
+    longest honest answer that dial makes was one provider hiccup from being cut off. Each
+    rung's deadline is derived from its own bound at **45 output tokens a second** — the
+    slow end of the 45 to 60 that sweep measured — with a **12.5% margin**, rounded up to
+    the nearest 100 seconds: 64,000 → 1,600, 96,000 → 2,400, 128,000 → 3,200. So a rung's
+    bound can always be filled before its deadline fires.
+
+    A turn that exceeds its rung's deadline fails as `ProviderTimeoutError`: §20.5's
     retryable state, the reservation released, the student charged nothing. That is the
     outcome `EULEN_COMPETITIVE_LANDSCAPE.md` says students forgive; a silent stall is the
     one they do not."""
+
+    inference_stream_deadline_seconds_medium: float = Field(default=1_600.0, gt=0.0)
+    """The streamed bound at wire effort `medium` — a student's Low dial: **1,600 seconds**.
+
+    Derived from that rung's 64,000-token output bound at 45 tokens a second with the
+    12.5% margin `inference_stream_deadline_seconds` records, so the longest answer the
+    bound allows has room to arrive rather than being cut off by the clock that bounds it.
+    **[DECIDED — founder, 2026-11-05]**"""
+
+    inference_stream_deadline_seconds_high: float = Field(default=2_400.0, gt=0.0)
+    """The streamed bound at wire effort `high` — a student's Medium dial, the default:
+    **2,400 seconds**, from 96,000 tokens on the same arithmetic.
+    **[DECIDED — founder, 2026-11-05]**"""
+
+    inference_stream_deadline_seconds_max: float = Field(default=3_200.0, gt=0.0)
+    """The streamed bound at wire effort `max` — a student's High dial: **3,200 seconds**,
+    from 128,000 tokens on the same arithmetic. **[DECIDED — founder, 2026-11-05]**"""
 
     inference_max_concurrency: int = Field(default=200, ge=1)
     """§20.2's bounded concurrency semaphore, sized to confirmed provider capacity.
@@ -554,12 +599,13 @@ class AppSettings(BaseSettings):
     **The measurement now exists** (§33.1 item 3, `eval/launch/load_test_256k/`, 2026-09-30).
     At this estimate — provider counted 257,180 — 200/200 streamed requests succeeded with
     zero failures (100 at concurrency 1, 100 at 8), TTFT p50 ≈12 s and far inside the 600 s
-    timeout, so the ceiling is practical and the earlier gap §20.4 named is closed for the
-    input point. Eulen's estimator over-counts the provider by a stable ~1.94%, inside §8.7's
-    tolerance and in the safe direction. It remains a variable so the value moves with a
-    configuration change rather than a release. §20.2's semaphore size is a separate question,
-    settled by decision rather than by any run — it is the provider's documented per-model
-    limit; see `inference_max_concurrency`.
+    timeout this was measured under (1,200 s since 2026-11-05,
+    `inference_request_timeout_seconds`), so the ceiling is practical and the earlier gap §20.4
+    named is closed for the input point. Eulen's estimator over-counts the provider by a
+    stable ~1.94%, inside §8.7's tolerance and in the safe direction. It remains a variable so
+    the value moves with a configuration change rather than a release. §20.2's semaphore size
+    is a separate question, settled by decision rather than by any run — it is the provider's
+    documented per-model limit; see `inference_max_concurrency`.
 
     One shared total, never per-layer allocations (§8.1). What happens when it binds is
     §8.4's strict priority order, and region A is never what gives.

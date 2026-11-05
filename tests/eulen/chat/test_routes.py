@@ -51,23 +51,21 @@ async def _thread(api: httpx2.AsyncClient) -> str:
     return thread_id
 
 
-def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
-    """Parse an SSE body into (event, data) pairs."""
+def _frames(body: str) -> list[tuple[str, str | None, dict[str, Any]]]:
+    """An SSE body as `(event, id, data)` triples — `id` is `None` where none was sent."""
     import json
 
-    parsed: list[tuple[str, dict[str, Any]]] = []
-    for frame in body.split("\n\n"):
-        if not frame.strip():
-            continue
-        kind = ""
-        payload: dict[str, Any] = {}
-        for line in frame.splitlines():
-            if line.startswith("event: "):
-                kind = line.removeprefix("event: ")
-            elif line.startswith("data: "):
-                payload = json.loads(line.removeprefix("data: "))
-        parsed.append((kind, payload))
-    return parsed
+    frames: list[tuple[str, str | None, dict[str, Any]]] = []
+    for block in body.split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "event" in fields:
+            frames.append((fields["event"], fields.get("id"), json.loads(fields["data"])))
+    return frames
+
+
+def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse an SSE body into (event, data) pairs."""
+    return [(kind, payload) for kind, _, payload in _frames(body)]
 
 
 async def _send(api: httpx2.AsyncClient, thread_id: str, content: str, **headers: str) -> str:
@@ -355,6 +353,52 @@ async def test_a_dropped_connection_reattaches_to_the_generation(
         "".join(payload["text"] for kind, payload in replayed if kind == EventKind.DELTA.value)
         == ANSWER
     )
+
+
+async def test_a_reattachment_from_a_last_event_id_resumes_without_a_gap_or_a_repeat(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§7.5 across a cut connection: the second stream carries exactly what the first did not.
+
+    Railway ends one SSE response after fifteen minutes of bytes while the turn keeps being
+    generated, so a long answer reaches a student over more than one connection. What makes
+    that lossless is the pair asserted here end to end over the real route: every frame
+    carries the `id:` it was mirrored under, and a resume is *exclusive* of `Last-Event-ID`.
+    Re-sending the chunk already seen would repeat a word of the answer; skipping the next
+    would lose one — so both are asserted, not just the text.
+    """
+    chunks = ("Mitosis ", "is how ", "one cell ", "becomes two.")
+    install(api_app, answering(chunks=chunks))
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+        generation_id = generation.id
+    path = f"/v1/generations/{generation_id}/stream"
+
+    whole = await api.get(path, headers=bearer(TOKEN))
+    deltas = [
+        (event_id, payload["text"])
+        for kind, event_id, payload in _frames(whole.text)
+        if kind == EventKind.DELTA.value
+    ]
+    assert [text for _, text in deltas] == list(chunks), "the stub streams one delta per chunk"
+    cursor = deltas[1][0]
+
+    resumed = await api.get(path, headers={**bearer(TOKEN), "Last-Event-ID": str(cursor)})
+
+    assert resumed.status_code == status.HTTP_200_OK
+    after = [
+        (event_id, payload["text"])
+        for kind, event_id, payload in _frames(resumed.text)
+        if kind == EventKind.DELTA.value
+    ]
+    assert [event_id for event_id, _ in after] == [event_id for event_id, _ in deltas[2:]], (
+        "the resume replays exactly the chunks this client had not seen"
+    )
+    assert "".join(text for _, text in deltas[:2]) + "".join(text for _, text in after) == ANSWER
 
 
 async def test_another_students_generation_is_not_reattachable(
