@@ -688,9 +688,9 @@ async def add(
     if embedding is not None and not storable_embedding(embedding, dimensions=EMBEDDING_DIMENSIONS):
         # Refused before the row is built, for the reason `corpus.add_embedding` refuses: the
         # alternative is pgvector's own error inside this transaction, taking the fact with it
-        # (`tessera/EVALUATION.md` problem 4). Every production caller's vector comes through
-        # `corpus.build_embedder`, which drops an unstorable answer first; this is the last line
-        # of defence for one that did not — a harness's evidence, a tool's own call.
+        # (`docs/evaluations/tessera/EVALUATION.md` problem 4). Every production caller's vector
+        # comes through `corpus.build_embedder`, which drops an unstorable answer first; this is
+        # the last line of defence for one that did not — a harness's evidence, a tool's own call.
         raise UnstorableEmbeddingError(
             f"A memory's embedding must be {EMBEDDING_DIMENSIONS}-dimensional, finite and "
             f"within the column's magnitude range; this one is not."

@@ -647,7 +647,7 @@ class AppSettings(BaseSettings):
     passage the lexical and vector arms ranked badly, too many and CPU milliseconds become CPU
     seconds on every grounded turn. **Each arm returns the count it is asked for**:
     `ranking._scan_until_the_limit` exists because the filtered HNSW scan answered forty of the
-    fifty for it (`tessera/EVALUATION.md` F1)."""
+    fifty for it (`docs/evaluations/tessera/EVALUATION.md` F1)."""
 
     retrieval_rung_ceiling: int = Field(default=3, ge=1)
     """How many of §10.1.1's rungs one turn may actually consult.

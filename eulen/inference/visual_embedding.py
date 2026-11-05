@@ -189,8 +189,9 @@ class VisualEmbeddingClient:
         `visual+text` arm built its document message.
 
         **The image preparation runs in a worker thread.** Decoding the PNG, thumbnailing
-        it and re-encoding it as JPEG measured 95.7 ms per page (`tessera/EVALUATION.md`
-        E4), and the ingestion path calls this eight pages at a time
+        it and re-encoding it as JPEG measured 95.7 ms per page
+        (`docs/evaluations/tessera/EVALUATION.md` E4), and the ingestion path calls this eight
+        pages at a time
         (`visual_embedding_ingest_concurrency`): on the event loop that would block every
         other request in the process for a page's encode, once per page. The work is pure
         CPU over bytes the caller owns and holds no shared state, so a thread is what it is

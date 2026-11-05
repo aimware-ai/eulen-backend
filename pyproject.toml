@@ -506,7 +506,7 @@ dev = [
     # The suite's wall-clock, which is the difference between a gate that reports and one
     # that is cancelled. Measured on one machine, same locked dependencies, same 6,951
     # collected tests, 0 outcome differences per test id against the serial run and a
-    # byte-identical `coverage report` (`mooring/harbor.md` F1): 2,082 s serial, 559 s at
+    # byte-identical `coverage report` (`docs/evaluations/mooring/harbor.md` F1): 2,082 s serial, 559 s at
     # `-n 4 --dist worksteal` (3.70x), 1,047 s at `-n 2`. `pytest-cov` is the half that
     # keeps the measurement honest across worker processes — it reads this file's own
     # `[tool.coverage.run]`, so `branch = true` and the greenlet-aware `concurrency`
@@ -521,7 +521,7 @@ dev = [
     # enumerated cases kill three, and a generated probe kills the two they cannot — a
     # catalog whose cost is never charged (M1) and a floor check made lazily 100 tokens
     # lenient (M4). Both are budget overruns, which is exactly what a fixed set of shapes
-    # is worst at finding (`mooring/harbor.md` F2). The enumerated cases stay: they are
+    # is worst at finding (`docs/evaluations/mooring/harbor.md` F2). The enumerated cases stay: they are
     # the shapes a reader recognises, and the generated ones sit beside them. §21.4's guard
     # contract is the other (numbat F2): for any string, the SSRF guard either answers or
     # refuses in its own exception type, over generated URL-shaped input with a bounded
@@ -607,7 +607,7 @@ dev = [
     "vulture>=2.16",
     # `deptry` answers the question §27's manifest cannot answer about itself: which
     # declared dependency nothing imports, and which import no declaration covers. It is
-    # **not** a CI gate — `vellum/EVALUATION.md` measured it and kept it out of the
+    # **not** a CI gate — `docs/evaluations/vellum/EVALUATION.md` measured it and kept it out of the
     # pipeline, and this repository's own gate for a new dependency is review — but the
     # configuration below is what makes its answer reproducible on any machine.
     # Licence: MIT.

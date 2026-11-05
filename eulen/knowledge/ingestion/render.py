@@ -48,11 +48,12 @@ it would not.** This used to say that recognition accuracy on printed text is fl
 the two. No measurement behind that sentence exists: no comparison of any engine at the two
 resolutions is in the repository or its history, and the acceptance gate (`eval/ocr/README.md`)
 scores the images of its corpus as they are, not pages rendered here. What is measured is the
-cost side — a render at this value takes about 190 ms a page (`tessera/EVALUATION.md`, E4) —
-and the service's own limit, 10,000 pixels a side (`azure_ocr.MAXIMUM_SIDE_PIXELS`), which
-neither value approaches. Raising it is a re-run of the acceptance gate over pages this
-function rendered, and it re-reads every checkpointed page, whose key is the digest of the
-exact PNG the engine was shown (`checkpoint.page_key`).
+cost side — a render at this value takes about 190 ms a page
+(`docs/evaluations/tessera/EVALUATION.md`, E4) — and the service's own limit, 10,000 pixels a
+side (`azure_ocr.MAXIMUM_SIDE_PIXELS`), which neither value approaches. Raising it is a
+re-run of the acceptance gate over pages this function rendered, and it re-reads every
+checkpointed page, whose key is the digest of the exact PNG the engine was shown
+(`checkpoint.page_key`).
 """
 
 MAXIMUM_RENDER_PIXELS: Final = 40_000_000

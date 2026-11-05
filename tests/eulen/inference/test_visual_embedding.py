@@ -129,9 +129,10 @@ async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() 
 async def test_the_image_preparation_runs_off_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A page's decode, thumbnail and re-encode measured 95.7 ms (`tessera/EVALUATION.md`
-    E4), and the ingestion path runs eight of them at a time: served on the event loop,
-    every other request in the process would wait behind each page's encode.
+    """A page's decode, thumbnail and re-encode measured 95.7 ms
+    (`docs/evaluations/tessera/EVALUATION.md` E4), and the ingestion path runs eight of them at a
+    time: served on the event loop, every other request in the process would wait behind each
+    page's encode.
 
     Proven by the thread the preparation is observed on, not by the call to
     `asyncio.to_thread` being present.

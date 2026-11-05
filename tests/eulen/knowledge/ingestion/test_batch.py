@@ -1235,8 +1235,8 @@ async def test_a_scanned_book_is_rasterised_once_and_retained_from_the_scan(
 
     Before the stream, every scanned page was rasterised twice — once for OCR, once again by
     `_retain_pages`, for the same bytes at the same DPI, at 193.0 ms per page
-    (`tessera/EVALUATION.md` F2). The render count is the fix: each page rasterised exactly
-    once, and stored, addressed and embedded from that single render.
+    (`docs/evaluations/tessera/EVALUATION.md` F2). The render count is the fix: each page rasterised
+    exactly once, and stored, addressed and embedded from that single render.
     """
     from dataclasses import replace
 
@@ -1288,8 +1288,8 @@ async def test_a_born_digital_book_is_rendered_once_by_the_retention_pass(
 
     Every page of a born-digital book is parsed, so the OCR lane renders none of them and
     retention renders them itself — once per page, a batch at a time, with the next batch's
-    render overlapping this batch's store and embed (`tessera/EVALUATION.md` F2, E5's harness
-    B: -30.9 % to -46.7 % wall time).
+    render overlapping this batch's store and embed (`docs/evaluations/tessera/EVALUATION.md` F2,
+    E5's harness B: -30.9 % to -46.7 % wall time).
     """
     from dataclasses import replace
 

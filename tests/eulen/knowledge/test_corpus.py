@@ -945,7 +945,7 @@ async def test_the_ceilings_are_the_databases_own(session: AsyncSession) -> None
     (70000), a `NaN` and a `halfvec` column asked for the wrong width are each refused by the
     database *and* by the predicate — which is the whole point of checking before the statement,
     because the database's refusal arrives inside the transaction that also holds a document's
-    chunks (`tessera/EVALUATION.md` problem 4).
+    chunks (`docs/evaluations/tessera/EVALUATION.md` problem 4).
     """
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
@@ -1003,7 +1003,7 @@ async def test_a_writer_refuses_what_the_column_cannot_hold(session: AsyncSessio
     `corpus.add_embedding` and `corpus.add_page_embedding` are what a tool or a harness
     reaches for, and a vector from either is refused with a *named* cause here rather than as
     a pgvector error inside a transaction that then rolls back — the same failure, said out
-    loud (`tessera/EVALUATION.md` problem 4).
+    loud (`docs/evaluations/tessera/EVALUATION.md` problem 4).
     """
     document = await _document(session)
     chunk = await _chunk(session, document, ENGLISH)

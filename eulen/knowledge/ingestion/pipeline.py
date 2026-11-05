@@ -120,9 +120,9 @@ DEFAULT_OCR_BATCH_PAGES: Final = 8
 For an engine that reads one page after another this is also how many it is handed at a time.
 For the hosted engine it is only the unit rendering runs ahead in, never a limit on its pool
 (`_recognise_streamed`): the pages held at once are its concurrency plus two of these, which at
-the ceiling of 15 is 31 — about 21 MB at the 0.7 MB a 200-DPI page averages (`tessera/
-EVALUATION.md`, E4), and never a function of how long the book is. Small enough that a
-900-page scan never holds 900 rendered pages."""
+the ceiling of 15 is 31 — about 21 MB at the 0.7 MB a 200-DPI page averages
+(`docs/evaluations/tessera/EVALUATION.md`, E4), and never a function of how long the book is.
+Small enough that a 900-page scan never holds 900 rendered pages."""
 
 
 class RouteUnavailableError(DocumentParseError):
@@ -274,8 +274,8 @@ class RenderedPageSink(Protocol):
     **The seam that stops a scanned page being rasterised twice.** `_recognise` renders a
     batch of pages for OCR and, without a sink, releases the pixels when the batch is done;
     the batch path's page retention then rendered the same pages again — 193.0 ms per page
-    of raster and encode (`tessera/EVALUATION.md` E4), for the same bytes at the same
-    `render_dpi`. A sink receives each recognised batch instead, so a page is rasterised
+    of raster and encode (`docs/evaluations/tessera/EVALUATION.md` E4), for the same bytes at the
+    same `render_dpi`. A sink receives each recognised batch instead, so a page is rasterised
     once and still retained.
 
     Called **from the extraction thread**, once per batch, *after* that batch has been

@@ -71,7 +71,7 @@ the database something whose value depends on its rounding rule.
 
 `corpus_page_embeddings.embedding` is `halfvec(2048)`, so one element past this aborts the
 statement that carries it — inside the transaction that also carries a document's chunks
-(`tessera/EVALUATION.md` problem 4)."""
+(`docs/evaluations/tessera/EVALUATION.md` problem 4)."""
 
 FLOAT4_MAXIMUM: Final = 3.4028234663852886e38
 """The same bound for `vector` columns, whose elements are 32-bit.
@@ -86,8 +86,8 @@ class UnstorableEmbeddingError(ValueError):
     **Raised before the statement runs, so the failure names its cause.** Without it these
     arrive as a pgvector error — "expected 2048 dimensions, not 1024", or an overflow — in
     the middle of a transaction that then rolls back everything written with it. That is the
-    failure `tessera/EVALUATION.md` problem 4 records: a bad vector aborting `_retain_pages`
-    and taking a document's chunks with it.
+    failure `docs/evaluations/tessera/EVALUATION.md` problem 4 records: a bad vector aborting
+    `_retain_pages` and taking a document's chunks with it.
 
     The provider paths never reach this. `build_embedder` and
     `ingest.build_page_embedder` drop an unstorable vector as the degradation they already
@@ -200,9 +200,9 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
                     # A vector the column cannot hold — a wrong length, a `NaN`, an overflow —
                     # is refused here rather than at the write, where it would abort the
                     # transaction that also holds the document's chunks
-                    # (`tessera/EVALUATION.md` problem 4). All or nothing, for the reason the
-                    # count check above is: half-embedded, the embedded chunks would outrank
-                    # the document's own unembedded ones on the vector arm.
+                    # (`docs/evaluations/tessera/EVALUATION.md` problem 4). All or nothing, for the
+                    # reason the count check above is: half-embedded, the embedded chunks would
+                    # outrank the document's own unembedded ones on the vector arm.
                     logger.warning(
                         "Embedding answered a vector this schema cannot store; the document "
                         "is indexed lexically only",

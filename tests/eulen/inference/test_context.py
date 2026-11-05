@@ -17,7 +17,7 @@ generated cases state the property over the whole space `assemble` accepts, whic
 half a fixed list structurally cannot reach. Measured against five single-line mutants of
 `eulen/inference/context.py`: the enumeration kills three of them, and the generated
 inputs kill the two it cannot — both budget overruns, and both the kind of defect a reader
-would have to think of by name in order to enumerate (`mooring/harbor.md` F2).
+would have to think of by name in order to enumerate (`docs/evaluations/mooring/harbor.md` F2).
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def test_the_current_turn_survives_every_adversarial_input(
 # state the same property over the space `assemble` accepts, which is the half a fixed list
 # structurally cannot reach. Neither half is decoration: against five single-line mutants of
 # `eulen/inference/context.py` the enumeration kills three and these kill the two it cannot,
-# both of them budget overruns (`mooring/harbor.md` F2).
+# both of them budget overruns (`docs/evaluations/mooring/harbor.md` F2).
 
 
 @dataclass(frozen=True, slots=True)

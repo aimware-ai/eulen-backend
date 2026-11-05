@@ -134,8 +134,8 @@ PAGE_STREAM_DEPTH: Final = 2
 """How many recognised batches `_PageStream` may hold ahead of its consumer.
 
 Two, so the extraction thread can be rendering and recognising batch *n+1* while the consumer
-stores and embeds batch *n* — the arrangement `tessera/EVALUATION.md` E5 measured (harness
-B) — without holding more of a book in memory than a few dozen pages at most."""
+stores and embeds batch *n* — the arrangement `docs/evaluations/tessera/EVALUATION.md` E5 measured
+(harness B) — without holding more of a book in memory than a few dozen pages at most."""
 
 PAGE_STREAM_OFFER_TIMEOUT_SECONDS: Final = 30.0
 """How long the extraction thread waits for the stream to take one batch, at most.
@@ -775,7 +775,7 @@ class BookLibraryIngestor:
         unembedded ones on the vector arm for no reason but which batch they fell in. Without
         this check the vector reaches the write, where pgvector refuses it and the whole
         document — chunks included — rolls back
-        (`tessera/EVALUATION.md` problem 4).
+        (`docs/evaluations/tessera/EVALUATION.md` problem 4).
         """
         if self.embed is None or self.embedding_model is None or not chunks:
             return
@@ -825,8 +825,8 @@ class BookLibraryIngestor:
         **The pages the OCR lane rendered arrive through `stream`** — stored, embedded and
         priced while the extraction was still running — and are written here. The rest are
         rendered here, a `PAGE_BATCH` at a time, **with the next batch's render running while
-        this batch stores and embeds** (`tessera/EVALUATION.md` F2, E5's harness B: -30.9 % to
-        -46.7 % wall time). A book's pixels are never all in memory either way.
+        this batch stores and embeds** (`docs/evaluations/tessera/EVALUATION.md` F2, E5's harness
+        B: -30.9 % to -46.7 % wall time). A book's pixels are never all in memory either way.
 
         **Bounded concurrency over the network calls, then sequential writes** — one
         `AsyncSession` is not safe for concurrent use, so every write in this pipeline is
@@ -937,8 +937,9 @@ class BookLibraryIngestor:
                     # The write boundary's own check, whatever embedder is injected: a vector
                     # the `halfvec(2048)` column cannot hold would abort the statement — and the
                     # transaction that also holds the document's chunks with it
-                    # (`tessera/EVALUATION.md` problem 4). The page is left out instead, which
-                    # is the same degradation as a page that could not be embedded at all.
+                    # (`docs/evaluations/tessera/EVALUATION.md` problem 4). The page is left out
+                    # instead, which is the same degradation as a page that could not be embedded
+                    # at all.
                     logger.warning(
                         "A page's vector cannot be stored; the page is left visually unrankable",
                         extra={"document_id": str(document_id), "ingestion_page": number},
@@ -1039,7 +1040,7 @@ class _PageStream(RenderedPageSink):
     module docstring's "exactly once": the extraction thread hands each recognised batch over
     (`offer`), a consumer task on the event loop stores and embeds it, and the extraction
     thread carries on rendering and recognising the batch after it — the arrangement
-    `tessera/EVALUATION.md` E5 measured as harness B.
+    `docs/evaluations/tessera/EVALUATION.md` E5 measured as harness B.
 
     **It writes no rows, and cannot.** The document `corpus_page_images` and
     `corpus_page_embeddings` are keyed by is created after extraction, by `_write`; what the

@@ -130,11 +130,11 @@ ITERATIVE_SCAN_MODE: Final = "relaxed_order"
 (`config/base.py`). With an approximate index, a query that filters returns fewer rows than
 requested, because the filter is applied *after* the index scan: measured, the page arm
 returned 40 of 50 rows at full clearance and 38.1 at half, with recall@50 0.7195 against
-exact search (`tessera/EVALUATION.md` E1–E3, the repository's own two statements). pgvector's
-own remedy is the per-transaction iterative scan, which keeps scanning until the requested
-number of *eligible* rows exists (0.8.0+; the deployment, the CI image and the README's
-development instance all carry 0.8.1 or later — `0013_visual_page_embeddings.py` records the
-deployed version).
+exact search (`docs/evaluations/tessera/EVALUATION.md` E1–E3, the repository's own two
+statements). pgvector's own remedy is the per-transaction iterative scan, which keeps scanning
+until the requested number of *eligible* rows exists (0.8.0+; the deployment, the CI image and
+the README's development instance all carry 0.8.1 or later — `0013_visual_page_embeddings.py`
+records the deployed version).
 
 **`relaxed_order` rather than `strict_order`**, both of which fill the limit: relaxed measured
 higher recall@50 in every corpus it was measured on — 0.8871 against 0.8772 at 60,000 pages,
@@ -146,8 +146,8 @@ promises §10.5's pipeline.
 **The one bound left at its default is `hnsw.max_scan_tuples`** — 20,000, pgvector's own
 (founder's decision, 2026-10-18). E1–E3 vary `hnsw.ef_search` and the two iterative modes;
 they never sweep this bound, so nothing in them prices raising it. E14 measures it instead
-(`tessera/EVALUATION.md` §3.4): the real `vector_arm` over 100,400 chunks in 103 documents,
-eight filter shapes down to one 50-chunk eligible document, PostgreSQL 18.4 with pgvector
+(`docs/evaluations/tessera/EVALUATION.md` §3.4): the real `vector_arm` over 100,400 chunks in 103
+documents, eight filter shapes down to one 50-chunk eligible document, PostgreSQL 18.4 with pgvector
 0.8.1. **The bound does not bind.** Every query filled 50 of 50 at every density; EXPLAIN
 ANALYZE shows the index scan delivering 52–278 rows to fill `LIMIT` 50; and per-query recall
 is identical at 20,000, 200,000 and 1,000,000 — a 50× larger budget moves not one query. The

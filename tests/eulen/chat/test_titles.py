@@ -2,14 +2,15 @@
 
 The harness evaluation executed all nine of the cases below against the previous
 implementation and found **every control and directional character retained in the stored
-title** (`dossier/deepseek-harness.md` §3.2, P8). A title is stored once, shown to whoever
-reads the thread, and — in a shared thread (§16.5) — shown to people who did not type it, so
+title** (`docs/evaluations/dossier/deepseek-harness.md` §3.2, P8). A title is stored once, shown to
+whoever reads the thread, and — in a shared thread (§16.5) — shown to people who did not type it, so
 this is the one place in the turn's post-processing where "it came from the model" is not an
 excuse for rendering it raw.
 
 The other half of the file matters just as much: a normaliser that is too eager is a
-normaliser that rewrites Arabic. `deepseek-harness` strips the directional *marks*, and its
-own rule was rejected here on exactly that ground (`dossier/deepseek-harness.md` §2, R19).
+normaliser that rewrites Arabic. `deepseek-harness` strips the directional *marks*, and its own
+rule was rejected here on exactly that ground (`docs/evaluations/dossier/deepseek-harness.md` §2,
+R19).
 """
 
 from __future__ import annotations

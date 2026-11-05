@@ -1,6 +1,6 @@
 """Source text into blocks along its own structure: Python statements, Markdown blocks, the
 bracketed units of twelve more languages, and indented source (§7.6, §7.7, §10.4, §32.98,
-§32.99; `cocoindex/EVALUATION.md` F1, F2).
+§32.99; `docs/evaluations/cocoindex/EVALUATION.md` F1, F2).
 
 ## Model Experience
 

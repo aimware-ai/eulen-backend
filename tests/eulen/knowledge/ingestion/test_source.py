@@ -1,5 +1,5 @@
 """The text route's structure-aware read: Python and Markdown along their own structure, and
-every source file with its indentation (`source.py`; `cocoindex/EVALUATION.md` F1).
+every source file with its indentation (`source.py`; `docs/evaluations/cocoindex/EVALUATION.md` F1).
 
 Two properties carry the module. **A unit of the file's structure that fits a chunk is kept
 whole**, because a definition split across two chunks is quotable from neither and retrieved

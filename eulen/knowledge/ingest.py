@@ -133,7 +133,7 @@ def build_page_embedder(embedder: VisualEmbedder, model: str | None) -> PageEmbe
             # still reported: the page was billed whether or not its vector was usable, and a
             # page without a vector is a degradation `VisualPageSource` already handles
             # (§33.1 item 5) — the alternative is the write aborting
-            # (`tessera/EVALUATION.md` problem 4).
+            # (`docs/evaluations/tessera/EVALUATION.md` problem 4).
             logger.warning(
                 "A page's vector cannot be stored; the page is left visually unrankable",
                 extra={"visual_model": model, "visual_dimensions": VISUAL_EMBEDDING_DIMENSIONS},

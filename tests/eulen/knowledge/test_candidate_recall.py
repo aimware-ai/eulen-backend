@@ -3,8 +3,8 @@
 **The defect this pins.** `retrieval_candidate_limit` is 50 (`config/base.py`), and with an
 approximate index a query that filters returns fewer rows than requested — the filter is
 applied *after* the index scan, and `hnsw.ef_search` defaults to 40. Measured on the
-repository's own two statements (`tessera/EVALUATION.md` E1–E3): 40 of 50 rows at full
-clearance, 38.1 at half, recall@50 0.7195 against exact search.
+repository's own two statements (`docs/evaluations/tessera/EVALUATION.md` E1–E3): 40 of 50 rows at
+full clearance, 38.1 at half, recall@50 0.7195 against exact search.
 
 **The fix, and what is asserted here.** `ranking._scan_until_the_limit` asks pgvector for
 its per-transaction iterative scan before each arm's statement, so its limit is filled from

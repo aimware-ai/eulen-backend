@@ -21,41 +21,12 @@ from typing import Final
 
 ROOT: Final = Path(__file__).resolve().parents[2]
 
-EVALUATIONS: Final = frozenset(
-    {
-        "Recon",
-        "appraisal",
-        "cairn",
-        "cephalopod",
-        "chronicle",
-        "cocoindex",
-        "conclave",
-        "crucible",
-        "dossier",
-        "facet",
-        "inquest",
-        "keystone",
-        "lens",
-        "mooring",
-        "numbat",
-        "opendataloader",
-        "prism",
-        "quarry",
-        "scrapling",
-        "scrutiny",
-        "seminar",
-        "sextant",
-        "shoal",
-        "tally",
-        "tessera",
-        "tether",
-        "trailhead",
-        "unlimitedocr",
-        "vellum",
-        "vendors",
-    }
-)
-"""Each is an evaluation of someone else's repository, and cites that repository's files."""
+EVALUATIONS: Final = "docs/evaluations/"
+"""Each directory under it is an evaluation of someone else's repository, and cites that
+repository's files."""
+
+VENDORED: Final = "vendors/"
+"""Vendored services, whose documents name paths relative to their own directory."""
 
 NAMED_ROOTS: Final = ("eulen", "tools", "tests", "eval", "config", "deploy", "economics")
 """The top-level directories of this repository that a document names files under."""
@@ -132,8 +103,7 @@ def _documents(tracked: frozenset[str]) -> list[str]:
         if name.endswith(".md")
         and not name.endswith(".provenance.md")
         and name not in pinned
-        and name.split("/", 1)[0] not in EVALUATIONS
-        and not name.startswith("doc/repo-research/")
+        and not name.startswith((EVALUATIONS, VENDORED, "doc/repo-research/"))
     )
 
 
