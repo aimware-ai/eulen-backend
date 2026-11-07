@@ -19,7 +19,7 @@ from eulen.knowledge import corpus, ranking
 from eulen.knowledge.models import DocumentKind, PageEmbeddingRole
 from eulen.knowledge.silos import GLOBAL_BOOST, UNIVERSITY_AND_MAJOR_BOOST, Silo
 
-MODEL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+MODEL = "cohere/embed-5-fast"
 DIMENSIONS = 2048
 
 

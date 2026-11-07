@@ -64,10 +64,16 @@ def settings(
 
 
 def route_scores(request: httpx2.Request) -> httpx2.Response:
-    """The hosted route: the last document scores highest, so the order is reversed."""
+    """The gateway's rerank route: the last document scores highest, so the order is reversed."""
     documents = json.loads(request.content)["documents"]
     return httpx2.Response(
-        200, json={"scores": [float(i) for i in range(len(documents))], "input_tokens": TOKENS}
+        200,
+        json={
+            "results": [
+                {"index": index, "relevance_score": float(index)} for index in range(len(documents))
+            ],
+            "usage": {"total_tokens": TOKENS},
+        },
     )
 
 
@@ -79,7 +85,7 @@ async def prepared(
     monkeypatch: pytest.MonkeyPatch, route: Callable[[httpx2.Request], httpx2.Response]
 ) -> None:
     write_decisions(per_language=1)
-    web = RecordedWeb(extra={"api.deepinfra.com": route})
+    web = RecordedWeb(extra={"openrouter.ai": route})
     install(monkeypatch, web)
     await campaign.discover(
         data.Split.HELD_OUT,
@@ -187,7 +193,7 @@ async def test_a_resumed_run_asks_again_the_queries_whose_reranker_call_degraded
     await prepared(monkeypatch, route_down)
     await rank.run(data.Split.HELD_OUT, network="test-network", per_language=1, resume=False)
     assert rank.settled(data.Split.HELD_OUT) == set()
-    install(monkeypatch, RecordedWeb(extra={"api.deepinfra.com": route_scores}))
+    install(monkeypatch, RecordedWeb(extra={"openrouter.ai": route_scores}))
 
     await rank.run(data.Split.HELD_OUT, network="test-network", per_language=1, resume=True)
 
@@ -304,7 +310,7 @@ async def test_a_lattice_run_resumed_asks_only_what_was_refused(
     }
     await rank.run_lattice(data.Split.HELD_OUT, resume=False, **options)  # type: ignore[arg-type]
     assert rank.lattice_settled(data.Split.HELD_OUT) == set()
-    install(monkeypatch, RecordedWeb(extra={"api.deepinfra.com": route_scores}))
+    install(monkeypatch, RecordedWeb(extra={"openrouter.ai": route_scores}))
 
     await rank.run_lattice(data.Split.HELD_OUT, resume=True, **options)  # type: ignore[arg-type]
     await rank.run_lattice(data.Split.HELD_OUT, resume=True, **options)  # type: ignore[arg-type]

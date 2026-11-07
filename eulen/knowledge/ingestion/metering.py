@@ -118,7 +118,7 @@ class UploadMetering:
         (`eulen.accounts.fuse`); the upload is then indexed lexically, as for any refusal."""
         if subscription is None or reservation is None:
             return True
-        if await self.credits.fuse.closed(self.credits.spend_account(None), datetime.now(UTC)):
+        if await self.credits.fuse.closed(self.credits.model_account(model), datetime.now(UTC)):
             return False
         price = self.credits.meter.model_price(model, datetime.now(UTC))
         cost = charge_credits(price.cost_usd(input_tokens=input_bound(sum(token_counts))))
@@ -141,8 +141,10 @@ class UploadMetering:
         vendor = BILLED_OCR_ENGINES.get(self.ocr_engine) if self.ocr_engine is not None else None
         if bound.ocr_pages and vendor is not None and await fuse.closed(vendor.value, now):
             return True
-        return bool(bound.audio_seconds) and await fuse.closed(
-            self.credits.spend_account(None), now
+        return (
+            bool(bound.audio_seconds)
+            and self.transcription_model is not None
+            and await fuse.closed(self.credits.model_account(self.transcription_model), now)
         )
 
     async def hold(

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .actions import ALL_ACTION_TYPES, ActionType, credit_cost, dollar_cost
+from .actions import ALL_ACTION_TYPES, MESSAGE_LEVEL, ActionType, credit_cost, dollar_cost
 from .buckets import Pool, make_account
 from .config import EulenEconomicConfig
 from .tiers import derive_bucket_capacities
@@ -34,10 +34,21 @@ class SimulationResult:
     mean_daily_messages: float
     total_cost_usd: float
     mean_cost_per_user_usd: float
+    mean_covered_cost_per_user_usd: float
+    """What the subscription itself pays for: spend inside the rolling windows,
+    i.e. the mean cost less the overage-covered part a student buys at the
+    overage markup. This is the figure Aimware's per-user budget bounds
+    (eval/economics/REPORT.md Sec 13), and it does not depend on whether a
+    blocked student buys overage or stops -- a blocked action costs nothing
+    either way."""
     p50_cost_per_user_usd: float
     p95_cost_per_user_usd: float
     p99_cost_per_user_usd: float
     exhaustion_rate: float
+    general_window_exhaustion_rate: float
+    """Share of attempted general-pool actions the two rolling windows could not
+    cover -- the general pool's counterpart of the column below, measured the
+    same way and for the same reason."""
     web_search_window_exhaustion_rate: float
     """Share of attempted web-search calls the separate quota's two rolling
     windows could not cover (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2).
@@ -60,8 +71,14 @@ class SimulationResult:
     implied_margin: float  # the correct figure: (subscription + overage revenue - total cost) / (subscription + overage revenue). NaN for the free tier.
 
 
+_HIGHEST_LEVEL: ActionType = list(MESSAGE_LEVEL)[-1]  # the levels are least to most intensive
+
+
 def _tier_allowed_action_mix(
-    action_mix: ActionMix, allow_deep_research: bool, allow_council: bool
+    action_mix: ActionMix,
+    allow_deep_research: bool,
+    allow_council: bool,
+    reasoning_ceiling: str,
 ) -> tuple[list[ActionType], np.ndarray]:
     probs = np.array(action_mix.as_probability_list(_ACTION_ORDER), dtype=float)
     mask = np.ones(len(_ACTION_ORDER), dtype=float)
@@ -69,6 +86,8 @@ def _tier_allowed_action_mix(
         if name == ActionType.DEEP_RESEARCH.value and not allow_deep_research:
             mask[idx] = 0.0
         if name == ActionType.COUNCIL.value and not allow_council:
+            mask[idx] = 0.0
+        if name == _HIGHEST_LEVEL.value and reasoning_ceiling == "below_highest":
             mask[idx] = 0.0
     adjusted = probs * mask
     total = adjusted.sum()
@@ -111,7 +130,7 @@ def run_population_simulation(
     daily_messages = distribution.sample(n_users, rng)
 
     actions, probs = _tier_allowed_action_mix(
-        action_mix, tier.allow_deep_research, tier.allow_council
+        action_mix, tier.allow_deep_research, tier.allow_council, tier.reasoning_ceiling
     )
     action_dollar_costs = {a: dollar_cost(a, config) for a in actions}
     action_credit_costs = {a: credit_cost(a, config) for a in actions}
@@ -120,6 +139,7 @@ def run_population_simulation(
     per_user_overage_cost = np.zeros(n_users)  # real $ cost of overage-covered actions
     per_user_overage_credits = np.zeros(n_users)  # credits drawn from the overage ledger
     exhaustion_events = 0
+    general_window_exhaustion_events = 0
     total_attempts = 0
     web_search_window_exhaustion_events = 0
     web_search_attempts = 0
@@ -163,6 +183,8 @@ def run_population_simulation(
                     web_search_window_exhaustion_events += 1
             else:
                 total_attempts += 1
+                if result.source != "rolling_window":
+                    general_window_exhaustion_events += 1
             if not result.allowed:
                 if pool is Pool.GENERAL:
                     exhaustion_events += 1
@@ -194,10 +216,12 @@ def run_population_simulation(
         mean_daily_messages=float(np.mean(daily_messages)),
         total_cost_usd=float(np.sum(per_user_cost)),
         mean_cost_per_user_usd=mean_cost,
+        mean_covered_cost_per_user_usd=mean_cost - mean_overage_cost,
         p50_cost_per_user_usd=float(np.percentile(per_user_cost, 50)),
         p95_cost_per_user_usd=float(np.percentile(per_user_cost, 95)),
         p99_cost_per_user_usd=float(np.percentile(per_user_cost, 99)),
         exhaustion_rate=exhaustion_events / max(total_attempts, 1),
+        general_window_exhaustion_rate=general_window_exhaustion_events / max(total_attempts, 1),
         web_search_window_exhaustion_rate=(
             web_search_window_exhaustion_events / max(web_search_attempts, 1)
         ),

@@ -20,7 +20,6 @@ from eulen.agent.toolloop import (
     run_tool_loop,
 )
 from eulen.inference.client import Completion, Usage
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, WireRole
 
@@ -100,7 +99,7 @@ async def test_a_repeat_across_two_loops_is_held_when_the_guard_is_shared() -> N
         first,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,
@@ -117,7 +116,7 @@ async def test_a_repeat_across_two_loops_is_held_when_the_guard_is_shared() -> N
         second,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,
@@ -148,7 +147,7 @@ async def test_a_repeated_identical_call_is_reminded_not_re_executed() -> None:
         turn,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,
@@ -185,7 +184,7 @@ async def test_the_round_ceiling_withdraws_tools_and_forces_an_answer() -> None:
         turn,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=1,
         default_timeout_seconds=5.0,
@@ -214,7 +213,7 @@ async def test_a_slow_tool_times_out_honestly() -> None:
         turn,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,
@@ -283,7 +282,7 @@ async def test_a_call_that_produced_nothing_is_retried_rather_than_held_as_a_rep
         turn,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,
@@ -306,7 +305,7 @@ async def test_no_tool_calls_at_all_returns_the_first_answer() -> None:
         turn,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,
@@ -405,7 +404,7 @@ async def test_a_duplicate_within_one_message_is_reminded_rather_than_run_twice(
         turn,  # type: ignore[arg-type]
         messages=(Message.user("go"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.MEDIUM,
+        effort="high",
         tools=tools,
         call_ceiling=10,
         default_timeout_seconds=5.0,

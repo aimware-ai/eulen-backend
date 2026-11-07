@@ -362,6 +362,7 @@ def _build_lifespan(
             if queue is not None:
                 await queue.aclose()
             await inference.metered.client.aclose()
+            await inference.gateway.aclose()
             await http.aclose()
             await database.dispose()
             await redis.close()

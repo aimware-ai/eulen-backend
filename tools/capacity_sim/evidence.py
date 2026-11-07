@@ -1,9 +1,11 @@
 """The provider's timing, drawn from the repository's own committed live measurements.
 
-The simulated provider must take as long as DeepInfra does, or every queue the simulation
-reports is a queue of a different system. Nothing here is a constant somebody chose: each
-distribution is the empirical set of values a live run recorded, and the file it came from is
-named and pinned by digest in every run's manifest (`provenance`).
+The simulated provider must take as long as the real one does, or every queue the simulation reports
+is a queue of a different system. **Every measurement here was taken on the previous provider**
+serving the same model family (DeepSeek-V4-Flash); DeepSeek's own speeds for `deepseek-flash` are
+unmeasured, so a run describes Eulen under the previous provider's timing. Nothing here is a
+constant somebody chose: each distribution is the empirical set of values a live run recorded, and
+the file it came from is named and pinned by digest in every run's manifest (`provenance`).
 
 **The model of one call** is the one the evidence supports and no richer:
 
@@ -83,11 +85,13 @@ WIRE_TO_ACTION: Final[Mapping[str, str]] = {
     "high": "medium_reasoning_message",
     "max": "high_reasoning_message",
 }
-"""Which calibration action a student-effort call at each wire effort belongs to.
+"""Which calibration action a student-effort call at each wire effort belongs to, in the evidence.
 
-`eulen/inference/reasoning.py`'s ladder: the dial's Low, Medium and High go on the wire as
-`medium`, `high` and `max`. The hold calibration labels each call with the action (the dial) the
-student chose, so this is the ladder read backwards."""
+When the evidence was measured, the dial's Low, Medium and High went on the wire as `medium`,
+`high` and `max`, and the hold calibration labelled each call with the action (the dial) the
+student chose; this is that ladder read backwards. The levels `high` and `max` go on the wire as
+themselves now, so these are their shapes; a student answer at `low` or `none` was never
+measured and draws the internal rung's shape (`output_key`)."""
 
 INTERNAL_PURPOSES: Final = frozenset({"router", "memory_lifecycle", "title"})
 """The purposes that run on the internal rung and have their own measured lengths."""

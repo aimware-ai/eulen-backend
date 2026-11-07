@@ -81,7 +81,7 @@ from eulen.accounts import errors as accounts_errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.ledger import Purpose, Reservation, lock_account, reservation_for
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
@@ -106,7 +106,7 @@ from eulen.inference.client import InferenceClient, InferenceRequest, answer_of
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.metered import ceiling_bound, request_bound
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import ReasoningEffort, effort_for
+from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
@@ -197,7 +197,7 @@ def opening_hold(
     *,
     language: Language,
     question: str,
-    dial: ReasoningTemperature,
+    dial: str,
     at: datetime,
     context: Sequence[WireMessage] = (),
 ) -> Decimal:
@@ -210,8 +210,8 @@ def opening_hold(
     """
     panelists = metering.settings.council_panelist_count
     prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
-    take_effort = effort_for(Purpose.COUNCIL_TAKE, dial)
-    synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial)
+    take_effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
+    synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial, client.levels)
     cap = client.max_output_tokens(take_effort)
 
     total = Decimal(0)
@@ -290,8 +290,8 @@ async def start(
         if existing is not None:
             return existing
     moment = now if now is not None else datetime.now(UTC)
-    dial = user.council_reasoning_default
-    effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+    dial = client.levels.resolve(user.council_reasoning_default)
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     context: tuple[WireMessage, ...] = ()
     if thread_id is not None:
         context = await agent_context.conversation(
@@ -319,7 +319,7 @@ async def start(
         user_id=user.id,
         question=question,
         status=CouncilStatus.QUEUED,
-        reasoning_effort=effort.value,
+        reasoning_effort=effort,
         context=[message_to_json(message) for message in context] if context else None,
         idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
@@ -414,7 +414,7 @@ class _Claimed:
     question: str
     context: tuple[WireMessage, ...]
     language: Language
-    effort: ReasoningEffort
+    effort: str
     subscription: Subscription
     reservation: Reservation
 
@@ -456,7 +456,7 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
                 question=row.question,
                 context=tuple(message_from_json(item) for item in row.context or ()),
                 language=user.preferred_language,
-                effort=ReasoningEffort(row.reasoning_effort),
+                effort=row.reasoning_effort,
                 subscription=subscription,
                 reservation=reservation,
             )
@@ -656,7 +656,7 @@ class _Execution:
                 extra={"council_session_id": str(self.claimed.session_id)},
             )
 
-    async def _take(self, index: int, effort: ReasoningEffort) -> None:
+    async def _take(self, index: int, effort: str) -> None:
         """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
         await self.guard.check()
         role = _panelist_role(index)
@@ -675,7 +675,7 @@ class _Execution:
             completion.provider_request_id,
         )
 
-    async def _review(self, index: int, effort: ReasoningEffort, takes: list[str]) -> None:
+    async def _review(self, index: int, effort: str, takes: list[str]) -> None:
         """One panelist reviewing every *other* take (§13.2 step 3)."""
         await self.guard.check()
         others = "\n\n".join(
@@ -701,9 +701,7 @@ class _Execution:
             completion.provider_request_id,
         )
 
-    async def _synthesise(
-        self, effort: ReasoningEffort, takes: list[str], reviews: list[str]
-    ) -> None:
+    async def _synthesise(self, effort: str, takes: list[str], reviews: list[str]) -> None:
         """§13.2 step 4: one final pass, in Eulen's own voice."""
         await self.guard.check()
         deliberation = "\n\n".join(

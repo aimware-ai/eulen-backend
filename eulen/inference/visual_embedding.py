@@ -1,17 +1,15 @@
-"""Visual document/query embeddings over the configured provider account.
+"""Visual document/query embeddings over the model gateway (§10.5, §33.1 item 5).
 
-DeepInfra uses its current OpenAI-compatible multimodal contract: one list of
-content parts per input, with input_type=query or passage to preserve retrieval
-roles. The model vendor accepts images only as passages ("Use input_type: passage
-or omit input_type"); DeepInfra answered an image sent as input_type=document with
-HTTP 405 "does not accept image input" (CI run 38653681585). The earlier native
-multimodal_inputs contract now returns HTTP 422. Sending an image data URI as an
-ordinary string is never an equivalent image request.
-See https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings and
-https://docs.nvidia.com/nim/nemo-retriever/embedding/2.0/reference.html .
+The gateway's OpenAI-compatible `POST /embeddings` route takes a multimodal input as one
+object per input whose `content` is a list of parts — `{"type": "image_url", ...}` and
+`{"type": "text", ...}` — and embeds a page image with its own text into one vector
+(https://openrouter.ai/docs/api/reference/embeddings). The retrieval role travels as
+`input_type`: `search_document` for a page, `search_query` for a student's turn, which is
+what the selected model (`cohere/embed-5-fast`) is trained to distinguish. The output size is
+requested explicitly as `dimensions`, because the page column holds exactly that many; a
+vector of another length is refused where it would be stored, with its call still charged.
 
-Other configured hosts retain the native contract. Credential resolution, bounded
-transient retries and caller-owned HTTP clients are shared across both transports.
+Credential resolution, bounded transient retries and caller-owned HTTP clients are unchanged.
 """
 
 from __future__ import annotations
@@ -24,7 +22,6 @@ import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
-from urllib.parse import urlsplit
 
 import httpx2
 
@@ -50,12 +47,11 @@ both runs used."""
 
 
 class EmbedRole(StrEnum):
-    """Which side of the model's chat template one call is on.
+    """Which side of retrieval one call is on.
 
-    The model's template adds `passage: ` for `document` and `query: ` for `query` by
-    role (`eval/launch/pixel_retrieval.json`) — a `user` role gets neither, so the role is
+    Asymmetric retrieval embedders place a page and a question differently, so the role is
     not a formatting detail but part of what makes the two sides of a query comparable in
-    the embedding space.
+    the embedding space. Sent as the gateway's `input_type` (`provider_input_type`).
     """
 
     DOCUMENT = "document"
@@ -105,14 +101,10 @@ def _document_message(
 
 
 def provider_input_type(role: str) -> str:
-    """A retrieval role as DeepInfra's OpenAI-compatible route names it.
-
-    The model vendor accepts images only as passages, and `passage` carries the measured
-    `passage: ` prefix; DeepInfra refused page images sent as `document` (HTTP 405, CI run
-    38653681585). Shared with `tools/pixel_retrieval.py` so evaluation and production send
-    the same request.
-    """
-    return "passage" if role == EmbedRole.DOCUMENT.value else role
+    """A retrieval role as the gateway's `input_type` names it: `search_document` for a page,
+    `search_query` for a question. Shared with `tools/pixel_retrieval.py` so evaluation and
+    production send the same request."""
+    return "search_document" if role == EmbedRole.DOCUMENT.value else "search_query"
 
 
 def _query_message(text: str) -> dict[str, Any]:
@@ -140,7 +132,7 @@ class VisualEmbedder(Protocol):
 
 @dataclass(slots=True)
 class VisualEmbeddingClient:
-    """The configured vision-language document embedder and its provider transport.
+    """The configured vision-language document embedder and its gateway transport.
 
     One instance per process, holding the shared `httpx2.AsyncClient` every other rung's
     HTTP traffic uses where one is supplied — the same seam `InferenceClient` accepts one
@@ -156,6 +148,12 @@ class VisualEmbeddingClient:
     image_long_side: int
     jpeg_quality: int
     page_text_characters: int
+    dimensions: int
+    """The output size requested from the gateway: the page column's width
+    (`knowledge.models.VISUAL_EMBEDDING_DIMENSIONS`). A vector of any other length is refused
+    where it would be stored (`knowledge.corpus.storable_embedding`), which still charges the
+    call the provider billed."""
+
     http_client: httpx2.AsyncClient | None = None
     _owns_client: bool = field(default=False, init=False, repr=False)
 
@@ -212,24 +210,14 @@ class VisualEmbeddingClient:
             raise VisualEmbeddingNotConfiguredError
         key = self.credential.resolve()
         assert self.http_client is not None  # narrowed by __post_init__
-        endpoint = urlsplit(self.base_url)
-        deepinfra = endpoint.hostname == "api.deepinfra.com"
-        if deepinfra:
-            # DeepInfra's current OpenAPI contract accepts content parts and an
-            # explicit retrieval role; `passage` is the document role the vendor
-            # accepts images under, and it carries the same `passage: ` prefix.
-            # The former native multimodal_inputs field is now rejected (HTTP 422);
-            # a data URI as plain text is not an image.
-            route = "https://api.deepinfra.com/v1/openai/embeddings"
-            payload = {
-                "model": self.model,
-                "input": [message["content"]],
-                "input_type": provider_input_type(message["role"]),
-                "encoding_format": "float",
-            }
-        else:
-            route = f"{self.base_url.rstrip('/')}/{self.model}"
-            payload = {"multimodal_inputs": [message]}
+        route = f"{self.base_url.rstrip('/')}/embeddings"
+        payload = {
+            "model": self.model,
+            "input": [{"content": message["content"]}],
+            "input_type": provider_input_type(message["role"]),
+            "encoding_format": "float",
+            "dimensions": self.dimensions,
+        }
 
         last_status: int | None = None
         last_body = ""
@@ -252,26 +240,19 @@ class VisualEmbeddingClient:
                 body = response.json()
                 if not isinstance(body, dict):
                     raise WireContractViolationError("The visual embedding response is invalid.")
-                embeddings: Any
-                if deepinfra:
-                    data = body.get("data")
-                    if (
-                        body.get("model") != self.model
-                        or not isinstance(data, list)
-                        or len(data) != 1
-                        or not isinstance(data[0], dict)
-                        or type(data[0].get("index")) is not int
-                        or data[0].get("index") != 0
-                    ):
-                        raise WireContractViolationError(
-                            "The visual embedding response is invalid."
-                        )
-                    embeddings = [data[0].get("embedding")]
-                    usage = body.get("usage")
-                    reported = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-                else:
-                    embeddings = body.get("embeddings")
-                    reported = body.get("input_tokens")
+                data = body.get("data")
+                if (
+                    body.get("model") != self.model
+                    or not isinstance(data, list)
+                    or len(data) != 1
+                    or not isinstance(data[0], dict)
+                    or type(data[0].get("index")) is not int
+                    or data[0].get("index") != 0
+                ):
+                    raise WireContractViolationError("The visual embedding response is invalid.")
+                embeddings: Any = [data[0].get("embedding")]
+                usage = body.get("usage")
+                reported = usage.get("prompt_tokens") if isinstance(usage, dict) else None
                 if (
                     not isinstance(embeddings, list)
                     or len(embeddings) != 1

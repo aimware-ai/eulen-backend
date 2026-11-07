@@ -48,7 +48,6 @@ from eulen.inference.client import (
     failure_facts,
     translate,
 )
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.wire import Attachment, Message, ToolCall
 from tests.eulen.inference.conftest import (
     API_KEY,
@@ -69,7 +68,7 @@ from tests.eulen.inference.conftest import (
 def chat(
     *messages: Message,
     purpose: Purpose = Purpose.CHAT,
-    effort: ReasoningEffort = ReasoningEffort.HIGH,
+    effort: str = "high",
 ) -> InferenceRequest:
     return InferenceRequest(
         messages=messages or (Message.user("question"),), purpose=purpose, effort=effort
@@ -365,19 +364,19 @@ async def test_a_stream_inside_the_deadline_is_untouched() -> None:
 def test_a_rungs_own_deadline_takes_precedence_over_the_fallback() -> None:
     client = build_client(
         stream_deadline_seconds=30.0,
-        stream_deadlines={ReasoningEffort.HIGH: 2_400.0},
+        stream_deadlines={"high": 2_400.0},
     )
 
-    assert client.stream_deadline(chat(effort=ReasoningEffort.HIGH)) == 2_400.0
+    assert client.stream_deadline(chat(effort="high")) == 2_400.0
 
 
 def test_a_rung_with_no_deadline_of_its_own_takes_the_fallback() -> None:
     client = build_client(
         stream_deadline_seconds=1_800.0,
-        stream_deadlines={ReasoningEffort.HIGH: 2_400.0},
+        stream_deadlines={"high": 2_400.0},
     )
 
-    assert client.stream_deadline(chat(effort=ReasoningEffort.LOW)) == 1_800.0
+    assert client.stream_deadline(chat(effort="low")) == 1_800.0
 
 
 def test_a_client_with_neither_bound_has_no_stream_deadline() -> None:
@@ -398,10 +397,10 @@ async def test_a_rung_bounded_by_its_own_deadline_outlives_the_fallback() -> Non
             ]
         ),
         stream_deadline_seconds=0.01,
-        stream_deadlines={ReasoningEffort.HIGH: 30.0},
+        stream_deadlines={"high": 30.0},
     )
 
-    events = [event async for event in client.stream(chat(effort=ReasoningEffort.HIGH))]
+    events = [event async for event in client.stream(chat(effort="high"))]
 
     assert any(isinstance(event, Finished) for event in events)
 
@@ -412,11 +411,11 @@ async def test_a_rung_with_no_deadline_of_its_own_is_still_bounded_by_the_fallba
             200, headers={"content-type": "text/event-stream"}, stream=_OpenBody(b"")
         ),
         stream_deadline_seconds=0.2,
-        stream_deadlines={ReasoningEffort.HIGH: 30.0},
+        stream_deadlines={"high": 30.0},
     )
 
     with pytest.raises(ProviderTimeoutError):
-        async for _ in client.stream(chat(effort=ReasoningEffort.LOW)):
+        async for _ in client.stream(chat(effort="low")):
             pass
 
 
@@ -659,7 +658,7 @@ async def test_the_reasoning_effort_reaches_the_wire_in_the_providers_vocabulary
         lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
     )
 
-    await client.complete(chat(effort=ReasoningEffort.MAX))
+    await client.complete(chat(effort="max"))
 
     assert recorder.body()["reasoning_effort"] == "max"
 
@@ -1224,11 +1223,11 @@ async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None
 
 async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure() -> None:
     with pytest.raises(InferenceNotConfiguredError):
-        await build_client(base_url=None, model=None).embed(("a",), model="bge-m3")
+        await build_client(base_url=None, model=None).embed(("a",), model="qwen/qwen3-embedding-4b")
 
     refusing = build_client(lambda _: httpx.Response(422, json={"detail": "too many"}))
     with pytest.raises(ProviderRejectedRequestError, match="status 422"):
-        await refusing.embed(("a",), model="bge-m3")
+        await refusing.embed(("a",), model="qwen/qwen3-embedding-4b")
 
 
 # ------------------------------------- a timed-out request is never sent twice (§20.2) ---
@@ -1297,10 +1296,8 @@ def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None
     """The router's own bound (founder decision, 2026-10-22) is sent as `max_tokens`, and a
     request can never widen what its effort's cap allows."""
     client = build_client()
-    cap = client.max_output_tokens(ReasoningEffort.LOW)
-    request = InferenceRequest(
-        messages=(Message.user("hi"),), purpose=Purpose.ROUTER, effort=ReasoningEffort.LOW
-    )
+    cap = client.max_output_tokens("low")
+    request = InferenceRequest(messages=(Message.user("hi"),), purpose=Purpose.ROUTER, effort="low")
 
     assert client.output_bound(request) == cap
     tighter = dataclasses.replace(request, max_output_tokens=cap // 4)

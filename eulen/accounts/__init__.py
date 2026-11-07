@@ -75,6 +75,7 @@ from eulen.accounts.entitlements import (
     is_dormant,
     permits,
     permits_reasoning,
+    permitted_levels,
 )
 from eulen.accounts.errors import ApiError, ErrorCode, ErrorResponse, handle_api_error
 from eulen.accounts.identity import (
@@ -101,7 +102,6 @@ from eulen.accounts.institutions import (
 from eulen.accounts.ledger import Line, ModelCall, Purpose, Reservation
 from eulen.accounts.metering import (
     ACTION_POOL,
-    MESSAGE_ACTION,
     Action,
     CreditBucket,
     CreditLedgerEntry,
@@ -114,10 +114,8 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import (
     DEFAULT_LANGUAGE,
-    DEFAULT_REASONING_TEMPERATURE,
     Language,
     Major,
-    ReasoningTemperature,
     Role,
     University,
     User,
@@ -138,10 +136,8 @@ from eulen.accounts.subscriptions import (
 __all__ = [
     "ACTION_POOL",
     "DEFAULT_LANGUAGE",
-    "DEFAULT_REASONING_TEMPERATURE",
     "LAUNCH_PROVIDER",
     "MATRIX",
-    "MESSAGE_ACTION",
     "PUBLIC_PATHS",
     "VOLUME_SCHEDULE",
     "AccountsRuntime",
@@ -186,7 +182,6 @@ __all__ = [
     "Purpose",
     "QueuePriority",
     "ReasoningCeiling",
-    "ReasoningTemperature",
     "Refusal",
     "Reservation",
     "Role",
@@ -217,6 +212,7 @@ __all__ = [
     "normalise_key",
     "permits",
     "permits_reasoning",
+    "permitted_levels",
     "provision",
     "redeem",
     "refusal_error",

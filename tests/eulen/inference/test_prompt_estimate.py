@@ -28,7 +28,6 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import _estimated_input_tokens
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tokens import count_messages, count_tools
 from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
 from eulen.inference.wire import Message, serialise
@@ -72,7 +71,7 @@ def test_the_prompt_estimate_counts_the_tools_the_request_sends(
     request = InferenceRequest(
         messages=(Message.user("question"),),
         purpose=Purpose.CHAT,
-        effort=ReasoningEffort.HIGH,
+        effort="high",
         tools=select_tools(registry),
     )
 

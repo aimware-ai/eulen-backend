@@ -1,4 +1,5 @@
-"""DeepInfra's documented wire contract, answered on loopback — the simulation's only paid boundary.
+"""DeepSeek's and the model gateway's documented wire contracts, answered on loopback — the
+simulation's only paid boundary.
 
 ```
 uv run --frozen python -m tools.capacity_sim.provider --port 18080 --run-dir <dir>
@@ -7,24 +8,30 @@ uv run --frozen python -m tools.capacity_sim.provider --port 18080 --run-dir <di
 **What it answers, route for route, as the backend calls it** (`eval/economics/calibration.env`
 is the production layout these mirror):
 
-- `POST /v1/openai/chat/completions`, for `InferenceClient.complete` and `.stream` and for
+The chat account's routes sit under `/deepseek` (its base URL in production is
+`https://api.deepseek.com`, with no path) and the gateway's under `/api/v1`, as on
+`https://openrouter.ai/api/v1`, so one loopback port answers both base URLs:
+
+- `POST /deepseek/chat/completions`, for `InferenceClient.complete` and `.stream` and for
   `StructuredOutput`: OpenAI chat completions; SSE chunks with `reasoning_content` deltas before
   content; a `usage` chunk carrying `prompt_tokens_details.cached_tokens` and
   `completion_tokens_details.reasoning_tokens`; `finish_reason` `length` when `max_tokens` cut
   the output.
-- `POST /v1/openai/embeddings`, for `InferenceClient.embed`: OpenAI embeddings with
-  `usage.prompt_tokens` and 1024-dimensional unit vectors.
-- `POST /v1/inference/{model}`, for the reranker and the visual embedder: `{"scores": [...]}`
-  or `{"embeddings": [[...]]}`, each with `input_tokens`.
-- `GET /v1/openai/models/{model}`, for readiness's provider probe: the model object.
+- `GET /deepseek/models`, for readiness's provider probe: the catalogue, its entry shaped as
+  DeepSeek's documented example (`eval/launch/deepseek_pricing.json`), `effort` included.
+- `POST /api/v1/embeddings`, for `InferenceClient.embed` and `VisualEmbeddingClient`: text
+  inputs embed at the requested `dimensions` (1,024 unless asked otherwise), a multimodal input
+  (`{"content": [...]}`) at 2,048; `usage.prompt_tokens` either way.
+- `POST /api/v1/rerank`, for `HostedReranker`: `results` of `index` and `relevance_score`,
+  best first and at most `top_n`, with `usage.total_tokens`.
 - `GET /.well-known/jwks.json`, for `OidcIdentityProvider`: the simulation's signing key.
 
-**The capacity contract** is the one `docs.deepinfra.com/account/rate-limits` publishes (read
-2026-10-10): "Every account has a default limit of **200 concurrent requests per model**";
-exceeding it returns HTTP 429 `Rate limited`; "you may occasionally receive 429 errors when a
-model becomes very busy, even if you're under the limit". A request counts against its model
-from arrival until its last byte. Only the status code is load-bearing for the backend
-(`eulen.inference.client.translate` classifies on it alone), so the body is the documented
+**The capacity contract** is DeepSeek's (`eval/launch/deepseek_pricing.json`, read 2026-11-07):
+**2,500 concurrent requests** for `deepseek-flash` per account; "a request counts as one
+concurrent connection from the time it is sent until the model response is complete"; above it,
+HTTP 429. The gateway documents no concurrency limit, so none is enforced on its models unless a
+scenario sets one (`gateway_concurrency_limit`). Only the status code is load-bearing for the
+backend (`eulen.inference.client.translate` classifies on it alone), so the body is a short
 message and nothing more.
 
 **Timing** is `evidence.TimingModel`: prefill, then reasoning tokens, then answer tokens, one SSE
@@ -77,12 +84,24 @@ logger = logging.getLogger(__name__)
 
 API_KEY: Final = "capacity-sim-not-a-credential"
 """The bearer the backend is configured with. It authenticates the backend to this process and
-nothing else; it is not, and cannot be mistaken for, a DeepInfra key."""
+nothing else; it is not, and cannot be mistaken for, a provider key."""
 
 PURPOSE_HEADER: Final = "x-eulen-purpose"
 TEXT_EMBEDDING_DIMENSIONS: Final = 1024
 VISUAL_EMBEDDING_DIMENSIONS: Final = 2048
 RATE_LIMITED: Final = "Rate limited"
+CHAT_MODEL: Final = "deepseek-flash"
+CHAT_CATALOGUE_ENTRY: Final[Mapping[str, Any]] = {
+    "id": CHAT_MODEL,
+    "object": "model",
+    "owned_by": "sim",
+    "context_window": 1_048_576,
+    "max_output_tokens": 393_216,
+    "effort": {"supported_levels": ["low", "high", "max"], "default_level": "high"},
+}
+"""The chat model's catalogue entry, as DeepSeek's documented example lists it
+(`eval/launch/deepseek_pricing.json`, `declared_by_list_models_example`): the readiness probe
+checks the configured levels against `effort.supported_levels`."""
 MIN_TICK_SECONDS: Final = 0.01
 
 VOCABULARY: Final = (
@@ -99,10 +118,12 @@ VOCABULARY: Final = (
 class Behaviour:
     """What the provider does, changeable mid-run through `POST /_sim/behaviour`."""
 
-    concurrency_limit: int = 200
-    """Per model, DeepInfra's documented default."""
+    concurrency_limit: int = 2_500
+    """The chat model's limit: DeepSeek's documented 2,500 per account for `deepseek-flash`."""
+    gateway_concurrency_limit: int | None = None
+    """The limit on each gateway model, or none: the gateway documents no concurrency limit."""
     busy_429_probability: float = 0.0
-    """The documented "429 when a model becomes very busy, even under the limit"."""
+    """A 429 under the limit: a sensitivity test of the backend's retry, not a documented event."""
     error_5xx_probability: float = 0.0
     outage: bool = False
     """Every request answered 503 while true: a provider outage, for §20.5's breaker."""
@@ -118,6 +139,8 @@ class Behaviour:
     def __post_init__(self) -> None:
         if self.concurrency_limit < 1:
             raise ValueError("The concurrency limit must be at least 1.")
+        if self.gateway_concurrency_limit is not None and self.gateway_concurrency_limit < 1:
+            raise ValueError("The gateway's concurrency limit must be at least 1, or none.")
         for name in ("busy_429_probability", "error_5xx_probability", "stall_probability"):
             value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
@@ -165,13 +188,14 @@ class Provider:
 
     # ------------------------------------------------------------------ admission ---
 
-    def admit(self, model_name: str) -> str | None:
+    def admit(self, model_name: str, *, gateway: bool = False) -> str | None:
         """Count the request against its model, or say why it is refused."""
         behaviour = self.behaviour
         current = self.ledger.in_flight[model_name]
+        limit = behaviour.gateway_concurrency_limit if gateway else behaviour.concurrency_limit
         if behaviour.outage:
             return "outage_503"
-        if current >= behaviour.concurrency_limit:
+        if limit is not None and current >= limit:
             return "over_limit_429"
         if self.rng.random() < behaviour.busy_429_probability:
             return "busy_429"
@@ -521,27 +545,36 @@ def build_app(provider: Provider, *, run_dir: Path | None = None) -> Starlette:
         model_name = str(body.get("model", ""))
         texts = body.get("input")
         inputs = [texts] if isinstance(texts, str) else list(texts or [])
+        # A page is one multimodal input (`VisualEmbeddingClient`); text is a list of strings.
+        visual = any(isinstance(item, dict) for item in inputs)
+        kind = "visual_embedding" if visual else "embedding"
+        dimensions = int(
+            body.get("dimensions")
+            or (VISUAL_EMBEDDING_DIMENSIONS if visual else TEXT_EMBEDDING_DIMENSIONS)
+        )
         entry: dict[str, Any] = {
             "t": round(arrived, 4),
-            "route": "embeddings",
+            "route": kind,
             "model": model_name,
-            "purpose": "embedding",
+            "purpose": kind,
             "in_flight_at_arrival": provider.ledger.in_flight[model_name],
         }
-        refused = provider.admit(model_name)
+        refused = provider.admit(model_name, gateway=True)
         if refused is not None:
             provider.record({**entry, "outcome": refused})
             return refusal(refused)
         try:
-            tokens = sum(count_text(str(text)) for text in inputs)
+            texts_in = [
+                json.dumps(item, sort_keys=True) if isinstance(item, dict) else str(item)
+                for item in inputs
+            ]
+            tokens = sum(
+                max(1, len(text) // 4) if visual else count_text(text) for text in texts_in
+            )
             await asyncio.sleep(provider.model.time_to_first_token(tokens, provider.rng))
             data = [
-                {
-                    "object": "embedding",
-                    "index": index,
-                    "embedding": unit_vector(str(text), TEXT_EMBEDDING_DIMENSIONS),
-                }
-                for index, text in enumerate(inputs)
+                {"object": "embedding", "index": index, "embedding": unit_vector(text, dimensions)}
+                for index, text in enumerate(texts_in)
             ]
             provider.record(
                 {
@@ -562,43 +595,41 @@ def build_app(provider: Provider, *, run_dir: Path | None = None) -> Starlette:
         finally:
             provider.release(model_name)
 
-    async def native(request: Request) -> Response:
+    async def rerank(request: Request) -> Response:
         if not authorised(request):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         arrived = provider.ledger.elapsed()
-        model_name = request.path_params["model"]
         body = await request.json()
-        kind = "rerank" if "queries" in body else "visual_embedding"
+        model_name = str(body.get("model", ""))
         entry: dict[str, Any] = {
             "t": round(arrived, 4),
-            "route": kind,
+            "route": "rerank",
             "model": model_name,
-            "purpose": kind,
+            "purpose": "rerank",
             "in_flight_at_arrival": provider.ledger.in_flight[model_name],
         }
-        refused = provider.admit(model_name)
+        refused = provider.admit(model_name, gateway=True)
         if refused is not None:
             provider.record({**entry, "outcome": refused})
             return refusal(refused)
         try:
-            if kind == "rerank":
-                documents = [str(document) for document in body.get("documents") or []]
-                queries = [str(query) for query in body.get("queries") or []]
-                tokens = sum(count_text(text) for text in (*queries, *documents))
-                await asyncio.sleep(provider.model.time_to_first_token(tokens, provider.rng))
-                scores = [provider.rng.random() for _ in documents]
-                payload: dict[str, Any] = {"scores": scores, "input_tokens": tokens}
-            else:
-                inputs = body.get("multimodal_inputs") or []
-                tokens = max(1, len(json.dumps(inputs)) // 4)
-                await asyncio.sleep(provider.model.time_to_first_token(tokens, provider.rng))
-                payload = {
-                    "embeddings": [
-                        unit_vector(json.dumps(item, sort_keys=True), VISUAL_EMBEDDING_DIMENSIONS)
-                        for item in inputs
-                    ],
-                    "input_tokens": tokens,
-                }
+            documents = [str(document) for document in body.get("documents") or []]
+            query = str(body.get("query") or "")
+            tokens = sum(count_text(text) for text in (query, *documents))
+            await asyncio.sleep(provider.model.time_to_first_token(tokens, provider.rng))
+            scored = sorted(
+                ((index, provider.rng.random()) for index in range(len(documents))),
+                key=lambda pair: pair[1],
+                reverse=True,
+            )
+            top = int(body.get("top_n") or len(documents))
+            payload: dict[str, Any] = {
+                "model": model_name,
+                "results": [
+                    {"index": index, "relevance_score": score} for index, score in scored[:top]
+                ],
+                "usage": {"total_tokens": tokens},
+            }
             provider.record(
                 {
                     **entry,
@@ -611,11 +642,10 @@ def build_app(provider: Provider, *, run_dir: Path | None = None) -> Starlette:
         finally:
             provider.release(model_name)
 
-    async def model_object(request: Request) -> Response:
+    async def models(request: Request) -> Response:
         if not authorised(request):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        name = request.path_params["model"]
-        return JSONResponse({"id": name, "object": "model", "created": 0, "owned_by": "sim"})
+        return JSONResponse({"object": "list", "data": [dict(CHAT_CATALOGUE_ENTRY)]})
 
     async def jwks(_request: Request) -> Response:
         return JSONResponse(provider.key.jwks())
@@ -654,10 +684,10 @@ def build_app(provider: Provider, *, run_dir: Path | None = None) -> Starlette:
 
     return Starlette(
         routes=[
-            Route("/v1/openai/chat/completions", chat, methods=["POST"]),
-            Route("/v1/openai/embeddings", embeddings, methods=["POST"]),
-            Route("/v1/openai/models/{model:path}", model_object, methods=["GET"]),
-            Route("/v1/inference/{model:path}", native, methods=["POST"]),
+            Route("/deepseek/chat/completions", chat, methods=["POST"]),
+            Route("/deepseek/models", models, methods=["GET"]),
+            Route("/api/v1/embeddings", embeddings, methods=["POST"]),
+            Route("/api/v1/rerank", rerank, methods=["POST"]),
             Route("/.well-known/jwks.json", jwks, methods=["GET"]),
             Route("/_sim/metrics", metrics, methods=["GET"]),
             Route("/_sim/behaviour", behaviour, methods=["POST"]),
@@ -738,6 +768,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = [
     "API_KEY",
+    "CHAT_CATALOGUE_ENTRY",
+    "CHAT_MODEL",
     "RATE_LIMITED",
     "Behaviour",
     "Plan",

@@ -63,7 +63,7 @@ from eulen.knowledge.models import (
 BODY = "Ribosomes translate messenger RNA into polypeptide chains during elongation."
 QUERY = "ribosomes translate messenger RNA polypeptide"
 
-VISUAL_MODEL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+VISUAL_MODEL = "cohere/embed-5-fast"
 """The one page-embedding model production writes (§33.1 item 5)."""
 
 

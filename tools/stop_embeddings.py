@@ -45,10 +45,9 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.pricing.catalog import default_catalog
-from eulen.accounts.pricing.readiness import meter_for
 from eulen.agent.stopcondition import unit
-from eulen.inference.runtime import build_inference_client
+from eulen.inference.runtime import build_gateway_client
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from tools import clients, spend
 from tools.evaluation import gold as gold_set
 from tools.stop_evidence import journal, prior_spend, require_evaluation_route
@@ -64,9 +63,12 @@ retry after one failure does not re-embed a whole corpus."""
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
-MODEL: Final = "Qwen/Qwen3-Embedding-0.6B"
+MODEL: Final = "qwen/qwen3-embedding-4b"
 CONTEXT: Final = 32768
-MODEL_EVIDENCE: Final = "https://deepinfra.com/Qwen/Qwen3-Embedding-0.6B"
+MODEL_EVIDENCE: Final = "https://openrouter.ai/qwen/qwen3-embedding-4b"
+"""The production embedder on the model gateway (`eval/launch/openrouter_pricing.json`). The
+committed `eval/stop/v1/vectors.json` was emitted with the previous provider's model and stays
+the record of that collection; a new emission re-embeds with this one."""
 logger = logging.getLogger(__name__)
 
 
@@ -113,7 +115,7 @@ def dequantise(scale: int, encoded: str) -> list[float]:
 def plan() -> dict[str, Any]:
     rows = texts_to_embed()
     settings = load_settings(Environment.LOCAL)
-    price = meter_for(settings, default_catalog()).model_price(MODEL, datetime.now(UTC))
+    price = spend.evaluation_meter(settings).model_price(MODEL, datetime.now(UTC))
     return {
         "model": MODEL,
         "model_evidence": MODEL_EVIDENCE,
@@ -135,13 +137,13 @@ async def emit(
     require_evaluation_route(settings)
     if settings.embedding_model != MODEL:
         raise ValueError(
-            "This registered development collection requires the production Qwen model."
+            "This registered development collection requires the production embedding model."
         )
     if not budget.is_finite() or budget <= 0 or evidence.exists() or destination.exists():
         raise ValueError("A finite approved cap and new evidence paths are required.")
     reserved = prior_spend(priors)
-    meter = meter_for(settings, default_catalog())
-    client = build_inference_client(settings.model_copy(update={"inference_max_retries": 0}))
+    meter = spend.evaluation_meter(settings)
+    client = build_gateway_client(settings.model_copy(update={"inference_max_retries": 0}))
     rows = texts_to_embed()
     evidence.parent.mkdir(parents=True, exist_ok=True)
     journal(
@@ -183,7 +185,9 @@ async def emit(
                     },
                 )
                 clock_started = time.perf_counter()
-                answered = await client.embed([text for _, text in batch], model=MODEL)
+                answered = await client.embed(
+                    [text for _, text in batch], model=MODEL, dimensions=EMBEDDING_DIMENSIONS
+                )
                 journal(
                     evidence,
                     {

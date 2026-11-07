@@ -24,6 +24,7 @@ import math
 from dataclasses import dataclass
 from enum import Enum
 
+from .actions import default_message_tokens
 from .aggregate import ConcurrencyEstimate, estimate_peak_concurrency
 from .config import EulenEconomicConfig
 
@@ -187,8 +188,7 @@ def estimate_capacity_at_milestone(
     avg_session_duration_seconds: float = 600.0,
     seasonal_multiplier_at_peak: float = 2.35,
 ) -> MilestoneCapacityEstimate:
-    low_tokens = config.actions.low
-    avg_session_total_tokens = float(low_tokens.input_tokens + low_tokens.output_tokens) * 3
+    avg_session_total_tokens = float(default_message_tokens(config)) * 3
     # ASSUMED: same ~3-messages/session proxy already used in
     # scenario_exam_period_concurrency, kept consistent across both.
 
@@ -199,8 +199,8 @@ def estimate_capacity_at_milestone(
         avg_session_duration_seconds=avg_session_duration_seconds,
         seasonal_multiplier_at_peak=seasonal_multiplier_at_peak,
         assumed_capacity_tokens_per_second=None,
-        # DeepInfra's own concurrency ceiling remains an unconfirmed gap
-        # (INFERENCE_PROVIDER_COMPARISON.md) -- not filled in by
+        # The provider's token throughput at Eulen's concurrency is unmeasured
+        # (DeepSeek documents a request ceiling, not a token rate) -- not filled in by
         # assumption here, consistent with the existing exam-period scenario.
     )
 
@@ -228,5 +228,5 @@ def all_capacity_estimates(
     # `config.runpod_economics` is a field present regardless of which
     # provider is currently active -- pods/cost always describe "what would
     # self-hosted capacity cost at this milestone," independent of whether
-    # DeepInfra or RunPod is live today, so no provider switch is needed here.
+    # DeepSeek or RunPod is live today, so no provider switch is needed here.
     return [estimate_capacity_at_milestone(config, m) for m in all_growth_milestones(tam)]

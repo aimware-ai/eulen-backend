@@ -70,7 +70,7 @@ from tests.eulen.inference.conftest import (
     usage_payload,
 )
 
-EMBEDDING_MODEL = "BAAI/bge-m3"
+EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
 TOKEN = "jobs-student"
 
 pytestmark = pytest.mark.usefixtures("api_app")

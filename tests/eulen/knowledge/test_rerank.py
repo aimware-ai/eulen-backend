@@ -36,6 +36,19 @@ from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import CrossEncoderReranker, HostedReranker, NoReranker
 
 
+def _answer(scores: list[float], tokens: object = None) -> dict[str, object]:
+    """The gateway's rerank answer: each score at its candidate's index, and the billed tokens
+    where the receipt states them."""
+    answer: dict[str, object] = {
+        "results": [
+            {"index": index, "relevance_score": score} for index, score in enumerate(scores)
+        ]
+    }
+    if tokens is not None:
+        answer["usage"] = {"total_tokens": tokens}
+    return answer
+
+
 def passage(label: str, score: float = 0.5) -> Passage:
     return Passage(
         chunk_id=uuid.uuid4(),
@@ -55,7 +68,7 @@ def credential() -> CredentialReference:
 async def test_a_billed_receipt_is_recorded_even_when_scoring_degrades(
     status: int, scores: list[float]
 ) -> None:
-    stage = hosted(lambda _: httpx2.Response(status, json={"scores": scores, "input_tokens": 217}))
+    stage = hosted(lambda _: httpx2.Response(status, json=_answer(scores, 217)))
     recorded: list[ModelCall] = []
 
     async def record(call: ModelCall) -> None:
@@ -70,7 +83,7 @@ async def test_a_billed_receipt_is_recorded_even_when_scoring_degrades(
 
 
 async def test_a_requesting_actions_charge_takes_the_receipt_instead_of_the_platform() -> None:
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.9], "input_tokens": 217}))
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.1, 0.9], 217)))
     platform: list[ModelCall] = []
     charged: list[ModelCall] = []
 
@@ -89,7 +102,7 @@ async def test_a_requesting_actions_charge_takes_the_receipt_instead_of_the_plat
 
 
 async def test_an_unbilled_route_charges_nobody_even_when_an_action_asks() -> None:
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.4, 0.3], "input_tokens": 217}))
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.4, 0.3], 217)))
     charged: list[ModelCall] = []
 
     async def charge(call: ModelCall) -> None:
@@ -108,8 +121,8 @@ async def test_each_billed_attempt_of_a_retried_call_is_charged_once(
 
     monkeypatch.setattr(asyncio, "sleep", instant)
     answers = [
-        httpx2.Response(503, json={"input_tokens": 100}),
-        httpx2.Response(200, json={"scores": [0.2, 0.8], "input_tokens": 120}),
+        httpx2.Response(503, json={"usage": {"total_tokens": 100}}),
+        httpx2.Response(200, json=_answer([0.2, 0.8], 120)),
     ]
     stage = hosted(lambda _: answers.pop(0), retries=1)
     platform: list[ModelCall] = []
@@ -131,9 +144,7 @@ async def test_each_billed_attempt_of_a_retried_call_is_charged_once(
 async def test_an_unverified_receipt_is_not_recorded_as_measured_or_free(
     tokens: object, caplog: pytest.LogCaptureFixture
 ) -> None:
-    stage = hosted(
-        lambda _: httpx2.Response(200, json={"scores": [0.1, 0.2], "input_tokens": tokens})
-    )
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.1, 0.2], tokens)))
     recorded: list[ModelCall] = []
 
     async def record(call: ModelCall) -> None:
@@ -173,7 +184,7 @@ async def test_an_unpriced_route_is_recorded_apart_from_a_closed_account(
 ) -> None:
     """Both keep the produced order, and the recorded outcome says which: a pricing gap must
     not read as an account problem."""
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.2], "input_tokens": 1}))
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.1, 0.2], 1)))
 
     async def unpriced() -> str | None:
         return "unpriced"
@@ -189,7 +200,7 @@ async def test_an_unpriced_route_is_recorded_apart_from_a_closed_account(
 
 
 async def test_cancellation_records_the_received_usage_before_leaving() -> None:
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.2], "input_tokens": 217}))
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.1, 0.2], 217)))
     entered = asyncio.Event()
     finish = asyncio.Event()
     recorded: list[ModelCall] = []
@@ -213,7 +224,7 @@ def hosted(
     handler: Any, *, timeout: float = 1.0, retries: int = 0, hedge: float | None = None
 ) -> HostedReranker:
     return HostedReranker(
-        base_url="https://rerank.example/v1/inference",
+        base_url="https://gateway.example/api/v1",
         model="a/reranker",
         credential=credential(),
         timeout_seconds=timeout,
@@ -267,7 +278,7 @@ def test_a_configured_route_gets_the_hosted_reranker() -> None:
     not finish inside the budget (§10.5)."""
     stage = rerank.build(
         model="a/reranker",
-        base_url="https://rerank.example/v1/inference",
+        base_url="https://gateway.example/api/v1",
         credential=credential(),
     )
 
@@ -277,7 +288,7 @@ def test_a_configured_route_gets_the_hosted_reranker() -> None:
 def test_a_route_without_a_model_is_the_absent_state() -> None:
     """A route with no model is the same honest absence as no route at all — there is nothing
     to name in the URL (§32.44)."""
-    stage = rerank.build(model=None, base_url="https://rerank.example/v1/inference")
+    stage = rerank.build(model=None, base_url="https://gateway.example/api/v1")
 
     assert isinstance(stage, NoReranker)
 
@@ -287,7 +298,7 @@ def test_a_route_without_a_credential_reference_is_refused() -> None:
     literal (§9.3, §21.1), so omitting one is a programming error rather than a silent
     credential-less route."""
     with pytest.raises(ValueError):
-        rerank.build(model="a/reranker", base_url="https://rerank.example/v1/inference")
+        rerank.build(model="a/reranker", base_url="https://gateway.example/api/v1")
 
 
 # --------------------------------------------------------------- the hosted route ---
@@ -300,13 +311,13 @@ async def test_the_hosted_stage_reorders_by_the_returned_scores() -> None:
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         sent["url"] = str(request.url)
-        return httpx2.Response(200, json={"scores": [0.1, 0.9]})
+        return httpx2.Response(200, json=_answer([0.1, 0.9]))
 
     first, second = passage("first"), passage("second")
     ordered = await hosted(respond).rerank("query", [first, second])
 
     assert [entry.document_title for entry in ordered] == ["second", "first"]
-    assert sent["url"] == "https://rerank.example/v1/inference/a/reranker"
+    assert sent["url"] == "https://gateway.example/api/v1/rerank"
 
 
 async def test_the_hosted_stage_sends_one_query_and_the_candidates_in_order() -> None:
@@ -316,16 +327,21 @@ async def test_the_hosted_stage_sends_one_query_and_the_candidates_in_order() ->
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         seen.update(json.loads(request.content))
-        return httpx2.Response(200, json={"scores": [0.5, 0.5]})
+        return httpx2.Response(200, json=_answer([0.5, 0.5]))
 
     await hosted(respond).rerank("the question", [passage("a"), passage("b")])
 
-    assert seen == {"queries": ["the question"], "documents": ["a body", "b body"]}
+    assert seen == {
+        "model": "a/reranker",
+        "query": "the question",
+        "documents": ["a body", "b body"],
+        "top_n": 2,
+    }
 
 
 async def test_the_hosted_stage_understands_an_indexed_result_shape() -> None:
-    """A self-hosted TEI or a third-party reranker may answer an indexed results list instead
-    of positional scores; the route is configuration, so both are understood."""
+    """The gateway answers an indexed results list, mapped back by index rather than by
+    position or by text (two chunks of one page can share a sentence)."""
     payload = {
         "results": [{"index": 0, "relevance_score": 0.2}, {"index": 1, "relevance_score": 0.8}]
     }
@@ -341,7 +357,7 @@ async def test_the_hosted_stage_carries_the_returned_scores_back() -> None:
     """So §8.4's priority-4 truncation drops the lowest-*reranked* passage rather than the
     lowest-scoring one from a stage that has been superseded."""
     ordered = await hosted(
-        lambda _request: httpx2.Response(200, json={"scores": [0.25, 0.75]})
+        lambda _request: httpx2.Response(200, json=_answer([0.25, 0.75]))
     ).rerank("query", [passage("a"), passage("b")])
 
     assert ordered[0].score == 0.75
@@ -375,7 +391,7 @@ async def test_a_hosted_route_is_retried_on_a_transient_status(
     def flaky(_request: httpx2.Request) -> httpx2.Response:
         status = next(statuses)
         if status == 200:
-            return httpx2.Response(200, json={"scores": [0.9, 0.1]})
+            return httpx2.Response(200, json=_answer([0.9, 0.1]))
         return httpx2.Response(status, text="try again")
 
     ordered = await hosted(flaky, retries=1).rerank("q", [passage("a"), passage("b")])
@@ -388,7 +404,7 @@ async def test_a_hosted_route_with_a_mismatched_score_count_keeps_the_produced_o
     §10.5 asks the stage to *reorder*, and the caller's own `top_k` is what filters."""
     candidates = [passage("a"), passage("b"), passage("c")]
 
-    ordered = await hosted(lambda _request: httpx2.Response(200, json={"scores": [0.9]})).rerank(
+    ordered = await hosted(lambda _request: httpx2.Response(200, json=_answer([0.9]))).rerank(
         "q", candidates
     )
 
@@ -452,7 +468,7 @@ async def test_a_slow_route_is_cut_at_the_callers_deadline_not_at_the_ceiling() 
 
     async def slow(_request: httpx2.Request) -> httpx2.Response:
         await asyncio.sleep(10.0)
-        return httpx2.Response(200, json={"scores": [0.1, 0.9]})  # pragma: no cover
+        return httpx2.Response(200, json=_answer([0.1, 0.9]))  # pragma: no cover
 
     candidates = [passage("a"), passage("b")]
     started = time.monotonic()
@@ -467,7 +483,9 @@ async def test_a_hosted_route_that_answers_a_non_finite_score_is_still_ordered()
     """A `nan` reads as zero, so the order cannot depend on an unfalsifiable comparison.
     Sent as raw text because `JSON` proper cannot carry it, which is exactly the kind of
     body a route may still emit."""
-    body = '{"scores": [NaN, 0.4]}'
+    body = (
+        '{"results": [{"index": 0, "relevance_score": NaN}, {"index": 1, "relevance_score": 0.4}]}'
+    )
 
     ordered = await hosted(lambda _request: httpx2.Response(200, text=body)).rerank(
         "q", [passage("a"), passage("b")]
@@ -529,7 +547,7 @@ async def test_a_hosted_route_with_neither_documented_shape_keeps_the_produced_o
 
 async def test_closing_a_hosted_reranker_leaves_a_shared_client_usable() -> None:
     """A pool the caller owns is never closed by the stage that borrowed it."""
-    stage = hosted(lambda _request: httpx2.Response(200, json={"scores": [0.1, 0.9]}))
+    stage = hosted(lambda _request: httpx2.Response(200, json=_answer([0.1, 0.9])))
 
     await stage.aclose()
     ordered = await stage.rerank("q", [passage("a"), passage("b")])
@@ -550,7 +568,10 @@ async def test_a_hosted_route_with_a_malformed_result_entry_keeps_the_produced_o
 
 async def test_a_hosted_route_with_a_non_numeric_score_is_still_ordered() -> None:
     """A non-numeric score reads as zero, so the ordering still uses the numeric ones."""
-    body = '{"scores": ["not-a-number", 0.4]}'
+    body = (
+        '{"results": [{"index": 0, "relevance_score": "not-a-number"}, '
+        '{"index": 1, "relevance_score": 0.4}]}'
+    )
 
     ordered = await hosted(lambda _request: httpx2.Response(200, text=body)).rerank(
         "q", [passage("a"), passage("b")]
@@ -563,14 +584,14 @@ async def test_a_hosted_route_with_no_credential_keeps_the_produced_order() -> N
     """An unset credential (§32.44) degrades the ordering rather than raising, exactly like
     every other failure — a missing key must not fail the turn."""
     stage = HostedReranker(
-        base_url="https://rerank.example/v1/inference",
+        base_url="https://gateway.example/api/v1",
         model="a/reranker",
         credential=CredentialReference(entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: None),
         timeout_seconds=1.0,
         max_retries=0,
         http_client=httpx2.AsyncClient(
             transport=httpx2.MockTransport(
-                lambda _request: httpx2.Response(200, json={"scores": [0.9, 0.1]})
+                lambda _request: httpx2.Response(200, json=_answer([0.9, 0.1]))
             )
         ),
     )
@@ -584,7 +605,7 @@ async def test_building_a_hosted_reranker_without_a_client_owns_one() -> None:
     `build` exposes is for §29.3's fixtures, not a requirement."""
     stage = rerank.build(
         model="a/reranker",
-        base_url="https://rerank.example/v1/inference",
+        base_url="https://gateway.example/api/v1",
         credential=credential(),
     )
 
@@ -600,7 +621,7 @@ async def test_an_empty_candidate_set_never_calls_the_route() -> None:
     def respond(_request: httpx2.Request) -> httpx2.Response:  # pragma: no cover
         nonlocal called
         called = True
-        return httpx2.Response(200, json={"scores": []})
+        return httpx2.Response(200, json=_answer([]))
 
     assert await hosted(respond).rerank("q", []) == ()
     assert not called
@@ -787,7 +808,7 @@ async def test_an_account_closed_between_attempts_is_not_retried_and_keeps_its_c
 
     def answer(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx2.Response(503, json={"input_tokens": 90})
+        return httpx2.Response(503, json={"usage": {"total_tokens": 90}})
 
     stage = hosted(answer, retries=2)
     checks: list[str | None] = [None, "account_unavailable"]
@@ -845,7 +866,7 @@ async def test_a_prompt_answer_sends_no_duplicate() -> None:
 
     def fast(_request: httpx2.Request) -> httpx2.Response:
         calls.append(1)
-        return httpx2.Response(200, json={"scores": [0.1, 0.9]})
+        return httpx2.Response(200, json=_answer([0.1, 0.9]))
 
     ordered = await hosted(fast, timeout=5.0, hedge=1.0).rerank("q", [passage("a"), passage("b")])
 
@@ -862,7 +883,7 @@ async def test_a_slow_request_is_hedged_and_only_the_answer_used_is_charged() ->
         calls.append(1)
         if len(calls) == 1:
             await asyncio.sleep(10.0)
-        return httpx2.Response(200, json={"scores": [0.1, 0.9], "input_tokens": 50})
+        return httpx2.Response(200, json=_answer([0.1, 0.9], 50))
 
     charged: list[ModelCall] = []
 
@@ -893,7 +914,7 @@ async def test_a_failed_slow_request_is_covered_by_its_duplicate() -> None:
             await asyncio.sleep(0.2)
             raise httpx2.ConnectError("reset")
         await asyncio.sleep(0.4)
-        return httpx2.Response(200, json={"scores": [0.1, 0.9]})
+        return httpx2.Response(200, json=_answer([0.1, 0.9]))
 
     ordered = await hosted(first_fails_late, timeout=5.0, hedge=0.05).rerank(
         "q", [passage("a"), passage("b")]

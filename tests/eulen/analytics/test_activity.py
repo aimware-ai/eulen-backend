@@ -40,8 +40,8 @@ API_URL = "https://api.tinybird.example"
 TOKEN = "p.test-token"
 DATASOURCE = "eulen_cost_ledger"
 
-CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
-METER = Meter(default_catalog(), provider="deepinfra", service_tier="standard")
+CHAT_MODEL = "deepseek-flash"
+METER = Meter(default_catalog(), provider="deepseek", service_tier="standard")
 """The deployment's catalog, which prices the offline recorder and the settle path alike."""
 
 
@@ -460,7 +460,7 @@ async def test_the_offline_recorder_and_the_in_application_path_write_the_same_s
             output_tokens=250,
         ),
         real_cost_usd=price.cost_usd(input_tokens=1_000, cached_input_tokens=0, output_tokens=250),
-        provider="deepinfra",
+        provider="deepseek",
         model=CHAT_MODEL,
         price_version=price.version,
     )

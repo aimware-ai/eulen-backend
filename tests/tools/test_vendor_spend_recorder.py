@@ -25,11 +25,11 @@ from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.vendors import Vendor, VendorUnit
 from tools.spend import DevelopmentSpend, Usage
 
-CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+CHAT_MODEL = "deepseek-flash"
 
 _CHAT_ENTRY = f"""
 [[model]]
-provider = "deepinfra"
+provider = "deepseek"
 model = "{CHAT_MODEL}"
 service_tier = "standard"
 kind = "chat"
@@ -56,7 +56,7 @@ evidence = "test"
         for vendor, rate in per_thousand.items()
     )
     parsed = catalog_module.parse("schema = 1\n" + _CHAT_ENTRY + vendors)
-    return Meter(parsed, provider="deepinfra", service_tier="standard")
+    return Meter(parsed, provider="deepseek", service_tier="standard")
 
 
 class CapturingStream(CostLedgerStream):

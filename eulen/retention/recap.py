@@ -66,11 +66,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import Language, ReasoningTemperature
+from eulen.accounts.models import Language
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention.streak import active_days, as_of, milestones_reached
 from eulen.services.labels import label
@@ -88,9 +88,6 @@ and a student with thirty threads in a week does not want the thirty back.
 
 MAX_TASK_RESULTS: Final = 5
 """Surfaced monitoring results carried into the recap (Escape only)."""
-
-RECAP_TEMPERATURE: Final = ReasoningTemperature.LOW
-"""The rung §17.3's phrasing call runs at. See `build_request` for why it is fixed."""
 
 MAX_SUMMARY_CHARACTERS: Final = 1_200
 """Ceiling on the phrased paragraph.
@@ -336,7 +333,7 @@ def request_messages(facts: Facts, language: Language) -> tuple[WireMessage, ...
     return (WireMessage.user("\n".join(lines)),)
 
 
-def build_request(facts: Facts, language: Language) -> InferenceRequest:
+def build_request(facts: Facts, language: Language, levels: ReasoningLevels) -> InferenceRequest:
     """The phrasing call (§17.3, §18.9 Group A).
 
     `purpose = agent_task`, and the choice is forced rather than convenient. §9.4's enum is
@@ -356,7 +353,7 @@ def build_request(facts: Facts, language: Language) -> InferenceRequest:
     return InferenceRequest(
         messages=request_messages(facts, language),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, RECAP_TEMPERATURE),
+        effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
     )
 
 

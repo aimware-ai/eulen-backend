@@ -258,9 +258,9 @@ SCENARIOS: Final[Mapping[str, Scenario]] = {
         Scenario(
             name="faults",
             purpose=(
-                "The provider misbehaving as DeepInfra documents it can: 429s under the "
-                "limit when busy, then a full outage — §20.5's breaker, honest failure, "
-                "released holds, and recovery."
+                "The provider misbehaving: 429s under the limit, then a full outage "
+                "(503, DeepSeek's documented 'server overloaded') — §20.5's breaker, honest "
+                "failure, released holds, and recovery."
             ),
             phases=(
                 _closed("healthy-150", 150, 10, 5),

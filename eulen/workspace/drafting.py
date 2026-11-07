@@ -67,14 +67,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language, ReasoningTemperature
+from eulen.accounts.models import Language
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, request_bound
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.workspace import writer, writer_content
 from eulen.workspace.models import (
@@ -86,11 +86,6 @@ from eulen.workspace.models import (
 
 logger = logging.getLogger(__name__)
 
-DRAFT_TEMPERATURE: Final = ReasoningTemperature.LOW
-"""Fixed low, as every task-shaped call in this codebase is (`tasks.TASK_TEMPERATURE`,
-`recap.RECAP_TEMPERATURE`). `Purpose.AGENT_TASK` is not in `UNREASONED_PURPOSES`, so a
-temperature is required rather than optional (`eulen/inference/reasoning.py`)."""
-
 MAX_INSTRUCTION_CHARACTERS: Final = 2_000
 """The longest instruction one draft accepts.
 
@@ -101,12 +96,11 @@ WHOLE_DOCUMENT_CHARACTERS: Final = 40_000
 """The most a document may hold for a *whole-document* draft to be attempted.
 
 **Derived from what the assistant has to write, not from what it has to read.** A whole-document
-draft asks the model to re-emit every block, and its answer is capped by the effort it runs at:
-`effort_for(Purpose.AGENT_TASK, LOW)` is `inference_max_output_tokens_low`, 16,000 tokens by
-default. English prose is roughly four characters a token, and a content model's JSON adds keys
-and braces on top of the text, so 40,000 characters of document is already close to the whole
-answer. Past it the honest response is not a longer prompt but a smaller ask — the student names
-the section, and the edit succeeds.
+draft asks the model to re-emit every block, and its answer is capped by the level it runs at: the
+internal level's `inference_max_output_tokens` entry, 16,000 tokens by default. English prose is
+roughly four characters a token, and a content model's JSON adds keys and braces on top of the text,
+so 40,000 characters of document is already close to the whole answer. Past it the honest response
+is not a longer prompt but a smaller ask — the student names the section, and the edit succeeds.
 """
 
 STALE_AFTER: Final = timedelta(hours=1)
@@ -209,6 +203,7 @@ async def draft_document(
         target=target,
         instruction=instruction,
         language=language,
+        levels=metered.client.levels,
     )
     now = datetime.now(UTC)
     admission = await metered.credits.reserve(
@@ -423,6 +418,7 @@ def _request(
     target: writer_content.EditTarget | None,
     instruction: str,
     language: Language,
+    levels: ReasoningLevels,
 ) -> InferenceRequest:
     """One structured call asking for the revised document — or for the named region (§16.2).
 
@@ -438,7 +434,7 @@ def _request(
             WireMessage.user(_instruction_message(document, current, target, instruction)),
         ),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, DRAFT_TEMPERATURE),
+        effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
     )
 
 
@@ -484,7 +480,6 @@ def _instruction_message(
 
 
 __all__ = [
-    "DRAFT_TEMPERATURE",
     "MAX_INSTRUCTION_CHARACTERS",
     "STALE_AFTER",
     "WHOLE_DOCUMENT_CHARACTERS",

@@ -5,9 +5,10 @@ documents in both languages (§33.1, §22.1, `EULEN_REPO_RESEARCH_SYNTHESIS.md` 
 uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1
 ```
 
-`--env-file` because this reads `DATABASE_URL`, `INFERENCE_API_KEY`, `EMBEDDING_MODEL` and the
-OCR settings, and §21.1 has the settings layer read the environment and never a file on disk —
-so putting `.env` *into* the environment is the operator's job, not the application's.
+`--env-file` because this reads `DATABASE_URL`, `MODEL_GATEWAY_BASE_URL`, `MODEL_GATEWAY_API_KEY`,
+`EMBEDDING_MODEL` and the OCR settings, and §21.1 has the settings layer read the environment and
+never a file on disk — so putting `.env` *into* the environment is the operator's job, not the
+application's.
 
 **What is compared.** Every arm ranks the *pages* of the whole corpus — every document, both
 languages together, as the book library holds them — for a query a person wrote, and is
@@ -20,10 +21,13 @@ scored against the pages that answer it (`tools/pixel_corpus.py`).
   turn consults, with the deployment's candidate limit, relevance floor and reranker. A passage
   ranking becomes a page ranking in the order its pages first appear.
 - **`visual` — pixels ranked by a visual embedder.** Every page is rendered by the same
-  `render_pages` the pipeline uses, at the same 200 DPI, and embedded by
-  `nvidia/llama-nemotron-embed-vl-1b-v2` as a `document`; the query is embedded as a `query`.
-  The model's chat template adds `passage: ` and `query: ` by role, and a `user` message gets
-  neither — so the role is not a detail (`eval/launch/pixel_retrieval.json`).
+  `render_pages` the pipeline uses, at the same 200 DPI, and embedded on the model gateway by
+  `cohere/embed-5-fast` as a `search_document`; the query is embedded as a `search_query`, the
+  retrieval role the gateway's route takes (`eulen.inference.visual_embedding`). The committed
+  result (`eval/launch/pixel_retrieval.json`) was measured with
+  `nvidia/llama-nemotron-embed-vl-1b-v2` on the previous provider; the page embedder was
+  replaced on 2026-11-07 and selected by desk evaluation, so a run now is the re-evaluation that
+  selection requires before the stage is enabled.
 - **`visual+text` — the model's recommended document form**: the page image and the page's
   own extracted text, embedded together. It is still a visual arm; it simply does not throw
   away the text the pipeline already has.
@@ -72,25 +76,27 @@ from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.visual_embedding import provider_input_type
 from eulen.knowledge.corpus import Embedded, EmbedManyFn, build_embedder
+from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
 
-VISUAL_MODEL: Final = "nvidia/llama-nemotron-embed-vl-1b-v2"
-VISUAL_ROUTE: Final = "https://api.deepinfra.com/v1/openai/embeddings"
+VISUAL_MODEL: Final = "cohere/embed-5-fast"
+VISUAL_ROUTE: Final = "https://openrouter.ai/api/v1/embeddings"
+"""The gateway's embeddings route, which takes a page as one multimodal input."""
 
 IMAGE_LONG_SIDE: Final = 1536
-"""The largest side a page is sent at. The model tiles an image into at most six 512-pixel
-tiles plus a thumbnail, so detail beyond this is discarded by the model itself — sending it
-would be bandwidth, not signal."""
+"""The largest side a page is sent at, as the committed result sent it: the previous model
+tiled an image into at most six 512-pixel tiles plus a thumbnail, so detail beyond this was
+discarded by the model itself. Kept so a re-run is comparable with that result."""
 
 JPEG_QUALITY: Final = 90
 PAGE_TEXT_CHARACTERS: Final = 8_000
-"""Page text sent beside the image in `visual+text`. The model's context is 10,240 tokens and
-an image costs about 1,800; a dense page rarely exceeds this, and it keeps the input inside
-the context for the longest Arabic pages."""
+"""Page text sent beside the image in `visual+text`, as the committed result sent it: sized
+for the previous model's 10,240-token context. The current page embedder's context is 128,000
+tokens, so this bound is a comparability choice now rather than a ceiling."""
 
 CONCURRENCY: Final = 8
 RENDER_BATCH: Final = 16
@@ -588,7 +594,7 @@ async def text_rankings(
     from eulen.data.engine import Database
     from eulen.data.objects import ObjectStorage
     from eulen.inference.client import CredentialReference, InferenceClient
-    from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, output_caps
+    from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT
     from eulen.knowledge import library, rerank
     from eulen.knowledge.ingestion.batch import BookLibraryIngestor
     from eulen.knowledge.ingestion.manifest import ManifestEntry
@@ -608,11 +614,12 @@ async def text_rankings(
             )
 
     client = InferenceClient(
-        base_url=settings.inference_base_url,
-        model=settings.inference_model,
-        max_output_tokens=output_caps(settings),
+        base_url=settings.model_gateway_base_url,
+        model=settings.embedding_model,
+        max_output_tokens={},
         credential=CredentialReference(
-            entry_point=CREDENTIAL_ENTRY_POINT, read=lambda: settings.inference_api_key
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.model_gateway_api_key,
         ),
         timeout_seconds=settings.inference_request_timeout_seconds,
         max_retries=settings.inference_max_retries,
@@ -742,8 +749,9 @@ class VisualClient:
                     headers={"Authorization": f"Bearer {self.key}"},
                     json={
                         "model": VISUAL_MODEL,
-                        "input": [message["content"]],
+                        "input": [{"content": message["content"]}],
                         "input_type": provider_input_type(message["role"]),
+                        "dimensions": VISUAL_EMBEDDING_DIMENSIONS,
                         "encoding_format": "float",
                     },
                 )
@@ -918,11 +926,13 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
     settings = load_settings(Environment.LOCAL)
     if (
         settings.database_url is None
-        or settings.inference_api_key is None
+        or settings.model_gateway_base_url is None
+        or settings.model_gateway_api_key is None
         or settings.embedding_model is None
     ):
         return EXIT_UNRUNNABLE, {
-            "error": "DATABASE_URL, INFERENCE_API_KEY and EMBEDDING_MODEL are required."
+            "error": "DATABASE_URL, MODEL_GATEWAY_BASE_URL, MODEL_GATEWAY_API_KEY and "
+            "EMBEDDING_MODEL are required."
         }
     documents, queries, manifest = load_corpus(directory)
 
@@ -930,13 +940,12 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
 
     from eulen.accounts.events.activity import Activity
     from eulen.accounts.events.tinybird import build_cost_ledger_stream
-    from eulen.accounts.pricing.readiness import meter_for
-    from tools.spend import DevelopmentSpend
+    from tools.spend import DevelopmentSpend, evaluation_meter
 
     key = (
-        settings.inference_api_key.get_secret_value()
-        if hasattr(settings.inference_api_key, "get_secret_value")
-        else str(settings.inference_api_key)
+        settings.model_gateway_api_key.get_secret_value()
+        if hasattr(settings.model_gateway_api_key, "get_secret_value")
+        else str(settings.model_gateway_api_key)
     )
     async with httpx2.AsyncClient() as client:
         # §18.9 Group D, `activity = pixel_retrieval_experiment` (§32.72). Every call names
@@ -944,7 +953,7 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
         # rather than the chat model's.
         spend = DevelopmentSpend(
             build_cost_ledger_stream(settings, client),
-            meter_for(settings, default_catalog()),
+            evaluation_meter(settings),
             activity=Activity.PIXEL_RETRIEVAL_EXPERIMENT,
             model=settings.embedding_model,
         )

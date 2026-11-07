@@ -18,7 +18,7 @@ rung's stream deadline instead (`InferenceClient.stream_deadline`, 1,600 to 3,20
 longer: the capacity simulation
 (`eval/launch/capacity_sim/REPORT.md` §4.3) watched 107 requests reach the provider above
 its 200-request limit, every one while a stream older than its lease was still running —
-the slot had been handed on while DeepInfra still counted it. Now the holder refreshes its
+the slot had been handed on while the provider still counted it. Now the holder refreshes its
 lease every `LEASE_RENEW_INTERVAL`, so a live call keeps its slot however long the call is
 allowed to run, and a dead replica's slots return within `LEASE_TTL`.
 

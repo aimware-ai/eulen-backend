@@ -39,9 +39,10 @@ capacities (`config/base.py`), so `providers.py` sets each ceiling to the value
 that reproduces the decided windows at `credit_usd`, and
 `tests/economics/test_canonical_capacities_match.py` asserts the two agree.
 
-**It is a sizing constant, not a business budget.** It is the monthly spend
-that reproduces a decided window for a student who exhausts it -- the
-closed-form worst case a fixed-dollar credit makes possible. Aimware's per-user
+**It is a sizing constant, neither a business budget nor the worst case.** It is
+the monthly spend that reproduces a decided window when a month is counted as
+1/0.24375 = 4.1 five-day windows; a student who exhausts every window draws 6.2
+in a 31-day month (`tests/config/test_worst_case.py`). Aimware's per-user
 budget is the average, checked against the business in `eval/economics/REPORT.md`
 Sec 13, and the two are held apart in `EULEN_UNIT_ECONOMICS.md` Sec 5.1.1.
 Nothing here is a margin input: margins are computed from simulated spend.

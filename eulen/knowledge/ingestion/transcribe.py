@@ -2,10 +2,10 @@
 
 **No new vendor, and a cost charged exactly.** §7.6 accepts audio from day one with a
 transcription route, and nothing upstream provisions a speech vendor. What already exists is
-an OpenAI-compatible endpoint at `INFERENCE_BASE_URL` whose SDK is already a dependency and
-whose credential is already resolved per request from a reference (§21.1). So the
-transcription route is a model name on the endpoint Eulen already talks to — the same
-reasoning §32.70 applied to diagrams.
+the model gateway (`MODEL_GATEWAY_BASE_URL`): an OpenAI-compatible endpoint whose SDK is already
+a dependency and whose credential is already resolved per request from a reference (§21.1),
+with an `/audio/transcriptions` route. So the transcription route is a model name on an account
+Eulen already holds — the same reasoning §32.70 applied to diagrams.
 
 **Billed per second of audio, and charged per second of audio** (§18.3, §18.6). The provider
 prices a transcription model by input seconds, so the model has a `transcription` entry in
@@ -99,7 +99,7 @@ def _segments(text: str) -> tuple[str, ...]:
 
 
 class TranscriptionEngine:
-    """Audio into text, over the endpoint Eulen already uses (§7.7).
+    """Audio into text, over the model gateway (§7.7).
 
     Synchronous `parse`, like every other `DocumentParser`: the pipeline runs parsers through
     `asyncio.to_thread`, and a transcription that awaited inside a thread would need its own
@@ -182,8 +182,8 @@ class TranscriptionEngine:
                 model=self._model or "",
                 file=stream,
                 # `verbose_json` rather than `text`, because only it reports the duration
-                # the provider bills on — measured against the live route, which returns it
-                # as `duration` in seconds (`eval/launch/price_catalog_evidence.json`).
+                # the provider bills on — the gateway documents it as `duration` in seconds,
+                # present under `verbose_json` (`eval/launch/openrouter_pricing.json`).
                 response_format="verbose_json",
                 language=subtag if subtag else omit,
             )

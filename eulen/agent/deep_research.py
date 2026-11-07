@@ -92,7 +92,7 @@ from eulen.accounts.ledger import (
     reservation_for,
 )
 from eulen.accounts.metering import AbsorbedCause, Action
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -139,7 +139,7 @@ from eulen.inference.metered import (
     Turn as MeteredTurn,
 )
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
@@ -252,7 +252,8 @@ async def _mach_runs_in_window(
 def _planning_request(
     language: Language,
     query: str,
-    dial: ReasoningTemperature,
+    dial: str,
+    levels: ReasoningLevels,
     context: Sequence[WireMessage] = (),
 ) -> InferenceRequest:
     """The plan call, with the thread's conversation ahead of the query where the run carries
@@ -265,14 +266,14 @@ def _planning_request(
             WireMessage.user(PLANNING_INSTRUCTION),
         ),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial, levels),
     )
 
 
 def synthesis_reserve(
     metering: CreditService,
     client: InferenceClient,
-    dial: ReasoningTemperature,
+    dial: str,
     at: datetime,
 ) -> Decimal:
     """What a run keeps aside for its report from the first step (§12.3).
@@ -286,7 +287,7 @@ def synthesis_reserve(
         metering,
         client,
         input_tokens=metering.settings.context_budget_tokens,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels),
         at=at,
     )
 
@@ -297,7 +298,7 @@ def opening_hold(
     *,
     language: Language,
     query: str,
-    dial: ReasoningTemperature,
+    dial: str,
     at: datetime,
     context: Sequence[WireMessage] = (),
 ) -> Decimal:
@@ -309,7 +310,9 @@ def opening_hold(
     thread's conversation, where one travels with the run, is part of what the plan reads and
     so part of what the hold must cover.
     """
-    plan = request_bound(metering, client, _planning_request(language, query, dial, context), at)
+    plan = request_bound(
+        metering, client, _planning_request(language, query, dial, client.levels, context), at
+    )
     return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
 
 
@@ -403,7 +406,7 @@ async def start(
             client,
             language=user.preferred_language,
             query=query,
-            dial=user.reasoning_default,
+            dial=client.levels.resolve(user.reasoning_default),
             at=moment,
             context=context,
         ),
@@ -420,7 +423,7 @@ async def start(
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
         checkpoint=RunCheckpoint(
-            dial=user.reasoning_default.value,
+            dial=client.levels.resolve(user.reasoning_default),
             language=user.preferred_language.value,
             context=list(context),
             origin=origin,
@@ -530,7 +533,7 @@ class _Claimed:
     language: Language
     university_id: uuid.UUID | None
     major_id: uuid.UUID | None
-    dial: ReasoningTemperature
+    dial: str
     shared: bool
     subscription: Subscription
     reservation: Reservation
@@ -613,7 +616,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             run.status = DeepResearchStatus.RUNNING
             run.started_at = run.started_at or now
             if checkpoint.dial is None:
-                checkpoint.dial = user.reasoning_default.value
+                checkpoint.dial = collaborators.client.levels.resolve(user.reasoning_default)
                 checkpoint.language = user.preferred_language.value
                 run.checkpoint = checkpoint.to_json()
             thread = await session.get(Thread, run.thread_id)
@@ -627,7 +630,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 language=Language(checkpoint.language or user.preferred_language.value),
                 university_id=user.university_id,
                 major_id=user.major_id,
-                dial=ReasoningTemperature(checkpoint.dial),
+                dial=collaborators.client.levels.resolve(checkpoint.dial),
                 # Read as the run starts rather than when it was requested: a report lands
                 # where the thread is *now*, so a thread shared since the request is a
                 # group's report (§16.5).
@@ -912,7 +915,11 @@ class _Execution:
     async def _plan_run(self) -> None:
         await self.guard.check()
         request = _planning_request(
-            self.claimed.language, self.claimed.query, self.dial, self.checkpoint.context
+            self.claimed.language,
+            self.claimed.query,
+            self.dial,
+            self.c.client.levels,
+            self.checkpoint.context,
         )
         try:
             planned = await self.turn.parse(request, DeepResearchPlan)
@@ -1095,7 +1102,7 @@ class _Execution:
                     self.turn,
                     messages=(*self.prefix, *checkpoint.transcript, instruction),
                     purpose=Purpose.DEEP_RESEARCH_ROUND,
-                    effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial),
+                    effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial, self.c.client.levels),
                     tools=self.tools,
                     call_ceiling=self.budget.calls_remaining,
                     default_timeout_seconds=self.settings.tool_call_timeout_seconds,
@@ -1184,7 +1191,7 @@ class _Execution:
             else SYNTHESIS_INSTRUCTION
         )
         base = (*self.prefix, WireMessage.user(f"{body}\n\n{instruction}"))
-        effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial)
+        effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial, self.c.client.levels)
 
         if checkpoint.draft is None:
             await self.guard.check()

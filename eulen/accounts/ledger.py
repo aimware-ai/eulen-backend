@@ -166,6 +166,10 @@ class ModelCall:
     """True where these counts are the local estimate of a stream stopped before the
     provider's `usage` block arrived (§18.5)."""
 
+    reasoning_level: str | None = None
+    """The reasoning level the call was sent at (`accounts.reasoning`), or `None` for a call
+    that takes none — an embedding, a rerank."""
+
     step_key: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
@@ -173,10 +177,11 @@ class ModelCall:
 class TurnDimensions:
     """What a turn's cost rows are analysed *by* (§25.2, §25.3).
 
-    **Three dimensions the cost stream could not answer, and one it could.** A `CostEvent`
-    already carries the action — which names the dial — and `cached_input_tokens`, which is
-    the cache behaviour itself. What it had no way to express was how deep into a
-    conversation the turn sat, which language it was in, and whether it grounded. Those are
+    **Four dimensions the cost stream could not answer, and one it could.** A `CostEvent`
+    already carries `cached_input_tokens`, which is the cache behaviour itself. What it had no
+    way to express was how deep into a conversation the turn sat, which language it was in,
+    whether it grounded, and the reasoning level its answer was sent at — the action no longer
+    names a level, because one action covers every level the served model offers. Those are
     per-*turn* facts, shared by every call the turn makes, so they belong here rather than on
     `ModelCall`.
 
@@ -202,6 +207,11 @@ class TurnDimensions:
 
     passage_count: int | None = None
     """How many retrieved passages reached region B, or `0` for an ungrounded turn."""
+
+    reasoning_level: str | None = None
+    """The reasoning level the turn's answer was sent at (`accounts.reasoning`), so what a
+    turn costs at each level the served model offers is a query rather than a re-run of the
+    calibration."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +253,7 @@ class Line:
     model_requested: str | None = None
     model_served: str | None = None
     service_tier: str | None = None
+    reasoning_level: str | None = None
     served_model_priced: bool = True
     vendor: str | None = None
     units: int | None = None
@@ -284,6 +295,7 @@ class Line:
             "model_requested": self.model_requested,
             "model_served": self.model_served,
             "service_tier": self.service_tier,
+            "reasoning_level": self.reasoning_level,
             "served_model_priced": self.served_model_priced,
             "vendor": self.vendor,
             "units": self.units,

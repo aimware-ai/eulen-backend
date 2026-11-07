@@ -76,7 +76,7 @@ from eulen.data.redis import Cache
 from eulen.inference.admission import QueuedCallback
 from eulen.inference.client import InferenceError, InferenceRequest
 from eulen.inference.metered import Turn
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.sources import SourceKind
@@ -374,12 +374,19 @@ class Router:
     """
 
     def __init__(
-        self, cache: Cache, *, ttl: timedelta, resolver: LanguageResolver, output_bound: int
+        self,
+        cache: Cache,
+        *,
+        ttl: timedelta,
+        resolver: LanguageResolver,
+        output_bound: int,
+        levels: ReasoningLevels,
     ) -> None:
         self._cache = cache
         self._ttl = ttl
         self._resolver = resolver
         self._output_bound = output_bound
+        self._levels = levels
 
     def _with_language(self, decision: RoutingDecision, content: str) -> RoutingDecision:
         """`decision`, with the language of the student's message filled in where the model left
@@ -471,8 +478,8 @@ class Router:
         request = InferenceRequest(
             messages=(*replay, Message.user(instruction(registered, escalation=escalation))),
             purpose=Purpose.ROUTER,
-            effort=effort_for(Purpose.ROUTER, None),
-            # Its own bound, tighter than the rung's (`inference_max_output_tokens_router`): a
+            effort=effort_for(Purpose.ROUTER, None, self._levels),
+            # Its own bound, tighter than its level's (`inference_max_output_tokens_router`): a
             # runaway answer costs the turn about a minute and falls back, not several minutes.
             max_output_tokens=self._output_bound,
         )

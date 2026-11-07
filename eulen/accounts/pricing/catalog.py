@@ -100,7 +100,7 @@ class ModelKind(StrEnum):
 
     A chat model bills input, cached input and output tokens; embedding and reranking bill
     input tokens alone; a transcription model bills seconds of audio, the one unit here that
-    is not a token (DeepInfra's `metadata.pricing.input_seconds`).
+    is not a token (the gateway reports it as `usage.seconds`).
     """
 
     CHAT = "chat"
@@ -113,9 +113,8 @@ class ModelKind(StrEnum):
 class ModelKey:
     """Who serves which model at which tier — the identity a rate belongs to.
 
-    The service tier is part of the key because it is part of the price: DeepInfra bills
-    its `priority` tier at 1.5× the `standard` one (`eval/launch/deepinfra_cached_pricing
-    .json`), so a key without it would let a tier change reprice every call silently.
+    The service tier is part of the key because a provider that sells tiers prices each one
+    differently, so a key without it would let a tier change reprice every call silently.
     """
 
     provider: str

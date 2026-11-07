@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language, ReasoningTemperature
+from eulen.accounts.models import Language
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
@@ -55,7 +55,7 @@ from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, request_bound
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import ranking
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk
@@ -70,9 +70,6 @@ from eulen.workspace.models import (
 )
 
 logger = logging.getLogger(__name__)
-
-GENERATION_TEMPERATURE: Final = ReasoningTemperature.LOW
-"""Fixed low, as every task-shaped call here is; `Purpose.AGENT_TASK` requires one."""
 
 MAX_SOURCE_CHARACTERS: Final = 40_000
 """The most source text one generation is given.
@@ -227,7 +224,9 @@ async def generate(
     source = source_text[:MAX_SOURCE_CHARACTERS]
     if not source.strip():
         raise GenerationRefusedError("there is nothing to make cards from.")
-    request = _request(source=source, kind=kind, count=count, language=language)
+    request = _request(
+        source=source, kind=kind, count=count, language=language, levels=metered.client.levels
+    )
 
     now = datetime.now(UTC)
     admission = await metered.credits.reserve(
@@ -289,7 +288,11 @@ async def generate_on_turn(
     part-way releases one hold rather than stranding two.
     """
     request = _request(
-        source=source_text[:MAX_SOURCE_CHARACTERS], kind=kind, count=count, language=language
+        source=source_text[:MAX_SOURCE_CHARACTERS],
+        kind=kind,
+        count=count,
+        language=language,
+        levels=turn.levels,
     )
     result = await turn.parse(request, GeneratedSet)
     return result.value
@@ -445,7 +448,9 @@ def rows_for(
     return rows, kind
 
 
-def _request(*, source: str, kind: CardSetKind, count: int, language: Language) -> InferenceRequest:
+def _request(
+    *, source: str, kind: CardSetKind, count: int, language: Language, levels: ReasoningLevels
+) -> InferenceRequest:
     """One structured call asking for a set in §16.3's shape.
 
     The schema is not restated: `Turn.parse` appends `GeneratedSet`'s own JSON schema, so what
@@ -470,13 +475,12 @@ def _request(*, source: str, kind: CardSetKind, count: int, language: Language) 
             ),
         ),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, GENERATION_TEMPERATURE),
+        effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
     )
 
 
 __all__ = [
     "CLAIM_LEASE",
-    "GENERATION_TEMPERATURE",
     "MAX_CARDS",
     "MAX_SOURCE_CHARACTERS",
     "GeneratedCard",

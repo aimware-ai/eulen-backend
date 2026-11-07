@@ -101,11 +101,18 @@ class ActionMix:
     1.0. ASSUMED throughout -- no real Eulen traffic exists yet; this is a
     reasonable illustrative mix, not a sourced figure, and is exactly the
     kind of input EULEN_UNIT_ECONOMICS.md Sec 9 flags as needing real data.
+
+    The default level (`high`, config/base.py's
+    `inference_default_reasoning_level`) carries most messages, because a
+    student who never opens the dial sends every message at it; the other
+    levels are opt-in. A tier whose ceiling excludes `max` has that share
+    redistributed (`simulate.py`).
     """
 
-    p_low: float = 0.80
-    p_medium: float = 0.12
-    p_high: float = 0.04
+    p_none: float = 0.04
+    p_low: float = 0.08
+    p_high: float = 0.80
+    p_max: float = 0.04
     p_web_search: float = 0.015
     p_attachment: float = 0.015
     p_deep_research: float = 0.006
@@ -113,9 +120,10 @@ class ActionMix:
 
     def __post_init__(self) -> None:
         total = (
-            self.p_low
-            + self.p_medium
+            self.p_none
+            + self.p_low
             + self.p_high
+            + self.p_max
             + self.p_web_search
             + self.p_attachment
             + self.p_deep_research
@@ -130,9 +138,10 @@ class ActionMix:
         self, action_order: tuple[str, ...]
     ) -> list[float]:
         mapping = {
-            "low_reasoning_message": self.p_low,
-            "medium_reasoning_message": self.p_medium,
-            "high_reasoning_message": self.p_high,
+            "reasoning_message_none": self.p_none,
+            "reasoning_message_low": self.p_low,
+            "reasoning_message_high": self.p_high,
+            "reasoning_message_max": self.p_max,
             "web_search_call": self.p_web_search,
             "attachment_processing": self.p_attachment,
             "deep_research_call": self.p_deep_research,
@@ -163,7 +172,7 @@ def expected_usage_profile() -> UsageProfile:
 
 
 def heavy_usage_profile() -> UsageProfile:
-    """A heavier action mix (more Medium/High/expensive actions), same
+    """A heavier action mix (more `max` and expensive actions), same
     distribution shape -- models a power-user population segment rather
     than a different volume distribution."""
     return UsageProfile(
@@ -173,9 +182,10 @@ def heavy_usage_profile() -> UsageProfile:
             p95_to_p50_ratio=DEFAULT_P95_TO_P50_RATIO,
         ),
         action_mix=ActionMix(
-            p_low=0.55,
-            p_medium=0.25,
-            p_high=0.10,
+            p_none=0.04,
+            p_low=0.06,
+            p_high=0.55,
+            p_max=0.25,
             p_web_search=0.03,
             p_attachment=0.03,
             p_deep_research=0.025,

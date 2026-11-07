@@ -112,7 +112,7 @@ def test_a_ceiling_for_an_account_nothing_bills_under_is_a_boot_failure(
     redis: RedisConnection,
 ) -> None:
     with pytest.raises(UnknownSpendAccountError, match="firecrwal"):
-        SpendFuse(redis, {"firecrwal": Decimal(1)}, accounts=frozenset({"firecrawl", "deepinfra"}))
+        SpendFuse(redis, {"firecrwal": Decimal(1)}, accounts=frozenset({"firecrawl", "deepseek"}))
 
 
 async def test_without_a_broker_the_fuse_fails_open() -> None:

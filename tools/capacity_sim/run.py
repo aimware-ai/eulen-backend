@@ -12,7 +12,7 @@ the run may use, and nothing else: no provider credential exists anywhere in the
    started. `--allow-egress` exists only for a developer machine with no credentials configured.
 2. Migrate the database to head, exactly as a deployment does.
 3. Start the provider process (`provider.py`) and seed the students (`seed.py`).
-4. Start the launch topology from `OPERATIONS.md` — `api` ×2, `worker-interactive` ×2,
+4. Start the launch topology from `OPERATIONS.md` — `api` ×2, `worker-interactive` ×5,
    `worker-post-turn`, `worker-long-running`, `worker-scheduled`, `scheduler` — with the
    commands the `Procfile` gives them, configured as `eval/economics/calibration.env` configures
    production, pointed at loopback.
@@ -60,7 +60,7 @@ from tools.capacity_sim import seed as seeding
 from tools.capacity_sim.driver import Driver, marked, run_clock
 from tools.capacity_sim.evidence import EVIDENCE_FILES
 from tools.capacity_sim.identity import AUDIENCE, ISSUER, SigningKey
-from tools.capacity_sim.provider import API_KEY
+from tools.capacity_sim.provider import API_KEY, CHAT_MODEL
 from tools.capacity_sim.sampler import Sampler
 from tools.capacity_sim.workload import Scenario, scenario_named
 from tools.paths import REPOSITORY_ROOT, fingerprint
@@ -69,21 +69,27 @@ logger = logging.getLogger("tools.capacity_sim")
 
 PROVIDER_PORT: Final = 18080
 API_PORTS: Final = (18101, 18102)
-CHAT_MODEL: Final = "deepseek-ai/DeepSeek-V4-Flash-0731"
 STARTUP_SECONDS: Final = 180.0
 PREFLIGHT_SECONDS: Final = 600.0
-EGRESS_PROBES: Final = (("1.1.1.1", 443), ("api.deepinfra.com", 443))
+EGRESS_PROBES: Final = (("1.1.1.1", 443), ("api.deepseek.com", 443), ("openrouter.ai", 443))
 
 TOPOLOGY: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ("worker-interactive-1", ("-m", "eulen.worker", "interactive")),
     ("worker-interactive-2", ("-m", "eulen.worker", "interactive")),
+    ("worker-interactive-3", ("-m", "eulen.worker", "interactive")),
+    ("worker-interactive-4", ("-m", "eulen.worker", "interactive")),
+    ("worker-interactive-5", ("-m", "eulen.worker", "interactive")),
     ("worker-post-turn", ("-m", "eulen.worker", "post_turn")),
     ("worker-long-running", ("-m", "eulen.worker", "long_running")),
     ("worker-scheduled", ("-m", "eulen.worker", "scheduled")),
     ("scheduler", ("-m", "eulen.scheduler")),
 )
 """`OPERATIONS.md`'s recommended launch replicas, with the `Procfile`'s commands. The two `api`
-replicas are started separately because each needs its own port."""
+replicas are started separately because each needs its own port.
+
+Five interactive workers at `INTERACTIVE_WORKER_MAX_JOBS` 100 each (§32.105). On a runner with
+fewer physical cores than processes they contend for CPU, and the run measures that host rather
+than Railway's one-replica-a-container topology; `manifest.json` records the cores."""
 
 
 class RunError(RuntimeError):
@@ -101,7 +107,14 @@ def backend_environment(database_url: str, redis_url: str) -> dict[str, str]:
     """The backend's configuration: production's serving settings, every endpoint on loopback."""
     provider = f"http://127.0.0.1:{PROVIDER_PORT}"
     environment = inherited_environment(
-        without_prefixes=("INFERENCE_", "WEB_SEARCH_", "STRIPE_", "SENTRY_", "TINYBIRD_")
+        without_prefixes=(
+            "INFERENCE_",
+            "MODEL_GATEWAY_",
+            "WEB_SEARCH_",
+            "STRIPE_",
+            "SENTRY_",
+            "TINYBIRD_",
+        )
     )
     environment.update(
         {
@@ -109,16 +122,15 @@ def backend_environment(database_url: str, redis_url: str) -> dict[str, str]:
             "LOG_LEVEL": "INFO",
             "DATABASE_URL": database_url,
             "REDIS_URL": redis_url,
-            "INFERENCE_BASE_URL": f"{provider}/v1/openai",
-            "INFERENCE_PROVIDER": "deepinfra",
+            "INFERENCE_BASE_URL": f"{provider}/deepseek",
+            "INFERENCE_PROVIDER": "deepseek",
             "INFERENCE_SERVICE_TIER": "standard",
             "INFERENCE_MODEL": CHAT_MODEL,
             "INFERENCE_API_KEY": API_KEY,
-            "EMBEDDING_MODEL": "Qwen/Qwen3-Embedding-0.6B",
-            "VISUAL_EMBEDDING_BASE_URL": f"{provider}/v1/inference",
-            "VISUAL_EMBEDDING_MODEL": "nvidia/llama-nemotron-embed-vl-1b-v2",
-            "RETRIEVAL_RERANKER_BASE_URL": f"{provider}/v1/inference",
-            "RETRIEVAL_RERANKER_MODEL": "Qwen/Qwen3-Reranker-0.6B",
+            "MODEL_GATEWAY_BASE_URL": f"{provider}/api/v1",
+            "MODEL_GATEWAY_PROVIDER": "openrouter",
+            "MODEL_GATEWAY_API_KEY": API_KEY,
+            "EMBEDDING_MODEL": "qwen/qwen3-embedding-4b",
             "DISABLED_RETRIEVAL_PROVIDERS": json.dumps(sorted(KNOWN_VENDORS)),
             "IDENTITY_ISSUER": ISSUER,
             "IDENTITY_JWKS_URL": f"{provider}/.well-known/jwks.json",

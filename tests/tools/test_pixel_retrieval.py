@@ -65,8 +65,11 @@ async def test_visual_experiment_uses_current_contract_and_never_invents_usage(
             with pytest.raises(ValueError, match="usage receipts"):
                 await client.embed(message)
             spend.record.assert_not_awaited()
-    assert str(requests[0].url) == "https://api.deepinfra.com/v1/openai/embeddings"
-    assert json.loads(requests[0].content)["input_type"] == "query"
+    assert str(requests[0].url) == "https://openrouter.ai/api/v1/embeddings"
+    sent = json.loads(requests[0].content)
+    assert sent["input_type"] == "search_query"
+    assert sent["input"] == [{"content": message["content"]}]
+    assert sent["dimensions"] == 2048
 
 
 # ----------------------------------------------------------------------- the metrics ---

@@ -100,6 +100,7 @@ on:
           Also re-measure §18.5's hold calibration against the live provider and upload the
           evidence and the record it derives. Spends provider credit (about a dollar) and
           runs for hours, so it is never implied by a push or by a named test selection.
+          ON HOLD (founder decision, 2026-11-07): the job does not run, whatever this says.
         required: false
         default: false
         type: boolean
@@ -213,12 +214,14 @@ jobs:
         if: inputs.stop_evaluation == 'adjudicate' || inputs.stop_evaluation == 'adjudicate-embed'
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
         run: |
           set -a
           source eval/economics/calibration.env
           set +a
           test -n "$INFERENCE_API_KEY"
+          test -n "$MODEL_GATEWAY_API_KEY"
           mkdir -p eval/stop/validation/evidence
           uv run --frozen python -m tools.stop_adjudication prepare --out "$RUNNER_TEMP/stop-development.jsonl"
           prior=()
@@ -290,6 +293,7 @@ jobs:
           (inputs.stop_evaluation == 'embed' || inputs.stop_evaluation == 'adjudicate-embed')
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: >-
             ${{ inputs.stop_evaluation == 'adjudicate-embed' &&
                 inputs.stop_embedding_budget_usd || inputs.stop_budget_usd }}
@@ -298,6 +302,7 @@ jobs:
           source eval/economics/calibration.env
           set +a
           test -n "$INFERENCE_API_KEY"
+          test -n "$MODEL_GATEWAY_API_KEY"
           mkdir -p eval/stop/validation/evidence
           prior=()
           for journal in eval/stop/validation/evidence/embeddings-*.jsonl; do
@@ -1087,12 +1092,16 @@ jobs:
   # workflow, so this triggers nothing.
   #
   # The served model is the catalogued one the deployment names — `INFERENCE_PROVIDER` and
-  # `INFERENCE_SERVICE_TIER` are left to their defaults, deepinfra and standard — and the
+  # `INFERENCE_SERVICE_TIER` are stated in `calibration.env`, deepseek and standard — and the
   # retrieval models are the ones it configures. Only credentials are secrets; everything else
   # is here, in the open, where a change to it is a change to a reviewed file.
+  #
+  # **On hold.** Re-measurement is suspended by founder decision of 2026-11-07, so the job is
+  # skipped whatever the dispatch asks (`false &&`); turns are held at their hard bounds until
+  # it is authorized again. Removing `false &&` is that authorization, and nothing else is.
   calibrate:
     name: Hold calibration
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
+    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.calibrate }}
     needs: type-check
     runs-on: namespace-profile-eulen
     # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
@@ -1154,6 +1163,7 @@ jobs:
       - name: Measure
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
         run: |
           uv run --frozen --env-file eval/economics/calibration.env \
@@ -1238,6 +1248,7 @@ jobs:
         if: ${{ inputs.memory_eval != 'report' }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           MEMORY_STAGE: ${{ inputs.memory_eval }}
           MEMORY_ARMS: ${{ inputs.memory_arms }}
           MEMORY_SIMILAR_VECTORS: ${{ inputs.memory_similar_vectors }}
@@ -1579,12 +1590,14 @@ jobs:
         if: inputs.stop_evaluation == 'workload'
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
         run: |
           set -a
           source eval/economics/calibration.env
           set +a
           test -n "$INFERENCE_API_KEY"
+          test -n "$MODEL_GATEWAY_API_KEY"
           mkdir -p eval/stop/validation/evidence
           prior=()
           for journal in eval/stop/validation/evidence/workload-*.jsonl; do
@@ -1599,12 +1612,14 @@ jobs:
         if: inputs.stop_evaluation == 'visual'
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
         run: |
           set -a
           source eval/economics/calibration.env
           set +a
           test -n "$INFERENCE_API_KEY"
+          test -n "$MODEL_GATEWAY_API_KEY"
           mkdir -p eval/stop/validation/evidence
           prior=()
           for journal in eval/stop/validation/evidence/visual-*.jsonl; do

@@ -23,7 +23,6 @@ from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGI
 from eulen.knowledge.ingestion.candidates import (
     EASYOCR_ENGINE,
     PADDLEOCR_ENGINE,
-    PADDLEOCR_VL_ENGINE,
 )
 from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE, RapidOcrEngine
 from eulen.knowledge.ingestion.registry import IngestionRoute
@@ -68,7 +67,6 @@ def client() -> httpx2.AsyncClient:
         RAPIDOCR_ENGINE,
         EASYOCR_ENGINE,
         PADDLEOCR_ENGINE,
-        PADDLEOCR_VL_ENGINE,
     ],
 )
 def test_the_configured_engine_is_the_one_built(settings: AppSettings, name: str) -> None:
@@ -219,8 +217,8 @@ def test_the_audio_route_needs_a_transcription_model(settings: AppSettings) -> N
     configured = build_parsers(
         settings.model_copy(
             update={
-                "transcription_model": "whisper-large-v3",
-                "inference_base_url": "https://inference.example/v1",
+                "transcription_model": "openai/whisper-large-v3-turbo",
+                "model_gateway_base_url": "https://openrouter.ai/api/v1",
             }
         ),
         None,
@@ -236,7 +234,10 @@ def test_a_transcription_model_without_an_endpoint_is_not_available(
     """Both, because either alone is a half-configuration that would fail on first use."""
     parsers = build_parsers(
         settings.model_copy(
-            update={"transcription_model": "whisper-large-v3", "inference_base_url": None}
+            update={
+                "transcription_model": "openai/whisper-large-v3-turbo",
+                "model_gateway_base_url": None,
+            }
         ),
         None,
     )

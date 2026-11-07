@@ -156,7 +156,7 @@ def test_the_prompt_names_no_vendor_and_no_model(language: Language) -> None:
     """§26.3 and §21.2: nothing that would disclose an internal even if quoted back."""
     text = system_prompt(language).lower()
 
-    for internal in ("deepseek", "deepinfra", "openai", "gpt", "claude", "rag", "embedding"):
+    for internal in ("deepseek", "openrouter", "openai", "gpt", "claude", "rag", "embedding"):
         assert internal not in text
 
 

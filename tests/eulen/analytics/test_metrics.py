@@ -268,7 +268,7 @@ async def test_the_overrun_rate_counts_actions_charged_beyond_their_hold(
     design. Two in ten means the calibration no longer describes the traffic."""
     user = await account(session)
     for charged in (Decimal("2"), Decimal("5"), Decimal("2.5"), Decimal("1")):
-        session.add(settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(3), charged))
+        session.add(settled_row(user, Action.REASONING_MESSAGE, Decimal(3), charged))
     await session.flush()
 
     snapshot = await metrics.collect(session, None, now=now())
@@ -291,7 +291,7 @@ async def test_post_turn_work_that_outgrows_the_retention_is_an_overrun(
     the stored column would say this action fit.
     """
     user = await account(session)
-    entry = settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(6), Decimal(3))
+    entry = settled_row(user, Action.REASONING_MESSAGE, Decimal(6), Decimal(3))
     entry.retained_credits = Decimal(3)
     entry.retention_charged_credits = Decimal(0)
     session.add(entry)
@@ -313,11 +313,11 @@ async def test_the_absorbed_share_includes_what_released_actions_cost(
     """§18.9: a released action's whole cost is Eulen's. Leaving released actions out would
     hide exactly the failures the share measures."""
     user = await account(session)
-    session.add(settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(3), Decimal(2)))
+    session.add(settled_row(user, Action.REASONING_MESSAGE, Decimal(3), Decimal(2)))
     session.add(
         settled_row(
             user,
-            Action.LOW_REASONING_MESSAGE,
+            Action.REASONING_MESSAGE,
             Decimal(3),
             Decimal(0),
             absorbed_usd=Decimal("0.0005"),

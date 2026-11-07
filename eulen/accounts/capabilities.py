@@ -51,9 +51,11 @@ from eulen.accounts.entitlements import (
     TierEntitlements,
     WriterAccess,
     capacities_for,
+    permitted_levels,
 )
-from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, Action, Pool
+from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.pricing.vendors import billed_as
+from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.subscriptions import BillingInterval, SubscriptionStatus, Tier
 
 logger = logging.getLogger(__name__)
@@ -98,9 +100,13 @@ class ActionCost(BaseModel):
 
     action: Action
     pool: Pool
+    reasoning_level: str | None = None
+    """The reasoning level this row prices, for a message — which has one row per level the
+    served model offers, because what a turn costs depends on it — and `None` otherwise."""
+
     typical_credits: Decimal | None
-    """The median measured cost (a message's dial, `eulen.accounts.pricing.holds`), or the exact
-    price where it is known in advance (a web search); `None` where neither is."""
+    """The median measured cost (a message at its level, `eulen.accounts.pricing.holds`), or
+    the exact price where it is known in advance (a web search); `None` where neither is."""
 
     hold_credits: Decimal | None
     """What must be available for the action to start — refunded down to what it costs —
@@ -113,6 +119,10 @@ class CapabilityMatrix(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     reasoning_ceiling: ReasoningCeiling
+    reasoning_levels: tuple[str, ...]
+    """The reasoning levels this tier may select, least to most intensive — the served
+    model's levels cut at `reasoning_ceiling` (`entitlements.permitted_levels`)."""
+
     queue_priority: QueuePriority
     deep_research: DeepResearchAccess
     council: bool
@@ -141,6 +151,24 @@ class PlanResponse(BaseModel):
     daily_equivalent: Decimal
 
 
+class ReasoningResponse(BaseModel):
+    """The reasoning levels the served model offers (§9.5).
+
+    Published because the provider decides them (`accounts.reasoning`): a client renders
+    exactly these, in this order, and never a list of its own that a model change would make
+    wrong.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    levels: tuple[str, ...]
+    """Every level, least to most intensive. A level outside this account's
+    `capabilities.reasoning_levels` is shown locked, not hidden (§9.5)."""
+
+    default: str
+    """The level a student who has not chosen one is served at."""
+
+
 class CapabilitiesResponse(BaseModel):
     """`GET /v1/capabilities` (§26.2)."""
 
@@ -162,6 +190,7 @@ class CapabilitiesResponse(BaseModel):
     room."""
 
     capabilities: CapabilityMatrix
+    reasoning: ReasoningResponse
     limits: tuple[PoolLimits, ...]
     costs: tuple[ActionCost, ...]
     tiers: dict[Tier, CapabilityMatrix]
@@ -207,9 +236,10 @@ class UsageResponse(BaseModel):
     overage is presented at the moment of a block, not pre-sold."""
 
 
-def _matrix(entitlements: TierEntitlements) -> CapabilityMatrix:
+def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> CapabilityMatrix:
     return CapabilityMatrix(
         reasoning_ceiling=entitlements.reasoning_ceiling,
+        reasoning_levels=permitted_levels(entitlements, levels),
         queue_priority=entitlements.queue_priority,
         deep_research=entitlements.deep_research,
         council=entitlements.council,
@@ -257,6 +287,7 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
     runtime = runtime_of(request)
     entitlements = principal.entitlements
     tier = entitlements.tier
+    levels = reasoning_levels(runtime.settings)
 
     limits: list[PoolLimits] = []
     for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
@@ -277,10 +308,11 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
         held_tier=entitlements.held_tier,
         status=entitlements.subscription.status,
         dormant=entitlements.dormant,
-        capabilities=_matrix(entitlements.capabilities),
+        capabilities=_matrix(entitlements.capabilities, levels),
+        reasoning=ReasoningResponse(levels=levels.levels, default=levels.default),
         limits=tuple(limits),
         costs=published,
-        tiers={name: _matrix(row) for name, row in MATRIX.items()},
+        tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
         plans=tuple(
             PlanResponse(
                 tier=offer.tier,
@@ -304,12 +336,22 @@ def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tupl
     )
     costs: list[ActionCost] = []
     for action in Action:
+        if action is Action.REASONING_MESSAGE:
+            for level in reasoning_levels(settings).levels:
+                served = settings.inference_model is not None
+                costs.append(
+                    ActionCost(
+                        action=action,
+                        pool=ACTION_POOL[action],
+                        reasoning_level=level,
+                        typical_credits=metering.typical_turn(level, at) if served else None,
+                        hold_credits=metering.turn_hold(level, at) if served else None,
+                    )
+                )
+            continue
         typical: Decimal | None = None
         hold: Decimal | None = None
-        if action in MESSAGE_DIAL and settings.inference_model is not None:
-            typical = metering.typical_turn(MESSAGE_DIAL[action], at)
-            hold = metering.turn_hold(action, at)
-        elif (
+        if (
             action is Action.WEB_SEARCH_CALL
             and vendor is not None
             and metering.prices_vendor(vendor, at)

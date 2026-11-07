@@ -61,7 +61,6 @@ from eulen.inference.client import (
     WireContractViolationError,
 )
 from eulen.inference.metered import HoldExhaustedError, MeteredInference, request_bound
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
@@ -143,7 +142,7 @@ def chat(purpose: Purpose = Purpose.CHAT) -> InferenceRequest:
     return InferenceRequest(
         messages=(Message.user("question"),),
         purpose=purpose,
-        effort=ReasoningEffort.HIGH,
+        effort="high",
     )
 
 
@@ -175,7 +174,7 @@ async def test_a_completed_turn_settles_against_the_providers_own_usage(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="max") as turn:
         completion = await turn.complete(chat())
         reservation_id = turn.reservation.id
 
@@ -208,7 +207,7 @@ async def test_every_call_of_one_turn_settles_as_one_metered_action(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.MEDIUM_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="high") as turn:
         await turn.complete(chat(Purpose.ROUTER))
         await turn.complete(chat(Purpose.CHAT))
         await turn.complete(chat(Purpose.TITLE))
@@ -254,7 +253,7 @@ async def test_a_streamed_turn_records_its_usage_when_the_stream_reports_it(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low") as turn:
         async for _ in turn.stream(chat()):
             pass
         reservation_id = turn.reservation.id
@@ -296,7 +295,9 @@ async def test_a_half_open_breaker_closes_at_the_streams_first_event(
     await asyncio.sleep(cooldown.total_seconds() * 1.5)
 
     seen: list[BreakerState] = []
-    async with service.turn(subscription(student), action=Action.LOW_REASONING_MESSAGE) as turn:
+    async with service.turn(
+        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="low"
+    ) as turn:
         async for _ in turn.stream(chat()):
             seen.append(await admission.breaker_state())
 
@@ -320,11 +321,15 @@ async def test_busy_answers_never_open_the_breaker(
 
     for _ in range(3):
         with pytest.raises(ProviderBusyError):
-            async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+            async with service.turn(
+                plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
+            ) as turn:
                 async for _ in turn.stream(chat()):
                     pass
     with pytest.raises(ProviderBusyError):
-        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
+        ) as turn:
             await turn.complete(chat())
 
     assert await admission.breaker_state() is BreakerState.CLOSED
@@ -344,7 +349,9 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -394,7 +401,9 @@ async def test_an_abandoned_call_is_recorded_as_a_platform_estimate(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderTimeoutError):
-        async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -411,7 +420,7 @@ async def test_an_abandoned_call_is_recorded_as_a_platform_estimate(
     assert line.input_tokens is not None and line.input_tokens > 0
     # The **full output cap**, not zero: the estimate assumes the worst case for the one case
     # that cannot be measured, in the direction the absorbed budget is sized for.
-    assert line.output_tokens == service.client.max_output_tokens(ReasoningEffort.HIGH)
+    assert line.output_tokens == service.client.max_output_tokens("high")
 
 
 async def test_an_abandoned_structured_call_is_recorded_too(
@@ -433,7 +442,9 @@ async def test_an_abandoned_structured_call_is_recorded_too(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderTimeoutError):
-        async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
             reservation_id = turn.reservation.id
             await turn.parse(chat(), Decision)
 
@@ -461,7 +472,7 @@ async def test_a_structured_call_cancelled_while_queued_records_nothing(
     service = metered(database, redis, metering, admission=admission)
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="max") as turn:
         # The controller's only slot, held for real: what makes the call below genuinely wait.
         async with admission.admit(QueuePriority.PRIORITY):
             queued = asyncio.Event()
@@ -508,7 +519,9 @@ async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
+        ) as turn:
             reservation_id = turn.reservation.id
             async for _ in turn.stream(chat()):
                 pass
@@ -537,7 +550,9 @@ async def test_a_cancelled_turn_releases_its_reservation_too(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(asyncio_cancelled_error()):
-        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
+        ) as turn:
             reservation_id = turn.reservation.id
             raise asyncio_cancelled_error()
 
@@ -566,7 +581,9 @@ async def test_a_released_turn_returns_its_credits_to_the_bucket(
         before = await metering.usage(session, plan, datetime.now(UTC))
 
     with pytest.raises(ProviderError):
-        async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
             await turn.complete(chat())
 
     async with database.session() as session:
@@ -618,7 +635,7 @@ async def test_an_exhausted_window_refuses_with_the_facts_the_block_must_carry(
         )
 
     with pytest.raises(ApiError) as raised:
-        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE):
+        async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low"):
             pytest.fail("an exhausted window must never open a turn")
 
     error = raised.value
@@ -656,7 +673,7 @@ async def test_a_structured_call_is_attributed_to_the_turn_that_made_it(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low") as turn:
         result = await turn.parse(chat(Purpose.ROUTER), Decision)
         reservation_id = turn.reservation.id
 
@@ -696,7 +713,7 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
     service = metered(database, redis, metering, respond)
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low") as turn:
         result = await turn.parse(chat(Purpose.ROUTER), Decision)
         platform = [r for r in turn.recorded if r.attribution is Attribution.PLATFORM]
         reservation_id = turn.reservation.id
@@ -736,7 +753,7 @@ async def test_a_discarded_attempt_is_recorded_before_a_retry_that_fails(
 
     service = metered(database, redis, metering, respond)
     plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
     recorded: tuple[Recorded, ...] = ()
 
     with pytest.raises(ProviderError):
@@ -763,7 +780,9 @@ async def test_a_structured_call_that_fails_releases_the_turn(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
+        ) as turn:
             reservation_id = turn.reservation.id
             await turn.parse(chat(Purpose.ROUTER), Decision)
 
@@ -791,7 +810,9 @@ async def test_a_stream_that_fails_midway_releases_the_turn(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(WireContractViolationError):
-        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
+        ) as turn:
             reservation_id = turn.reservation.id
             async for _ in turn.stream(chat()):
                 pass
@@ -882,7 +903,7 @@ async def test_a_substituted_model_is_charged_at_the_requested_rate_and_flagged(
 
     plan = subscription(student)
     service = metered(database, redis, metering, substituted)
-    async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="max") as turn:
         await turn.complete(chat())
         reservation_id = turn.reservation.id
 
@@ -1020,7 +1041,7 @@ async def test_an_adopted_reservation_settles_against_the_work_done_under_it(
         lambda _: httpx.Response(200, json=completion_payload(completion_tokens=40)),
     )
     plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
 
     async with service.adopt(plan, reservation) as turn:
         await turn.complete(chat())
@@ -1040,7 +1061,7 @@ async def test_a_turn_that_did_no_work_is_released_whole(
     at zero, so the window gets back exactly what was held."""
     service = metered(database, redis, metering)
     plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
 
     async with service.adopt(plan, reservation) as turn:
         assert not turn.performed
@@ -1059,11 +1080,15 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
     plan = subscription(student)
     async with database.session() as session:
         before = await metering.usage(session, plan, datetime.now(UTC))
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
 
     async with service.adopt(plan, reservation) as turn:
         turn.record_interrupted(
-            Purpose.CHAT, input_tokens=1_500, output_tokens=2_000_000, started=datetime.now(UTC)
+            Purpose.CHAT,
+            input_tokens=1_500,
+            output_tokens=2_000_000,
+            started=datetime.now(UTC),
+            reasoning_level="high",
         )
         assert turn.performed
 
@@ -1109,13 +1134,17 @@ async def test_a_stream_stopped_after_its_usage_arrived_is_charged_once(
         ),
     )
     plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
 
     async with service.adopt(plan, reservation) as turn:
         async for _ in turn.stream(chat()):
             pass
         turn.record_interrupted(
-            Purpose.CHAT, input_tokens=850, output_tokens=40, started=datetime.now(UTC)
+            Purpose.CHAT,
+            input_tokens=850,
+            output_tokens=40,
+            started=datetime.now(UTC),
+            reasoning_level="high",
         )
         calls = turn.calls
 
@@ -1146,7 +1175,7 @@ async def test_a_stream_stopped_before_its_usage_is_still_charged_for_what_it_pe
         ),
     )
     plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
     produced = asyncio.Event()
 
     async with service.adopt(plan, reservation) as turn:
@@ -1174,7 +1203,11 @@ async def test_a_stream_stopped_before_its_usage_is_still_charged_for_what_it_pe
         assert closer is not None
         await closer()
         turn.record_interrupted(
-            Purpose.CHAT, input_tokens=850, output_tokens=12, started=datetime.now(UTC)
+            Purpose.CHAT,
+            input_tokens=850,
+            output_tokens=12,
+            started=datetime.now(UTC),
+            reasoning_level="high",
         )
         calls = turn.calls
 
@@ -1189,7 +1222,7 @@ async def test_an_adopted_reservation_is_released_when_the_work_fails(
         database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
     )
     plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
 
     with pytest.raises(ProviderError):
         async with service.adopt(plan, reservation) as turn:

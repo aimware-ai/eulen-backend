@@ -28,7 +28,7 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
 
     # --- Cost table ---
-    w("## 1. Action cost table (active provider: DeepInfra)")
+    w("## 1. Action cost table (active provider: DeepSeek)")
     w("")
     w("| Action | Dollar cost | Credit cost |")
     w("|---|---|---|")
@@ -87,7 +87,7 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
 
     # --- Provider switch ---
-    w("## 3. Provider switch: DeepInfra vs. RunPod (hypothetical comparison)")
+    w("## 3. Provider switch: DeepSeek vs. RunPod (hypothetical comparison)")
     w("")
     w(
         "RunPod is configured as a self-hosted comparison option only, never an "
@@ -97,19 +97,19 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     )
     w("")
     w(
-        f"A Low-reasoning message costs **{suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x more** "
-        "on the RunPod self-hosted proxy than on DeepInfra, at current default assumptions."
+        f"A default-level message costs **{suite.provider_switch.baseline_cost_ratio_runpod_to_deepseek:.1f}x more** "
+        "on the RunPod self-hosted proxy than on DeepSeek, at current default assumptions."
     )
     w("")
-    w("| Tier | DeepInfra 5-day bucket | RunPod 5-day bucket (same dollar budget) |")
+    w("| Tier | DeepSeek 5-day bucket | RunPod 5-day bucket (same dollar budget) |")
     w("|---|---|---|")
     for name in suite.baseline.tier_capacities:
-        di = suite.provider_switch.deepinfra.tier_capacities[name]
+        di = suite.provider_switch.deepseek.tier_capacities[name]
         rp = suite.provider_switch.runpod.tier_capacities[name]
         w(f"| {name} | {di.bucket_5d_credits:,.0f} | {rp.bucket_5d_credits:,.0f} |")
     w("")
     w(
-        f"The same dollar budget buys {suite.provider_switch.baseline_cost_ratio_runpod_to_deepinfra:.1f}x "
+        f"The same dollar budget buys {suite.provider_switch.baseline_cost_ratio_runpod_to_deepseek:.1f}x "
         "fewer credits on RunPod -- the finding that rules self-hosting out, "
         "not a live migration risk to plan around."
     )
@@ -126,16 +126,18 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         w(f"### {profile_name}")
         w("")
         w(
-            "| Tier | Mean cost/user/mo | P95 cost/user/mo | General-pool "
-            "refusal | Web-search quota exhausted | "
+            "| Tier | Mean cost/user/mo | Covered by the plan | P95 cost/user/mo | "
+            "General-pool refusal | General windows exhausted | Web-search quota exhausted | "
             "Overage purchase rate | Margin (naive, ignores overage revenue) | "
             "Margin (true, includes overage revenue) |"
         )
-        w("|---|---|---|---|---|---|---|---|")
+        w("|---|---|---|---|---|---|---|---|---|---|")
         for name, r in results.items():
             w(
                 f"| {name} | {_fmt_usd(r.mean_cost_per_user_usd)} | "
+                f"**{_fmt_usd(r.mean_covered_cost_per_user_usd)}** | "
                 f"{_fmt_usd(r.p95_cost_per_user_usd)} | {_fmt_pct(r.exhaustion_rate)} | "
+                f"{_fmt_pct(r.general_window_exhaustion_rate)} | "
                 f"{_fmt_pct(r.web_search_window_exhaustion_rate)} | "
                 f"{_fmt_pct(r.overage_purchase_rate)} | "
                 f"{_fmt_pct(r.implied_margin_excluding_overage_revenue)} | "
@@ -143,13 +145,24 @@ def render_markdown(suite: FullScenarioSuite) -> str:
             )
         w("")
         w(
-            "The two exhaustion columns measure different things and are "
+            "**Covered by the plan** is the mean cost less what students paid "
+            "for themselves through overage at the overage markup -- the spend "
+            "inside the rolling windows, and the figure Aimware's per-user "
+            "budget ($1.00 / $2.50 / $6.00, eval/economics/REPORT.md Sec 13) "
+            "bounds. It is the same whether a blocked student buys overage or "
+            "stops, because a blocked action costs nothing."
+        )
+        w("")
+        w(
+            "The exhaustion columns measure different things and are "
             "deliberately not summed. **General-pool refusal** counts calls "
             "refused outright, and reads 0% by construction: this simulation "
             "grants unlimited overage headroom on purpose, so it can measure "
             "true unconstrained cost pressure rather than hide it behind a "
             "smaller ledger -- nothing is ever refused, and that column says "
-            "nothing about whether a limit binds. **Web-search quota "
+            "nothing about whether a limit binds. **General windows exhausted** "
+            "counts the general-pool actions the windows could not cover, before "
+            "the overage fallback. **Web-search quota "
             "exhausted** counts the moment the separate quota ran out, "
             "*before* the overage fallback, which is the figure that actually "
             "sizes the cap. They are also kept apart because the pools are two "
@@ -265,7 +278,7 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     )
     w("")
     w(
-        "| Price x | Credits per Medium turn | Idle turns/5d | Mach turns/5d | "
+        "| Price x | Credits per default turn | Idle turns/5d | Mach turns/5d | "
         "Escape turns/5d | Idle worst/mo | Mach worst/mo | Escape worst/mo |"
     )
     w("|---|---|---|---|---|---|---|---|")
@@ -274,7 +287,7 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         turns = sensitivity.turns_per_5d_window[multiplier]
         worst = sensitivity.worst_case_monthly_cogs_usd[multiplier]
         w(
-            f"| {multiplier:g}x | {sensitivity.credits_per_medium_turn[multiplier]:,.2f} | "
+            f"| {multiplier:g}x | {sensitivity.credits_per_default_turn[multiplier]:,.2f} | "
             f"{turns['idle']:,.0f} | {turns['mach']:,.0f} | {turns['escape']:,.0f} | "
             f"{_fmt_usd(worst['idle'])} | {_fmt_usd(worst['mach'])} | "
             f"{_fmt_usd(worst['escape'])} |"
@@ -305,12 +318,12 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     else:
         w(
             "- No tokens-per-second capacity figure was supplied for comparison. "
-            "DeepInfra's concurrency ceiling itself is documented rather than unknown "
-            "-- a default of 200 concurrent requests per model "
-            "(`docs.deepinfra.com/account/rate-limits`), adopted directly as the "
-            "account ceiling in `EULEN_BACKEND_ARCHITECTURE.md` Sec 20.2 -- but that "
-            "is a request ceiling, not the token-throughput figure this comparison "
-            "wants, which is why none is asserted here."
+            "DeepSeek's concurrency ceiling itself is documented rather than unknown "
+            "-- 2,500 concurrent requests per account for `deepseek-flash` "
+            "(`eval/launch/deepseek_pricing.json`), beneath which Eulen's own semaphore "
+            "(`INFERENCE_MAX_CONCURRENCY`, 400) binds -- but that is a request ceiling, "
+            "not the token-throughput figure this comparison wants, which is why none is "
+            "asserted here."
         )
     w("")
 

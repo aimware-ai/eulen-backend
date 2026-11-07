@@ -23,6 +23,7 @@ The stubbed provider is a transport, not a stub of the turn — see this package
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -31,14 +32,13 @@ from sqlalchemy import select
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import CreditLedgerEntry
-from eulen.accounts.models import DEFAULT_REASONING_TEMPERATURE, ReasoningTemperature
 from eulen.chat.models import Generation
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.turn import TurnRunner
-from eulen.inference.reasoning import LADDER, ReasoningRung, effort_for
+from eulen.inference.reasoning import effort_for
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import answering, install
-from tests.eulen.inference.conftest import Recorder
+from tests.eulen.inference.conftest import LEVELS, Recorder
 
 TOKEN = "reasoning-student"
 
@@ -154,7 +154,7 @@ async def test_the_recorded_effort_is_the_effort_that_went_on_the_wire(
     await _ask(api, await _thread(api))
 
     generation = await _generation(api_app)
-    expected = LADDER[ReasoningRung(DEFAULT_REASONING_TEMPERATURE.value)].value
+    expected = LEVELS.default  # a student who never chose a level is served the default
     assert generation.reasoning_effort == expected
 
     import json
@@ -168,14 +168,15 @@ async def test_the_recorded_effort_is_the_effort_that_went_on_the_wire(
     assert all(value == expected for value in sent), sent
 
 
-def test_the_runner_resolves_the_dial_through_the_ladder_and_nothing_else() -> None:
+def test_the_runner_resolves_the_level_through_effort_for_and_nothing_else() -> None:
     """The seam is a pin point, not a second mapping.
 
     `tools/thinking_effort.py` overrides this method to run an arm, so it has to be true
-    that overriding it changes *only* which effort is sent — not what the ladder means for
+    that overriding it changes *only* which level is sent — not what a level means for
     anybody else.
     """
     runner = TurnRunner.__new__(TurnRunner)
+    runner._metered = SimpleNamespace(client=SimpleNamespace(levels=LEVELS))  # type: ignore[assignment]
 
-    for temperature in ReasoningTemperature:
-        assert runner.effort(temperature) is effort_for(Purpose.CHAT, temperature)
+    for level in LEVELS.levels:
+        assert runner.effort(level) == effort_for(Purpose.CHAT, level, LEVELS) == level

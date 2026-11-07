@@ -5,7 +5,7 @@ the capacities directly. Those two were **1.95x apart** until the 2026-09-24
 reconciliation, when the simulator's assumed ceilings were re-derived from the decided
 capacities (`providers.py`) -- before that, the simulator's own generated report showed
 Idle at 277/85 credits against production's then-541/166 (the capacities moved again to
-123/400 with the 2026-09-27 fixed-dollar credit).
+123/400 with the 2026-09-27 fixed-dollar credit, and Idle's to 69/225 on 2026-11-07).
 
 `economics/` is a separate package with its own test suite, so nothing else would notice
 them drifting apart again. This is the guard, and it lives in the root suite so the

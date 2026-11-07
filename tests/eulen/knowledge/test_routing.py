@@ -29,6 +29,7 @@ from eulen.knowledge import routing
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.routing import Router, RoutingDecision
 from eulen.knowledge.sources import SourceKind
+from tests.eulen.inference.conftest import LEVELS
 
 REGISTERED = (SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL, SourceKind.ACADEMIC)
 
@@ -223,6 +224,7 @@ def _router(cache: object) -> Router:
         ttl=timedelta(seconds=300),
         resolver=LanguageResolver(arabic_ratio=0.25),
         output_bound=4_096,
+        levels=LEVELS,
     )
 
 

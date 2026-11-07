@@ -97,7 +97,7 @@ async def _spend(
             CreditLedgerEntry(
                 user_id=user_id,
                 reservation_id=uuid.uuid4(),
-                action=Action.HIGH_REASONING_MESSAGE,
+                action=Action.REASONING_MESSAGE,
                 pool=Pool.GENERAL,
                 status=status,
                 held_credits=Decimal(estimated),
@@ -325,7 +325,7 @@ async def test_usage_discloses_no_content_and_nothing_per_turn(
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
     assert set(response.json()["seats"][0]) == {"user_id", "email", "actions", "credits_spent"}
-    assert Action.HIGH_REASONING_MESSAGE.value not in response.text
+    assert Action.REASONING_MESSAGE.value not in response.text
 
 
 async def test_another_institutions_students_are_not_counted(

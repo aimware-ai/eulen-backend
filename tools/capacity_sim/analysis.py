@@ -49,7 +49,7 @@ from typing import Any, Final
 
 from tools.capacity_sim.driver import PLATFORM_REQUEST_LIMIT_SECONDS
 from tools.capacity_sim.evidence import quantile
-from tools.capacity_sim.run import CHAT_MODEL
+from tools.capacity_sim.provider import CHAT_MODEL, Behaviour
 from tools.capacity_sim.stats import (
     batch_means,
     cluster_bootstrap,
@@ -59,6 +59,9 @@ from tools.capacity_sim.stats import (
     wilson,
     zero_event_upper_bound,
 )
+
+DEFAULT_LIMIT: Final = Behaviour().concurrency_limit
+"""The chat model's limit a run's summary implies when it records none: the provider's default."""
 
 BATCHES: Final = 10
 PERCENTILES: Final = (0.50, 0.95, 0.99)
@@ -532,7 +535,7 @@ def invariants(
     samples: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """The decided architecture's commitments, each checked against the run."""
-    limit = int((summary.get("final_behaviour") or {}).get("concurrency_limit", 200))
+    limit = int((summary.get("final_behaviour") or {}).get("concurrency_limit", DEFAULT_LIMIT))
     peak = int((summary.get("peak_in_flight") or {}).get(CHAT_MODEL, 0))
     outcomes = summary.get("outcomes") or {}
     faulted = {window.name for window in phases if window.provider}
@@ -626,7 +629,7 @@ def analyse(run: Path) -> dict[str, Any]:
         if clock_path.is_file()
         else 0.0
     )
-    limit = int((summary.get("final_behaviour") or {}).get("concurrency_limit", 200))
+    limit = int((summary.get("final_behaviour") or {}).get("concurrency_limit", DEFAULT_LIMIT))
     reports = [phase_report(window, turns, samples, requests, offset, limit) for window in phases]
     for window, report in zip(phases, reports, strict=True):
         report["recovery"] = recovery(window, samples)

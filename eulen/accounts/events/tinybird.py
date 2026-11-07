@@ -188,7 +188,7 @@ class AudioMeasure:
     """What a transcription consumed: whole seconds of audio (§7.6).
 
     The third shape, because a transcription model bills neither tokens nor a vendor's
-    request — DeepInfra prices it per second of input audio — and filing it as a model call
+    request — the model gateway prices it per second of input audio — and filing it as a model call
     with zero tokens would put a dollar figure beside a measure that explains none of it.
     """
 
@@ -278,6 +278,16 @@ class CostEvent:
 
     passage_count: int | None = None
     """Retrieved passages in region B on this turn; `0` ungrounded, `None` where no turn."""
+
+    turn_reasoning_level: str | None = None
+    """The reasoning level the turn that caused this call answered at (§9.5), shared by every
+    call the turn makes; `None` where no turn. One metered action covers every level, so this
+    is what a cost-per-level aggregate groups by."""
+
+    reasoning_level: str | None = None
+    """The reasoning level this call itself was sent at — the turn's level for its answer,
+    the internal level for its router, memory judge and title — or `None` for a call sent
+    without one (an embedding, a rerank, a transcription, a vendor)."""
 
     provider: str | None = None
     """Who served a model call — the provider half of its price key."""
@@ -385,6 +395,8 @@ class CostEvent:
             "thread_depth": self.thread_depth,
             "language": self.language,
             "passage_count": self.passage_count,
+            "turn_reasoning_level": self.turn_reasoning_level or "",
+            "reasoning_level": self.reasoning_level or "",
             "input_tokens": 0,
             "cached_input_tokens": 0,
             "output_tokens": 0,

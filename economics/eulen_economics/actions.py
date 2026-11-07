@@ -18,38 +18,60 @@ from .config import EulenEconomicConfig, ProviderPricing, ReasoningTierTokens
 
 
 class ActionType(str, Enum):
-    LOW = "low_reasoning_message"
-    MEDIUM = "medium_reasoning_message"
-    HIGH = "high_reasoning_message"
+    # One student message at each reasoning level the served model accepts
+    # (config/base.py's `inference_reasoning_levels`) -- the product's one
+    # `reasoning_message` action with its level.
+    NONE = "reasoning_message_none"
+    LOW = "reasoning_message_low"
+    HIGH = "reasoning_message_high"
+    MAX = "reasoning_message_max"
     WEB_SEARCH = "web_search_call"
     ATTACHMENT = "attachment_processing"
     DEEP_RESEARCH = "deep_research_call"
     COUNCIL = "council_deliberation"
 
 
-def _message_cost(tokens: ReasoningTierTokens, pricing: ProviderPricing) -> float:
+MESSAGE_LEVEL: dict[ActionType, str] = {
+    ActionType.NONE: "none",
+    ActionType.LOW: "low",
+    ActionType.HIGH: "high",
+    ActionType.MAX: "max",
+}
+"""Each message action's reasoning level, least to most intensive."""
+
+
+def _call_cost(tokens: ReasoningTierTokens, pricing: ProviderPricing) -> float:
+    cached_rate = pricing.cached_input_price_per_million
+    if cached_rate is None:
+        cached_rate = pricing.input_price_per_million
     return (
-        tokens.input_tokens / 1_000_000.0 * pricing.input_price_per_million
-        + tokens.output_tokens / 1_000_000.0 * pricing.output_price_per_million
-    )
+        tokens.input_tokens * pricing.input_price_per_million
+        + tokens.cached_input_tokens * cached_rate
+        + tokens.output_tokens * pricing.output_price_per_million
+    ) / 1_000_000.0
+
+
+def level_tokens(level: str, config: EulenEconomicConfig) -> ReasoningTierTokens:
+    """The chat call's measured shape at one reasoning level."""
+    a = config.actions
+    return {"none": a.none, "low": a.low, "high": a.high, "max": a.max}[level]
 
 
 def dollar_cost(action: ActionType, config: EulenEconomicConfig) -> float:
     """The real, current dollar cost of one instance of this action, under
-    the config's currently-active provider. Council and the three chat
-    reasoning tiers are the only action types whose cost depends on which
+    the config's currently-active provider. Council and the chat messages
+    are the only action types whose cost depends on which
     inference provider is active -- web search, attachments, and Deep
     Research are priced by third-party APIs unrelated to Eulen's own model
     provider (see EULEN_UNIT_ECONOMICS.md Sec 2.3 for why this matters)."""
     pricing = config.active_pricing()
     a = config.actions
 
-    if action == ActionType.LOW:
-        return _message_cost(a.low, pricing)
-    if action == ActionType.MEDIUM:
-        return _message_cost(a.medium, pricing)
-    if action == ActionType.HIGH:
-        return _message_cost(a.high, pricing)
+    if action in MESSAGE_LEVEL:
+        # The answer plus the auxiliary work charged to it (`measured.py`).
+        return _call_cost(level_tokens(MESSAGE_LEVEL[action], config), pricing) + _call_cost(
+            a.auxiliary_per_message, pricing
+        )
     if action == ActionType.WEB_SEARCH:
         return a.web_search_cost_usd
     if action == ActionType.ATTACHMENT:
@@ -57,10 +79,7 @@ def dollar_cost(action: ActionType, config: EulenEconomicConfig) -> float:
     if action == ActionType.DEEP_RESEARCH:
         return a.deep_research_cost_usd
     if action == ActionType.COUNCIL:
-        tier_tokens = {"low": a.low, "medium": a.medium, "high": a.high}[
-            a.council_reasoning_tier
-        ]
-        per_agent_cost = _message_cost(tier_tokens, pricing)
+        per_agent_cost = _call_cost(level_tokens(a.council_reasoning_level, config), pricing)
         # council_agent_count independent agents + 1 synthesis pass, per
         # EULEN_UX_BLUEPRINT.md Sec 7.6.
         return per_agent_cost * (a.council_agent_count + 1)
@@ -74,10 +93,27 @@ def credit_cost(action: ActionType, config: EulenEconomicConfig) -> float:
     return dollar_cost(action, config) / config.credit_usd
 
 
+DEFAULT_MESSAGE: ActionType = ActionType.HIGH
+"""A message at the level a student starts at (config/base.py's
+`inference_default_reasoning_level`)."""
+
+
+def default_message_tokens(config: EulenEconomicConfig) -> int:
+    """Every token one default-level message moves: the answer and its auxiliary calls."""
+    return sum(
+        shape.input_tokens + shape.cached_input_tokens + shape.output_tokens
+        for shape in (
+            level_tokens(MESSAGE_LEVEL[DEFAULT_MESSAGE], config),
+            config.actions.auxiliary_per_message,
+        )
+    )
+
+
 ALL_ACTION_TYPES: tuple[ActionType, ...] = (
+    ActionType.NONE,
     ActionType.LOW,
-    ActionType.MEDIUM,
     ActionType.HIGH,
+    ActionType.MAX,
     ActionType.WEB_SEARCH,
     ActionType.ATTACHMENT,
     ActionType.DEEP_RESEARCH,

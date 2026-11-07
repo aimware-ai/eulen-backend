@@ -29,7 +29,9 @@ RECORDED_UNDER = report.CreditModel(
     },
 )
 """§18's model the committed statistics state: the fixed $0.001 credit and the six decided
-general-pool capacities (founder, 2026-09-27)."""
+general-pool capacities (founder, 2026-09-27). It is the record's model, kept as history: Idle's
+windows were re-sized to 69 / 225 on 2026-11-07 (§32.104), and the record is not re-projected
+under them, as the previous provider's measurements are not re-priced."""
 
 
 @pytest.mark.parametrize("split", ["primary", "holdout"])
@@ -48,7 +50,8 @@ def test_the_projection_follows_the_model_it_is_given() -> None:
     payload = report.analyse("holdout", credit_model=today)["subscription_projection"]
     cheaper = report.analyse("holdout", credit_model=doubled)["subscription_projection"]
 
-    assert today == RECORDED_UNDER
+    assert today.credit_usd == RECORDED_UNDER.credit_usd
+    assert today.windows["idle"] == (69.0, 225.0)  # §32.104; the record states 123 / 400
     arm, figures = next(iter(payload["by_arm"].items()))
     assert figures["credits_per_turn"] == round(figures["usd_per_turn"] / today.credit_usd, 3)
     assert cheaper["by_arm"][arm]["credits_per_turn"] == pytest.approx(

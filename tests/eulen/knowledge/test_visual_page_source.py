@@ -35,7 +35,7 @@ from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
 
-VISUAL_MODEL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+VISUAL_MODEL = "cohere/embed-5-fast"
 VISUAL_DIMENSIONS = 2048
 
 
@@ -326,7 +326,7 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
     from eulen.inference.client import CredentialReference, ProviderRejectedRequestError
     from eulen.knowledge.rerank import HostedReranker
 
-    rerank_model = "Qwen/Qwen3-Reranker-0.6B"
+    rerank_model = "cohere/rerank-5-fast"
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     # A second matching chunk, so the hybrid arm has an order to rerank: one candidate has one
@@ -336,7 +336,7 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
     embedder = FakeEmbedder(
         raises=ProviderRejectedRequestError(
             405,
-            "Model nvidia/llama-nemotron-embed-vl-1b-v2 does not accept image input",
+            "Model cohere/embed-5-fast does not accept image input",
         )
     )
     platform: list[ModelCall] = []
@@ -345,11 +345,9 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
         platform.append(call)
 
     reranker = HostedReranker(
-        base_url="https://api.deepinfra.com/v1/inference",
+        base_url="https://openrouter.ai/api/v1",
         model=rerank_model,
-        credential=CredentialReference(
-            entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: "k" * 24
-        ),
+        credential=CredentialReference(entry_point="MODEL_GATEWAY_API_KEY", read=lambda: "k" * 24),
         timeout_seconds=5.0,
         max_retries=0,
         http_client=httpx2.AsyncClient(
@@ -357,8 +355,11 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
                 lambda request: httpx2.Response(
                     200,
                     json={
-                        "scores": [0.9] * len(json.loads(request.content)["documents"]),
-                        "input_tokens": 217,
+                        "results": [
+                            {"index": index, "relevance_score": 0.9}
+                            for index in range(len(json.loads(request.content)["documents"]))
+                        ],
+                        "usage": {"total_tokens": 217},
                     },
                 )
             )

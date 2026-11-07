@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from tools.capacity_sim import capacity
-from tools.capacity_sim.capacity import PROVIDER_SLOTS, break_even, demand, erlang_c
+from tools.capacity_sim.capacity import SLOTS, break_even, demand, erlang_c
 
 
 def test_erlang_c_matches_closed_forms() -> None:
@@ -22,12 +22,12 @@ def test_erlang_c_matches_closed_forms() -> None:
 
 
 def test_demand_is_littles_law() -> None:
-    row = demand(sessions=600, slot_seconds=100.0, turns=3, seconds=600)
-    # 600 sessions × 3 turns / 600 s = 3 turns/s; × 100 s = 300 slots.
-    assert row["turns_per_second"] == 3.0
-    assert row["slots_demanded"] == 300.0
+    row = demand(sessions=1_000, slot_seconds=100.0, turns=3, seconds=600)
+    # 1,000 sessions × 3 turns / 600 s = 5 turns/s; × 100 s = 500 slots.
+    assert row["turns_per_second"] == 5.0
+    assert row["slots_demanded"] == 500.0
     assert row["fits"] is False
-    # Excess arrivals: 3/s against 200 slots / 100 s = 2/s served → 60 turns/min of backlog.
+    # Excess arrivals: 5/s against 400 slots / 100 s = 4/s served → 60 turns/min of backlog.
     assert row["backlog_growth_turns_per_minute"] == 60.0
     under = demand(sessions=100, slot_seconds=100.0, turns=3, seconds=600)
     assert under["fits"] is True
@@ -36,7 +36,7 @@ def test_demand_is_littles_law() -> None:
 
 def test_break_even_inverts_demand() -> None:
     sessions = break_even(slot_seconds=150.0, turns=3, seconds=600)
-    assert demand(sessions, 150.0, 3, 600)["slots_demanded"] == pytest.approx(PROVIDER_SLOTS)
+    assert demand(sessions, 150.0, 3, 600)["slots_demanded"] == pytest.approx(SLOTS)
 
 
 def test_the_model_runs_on_the_committed_evidence(
@@ -66,13 +66,13 @@ def test_the_model_runs_on_the_committed_evidence(
         "utf-8",
     )
     result = capacity.model([analysis])
-    medium = result["by_dial"]["medium"]
-    parts = medium["slot_seconds"]
+    default = result["by_level"]["high"]
+    parts = default["slot_seconds"]
     assert parts["total"] == pytest.approx(
         parts["router"] + parts["answer"] + parts["memory_judge"] + parts["title_amortised"],
         abs=0.05,
     )
-    assert result["by_dial"]["high"]["slot_seconds"]["answer"] > parts["answer"]
+    assert result["by_level"]["max"]["slot_seconds"]["answer"] > parts["answer"]
     assert result["from_simulation"] == [
         {
             "run": "stepped",
@@ -90,4 +90,4 @@ def test_main_writes_the_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(capacity, "DRAWS", 500)
     assert capacity.main(["--out", str(tmp_path)]) == 0
     written = json.loads((tmp_path / "capacity.json").read_text("utf-8"))
-    assert written["provider_slots"] == 200
+    assert written["slots"] == 400

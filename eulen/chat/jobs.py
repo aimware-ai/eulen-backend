@@ -292,7 +292,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             ),
         ),
         purpose=Purpose.MEMORY_LIFECYCLE,
-        effort=effort_for(Purpose.MEMORY_LIFECYCLE, None),
+        effort=effort_for(Purpose.MEMORY_LIFECYCLE, None, runtime.metered.client.levels),
     )
 
     try:
@@ -398,7 +398,7 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
     request = InferenceRequest(
         messages=titles.request_messages(wire_history(path)),
         purpose=Purpose.TITLE,
-        effort=effort_for(Purpose.TITLE, None),
+        effort=effort_for(Purpose.TITLE, None, runtime.metered.client.levels),
     )
     try:
         async with runtime.metered.attributed(
@@ -543,7 +543,7 @@ async def _embed_for_the_panel(
         return "not_configured"
     metering = runtime.metered.credits
     now = datetime.now(UTC)
-    if await metering.fuse.closed(metering.spend_account(None), now):
+    if await metering.fuse.closed(metering.model_account(model), now):
         logger.info(
             "The provider's daily spend ceiling is reached; the fact ranks without a vector"
         )

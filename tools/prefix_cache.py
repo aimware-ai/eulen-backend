@@ -11,9 +11,10 @@ answered on 2026-08-25: the route *does* report cached input separately, in whol
 answered:
 
 1. **Whether the route *prices* cached input differently.** It cannot be read from a
-   completion: the response reports tokens, not money. It is published instead — $0.015/M
-   cached against $0.06/M uncached, in the catalogue's `metadata.pricing`
-   (`eval/launch/deepinfra_cached_pricing.json`) — and the price catalog carries it
+   completion: the response reports tokens, not money. It is published instead — the served
+   model's cached input is $0.006/M against $0.30/M uncached on DeepSeek
+   (`eval/launch/deepseek_pricing.json`; the 2026-08-25 block measurement above was taken on
+   the previous provider) — and the price catalog carries it
    (`eulen/accounts/pricing/catalog.toml`), so this run prices each layout's input and reports the
    saving in dollars. A model catalogued with no cached rate is billed at its full input
    rate, which can overstate a cost and never understate one.
@@ -299,7 +300,7 @@ def _council_saving(measurements: list[Measurement], price: ModelPrice) -> dict[
 
     The item this tool answers decides "the size of Council's cost saving", and a cached
     share is only half of that: the other half is what a cached token costs, which was
-    unknown until DeepInfra's rate was established. With both, the two layouts are
+    unknown until the provider's cached rate was established. With both, the two layouts are
     directly comparable on the same fan-out.
     """
     by_label = {m.label: m for m in measurements}

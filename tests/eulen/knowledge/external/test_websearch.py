@@ -501,7 +501,7 @@ def test_web_search_draws_its_own_pool() -> None:
     from eulen.accounts.metering import ACTION_POOL, Action, Pool
 
     assert ACTION_POOL[Action.WEB_SEARCH_CALL] is Pool.WEB_SEARCH
-    assert ACTION_POOL[Action.LOW_REASONING_MESSAGE] is Pool.GENERAL
+    assert ACTION_POOL[Action.REASONING_MESSAGE] is Pool.GENERAL
 
 
 def test_web_search_is_on_every_tier() -> None:

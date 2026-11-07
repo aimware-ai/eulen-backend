@@ -598,7 +598,8 @@ async def _phrase(
     try:
         async with jobs.metered.platform() as work:
             completion = await work.complete(
-                recaps.build_request(facts, language), admit_by=deadline
+                recaps.build_request(facts, language, jobs.metered.client.levels),
+                admit_by=deadline,
             )
         phrased = answer_of(completion)
     except AdmissionDeadlineError:

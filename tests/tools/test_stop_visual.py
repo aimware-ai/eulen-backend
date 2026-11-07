@@ -2,7 +2,7 @@
 
 Everything `tools.stop_visual` builds is real — the receipt hooks, the production
 `VisualEmbeddingClient`, the §18.9 register recorder — and only the network answers
-in-process: DeepInfra's OpenAI-compatible embeddings route, and the analytics sink the
+in-process: the gateway's OpenAI-compatible embeddings route, and the analytics sink the
 register posts to. What these prove is the check's own logic: that it holds a bound before
 each call, releases it only against priced usage, files every priced receipt once, and
 refuses to call a page read as text a visual result.
@@ -23,7 +23,8 @@ from eulen.accounts.events.activity import Activity
 from eulen.inference.client import ProviderRejectedRequestError, WireContractViolationError
 from tests.eulen.inference.conftest import API_KEY
 from tools import stop_visual
-from tools.stop_workload import VISUAL, VISUAL_CONTEXT
+from tools.stop_visual import PIXEL_PROOF_TOKENS
+from tools.stop_workload import VISUAL
 
 SHA = "b" * 40
 ANALYTICS = "https://analytics.stop.test"
@@ -31,13 +32,15 @@ ANALYTICS = "https://analytics.stop.test"
 
 @pytest.fixture
 def route(settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AppSettings:
-    """The registered DeepInfra standard route, with the register's sink configured."""
+    """The registered DeepSeek and gateway routes, with the register's sink configured."""
     configured = settings.model_copy(
         update={
-            "inference_provider": "deepinfra",
+            "inference_provider": "deepseek",
             "inference_service_tier": "standard",
-            "inference_base_url": "https://api.deepinfra.com/v1/openai",
-            "inference_api_key": API_KEY,
+            "inference_base_url": "https://api.deepseek.com",
+            "model_gateway_provider": "openrouter",
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": API_KEY,
             "analytics_api_url": ANALYTICS,
             "analytics_token": "test-token",
         }
@@ -49,10 +52,10 @@ def route(settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 
 
 class _Network:
-    """DeepInfra's embeddings route and the analytics sink, in their own wire shapes."""
+    """The gateway's embeddings route and the analytics sink, in their own wire shapes."""
 
     def __init__(self, *, query_tokens: int = 14, document_tokens: int = 1_830) -> None:
-        self.tokens = {"query": query_tokens, "passage": document_tokens}
+        self.tokens = {"search_query": query_tokens, "search_document": document_tokens}
         self.vector: list[float] = [0.01] * 2048
         self.refuse: int | None = None
         self.embeddings: list[dict[str, Any]] = []
@@ -63,7 +66,7 @@ class _Network:
             assert request.url.path == "/v0/events"
             self.register.extend(json.loads(line) for line in request.content.decode().splitlines())
             return httpx2.Response(202, json={"successful_rows": 1, "quarantined_rows": 0})
-        assert str(request.url) == "https://api.deepinfra.com/v1/openai/embeddings"
+        assert str(request.url) == "https://openrouter.ai/api/v1/embeddings"
         assert request.headers["Authorization"] == f"Bearer {API_KEY}"
         body = json.loads(request.content)
         self.embeddings.append(body)
@@ -110,11 +113,11 @@ async def test_both_calls_are_held_priced_registered_and_shown_to_read_pixels(
     _serve(monkeypatch, network)
     path = tmp_path / "visual.jsonl"
 
-    await stop_visual.run(path, Decimal("0.01"), [], SHA)
+    await stop_visual.run(path, Decimal("0.11"), [], SHA)
 
     query, document = network.embeddings
-    assert query["input_type"] == "query"
-    assert document["input_type"] == "passage"
+    assert query["input_type"] == "search_query"
+    assert document["input_type"] == "search_document"
     assert document["model"] == VISUAL
     events = _events(path)
     kinds = [event["event"] for event in events]
@@ -125,7 +128,7 @@ async def test_both_calls_are_held_priced_registered_and_shown_to_read_pixels(
     assert complete["event"] == "complete"
     assert complete["query_tokens"] == 14
     assert complete["document_tokens"] == 1_830
-    assert complete["image_uri_characters"] > 8 * VISUAL_CONTEXT
+    assert complete["image_uri_characters"] > 8 * PIXEL_PROOF_TOKENS
     assert complete["image_consumed"] is True
     assert complete["quality_validated"] is False
     # What is left on the cap is exactly the two priced receipts.
@@ -148,7 +151,7 @@ async def test_a_refused_page_keeps_its_bound_and_reaches_no_register(
     path = tmp_path / "visual.jsonl"
 
     with pytest.raises(ProviderRejectedRequestError):
-        await stop_visual.run(path, Decimal("0.01"), [], SHA)
+        await stop_visual.run(path, Decimal("0.11"), [], SHA)
 
     events = _events(path)
     [unverified] = [event for event in events if event["event"] == "unverified_call"]
@@ -161,7 +164,7 @@ async def test_a_refused_page_keeps_its_bound_and_reaches_no_register(
     ("query_tokens", "document_tokens"),
     [
         # The page's data URI read as text fills the context.
-        (14, VISUAL_CONTEXT),
+        (14, PIXEL_PROOF_TOKENS),
         # A document that cost no more than the question cannot have carried a page.
         (14, 14),
     ],
@@ -178,7 +181,7 @@ async def test_a_page_not_consumed_as_an_image_is_not_a_visual_result(
     path = tmp_path / "visual.jsonl"
 
     with pytest.raises(ValueError, match="did not consume the page as an image"):
-        await stop_visual.run(path, Decimal("0.01"), [], SHA)
+        await stop_visual.run(path, Decimal("0.11"), [], SHA)
 
     assert "complete" not in [event["event"] for event in _events(path)]
 
@@ -191,7 +194,7 @@ async def test_a_vector_of_another_width_cannot_enter_the_index(
     _serve(monkeypatch, network)
 
     with pytest.raises(ValueError, match="requires 2048-d vectors"):
-        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.01"), [], SHA)
+        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.11"), [], SHA)
 
 
 async def test_an_all_zero_vector_is_refused_by_the_production_client(
@@ -202,7 +205,7 @@ async def test_an_all_zero_vector_is_refused_by_the_production_client(
     _serve(monkeypatch, network)
 
     with pytest.raises(WireContractViolationError, match="invalid vector"):
-        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.01"), [], SHA)
+        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.11"), [], SHA)
 
 
 async def test_a_fixture_small_enough_to_read_as_text_is_refused_before_any_call(
@@ -210,10 +213,10 @@ async def test_a_fixture_small_enough_to_read_as_text_is_refused_before_any_call
 ) -> None:
     network = _Network()
     _serve(monkeypatch, network)
-    monkeypatch.setattr(stop_visual, "VISUAL_CONTEXT", 10**9)
+    monkeypatch.setattr(stop_visual, "PIXEL_PROOF_TOKENS", 10**9)
 
     with pytest.raises(ValueError, match="too large to fit the context as text"):
-        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.01"), [], SHA)
+        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.11"), [], SHA)
 
     assert network.embeddings == []
 
@@ -223,20 +226,20 @@ async def test_an_unregistered_route_cannot_spend(
 ) -> None:
     elsewhere = route.model_copy(update={"inference_base_url": "https://api.example.com/v1"})
     monkeypatch.setattr(stop_visual, "load_settings", lambda environment: elsewhere)
-    with pytest.raises(ValueError, match="registered DeepInfra standard route"):
-        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.01"), [], SHA)
+    with pytest.raises(ValueError, match="registered DeepSeek and gateway routes"):
+        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.11"), [], SHA)
 
 
 async def test_an_earlier_attempt_is_never_overwritten(tmp_path: Path) -> None:
     path = tmp_path / "visual.jsonl"
     path.write_text("{}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="must not overwrite"):
-        await stop_visual.run(path, Decimal("0.01"), [], SHA)
+        await stop_visual.run(path, Decimal("0.11"), [], SHA)
 
 
 async def test_a_check_without_its_commit_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="scoped GitHub Actions"):
-        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.01"), [], "main")
+        await stop_visual.run(tmp_path / "visual.jsonl", Decimal("0.11"), [], "main")
 
 
 def test_the_command_line_passes_the_cap_priors_and_commit(

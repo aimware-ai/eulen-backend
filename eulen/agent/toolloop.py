@@ -88,7 +88,6 @@ from eulen.accounts.ledger import Purpose
 from eulen.inference.client import Completion, InferenceRequest, answer_of
 from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition, ToolRegistry
 from eulen.inference.wire import Message as WireMessage
 
@@ -250,7 +249,7 @@ async def run_tool_loop(
     *,
     messages: tuple[WireMessage, ...],
     purpose: Purpose,
-    effort: ReasoningEffort,
+    effort: str,
     tools: ToolRunSet,
     call_ceiling: int,
     default_timeout_seconds: float,

@@ -128,7 +128,7 @@ def test_no_embedding_model_means_no_embedder(settings: AppSettings) -> None:
     )
 
     assert corpus.build_embedder(client, None) is None
-    assert corpus.build_embedder(client, "bge-m3") is None
+    assert corpus.build_embedder(client, "qwen/qwen3-embedding-4b") is None
 
 
 async def test_an_unreachable_provider_degrades_to_no_vectors(
@@ -152,7 +152,7 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
         context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
     )
-    embed = corpus.build_embedder(client, "bge-m3")
+    embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
     assert embed is not None
 
     embedded = await embed(("a chunk of a textbook",))
@@ -173,7 +173,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
                     {"object": "embedding", "index": 0, "embedding": _chunk_vector(0.1, 0.2)},
                     {"object": "embedding", "index": 1, "embedding": _chunk_vector(0.3, 0.4)},
                 ],
-                "model": "bge-m3",
+                "model": "qwen/qwen3-embedding-4b",
                 "usage": {"prompt_tokens": 4, "total_tokens": 4},
             },
         )
@@ -189,7 +189,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
         context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
     )
-    embed = corpus.build_embedder(client, "bge-m3")
+    embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
     assert embed is not None
 
     embedded = await embed(("first chunk", "second chunk"))
@@ -198,7 +198,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
     # The call the provider billed, reported so whoever caused it can be charged (§18.9).
     [call] = embedded.calls
     assert call.input_tokens == 4
-    assert call.model_served == "bge-m3"
+    assert call.model_served == "qwen/qwen3-embedding-4b"
 
 
 def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> InferenceClient:
@@ -223,7 +223,7 @@ def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> I
             json={
                 "object": "list",
                 "data": data,
-                "model": "bge-m3",
+                "model": "qwen/qwen3-embedding-4b",
                 "usage": {"prompt_tokens": len(texts), "total_tokens": len(texts)},
             },
         )
@@ -246,7 +246,7 @@ async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> N
     textbook is thousands of chunks: sent whole, the refusal became `None` and the book was
     indexed lexically only. Batched, every chunk gets its own vector, in order."""
     seen: list[int] = []
-    embed = corpus.build_embedder(_route(limit=1024, seen=seen), "bge-m3")
+    embed = corpus.build_embedder(_route(limit=1024, seen=seen), "qwen/qwen3-embedding-4b")
     assert embed is not None
     chunks = tuple(f"chunk {i}" for i in range(2_600))
 
@@ -262,7 +262,7 @@ async def test_a_textbook_larger_than_one_request_still_gets_every_vector() -> N
 async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
     """Callers zip vectors onto chunks; a short reply would shift every later vector onto
     the wrong chunk, which is worse than having none."""
-    embed = corpus.build_embedder(_route(limit=1024, short_by=1), "bge-m3")
+    embed = corpus.build_embedder(_route(limit=1024, short_by=1), "qwen/qwen3-embedding-4b")
     assert embed is not None
 
     embedded = await embed(tuple(f"chunk {i}" for i in range(10)))
@@ -274,7 +274,9 @@ async def test_a_reply_short_of_vectors_embeds_nothing() -> None:
 async def test_one_refused_batch_embeds_nothing_rather_than_half_a_document() -> None:
     """All or nothing: a half-embedded book would rank its embedded chunks above its own
     unembedded ones on the vector arm."""
-    embed = corpus.build_embedder(_route(limit=corpus.EMBEDDING_BATCH - 1), "bge-m3")
+    embed = corpus.build_embedder(
+        _route(limit=corpus.EMBEDDING_BATCH - 1), "qwen/qwen3-embedding-4b"
+    )
     assert embed is not None
 
     embedded = await embed(tuple(f"chunk {i}" for i in range(corpus.EMBEDDING_BATCH + 5)))
@@ -305,7 +307,7 @@ def _answering(vector: list[float]) -> InferenceClient:
             {
                 "object": "list",
                 "data": [{"object": "embedding", "index": 0, "embedding": vector}],
-                "model": "bge-m3",
+                "model": "qwen/qwen3-embedding-4b",
                 "usage": {"prompt_tokens": 1, "total_tokens": 1},
             },
             allow_nan=True,
@@ -344,7 +346,7 @@ async def test_a_vector_the_schema_cannot_store_embeds_nothing(broken: list[floa
     which is the degradation `build_embedder` already applies to a short reply; the call is
     still reported, because the provider was paid whether or not its answer was usable.
     """
-    embed = corpus.build_embedder(_answering(broken), "bge-m3")
+    embed = corpus.build_embedder(_answering(broken), "qwen/qwen3-embedding-4b")
     assert embed is not None
 
     embedded = await embed(("a chunk of a textbook",))
@@ -360,7 +362,7 @@ def _visual(
     respond: Any,
     *,
     model: str | None = "vendor/visual-embedder",
-    base_url: str = "https://visual.recorded/v1/inference",
+    base_url: str = "https://gateway.recorded/api/v1",
 ) -> Any:
     import httpx2
 
@@ -370,12 +372,13 @@ def _visual(
     return VisualEmbeddingClient(
         base_url=base_url,
         model=model,
-        credential=CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: "k" * 32),
+        credential=CredentialReference(entry_point="MODEL_GATEWAY_API_KEY", read=lambda: "k" * 32),
         timeout_seconds=5.0,
         max_retries=0,
         image_long_side=64,
         jpeg_quality=80,
         page_text_characters=10,
+        dimensions=VISUAL_EMBEDDING_DIMENSIONS,
         http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
     )
 
@@ -398,7 +401,14 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
     from tests.eulen.knowledge.ingestion.conftest import png
 
     answers = [
-        httpx2.Response(200, json={"embeddings": [_page_vector(0.5, 0.25)], "input_tokens": 812}),
+        httpx2.Response(
+            200,
+            json={
+                "model": "vendor/visual-embedder",
+                "data": [{"index": 0, "embedding": _page_vector(0.5, 0.25)}],
+                "usage": {"prompt_tokens": 812},
+            },
+        ),
         httpx2.Response(400),
     ]
 
@@ -416,11 +426,11 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
     assert (refused.vector, refused.call) == (None, None)
 
 
-async def test_the_live_provider_refusal_leaves_a_page_unrankable_and_uncharged() -> None:
-    """The refusal DeepInfra returned for every page image in runs 38653681585 and
-    38657402822, replayed through the production route: the page gets no vector, no
-    call is charged, the request was the passage-role image the vendor documents, and
-    the run's later pages are not sent to a route that refuses images."""
+async def test_a_route_that_refuses_images_leaves_a_page_unrankable_and_uncharged() -> None:
+    """A model that refuses image input — the shape the previous provider returned for every
+    page image in runs 38653681585 and 38657402822 — replayed through the production route:
+    the page gets no vector, no call is charged, the request was the document-role page the
+    gateway is sent, and the run's later pages are not sent to a route that refuses images."""
     import json
 
     import httpx2
@@ -430,7 +440,7 @@ async def test_the_live_provider_refusal_leaves_a_page_unrankable_and_uncharged(
     sent: list[dict[str, Any]] = []
     refusal = {
         "error": {
-            "message": "Model nvidia/llama-nemotron-embed-vl-1b-v2 does not accept image input",
+            "message": "Model cohere/embed-5-fast does not accept image input",
             "type": "invalid_request_error",
             "param": "messages",
             "code": None,
@@ -441,10 +451,8 @@ async def test_the_live_provider_refusal_leaves_a_page_unrankable_and_uncharged(
         sent.append(json.loads(request.content))
         return httpx2.Response(405, json=refusal)
 
-    model = "nvidia/llama-nemotron-embed-vl-1b-v2"
-    embed_page = ingest.build_page_embedder(
-        _visual(respond, model=model, base_url="https://api.deepinfra.com/v1/inference"), model
-    )
+    model = "cohere/embed-5-fast"
+    embed_page = ingest.build_page_embedder(_visual(respond, model=model), model)
     assert embed_page is not None
 
     refused = await embed_page(png(), "a page")
@@ -454,8 +462,8 @@ async def test_the_live_provider_refusal_leaves_a_page_unrankable_and_uncharged(
     assert (not_sent.vector, not_sent.call) == (None, None)
     # The model refuses images, not this page: the run stops sending them after the first.
     [body] = sent
-    assert body["input_type"] == "passage"
-    assert [part["type"] for part in body["input"][0]] == ["image_url", "text"]
+    assert body["input_type"] == "search_document"
+    assert [part["type"] for part in body["input"][0]["content"]] == ["image_url", "text"]
 
 
 async def test_a_page_specific_refusal_does_not_stop_the_runs_other_pages() -> None:
@@ -465,7 +473,14 @@ async def test_a_page_specific_refusal_does_not_stop_the_runs_other_pages() -> N
 
     answers = [
         httpx2.Response(400, json={"error": {"message": "image too large"}}),
-        httpx2.Response(200, json={"embeddings": [_page_vector(0.5, 0.25)], "input_tokens": 812}),
+        httpx2.Response(
+            200,
+            json={
+                "model": "vendor/visual-embedder",
+                "data": [{"index": 0, "embedding": _page_vector(0.5, 0.25)}],
+                "usage": {"prompt_tokens": 812},
+            },
+        ),
     ]
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
@@ -502,7 +517,14 @@ async def test_an_unavailable_route_leaves_only_that_page_unrankable() -> None:
     answers: list[httpx2.Response | Exception] = [
         httpx2.ReadTimeout("the route did not answer"),
         httpx2.Response(503, json={"error": "overloaded"}),
-        httpx2.Response(200, json={"embeddings": [_page_vector(0.5, 0.25)], "input_tokens": 812}),
+        httpx2.Response(
+            200,
+            json={
+                "model": "vendor/visual-embedder",
+                "data": [{"index": 0, "embedding": _page_vector(0.5, 0.25)}],
+                "usage": {"prompt_tokens": 812},
+            },
+        ),
     ]
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
@@ -551,7 +573,14 @@ async def test_a_page_vector_the_schema_cannot_store_leaves_the_page_unrankable(
     from tests.eulen.knowledge.ingestion.conftest import png
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json={"embeddings": [broken], "input_tokens": 812})
+        return httpx2.Response(
+            200,
+            json={
+                "model": "vendor/visual-embedder",
+                "data": [{"index": 0, "embedding": broken}],
+                "usage": {"prompt_tokens": 812},
+            },
+        )
 
     embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
     assert embed_page is not None

@@ -7,9 +7,9 @@ uv run python -m tools.thinking_subagent ingest --split primary
 
 **Why a sub-agent rather than a third purchased model.** Founder decision, 2026-09-20
 (`eval/thinking/PREREGISTRATION.md` §12b): the third judgment source is an independent
-Claude sub-agent launched inside the working session, and no DeepInfra credit is spent on
+Claude sub-agent launched inside the working session, and no provider credit is spent on
 a Claude model. It costs nothing on the provider, and it is genuinely independent of both
-DeepInfra-hosted judges.
+provider-hosted judges.
 
 **Blinding is structural here, not a promise.** A packet carries an opaque `candidate_id`
 and nothing else that could identify an arm: no effort value, no arm name, no unit key, no

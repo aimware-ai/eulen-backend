@@ -123,7 +123,7 @@ def settings_snapshot(settings: AppSettings) -> dict[str, Any]:
         "retrieval_enrichment_grace_seconds": settings.retrieval_enrichment_grace_seconds,
         "retrieval_top_k": settings.retrieval_top_k,
         "retrieval_reranker_model": settings.retrieval_reranker_model,
-        "retrieval_reranker_base_url": settings.retrieval_reranker_base_url,
+        "model_gateway_base_url": settings.model_gateway_base_url,
         "retrieval_reranker_timeout_seconds": settings.retrieval_reranker_timeout_seconds,
         "arabic_verification_ratio": settings.arabic_verification_ratio,
         "fetch_user_agent": settings.fetch_user_agent,

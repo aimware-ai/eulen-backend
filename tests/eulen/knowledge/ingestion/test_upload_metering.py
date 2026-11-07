@@ -28,7 +28,12 @@ class Credits:
     or a catalog that prices no vendor at all."""
 
     def __init__(self, *, prices_vendors: bool = True) -> None:
-        self.meter = Meter(default_catalog(), provider="deepinfra", service_tier="standard")
+        self.meter = Meter(
+            default_catalog(),
+            provider="deepseek",
+            service_tier="standard",
+            providers={"openai/whisper-large-v3-turbo": "openrouter"},
+        )
         self._prices = prices_vendors
 
     def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:

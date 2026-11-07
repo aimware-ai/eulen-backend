@@ -9,7 +9,7 @@ from __future__ import annotations
 import zlib
 from dataclasses import dataclass
 
-from .actions import cost_table
+from .actions import DEFAULT_MESSAGE, cost_table, default_message_tokens
 from .aggregate import ConcurrencyEstimate, capacity_multiplier_needed, estimate_peak_concurrency
 from .config import EulenEconomicConfig, ProviderName
 from .growth import (
@@ -70,28 +70,28 @@ def scenario_cost_and_capacity(config: EulenEconomicConfig, label: str) -> CostA
 
 
 # ---------------------------------------------------------------------------
-# Scenario 2: provider switch (DeepInfra vs RunPod), same everything else
+# Scenario 2: provider switch (DeepSeek vs RunPod), same everything else
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class ProviderSwitchScenario:
-    deepinfra: CostAndCapacityScenario
+    deepseek: CostAndCapacityScenario
     runpod: CostAndCapacityScenario
-    baseline_cost_ratio_runpod_to_deepinfra: float
+    baseline_cost_ratio_runpod_to_deepseek: float
 
 
 def scenario_provider_switch(config: EulenEconomicConfig) -> ProviderSwitchScenario:
-    di_config = config.with_provider(ProviderName.DEEPINFRA)
+    di_config = config.with_provider(ProviderName.DEEPSEEK)
     rp_config = config.with_provider(ProviderName.RUNPOD)
-    di = scenario_cost_and_capacity(di_config, "deepinfra")
+    di = scenario_cost_and_capacity(di_config, "deepseek")
     rp = scenario_cost_and_capacity(rp_config, "runpod")
     ratio = (
-        rp.cost_table["low_reasoning_message"]["dollar_cost"]
-        / di.cost_table["low_reasoning_message"]["dollar_cost"]
+        rp.cost_table[DEFAULT_MESSAGE.value]["dollar_cost"]
+        / di.cost_table[DEFAULT_MESSAGE.value]["dollar_cost"]
     )
     return ProviderSwitchScenario(
-        deepinfra=di, runpod=rp, baseline_cost_ratio_runpod_to_deepinfra=ratio
+        deepseek=di, runpod=rp, baseline_cost_ratio_runpod_to_deepseek=ratio
     )
 
 
@@ -204,7 +204,7 @@ class PriceSensitivityScenario:
     """
 
     multipliers: list[float]
-    credits_per_medium_turn: dict[float, float]
+    credits_per_default_turn: dict[float, float]
     turns_per_5d_window: dict[float, dict[str, float]]
     worst_case_monthly_cogs_usd: dict[float, dict[str, float]]
 
@@ -215,7 +215,7 @@ def scenario_price_sensitivity(
 ) -> PriceSensitivityScenario:
     if not multipliers:
         multipliers = [0.25, 0.5, 1.0, 2.0, 4.0]
-    pricing = config.deepinfra_pricing
+    pricing = config.deepseek_pricing
     credits: dict[float, float] = {}
     turns: dict[float, dict[str, float]] = {}
     worst: dict[float, dict[str, float]] = {}
@@ -223,7 +223,7 @@ def scenario_price_sensitivity(
         cached = pricing.cached_input_price_per_million
         swept = config.model_copy(
             update={
-                "deepinfra_pricing": pricing.model_copy(
+                "deepseek_pricing": pricing.model_copy(
                     update={
                         "input_price_per_million": pricing.input_price_per_million * multiplier,
                         "output_price_per_million": pricing.output_price_per_million * multiplier,
@@ -234,7 +234,7 @@ def scenario_price_sensitivity(
                 )
             }
         )
-        per_turn = cost_table(swept)["medium_reasoning_message"]["credit_cost"]
+        per_turn = cost_table(swept)[DEFAULT_MESSAGE.value]["credit_cost"]
         capacities = all_tier_capacities(swept)
         credits[multiplier] = per_turn
         turns[multiplier] = {
@@ -246,7 +246,7 @@ def scenario_price_sensitivity(
         }
     return PriceSensitivityScenario(
         multipliers=list(multipliers),
-        credits_per_medium_turn=credits,
+        credits_per_default_turn=credits,
         turns_per_5d_window=turns,
         worst_case_monthly_cogs_usd=worst,
     )
@@ -366,8 +366,7 @@ def scenario_exam_period_concurrency(
     avg_session_duration_seconds: float = 600.0,  # ASSUMED: 10-minute session
     assumed_capacity_tokens_per_second: float | None = None,
 ) -> ConcurrencyScenario:
-    low_tokens = config.actions.low
-    avg_session_total_tokens = float(low_tokens.input_tokens + low_tokens.output_tokens) * 3
+    avg_session_total_tokens = float(default_message_tokens(config)) * 3
     # ASSUMED: ~3 messages per session as a rough session-shape proxy.
 
     estimate = estimate_peak_concurrency(
@@ -464,7 +463,7 @@ class FullScenarioSuite:
 def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenarioSuite:
     cfg = config or default_config()
 
-    baseline = scenario_cost_and_capacity(cfg, "baseline_deepinfra")
+    baseline = scenario_cost_and_capacity(cfg, "baseline_deepseek")
     provider_switch = scenario_provider_switch(cfg)
     usage_stress = scenario_usage_stress(cfg)
     deep_research_on_mach = scenario_feature_eligibility(cfg, "deep_research", "mach")

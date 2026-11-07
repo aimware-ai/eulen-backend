@@ -55,7 +55,7 @@ from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.ledger import Reservation, reservation_for
-from eulen.accounts.metering import MESSAGE_ACTION
+from eulen.accounts.metering import Action
 from eulen.accounts.models import User
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
@@ -583,8 +583,9 @@ async def _start(
 
     admission = await runtime.metered.credits.reserve(
         subscription,
-        action=MESSAGE_ACTION[author.reasoning_default],
+        action=Action.REASONING_MESSAGE,
         now=datetime.now(UTC),
+        reasoning_level=runtime.metered.client.levels.resolve(author.reasoning_default),
     )
     if admission.reservation is None:
         return refusal_error(admission)

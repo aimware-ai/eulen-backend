@@ -116,7 +116,7 @@ FREE_MODEL = """
 schema = 1
 
 [[model]]
-provider = "deepinfra"
+provider = "deepseek"
 model = "free-model"
 service_tier = "standard"
 kind = "chat"

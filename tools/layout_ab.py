@@ -62,7 +62,6 @@ from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import GenerationStream
 from eulen.data.engine import Database
 from eulen.inference import context as context_module
-from eulen.inference.reasoning import WIRE_EFFORT
 from eulen.inference.runtime import build_inference_runtime
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge.passages import GROUNDING_OPEN
@@ -317,7 +316,7 @@ async def sweep(
             "resumed_from_units": len(done),
             "seed": seed,
             "concurrency": concurrency,
-            "dial": thinking_effort.DIAL.value,
+            "dial": thinking_effort.DIAL,
             "model": settings.inference_model,
             "failures": failures,
         }
@@ -357,7 +356,7 @@ async def sweep(
 
                 # The wire effort the production default resolves to through `LADDER`,
                 # so both arms sit at the setting students actually get (§9.5).
-                production_arm = ArmEffort(WIRE_EFFORT[thinking_effort.DIAL].value)
+                production_arm = ArmEffort(thinking_effort.DIAL)
 
                 def build(layout: str) -> LayoutRunner:
                     return LayoutRunner(

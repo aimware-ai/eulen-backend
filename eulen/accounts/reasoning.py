@@ -1,143 +1,108 @@
-"""The effort vocabulary beneath metering and inference (§9.5, §32.34).
+"""Reasoning levels: exactly what the served model supports (§9.5, §32.34).
 
-**Three vocabularies, deliberately kept apart.** `ReasoningTemperature` (in this package,
-because it is a stored user preference) is what a student picks — Low, Medium, High.
-`ReasoningRung` here is Eulen's full ladder, which has a fourth rung beneath those three
-for internal work. `ReasoningEffort` is what goes on the wire. `LADDER` is the only place
-the last two meet, and `WIRE_EFFORT` derives the student-facing subset from it.
+**The provider decides the set, not a fixed Eulen ladder.** [DECIDED — founder, 2026-11-07]
+A level is the literal value sent as `reasoning_effort`, and the levels a deployment offers
+are the ones its served model accepts, declared once in configuration
+(`config.base.inference_reasoning_levels`) and compared with the provider's own catalogue at
+readiness (`inference.client.InferenceClient.probe`). Nothing in the product names a level
+the configuration does not list, so a model that accepts different levels is a configuration
+change rather than a code change, and no level is ever sent that the model silently treats as
+another one.
 
 **Why the vocabulary lives here rather than in inference (B10).** A hold is priced before a
-turn runs, so `eulen.accounts.pricing.holds` needs each dial's wire effort, while
-`eulen.inference` needs the same table to decide what to send. Whoever owned it, one of the
-two would import upward. It lives beside `ReasoningTemperature` because that is the stored
-preference it is derived from, and both layers import it downward.
+turn runs, so `eulen.accounts.pricing.holds` needs the level a turn will be sent at, while
+`eulen.inference` needs the same set to decide what to send. Whoever owned it, one of the two
+would import upward, so it lives beneath both.
 
-**Every rung sits one step above the wire state of the same name.** Off→`low`,
-Low→`medium`, Medium→`high`, High→`max`. **[DECIDED — founder, 2026-08-25]** Two things
-follow, and both are enforced by test rather than by this paragraph:
-
-- **Eulen never sends `none`.** There is no reasoning level at which the model does not
-  think — not under that name, not under "off", not under any equivalent. The route's
-  floor is a state this product does not use.
-- **The internal rung is not exposed to users.** It exists for the router, the
-  memory-lifecycle judge and title generation, and it appears in no API response, no
-  preference and no stored column. That is why `effort_for` takes a `purpose` as well as
-  a temperature: the purpose decides whether the dial is consulted at all.
-
-**Why the offset, rather than aligning the names.** The route's own floor is `none`, and
-the rung above it is `low`. Aligning Eulen's Low with the route's `low` would put a
-student's cheapest *paid* turn on the same setting as an internal classifier, and would
-leave the ladder's bottom rung with nowhere to go but `none` — a state the product does
-not want at all. Shifting the whole ladder up by one keeps four distinct behaviours, keeps
-the internal rung strictly cheaper than anything a student selects, and keeps `none`
-unused.
-
-**What the route actually accepts, measured rather than assumed.** §9.3 recorded the
-vocabulary as `off | low | high | max` on the evidence of DeepSeek's published
-integration. The route Eulen calls rejects `off` outright with a `422` naming its accepted
-set: `none | minimal | low | medium | high | xhigh | max`. The rejection arrives *before*
-the balance check, so it is a fact about the contract rather than an artefact of an
-unfunded account, and `tests/eulen/inference/test_live_provider.py` reproduces it against
-the live endpoint. `minimal` and `xhigh` are unused rungs between the ones Eulen occupies.
+**One set, two kinds of caller.** A student chooses a level for their own turns, within what
+their tier permits (`entitlements.permitted_levels`). Eulen's own calls — the router, the
+memory judge, titling — and the background work a student caused but did not set a level for
+run at the configured internal level. That is why `inference.reasoning.effort_for` takes a
+purpose as well as a level.
 """
 
 from __future__ import annotations
 
-from enum import StrEnum
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Final
 
-from eulen.accounts.models import ReasoningTemperature
+from config.base import AppSettings
+
+NONE: Final = "none"
+"""The level that switches thinking off. Providers list it apart from their thinking efforts
+(DeepSeek's `effort.supported_levels` omits it), so readiness exempts it from the comparison
+with the provider's catalogue."""
 
 
-class ReasoningEffort(StrEnum):
-    """The wire vocabulary Eulen sends — the literal strings the route validates against.
+class UnsupportedReasoningLevelError(ValueError):
+    """A level the served model does not accept was asked for.
 
-    **Member names are the provider's values, exactly.** There is no translation to
-    reconcile: a reader comparing this file against the route's accepted set is comparing
-    like with like. Eulen's own four rungs are named on `LADDER` below, which is where the
-    two vocabularies meet.
-
-    The route accepts three states that are deliberately absent here. `minimal` and
-    `xhigh` are unused rungs between the ones Eulen occupies. **`none` is excluded by
-    decision, not by omission** — see `LADDER`.
+    Raised at the API boundary as the request's own validation failure, never mapped onto
+    a neighbouring level: a level that silently became another would be a setting that means
+    something other than what the student chose.
     """
 
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    MAX = "max"
+    def __init__(self, level: str, levels: Sequence[str]) -> None:
+        self.level = level
+        self.levels = tuple(levels)
+        super().__init__(f"Reasoning level {level!r} is not one of {list(levels)}.")
 
 
-class ReasoningRung(StrEnum):
-    """Eulen's four rungs: one internal, three a student can pick (§9.5).
+@dataclass(frozen=True, slots=True)
+class ReasoningLevels:
+    """The served model's levels, least to most intensive, with the two the product names."""
 
-    `OFF` is the internal rung — the router, the memory-lifecycle judge and title
-    generation — and it is **not exposed to users**: it appears in no API response, no
-    preference, and no stored column. `ReasoningTemperature` in `accounts` is the
-    user-facing subset, and it has three members precisely because this has four.
+    levels: tuple[str, ...]
+    default: str
+    """Where a student starts, and what a stored level the model no longer accepts reads as."""
 
-    Kept apart from `ReasoningEffort` because they answer different questions. This is
-    *how hard Eulen asked the model to think*; that is *what went on the wire*. Collapsing
-    them is what makes a mapping change look like a rename.
-    """
+    internal: str
+    """What Eulen's own calls run at."""
 
-    OFF = "off"
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
+    def __post_init__(self) -> None:
+        if not self.levels or len(set(self.levels)) != len(self.levels):
+            raise ValueError(f"Reasoning levels must be distinct and non-empty: {self.levels}")
+        for level in (self.default, self.internal):
+            if level not in self.levels:
+                raise UnsupportedReasoningLevelError(level, self.levels)
+
+    def require(self, level: str) -> str:
+        """`level`, if the served model accepts it; `UnsupportedReasoningLevelError` if not."""
+        if level not in self.levels:
+            raise UnsupportedReasoningLevelError(level, self.levels)
+        return level
+
+    def resolve(self, stored: str | None) -> str:
+        """The level a stored preference means today.
+
+        `None` is a student who never chose, and reads as the default. A stored level the
+        served model no longer accepts — the model changed underneath it — also reads as the
+        default, and the stored value is left alone so that a model that accepts it again
+        restores the student's own choice.
+        """
+        if stored is None or stored not in self.levels:
+            return self.default
+        return stored
+
+    @property
+    def thinking(self) -> tuple[str, ...]:
+        """The levels at which the model thinks — every level but `none`."""
+        return tuple(level for level in self.levels if level != NONE)
 
 
-LADDER: Final[dict[ReasoningRung, ReasoningEffort]] = {
-    ReasoningRung.OFF: ReasoningEffort.LOW,
-    ReasoningRung.LOW: ReasoningEffort.MEDIUM,
-    ReasoningRung.MEDIUM: ReasoningEffort.HIGH,
-    ReasoningRung.HIGH: ReasoningEffort.MAX,
-}
-"""Every rung sits **one step above** the wire state of the same name (§9.5, §32.34).
-
-**[DECIDED — founder, 2026-08-25]** Off→`low`, Low→`medium`, Medium→`high`, High→`max`.
-
-Two properties, and both are load-bearing rather than incidental:
-
-1. **`none` is never sent, by anything.** Eulen has no reasoning level at which the model
-   does not think — not as a user-facing option under any name, and not on the internal
-   rung either. The route's floor is a state this product does not use.
-2. **The offset is uniform.** Every rung is exactly one wire state above its namesake, so
-   the ladder is a shift rather than four independent choices, and the internal rung is
-   the one below the cheapest a student can select. `tests/eulen/inference/test_reasoning.py`
-   asserts both against the enums rather than against this paragraph.
-
-A table rather than index arithmetic, so a future rung is a line somebody writes and
-reviews instead of an offset that silently moves everything.
-"""
-
-WIRE_EFFORT: Final[dict[ReasoningTemperature, ReasoningEffort]] = {
-    ReasoningTemperature.LOW: LADDER[ReasoningRung.LOW],
-    ReasoningTemperature.MEDIUM: LADDER[ReasoningRung.MEDIUM],
-    ReasoningTemperature.HIGH: LADDER[ReasoningRung.HIGH],
-}
-"""The dial's three positions, resolved through `LADDER` rather than restated.
-
-Derived deliberately: a second literal table would be a second place the mapping lives,
-and the day the two disagree is the day a student's setting means something other than
-what the ladder says. What this type adds is the *user-facing* domain — a dial position
-rather than a rung — so a caller holding a stored preference never has to know the
-internal rung exists.
-"""
-
-INTERNAL_EFFORT: Final[ReasoningEffort] = LADDER[ReasoningRung.OFF]
-"""What the internal purposes run at (§9.5, §32.34).
-
-The rung below the cheapest a student can select, which is what "reasoning is pure waste
-on a classifier" buys once `none` is off the table: a router still costs something, and
-it costs strictly less than any turn a student pays for.
-"""
+def reasoning_levels(settings: AppSettings) -> ReasoningLevels:
+    """The deployment's levels, from the settings surface."""
+    return ReasoningLevels(
+        levels=tuple(settings.inference_reasoning_levels),
+        default=settings.inference_default_reasoning_level,
+        internal=settings.inference_internal_reasoning_level,
+    )
 
 
 __all__ = [
-    "INTERNAL_EFFORT",
-    "LADDER",
-    "WIRE_EFFORT",
-    "ReasoningEffort",
-    "ReasoningRung",
+    "NONE",
+    "ReasoningLevels",
+    "UnsupportedReasoningLevelError",
+    "reasoning_levels",
 ]

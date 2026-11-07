@@ -86,7 +86,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     would assert nothing.
     """
     idle = MATRIX[Tier.IDLE]
-    assert idle.reasoning_ceiling is ReasoningCeiling.MEDIUM
+    assert idle.reasoning_ceiling is ReasoningCeiling.BELOW_HIGHEST
     assert idle.queue_priority is QueuePriority.STANDARD
     assert idle.deep_research is DeepResearchAccess.NONE
     assert idle.council is False
@@ -100,7 +100,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert idle.writer is WriterAccess.DOCUMENT
 
     mach = MATRIX[Tier.MACH]
-    assert mach.reasoning_ceiling is ReasoningCeiling.HIGH
+    assert mach.reasoning_ceiling is ReasoningCeiling.ALL
     assert mach.queue_priority is QueuePriority.PRIORITY
     assert mach.deep_research is DeepResearchAccess.LIMITED
     assert mach.council is False
@@ -115,7 +115,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert mach.writer is WriterAccess.STRUCTURED
 
     escape = MATRIX[Tier.ESCAPE]
-    assert escape.reasoning_ceiling is ReasoningCeiling.HIGH
+    assert escape.reasoning_ceiling is ReasoningCeiling.ALL
     assert escape.queue_priority is QueuePriority.HIGHEST
     assert escape.deep_research is DeepResearchAccess.FULL
     assert escape.council is True
@@ -230,8 +230,9 @@ def test_capacities_match_the_decided_values() -> None:
     # Re-decided 2026-09-27 with the fixed-dollar credit (1 credit = $0.001): the general
     # windows are sized to a paid tier's worst month costing half its price, and the
     # web-search windows keep the calls each tier bought (`tests/config/test_worst_case.py`).
+    # Idle's general windows were re-decided 2026-11-07 against its $1.00 average budget.
     expected = {
-        Tier.IDLE: ((123, 400), (13, 45)),
+        Tier.IDLE: ((69, 225), (13, 45)),
         Tier.MACH: ((203, 660), (34, 112)),
         Tier.ESCAPE: ((627, 2040), (83, 270)),
     }

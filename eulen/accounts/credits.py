@@ -81,7 +81,6 @@ from eulen.accounts.ledger import (
 )
 from eulen.accounts.metering import (
     ACTION_POOL,
-    MESSAGE_DIAL,
     AbsorbedCause,
     Action,
     Attribution,
@@ -93,7 +92,6 @@ from eulen.accounts.metering import (
     Pool,
     Window,
 )
-from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.movements import Movements
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
 from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergences
@@ -326,7 +324,8 @@ class CreditService:
         self._fuse = SpendFuse(
             engine.connection,
             {account: Decimal(str(usd)) for account, usd in settings.spend_ceilings_usd.items()},
-            accounts=frozenset(vendor.value for vendor in Vendor) | {settings.inference_provider},
+            accounts=frozenset(vendor.value for vendor in Vendor)
+            | {settings.inference_provider, settings.model_gateway_provider},
         )
 
     @property
@@ -353,10 +352,15 @@ class CreditService:
         """The company-wide daily ceiling per billing account (§18.9)."""
         return self._fuse
 
-    def spend_account(self, vendor: Vendor | None) -> str:
-        """The billing account a call is counted under: its vendor, or — for a model, an
-        embedding or a transcription — the deployment's inference provider."""
-        return self._settings.inference_provider if vendor is None else vendor.value
+    def spend_account(self, vendor: Vendor) -> str:
+        """The billing account a vendor call is counted under."""
+        return vendor.value
+
+    def model_account(self, model: str) -> str:
+        """The billing account a call to `model` is counted under: the provider that bills
+        it — the chat model's own lab, or the gateway for every other model
+        (`eulen.accounts.pricing.routes`)."""
+        return self._meter.provider_for(model)
 
     @property
     def settings(self) -> AppSettings:
@@ -381,13 +385,13 @@ class CreditService:
             raise UnpricedError("No inference model is configured, so no turn can be priced.")
         return self._meter.model_price(model, at)
 
-    def turn_hold(self, action: Action, at: datetime) -> Decimal:
-        """What a chat turn at `action`'s dial holds before it starts (§18.5)."""
-        return self._holds.turn(self.model_price(at), MESSAGE_DIAL[action])
+    def turn_hold(self, level: str, at: datetime) -> Decimal:
+        """What a chat turn at reasoning `level` holds before it starts (§18.5)."""
+        return self._holds.turn(self.model_price(at), level)
 
-    def typical_turn(self, dial: ReasoningTemperature, at: datetime) -> Decimal | None:
-        """What a turn at `dial` usually costs, for §18.8's disclosure."""
-        return self._holds.typical_turn(self.model_price(at), dial)
+    def typical_turn(self, level: str, at: datetime) -> Decimal | None:
+        """What a turn at reasoning `level` usually costs, for §18.8's disclosure."""
+        return self._holds.typical_turn(self.model_price(at), level)
 
     def vendor_credits(self, vendor: Vendor, units: int, at: datetime) -> Decimal:
         """What `units` of `vendor` cost in credits at `at` — known exactly beforehand."""
@@ -436,11 +440,12 @@ class CreditService:
         now: datetime,
         hold: Decimal | None = None,
         reservation_id: uuid.UUID | None = None,
+        reasoning_level: str | None = None,
     ) -> Admission:
         """Admit or refuse one metered action, holding `hold` credits (§18.5).
 
-        A chat message holds its dial's measured 95th-percentile turn when `hold` is not
-        given (`eulen.accounts.pricing.holds`); every other action states its hold, because only
+        A chat message holds its `reasoning_level`'s measured 95th-percentile turn when `hold` is
+        not given (`eulen.accounts.pricing.holds`); every other action states its hold, because only
         the caller knows the work it is about to bound — a web search's exact vendor price,
         Council's nine calls, Deep Research's first step and its report.
 
@@ -469,9 +474,11 @@ class CreditService:
             return Admission(reservation=None, refusal=Refusal.NOT_ENTITLED, usage=usage)
 
         if hold is None:
-            if action not in MESSAGE_DIAL:
+            if action is not Action.REASONING_MESSAGE:
                 raise ValueError(f"{action.value} states its hold; only a message has a default.")
-            hold = self.turn_hold(action, now)
+            if reasoning_level is None:
+                raise ValueError("A message's default hold is its reasoning level's turn.")
+            hold = self.turn_hold(reasoning_level, now)
         if hold <= 0:
             raise ValueError("A hold is positive: an action that costs nothing is not metered.")
 
@@ -672,10 +679,11 @@ class CreditService:
                     usd=priced.usd,
                     credits=priced.credits,
                     occurred_at=call.occurred_at,
-                    provider=self._settings.inference_provider,
+                    provider=self._meter.provider_for(call.model_requested),
                     model_requested=call.model_requested,
                     model_served=priced.model_served,
                     service_tier=self._settings.inference_service_tier,
+                    reasoning_level=call.reasoning_level,
                     served_model_priced=priced.served_model_priced,
                     input_tokens=call.input_tokens,
                     cached_input_tokens=call.cached_input_tokens,
@@ -728,7 +736,7 @@ class CreditService:
                     usd=usd,
                     credits=charge_credits(usd),
                     occurred_at=use.occurred_at,
-                    provider=self._settings.inference_provider,
+                    provider=self._meter.provider_for(use.model),
                     model_requested=use.model,
                     model_served=use.model,
                     service_tier=self._settings.inference_service_tier,
@@ -1182,7 +1190,8 @@ class CreditService:
                     output_tokens=call.output_tokens,
                 ),
                 real_cost_usd=priced.usd,
-                provider=self._settings.inference_provider,
+                reasoning_level=call.reasoning_level,
+                provider=self._meter.provider_for(call.model_requested),
                 model=priced.model_served,
                 price_version=priced.price_version,
             )
@@ -1312,6 +1321,8 @@ class CreditService:
                 thread_depth=dims.thread_depth,
                 language=dims.language,
                 passage_count=dims.passage_count,
+                turn_reasoning_level=dims.reasoning_level,
+                reasoning_level=line.reasoning_level,
                 provider=line.provider,
                 model=line.model_served,
                 price_version=line.price_version,
@@ -1334,10 +1345,16 @@ class CreditService:
         for event in events:
             if event.real_cost_usd is None:
                 continue
-            vendor = event.measure.vendor if isinstance(event.measure, VendorMeasure) else None
-            await self._fuse.spend(
-                self.spend_account(vendor), event.real_cost_usd, event.occurred_at
-            )
+            # A vendor call counts against its vendor; a model call against the provider
+            # that billed it, which every model event names (`price_calls`, `price_audio`,
+            # `record_platform_call`).
+            if isinstance(event.measure, VendorMeasure):
+                account = self.spend_account(event.measure.vendor)
+            elif event.provider is not None:
+                account = event.provider
+            else:  # pragma: no cover — every model event is built with its provider
+                raise ValueError("A priced model event names the provider that billed it.")
+            await self._fuse.spend(account, event.real_cost_usd, event.occurred_at)
         await self._stream.record(*events)
 
 

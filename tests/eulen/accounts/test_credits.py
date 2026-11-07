@@ -53,7 +53,7 @@ from eulen.data.redis import RedisConnection
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
-CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+CHAT_MODEL = "deepseek-flash"
 """The catalogued chat model — what a deployment's `INFERENCE_MODEL` names."""
 
 
@@ -217,7 +217,7 @@ def _catalog_with_an_unmeasured_chat_model() -> PriceCatalog:
         CATALOG_PATH.read_text(encoding="utf-8")
         + f"""
 [[model]]
-provider = "deepinfra"
+provider = "deepseek"
 model = "{UNCALIBRATED_MODEL}"
 service_tier = "standard"
 kind = "chat"
@@ -322,10 +322,10 @@ async def test_a_message_holds_its_dials_calibrated_hold(
     subscription = plan(student)
     now = datetime.now(UTC)
     before = await _remaining_5h(metering, database, subscription, now)
-    admission = await metering.reserve(subscription, action=Action.HIGH_REASONING_MESSAGE, now=now)
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
     after = await _remaining_5h(metering, database, subscription, now)
 
-    expected = metering.turn_hold(Action.HIGH_REASONING_MESSAGE, now)
+    expected = metering.turn_hold(Action.REASONING_MESSAGE, now)
     assert admission.reservation is not None
     assert admission.reservation.credits == expected
     assert expected == expected.to_integral_value() and expected > 0
@@ -399,8 +399,8 @@ async def test_an_exhausted_window_says_which_one_when_and_what_was_needed(
     instant, what the action needed, and whether overage is on offer."""
     subscription = plan(student, Tier.IDLE)
     now = datetime.now(UTC)
-    hold = Decimal("61.5")
-    for _ in range(2):  # Idle's 5-hour window is 123 credits.
+    hold = Decimal("34.5")
+    for _ in range(2):  # Idle's 5-hour window is 69 credits.
         admitted = await metering.reserve(
             subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=hold
         )
@@ -415,7 +415,7 @@ async def test_an_exhausted_window_says_which_one_when_and_what_was_needed(
     assert blocked.overage_available is True
     error = refusal_error(blocked)
     assert error.details is not None
-    assert error.details["needed_credits"] == "61.5"
+    assert error.details["needed_credits"] == "34.5"
 
 
 async def test_an_action_larger_than_the_window_is_not_reported_as_exhaustion(
@@ -520,9 +520,7 @@ async def test_a_turn_is_charged_exactly_what_its_calls_cost(
     answer = call(10_000, 5_000, at=now)
     before = await _remaining_5h(metering, database, subscription, now)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         settlement = await metering.settle(
             session,
@@ -553,9 +551,7 @@ async def test_a_turn_that_cost_more_than_it_held_is_charged_the_difference(
     answer = call(60_000, 30_000, at=now)
     before = await _remaining_5h(metering, database, subscription, now)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.LOW_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         settlement = await metering.settle(
             session,
@@ -581,9 +577,7 @@ async def test_eulens_own_regeneration_is_absorbed_not_charged(
     answer, regeneration = call(10_000, 5_000, at=now), call(10_000, 5_000, at=now)
     before = await _remaining_5h(metering, database, subscription, now)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         settlement = await metering.settle(
             session,
@@ -620,9 +614,7 @@ async def test_a_turns_retention_pays_for_its_post_turn_work_and_the_rest_return
     judge = call(2_000, 500, at=now, purpose=Purpose.MEMORY_LIFECYCLE)
     before = await _remaining_5h(metering, database, subscription, now)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         settlement = await metering.settle(
             session,
@@ -668,9 +660,7 @@ async def test_post_turn_work_is_marked_whatever_its_purpose_says(
     answer = call(10_000, 5_000, at=now)
     embedding = call(120, 0, at=now, purpose=ComputePurpose.EMBEDDING)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         await metering.settle(
             session,
@@ -703,9 +693,7 @@ async def test_a_failed_operation_never_leaves_a_student_charged(
     now = datetime.now(UTC)
     before = await _remaining_5h(metering, database, subscription, now)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.HIGH_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         returned = await metering.release(
             session,
@@ -735,9 +723,7 @@ async def test_a_settled_action_cannot_then_be_released(
     subscription = plan(student)
     now = datetime.now(UTC)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.LOW_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         await metering.settle(
             session,
@@ -763,9 +749,7 @@ async def test_work_reported_after_a_release_is_eulens(
     now = datetime.now(UTC)
     before = await _remaining_5h(metering, database, subscription, now)
     async with database.session() as session:
-        admission = await metering.reserve(
-            subscription, action=Action.LOW_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         await metering.release(session, subscription, reservation=admission.reservation, at=now)
         late = await metering.settle(
@@ -822,7 +806,7 @@ async def test_work_that_reports_after_a_swept_hold_resolves_its_unaccounted_bou
     """
     subscription = plan(student, Tier.IDLE)
     now = datetime.now(UTC)
-    admission = await metering.reserve(subscription, action=Action.LOW_REASONING_MESSAGE, now=now)
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
     assert admission.reservation is not None
     lease = timedelta(seconds=api_settings.metering_concurrency_lease_seconds + 60)
     assert await metering.release_stranded(datetime.now(UTC) + lease) == 1
@@ -859,7 +843,7 @@ async def test_a_rung_call_on_an_open_action_is_charged_at_settlement(
     subscription = plan(student)
     now = datetime.now(UTC)
     rung = call(3_000, 0, at=now, purpose=ComputePurpose.EMBEDDING)
-    admission = await metering.reserve(subscription, action=Action.LOW_REASONING_MESSAGE, now=now)
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
     assert admission.reservation is not None
     await metering.record_use(reservation_id=admission.reservation.id, call=rung)
     async with database.session() as session:
@@ -976,7 +960,7 @@ async def test_a_platform_call_touches_no_bucket_and_no_ledger_row(
     measured = (
         ModelCall(
             purpose=ComputePurpose.RERANKING,
-            model_requested="Qwen/Qwen3-Reranker-0.6B",
+            model_requested="cohere/rerank-5-fast",
             occurred_at=now,
             input_tokens=217,
         )
@@ -1004,9 +988,7 @@ async def test_eulen_absorbs_failures_only_up_to_its_budget(
     failed = call(10_000, 5_000, at=now)
     async with database.session() as session:
         assert await metering.absorbed_remaining(session, subscription, now) == budget
-        admission = await metering.reserve(
-            subscription, action=Action.LOW_REASONING_MESSAGE, now=now
-        )
+        admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert admission.reservation is not None
         await metering.release(
             session,

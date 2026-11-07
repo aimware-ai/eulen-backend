@@ -22,12 +22,12 @@ small balance from starting a turn they could afford. The process therefore says
 starts beside such a model (`eulen.accounts.credits`), because nothing else would: a hold at its
 hard bound never overruns, so §25.3's overrun rate cannot notice it.
 
-**A record belongs to a configuration, not only to a model.** What a turn costs is decided by
-more than the model's name: the context budget, the output bounds, the ladder, the retrieval
-models and the modules that author or size what is sent. A record therefore carries the
-`inputs` it was measured under — `serving_configuration`'s settings and a digest of every
-declared model-visible module — and a change to any of them makes the record a description of
-a turn the product no longer sends. Three things read that:
+**A record belongs to a configuration, not only to a model.** What a turn costs is decided by more
+than the model's name: the context budget, the output bounds, the reasoning levels, the retrieval
+models and the modules that author or size what is sent. A record therefore carries the `inputs` it
+was measured under — `serving_configuration`'s settings and a digest of every declared model-visible
+module — and a change to any of them makes the record a description of a turn the product no longer
+sends. Three things read that:
 
 - `tools.economics_calibration measure` records the inputs it ran under, and `derive` copies
   them into the record, so the evidence names its own configuration (`revision` in `measure.json`).
@@ -51,11 +51,10 @@ from pathlib import Path
 from typing import Any, Final
 
 from config.base import AppSettings
-from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice
 from eulen.accounts.pricing.units import charge_credits, hold_credits
-from eulen.accounts.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
+from eulen.accounts.reasoning import reasoning_levels
 
 CALIBRATION_DIRECTORY: Final = Path(__file__).with_name("calibration")
 
@@ -75,10 +74,7 @@ and this is not one.
 
 COST_SETTINGS: Final[tuple[str, ...]] = (
     "context_budget_tokens",
-    "inference_max_output_tokens_low",
-    "inference_max_output_tokens_medium",
-    "inference_max_output_tokens_high",
-    "inference_max_output_tokens_max",
+    "inference_max_output_tokens",
     "inference_max_output_tokens_router",
     "inference_attachment_byte_budget",
     "retrieval_top_k",
@@ -109,9 +105,9 @@ HOLD_QUANTILE: Final = Decimal("0.95")
 """The share of measured turns a hold covers without an overrun."""
 
 TURN_AUXILIARY_CALLS: Final = 3
-"""The internal-rung calls one turn can make besides its answer when no calibration says
+"""The internal-level calls one turn can make besides its answer when no calibration says
 otherwise: the router before it, the memory judge and the title after it (§11.3, §9.5).
-Compaction runs at the student's dial and is bounded with the answer."""
+Compaction runs at the student's level and is bounded with the answer."""
 
 POST_TURN_CALLS: Final = 4
 """The calls a turn's retention covers (§11.3): the memory judge, the title, the message
@@ -167,9 +163,10 @@ class Calibration:
     `divergences` against a running deployment, and by the suite against this product.
     """
 
-    turns: Mapping[ReasoningTemperature, tuple[TokenShape, ...]]
+    turns: Mapping[str, tuple[TokenShape, ...]]
     """Every call a turn made — answer, router, memory judge, title, memory embeddings —
-    summed per turn."""
+    summed per turn, keyed by the reasoning level the turn was sent at. A level the record
+    did not measure has no entry, and a turn at it is held at its hard bounds."""
 
     post_turn: tuple[TokenShape, ...]
     """The work each turn's retention pays for — the memory judge, the title and the memory
@@ -221,12 +218,9 @@ def parse_calibration(document: Mapping[str, object]) -> Calibration:
     if not all(isinstance(value, str) and value for value in (provider, model, tier)):
         raise CalibrationError("A calibration record names its provider, model and tier.")
     turns_raw = document.get("turns")
-    if not isinstance(turns_raw, dict):
-        raise CalibrationError("A calibration record carries `turns` by dial.")
-    turns = {
-        dial: _shapes(turns_raw.get(dial.value), f"turns.{dial.value}")
-        for dial in ReasoningTemperature
-    }
+    if not isinstance(turns_raw, dict) or not turns_raw:
+        raise CalibrationError("A calibration record carries `turns` by reasoning level.")
+    turns = {str(level): _shapes(shapes, f"turns.{level}") for level, shapes in turns_raw.items()}
     measured_on, evidence = document.get("measured_on"), document.get("evidence")
     if not isinstance(measured_on, str) or not isinstance(evidence, str):
         raise CalibrationError("A calibration record states when and from what it was measured.")
@@ -264,18 +258,6 @@ def calibration_for(key: ModelKey) -> Calibration | None:
     return calibration
 
 
-def _ladder() -> tuple[str, Mapping[ReasoningTemperature, str]]:
-    """The internal rung's wire effort, and each dial's (§9.5, §32.34).
-
-    Read from `eulen.accounts.reasoning`, the one home of the founder-decided mapping,
-    rather than restated here: a second table would be a second place the mapping lives,
-    and the day the two disagree is the day a student's setting means something other than
-    what the ladder says. The *strings* are what this returns because a calibration record
-    fingerprints the wire values.
-    """
-    return INTERNAL_EFFORT.value, {dial: effort.value for dial, effort in WIRE_EFFORT.items()}
-
-
 def serving_configuration(settings: AppSettings) -> dict[str, Any]:
     """Everything besides the model's own behaviour that decides a turn's tokens.
 
@@ -287,12 +269,12 @@ def serving_configuration(settings: AppSettings) -> dict[str, Any]:
     Key order is fixed by this function and preserved by `json.dumps`, so two runs of the
     same configuration serialise to the same bytes.
     """
-    internal, wire = _ladder()
+    levels = reasoning_levels(settings)
     return {
         "provider": settings.inference_provider,
         "model": settings.inference_model,
         "service_tier": settings.inference_service_tier,
-        "ladder": {"internal": internal, **{dial.value: effort for dial, effort in wire.items()}},
+        "reasoning_levels": {"levels": list(levels.levels), "internal": levels.internal},
         **{name: getattr(settings, name) for name in COST_SETTINGS},
     }
 
@@ -347,20 +329,23 @@ class HoldPolicy:
     def __init__(self, settings: AppSettings) -> None:
         self._settings = settings
 
-    def turn_usd(
-        self, price: ModelPrice, dial: ReasoningTemperature, calibration: Calibration | None
-    ) -> Decimal:
-        """The predicted cost a turn at `dial` holds, in dollars."""
-        if calibration is not None:
+    def turn_usd(self, price: ModelPrice, level: str, calibration: Calibration | None) -> Decimal:
+        """The predicted cost a turn at reasoning `level` holds, in dollars.
+
+        A record that measured `level` predicts it; otherwise the turn holds every call it can
+        make at its hard bound — including when the record is for this model but measured a
+        different set of levels, because a level it never saw has no measurement to stand on.
+        """
+        if calibration is not None and level in calibration.turns:
             return quantile(
-                [shape.cost_usd(price) for shape in calibration.turns[dial]], HOLD_QUANTILE
+                [shape.cost_usd(price) for shape in calibration.turns[level]], HOLD_QUANTILE
             )
-        internal, wire = _ladder()
+        internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens
         answer = call_bound_usd(
             price,
             estimated_input_tokens=budget,
-            max_output_tokens=output_cap(self._settings, wire[dial]),
+            max_output_tokens=output_cap(self._settings, level),
         )
         auxiliary = call_bound_usd(
             price,
@@ -375,7 +360,7 @@ class HoldPolicy:
             return quantile(
                 [shape.cost_usd(price) for shape in calibration.post_turn], HOLD_QUANTILE
             )
-        internal, _ = _ladder()
+        internal = reasoning_levels(self._settings).internal
         return (
             call_bound_usd(
                 price,
@@ -385,22 +370,22 @@ class HoldPolicy:
             * POST_TURN_CALLS
         )
 
-    def turn(self, price: ModelPrice, dial: ReasoningTemperature) -> Decimal:
+    def turn(self, price: ModelPrice, level: str) -> Decimal:
         """A turn's hold in whole credits."""
-        return hold_credits(self.turn_usd(price, dial, calibration_for(price.key)))
+        return hold_credits(self.turn_usd(price, level, calibration_for(price.key)))
 
     def retention(self, price: ModelPrice) -> Decimal:
         """A turn's post-turn retention in whole credits."""
         return hold_credits(self.retention_usd(price, calibration_for(price.key)))
 
-    def typical_turn(self, price: ModelPrice, dial: ReasoningTemperature) -> Decimal | None:
-        """The median measured turn at `dial`, in credits — what a student is told a turn
-        usually costs (§18.8) — or `None` where the model has no calibration to say."""
+    def typical_turn(self, price: ModelPrice, level: str) -> Decimal | None:
+        """The median measured turn at `level`, in credits — what a student is told a turn
+        usually costs (§18.8) — or `None` where no calibration measured that level."""
         calibration = calibration_for(price.key)
-        if calibration is None:
+        if calibration is None or level not in calibration.turns:
             return None
         return charge_credits(
-            quantile([shape.cost_usd(price) for shape in calibration.turns[dial]], Decimal("0.5"))
+            quantile([shape.cost_usd(price) for shape in calibration.turns[level]], Decimal("0.5"))
         )
 
 

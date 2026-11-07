@@ -1,7 +1,8 @@
 """Two different numbers wear the word *ceiling*, and conflating them has happened once.
 
 `economics/`'s `target_monthly_cogs_ceiling_usd` is a **capacity-sizing constant**: the
-monthly spend that reproduces a decided window for a student who exhausts it. Aimware's
+monthly spend that reproduces a decided window when a month is counted as 4.1 five-day
+windows (a student who exhausts every window draws 6.2 in a 31-day month). Aimware's
 **budget** — what it is willing to spend on the average user — is a separate figure,
 $1.00 / $2.50 / $6.00, derived and checked against the business in
 `eval/economics/REPORT.md` §13.
@@ -47,14 +48,26 @@ def economics() -> Any:
 
 
 def test_the_sizing_constant_is_not_the_budget(economics: Any) -> None:
-    """If a future edit sets one to the other, this is the test that says so."""
+    """If a future edit sets one to the other, this is the test that says so.
+
+    And the windows must still be a limit worth having: a student who exhausts every
+    five-day window of both pools for a 31-day month -- 6.2 refills, the exact worst case
+    `tests/config/test_worst_case.py` bounds -- costs more than the average budget. (The
+    sizing constant itself counts only 4.1 windows a month, so it is not that worst case;
+    Idle's, at $0.92, sits under its budget since 2026-11-07.)
+    """
     config = economics["providers"].default_config()
     for name, budget in MONTHLY_BUDGET_CEILING_USD.items():
         sizing = config.tiers[name].target_monthly_cogs_ceiling_usd
-        assert sizing > budget, (
+        assert sizing != pytest.approx(budget, rel=0.01), (
             f"{name}: the sizing constant ({sizing:.4f}) has collapsed onto the budget "
-            f"ceiling ({budget:.2f}). It is what a fully-exhausting student costs and is "
-            "expected to exceed the average budget -- see this module's docstring."
+            f"ceiling ({budget:.2f}) -- see this module's docstring."
+        )
+        caps = economics["tiers"].derive_bucket_capacities(config, name)
+        worst = 31 / 5 * (caps.bucket_5d_credits + caps.web_search_5d_credits) * config.credit_usd
+        assert worst > budget, (
+            f"{name}: a student exhausting every window costs ${worst:.2f}/month, inside the "
+            f"${budget:.2f} average budget -- the windows would bind nobody."
         )
 
 
@@ -65,16 +78,23 @@ def test_the_average_student_stays_inside_the_budget(economics: Any) -> None:
     population average, and that is what has to sit inside the budget. Run at a reduced
     population because the claim is about the mean, not about a tail quantile the report's
     own 2,000-user run reports separately.
+
+    **The budget bounds what the plan pays for**: spend inside the windows. What a student
+    buys past them is overage, paid at the overage markup, and the simulator grants every
+    student unlimited overage so it can measure demand -- counting that spend against the
+    budget would make the budget unreachable by any window, since a smaller window only
+    moves spend into overage (`test_re_deriving_the_sizing_constant_does_not_move_a_margin`
+    below is that property). Idle's windows were sized against this on 2026-11-07.
     """
     scenarios = economics["scenarios"]
     config = economics["providers"].default_config()
     results = scenarios.scenario_usage_stress(config, n_users=500, simulated_days=30)
     for name, budget in MONTHLY_BUDGET_CEILING_USD.items():
-        mean = results.expected[name].mean_cost_per_user_usd
+        mean = results.expected[name].mean_covered_cost_per_user_usd
         assert mean < budget, (
-            f"{name}: mean cost per user is ${mean:.4f}/month against a ${budget:.2f} "
-            "budget ceiling. Either costs moved or the budget needs re-deriving "
-            "(eval/economics/REPORT.md §13)."
+            f"{name}: mean plan-covered cost per user is ${mean:.4f}/month against a "
+            f"${budget:.2f} budget ceiling. Either costs moved or the windows or the budget "
+            "need re-deriving (eval/economics/REPORT.md §13)."
         )
 
 

@@ -44,6 +44,7 @@ from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.memory.service import Lexing
 
@@ -265,13 +266,15 @@ def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedF
     are each charged to the student action that caused them (§18.9).
     """
     model = settings.embedding_model
-    if model is None or not inference.metered.client.is_configured:
+    if model is None or not inference.gateway.is_configured:
         return None
 
     async def embed(text: str) -> Embedded:
         started = datetime.now(UTC)
         try:
-            answered = await inference.metered.client.embed((text,), model=model)
+            answered = await inference.gateway.embed(
+                (text,), model=model, dimensions=EMBEDDING_DIMENSIONS
+            )
         except InferenceError:
             logger.warning("Embedding unavailable; ranking without the vector arm")
             return Embedded(vectors=None, calls=())

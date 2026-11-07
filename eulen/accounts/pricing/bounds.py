@@ -2,9 +2,9 @@
 
 **Every call carries `max_tokens`, so every call has a ceiling.** Settlement charges what a
 call actually cost, and a hold is taken before it runs; neither is safe unless the most a
-call can cost is a number known beforehand. The output side is bounded here, per wire
-effort, from configuration measured against the largest outputs this product has produced
-(`config.base.inference_max_output_tokens_*`). The input side is bounded by the prompt
+call can cost is a number known beforehand. The output side is bounded here, per reasoning
+level, from configuration measured against the largest outputs this product has produced
+(`config.base.inference_max_output_tokens`). The input side is bounded by the prompt
 itself, which is assembled — and therefore estimated — before the call is made
 (`eulen.inference.metered` estimates it; this module only inflates it).
 
@@ -20,8 +20,8 @@ cache is only known from the usage block it returns, so a bound assumes none of 
 
 **Pure arithmetic, deliberately.** This package is imported by metering, and metering is
 imported by the inference layer; a bound that imported the inference layer back would be
-an import cycle. The one fact it needs from there — which wire effort is being bounded — it
-takes as the effort's wire value, which is also how configuration names the caps.
+an import cycle. The one fact it needs from there — which reasoning level is being bounded —
+it takes as the level's wire value, which is also how configuration names the caps.
 """
 
 from __future__ import annotations
@@ -37,28 +37,14 @@ INPUT_TOLERANCE: Final = Decimal("1.25")
 """How far above the local estimate a provider's input count may land before it is an
 overrun. Measured maximum 1.198× (`eval/thinking/runs/`)."""
 
-_CAP_SETTING: Final[dict[str, str]] = {
-    "low": "inference_max_output_tokens_low",
-    "medium": "inference_max_output_tokens_medium",
-    "high": "inference_max_output_tokens_high",
-    "max": "inference_max_output_tokens_max",
-}
-"""Which setting bounds each wire effort. The keys are the route's own effort values
-(`eulen.inference.reasoning.ReasoningEffort`);
-`tests/eulen/accounts/pricing/test_units_bounds_holds.py` holds the two sets equal, so an effort
-added there without a cap here fails the suite."""
 
-
-def output_cap(settings: AppSettings, effort: str) -> int:
-    """The `max_tokens` every call at wire effort `effort` carries."""
+def output_cap(settings: AppSettings, level: str) -> int:
+    """The `max_tokens` every call at reasoning `level` carries
+    (`config.base.inference_max_output_tokens`, which startup checks covers every level)."""
     try:
-        field = _CAP_SETTING[effort]
+        return settings.inference_max_output_tokens[level]
     except KeyError:
-        raise ValueError(f"No output cap is configured for wire effort {effort!r}.") from None
-    value = getattr(settings, field)
-    if not isinstance(value, int):  # pragma: no cover — typed on AppSettings
-        raise TypeError(f"{field} is not an integer.")
-    return value
+        raise ValueError(f"No output cap is configured for reasoning level {level!r}.") from None
 
 
 def input_bound(estimated_tokens: int) -> int:

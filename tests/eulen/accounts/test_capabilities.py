@@ -34,7 +34,7 @@ from fastapi import FastAPI
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.entitlements import MATRIX, capacities_for
-from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, Action, Pool
+from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.subscriptions import (
     BillingInterval,
     SubscriptionStatus,
@@ -213,16 +213,22 @@ async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
     metering = _accounts(api_app).credits
     now = datetime.now(UTC)
 
-    published = {row["action"]: row for row in body["costs"]}
-    assert set(published) == {action.value for action in Action}
-    for action in Action:
-        row = published[action.value]
+    rows = body["costs"]
+    assert {row["action"] for row in rows} == {action.value for action in Action}
+    messages = [row for row in rows if row["action"] == Action.REASONING_MESSAGE.value]
+    # One row per level the served model offers, because what a turn holds depends on it.
+    assert [row["reasoning_level"] for row in messages] == ["none", "low", "high", "max"]
+    for row in rows:
+        action = Action(row["action"])
         assert row["pool"] == ACTION_POOL[action], action
-        if action in MESSAGE_DIAL:
-            assert Decimal(row["hold_credits"]) == metering.turn_hold(action, now), action
-            typical = metering.typical_turn(MESSAGE_DIAL[action], now)
-            assert typical is not None and Decimal(row["typical_credits"]) == typical
-            assert Decimal(row["typical_credits"]) <= Decimal(row["hold_credits"])
+    for row in messages:
+        level = row["reasoning_level"]
+        assert Decimal(row["hold_credits"]) == metering.turn_hold(level, now), level
+        # The served model has no calibration yet (re-measurement is on hold), so no typical
+        # turn can be stated — and none is invented.
+        assert metering.typical_turn(level, now) is None
+        assert row["typical_credits"] is None
+    assert all(row["reasoning_level"] is None for row in rows if row not in messages)
 
 
 async def test_the_billing_toggle_opens_on_annual(

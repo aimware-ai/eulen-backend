@@ -54,15 +54,24 @@ from tools.scratch import ScratchDatabase, harness_redis
 from tools.spend import DevelopmentSpend, Usage
 from tools.stop_evidence import journal, prior_spend, require_commit, require_evaluation_route
 
-CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"
-EMBEDDING = "Qwen/Qwen3-Embedding-0.6B"
-RERANKER = "Qwen/Qwen3-Reranker-0.6B"
-VISUAL = "nvidia/llama-nemotron-embed-vl-1b-v2"
-VISUAL_CONTEXT = 10240
+CHAT = "deepseek-flash"
+EMBEDDING = "qwen/qwen3-embedding-4b"
+RERANKER = "cohere/rerank-5-fast"
+VISUAL = "cohere/embed-5-fast"
+VISUAL_CONTEXT = 128000
+"""Each model's context as its provider declares it (`eval/launch/deepseek_pricing.json`,
+`eval/launch/openrouter_pricing.json`). The models replaced the retired provider's on
+2026-11-07, so this evaluation's earlier registration and evidence describe the previous
+models; a paid run on these needs a new registration."""
 ACTIVITY = Activity.RETRIEVAL_EVAL_TIER2
 """The register activity this evaluation's provider spend is filed under: the same §18.9
 Group D member the blinded judges and stopping embeddings already file under."""
 CONTEXTS = {CHAT: 1048576, EMBEDDING: 32768, RERANKER: 32768}
+
+
+def _provider(model: str) -> str:
+    """The account that bills `model`: DeepSeek for the chat model, the gateway for the rest."""
+    return "deepseek" if model == CHAT else "openrouter"
 
 
 def ledger_record(row: CreditLedgerEntry | LedgerLine) -> dict[str, str]:
@@ -146,28 +155,30 @@ class Receipts:
         route = request.url
         if (
             route.scheme != "https"
-            or route.host != "api.deepinfra.com"
+            or route.host not in ("api.deepseek.com", "openrouter.ai")
             or route.port not in (None, 443)
             or route.query
             or route.fragment
         ):
-            raise ValueError("The pilot may call only its registered provider route.")
+            raise ValueError("The pilot may call only its registered provider routes.")
         body = json.loads(request.content)
         if body.get("stream") or body.get("service_tier") not in (None, "default", "standard"):
             raise ValueError("The pilot requires standard nonstreaming receipts.")
-        if route.path == "/v1/openai/chat/completions":
+        if route.host == "api.deepseek.com" and route.path == "/chat/completions":
             model, count = body["model"], 1
             output = body["max_tokens"]
             if model != CHAT or type(output) is not int or not 0 < output <= CONTEXTS[CHAT]:
                 raise ValueError("An unregistered generation request cannot spend.")
-        elif route.path == "/v1/openai/embeddings":
+        elif route.host == "openrouter.ai" and route.path == "/api/v1/embeddings":
             model, output = body["model"], 0
             count = len(body["input"]) if isinstance(body["input"], list) else 1
             if model not in (EMBEDDING, VISUAL) or count <= 0:
                 raise ValueError("An unregistered embedding request cannot spend.")
-        elif route.path == f"/v1/inference/{RERANKER}":
-            model, output = RERANKER, 0
-            count = len(body["documents"]) * len(body["queries"])
+        elif route.host == "openrouter.ai" and route.path == "/api/v1/rerank":
+            model, output = body["model"], 0
+            if model != RERANKER:
+                raise ValueError("An unregistered reranking request cannot spend.")
+            count = len(body["documents"])
             if count <= 0:
                 raise ValueError("Empty reranking is not a registered request.")
         else:
@@ -175,7 +186,9 @@ class Receipts:
         if model not in self.contexts:
             raise ValueError("The model is outside this evaluation's registered scope.")
         started = datetime.now(UTC)
-        price = default_catalog().model_price(ModelKey("deepinfra", model, "standard"), started)
+        price = default_catalog().model_price(
+            ModelKey(_provider(model), model, "standard"), started
+        )
         input_cap = self.contexts[model] * count
         bound = price.cost_usd(input_tokens=input_cap, output_tokens=output)
         async with self.lock:
@@ -234,7 +247,9 @@ class Receipts:
             if not isinstance(body, dict):
                 raise ValueError("No JSON usage receipt.")
             if held.model == RERANKER:
-                prompt, cached, output = body.get("input_tokens"), 0, 0
+                usage = body.get("usage")
+                prompt = usage.get("total_tokens") if isinstance(usage, dict) else None
+                cached, output = 0, 0
             else:
                 if body.get("model") != held.model:
                     raise ValueError("The returned model differs from the registration.")
@@ -250,7 +265,7 @@ class Receipts:
             if cached > prompt or prompt > held.input_cap or output > held.output_cap:
                 raise ValueError("Usage exceeds the registered request bounds.")
             price = default_catalog().model_price(
-                ModelKey("deepinfra", held.model, "standard"), held.started
+                ModelKey(_provider(held.model), held.model, "standard"), held.started
             )
             usd = price.cost_usd(
                 input_tokens=prompt - cached, cached_input_tokens=cached, output_tokens=output
@@ -338,7 +353,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
         settings.inference_model != CHAT
         or settings.embedding_model != EMBEDDING
         or settings.retrieval_reranker_model != RERANKER
-        or settings.retrieval_reranker_base_url != "https://api.deepinfra.com/v1/inference"
+        or settings.model_gateway_base_url != "https://openrouter.ai/api/v1"
         or settings.database_url is None
     ):
         raise ValueError("The workload must match its registered production models and route.")

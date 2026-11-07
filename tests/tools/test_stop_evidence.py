@@ -13,18 +13,24 @@ from config.base import AppSettings
 from tools.stop_evidence import prior_spend, require_evaluation_route
 
 REGISTERED = {
-    "inference_provider": "deepinfra",
+    "inference_provider": "deepseek",
     "inference_service_tier": "standard",
-    "inference_base_url": "https://api.deepinfra.com/v1/openai",
+    "inference_base_url": "https://api.deepseek.com",
+    "model_gateway_provider": "openrouter",
+    "model_gateway_base_url": "https://openrouter.ai/api/v1",
 }
 
 
-def test_the_registered_deepinfra_standard_route_may_spend(settings: AppSettings) -> None:
+def test_the_registered_deepseek_and_gateway_routes_may_spend(settings: AppSettings) -> None:
     require_evaluation_route(settings.model_copy(update=REGISTERED))
     # A trailing slash and the explicit default port name the same route.
     require_evaluation_route(
         settings.model_copy(
-            update={**REGISTERED, "inference_base_url": "https://api.deepinfra.com:443/v1/openai/"}
+            update={
+                **REGISTERED,
+                "inference_base_url": "https://api.deepseek.com:443/",
+                "model_gateway_base_url": "https://openrouter.ai:443/api/v1/",
+            }
         )
     )
 
@@ -33,21 +39,25 @@ def test_the_registered_deepinfra_standard_route_may_spend(settings: AppSettings
     "change",
     [
         {"inference_provider": "together"},
+        {"model_gateway_provider": "together"},
         {"inference_service_tier": "priority"},
         {"inference_base_url": None},
-        {"inference_base_url": "http://api.deepinfra.com/v1/openai"},
-        {"inference_base_url": "https://api.deepinfra.com.example/v1/openai"},
-        {"inference_base_url": "https://api.deepinfra.com:8443/v1/openai"},
-        {"inference_base_url": "https://user:secret@api.deepinfra.com/v1/openai"},
-        {"inference_base_url": "https://api.deepinfra.com/v1/inference"},
-        {"inference_base_url": "https://api.deepinfra.com/v1/openai?tier=priority"},
-        {"inference_base_url": "https://api.deepinfra.com/v1/openai#fragment"},
+        {"model_gateway_base_url": None},
+        {"inference_base_url": "http://api.deepseek.com"},
+        {"inference_base_url": "https://api.deepseek.com.example"},
+        {"inference_base_url": "https://api.deepseek.com:8443"},
+        {"inference_base_url": "https://user:secret@api.deepseek.com"},
+        {"inference_base_url": "https://api.deepseek.com/beta"},
+        {"inference_base_url": "https://api.deepseek.com?tier=priority"},
+        {"inference_base_url": "https://api.deepseek.com#fragment"},
+        {"model_gateway_base_url": "https://openrouter.ai/api/v2"},
+        {"model_gateway_base_url": "https://openrouter.ai.example/api/v1"},
     ],
 )
 def test_any_other_route_or_tier_cannot_spend_at_the_approved_rates(
     settings: AppSettings, change: dict[str, Any]
 ) -> None:
-    with pytest.raises(ValueError, match="registered DeepInfra standard route"):
+    with pytest.raises(ValueError, match="registered DeepSeek and gateway routes"):
         require_evaluation_route(settings.model_copy(update={**REGISTERED, **change}))
 
 

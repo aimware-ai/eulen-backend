@@ -46,7 +46,6 @@ from sqlalchemy import (
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.accounts.models import ReasoningTemperature
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
 CREDIT_PRECISION: Final = 18
@@ -121,9 +120,15 @@ class Action(StrEnum):
     these; nothing invents a new kind of spend at a call site.
     """
 
-    LOW_REASONING_MESSAGE = "low_reasoning_message"
-    MEDIUM_REASONING_MESSAGE = "medium_reasoning_message"
-    HIGH_REASONING_MESSAGE = "high_reasoning_message"
+    REASONING_MESSAGE = "reasoning_message"
+    """One chat message, at whichever reasoning level it was sent (§9.5, §18.3).
+
+    One action for every level, because the served model decides the levels
+    (`accounts.reasoning`) and a closed enum of them would make a model change a migration.
+    The level a turn was held for and sent at is recorded on each of its ledger lines
+    (`LedgerLine.reasoning_level`) and in its analytics dimensions
+    (`ledger.TurnDimensions.reasoning_level`). **[DECIDED — founder, 2026-11-07]**"""
+
     COUNCIL_DELIBERATION = "council_deliberation"
     ATTACHMENT_PROCESSING = "attachment_processing"
     DEEP_RESEARCH = "deep_research"
@@ -155,14 +160,12 @@ class Action(StrEnum):
 
     No capability gate of its own, and it draws the general pool, exactly as a chat message
     does: what gates it is the *editor's* entitlement (`entitlements.writer`, checked by the
-    route) and the student's own window. It is a one-shot structured call, so it is not in
-    `MESSAGE_DIAL` and carries no post-turn retention."""
+    route) and the student's own window. It is a one-shot structured call, so it is not a
+    message and carries no post-turn retention."""
 
 
 ACTION_POOL: Final[dict[Action, Pool]] = {
-    Action.LOW_REASONING_MESSAGE: Pool.GENERAL,
-    Action.MEDIUM_REASONING_MESSAGE: Pool.GENERAL,
-    Action.HIGH_REASONING_MESSAGE: Pool.GENERAL,
+    Action.REASONING_MESSAGE: Pool.GENERAL,
     Action.COUNCIL_DELIBERATION: Pool.GENERAL,
     Action.ATTACHMENT_PROCESSING: Pool.GENERAL,
     Action.DEEP_RESEARCH: Pool.GENERAL,
@@ -178,23 +181,6 @@ ACTION_POOL: Final[dict[Action, Pool]] = {
 dedicated allowance** — a table rather than a rule with exceptions, so the one action
 that differs is visible on its own line instead of inside an `if`.
 """
-
-MESSAGE_ACTION: Final[dict[ReasoningTemperature, Action]] = {
-    ReasoningTemperature.LOW: Action.LOW_REASONING_MESSAGE,
-    ReasoningTemperature.MEDIUM: Action.MEDIUM_REASONING_MESSAGE,
-    ReasoningTemperature.HIGH: Action.HIGH_REASONING_MESSAGE,
-}
-"""Which metered action one chat message is, at each position of §9.5's dial.
-
-The dial is recorded as the action so a ledger row says which setting a turn ran at, and so
-a turn's hold is taken from that dial's measured costs (`eulen.accounts.pricing.holds`). It is
-the only place that knows which is which; nothing invents an action at a call site.
-"""
-
-MESSAGE_DIAL: Final[dict[Action, ReasoningTemperature]] = {
-    action: dial for dial, action in MESSAGE_ACTION.items()
-}
-"""The inverse of `MESSAGE_ACTION`, for the hold a message action takes."""
 
 
 class Attribution(StrEnum):
@@ -833,6 +819,10 @@ class LedgerLine(Base, UserScopedMixin):
     """The model the provider reports having run, which is what the line is priced by."""
 
     service_tier: Mapped[str | None] = mapped_column(default=None)
+    reasoning_level: Mapped[str | None] = mapped_column(default=None)
+    """The reasoning level a model call was sent at (`accounts.reasoning`); null for a call
+    sent without one — an embedding, a rerank, a transcription — and for every vendor line."""
+
     served_model_priced: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("true"), nullable=False
     )

@@ -59,12 +59,14 @@ def _close(metering: CreditService, *accounts: str) -> None:
 async def test_every_priced_call_is_counted_against_its_account(
     metering: CreditService,
 ) -> None:
-    """A vendor call counts under its vendor, and a model call under the inference
-    provider — the two shapes every line in the ledger takes."""
+    """A vendor call counts under its vendor, and a model call under the account that bills
+    that model — the two shapes every line in the ledger takes."""
     from eulen.accounts.ledger import ModelCall
 
     before_brave = await _spent(metering, "brave")
-    before_model = await _spent(metering, metering.spend_account(None))
+    before_model = await _spent(
+        metering, metering.model_account(metering.settings.inference_model or "")
+    )
 
     await metering.record_vendor_call(
         vendor=Vendor.BRAVE, units=200, purpose=Purpose.CHAT, at=FAR_DAY
@@ -83,9 +85,9 @@ async def test_every_priced_call_is_counted_against_its_account(
 
     assert await _spent(metering, "brave") - before_brave == Decimal(1)  # 200 x $0.005
     model_price = metering.model_price(FAR_DAY)
-    assert await _spent(metering, metering.spend_account(None)) - before_model == (
-        model_price.cost_usd(input_tokens=1_000_000)
-    )
+    assert await _spent(
+        metering, metering.model_account(metering.settings.inference_model or "")
+    ) - before_model == (model_price.cost_usd(input_tokens=1_000_000))
 
 
 async def _spent(metering: CreditService, account: str) -> Decimal:
@@ -115,7 +117,7 @@ async def test_the_inference_path_refuses_while_the_providers_account_is_closed(
     from tests.eulen.inference.conftest import build_client
     from tests.eulen.inference.test_admission import controller
 
-    _close(metering, metering.spend_account(None))
+    _close(metering, metering.model_account(metering.settings.inference_model or ""))
     client = build_client()
     service = MeteredInference(
         database=database,
@@ -150,7 +152,7 @@ async def test_an_upload_needing_a_closed_engine_is_paused(metering: CreditServi
     assert not await upload.paused(held, BillingBound(ocr_pages=0, audio_seconds=0))
     assert not await upload.paused(None, BillingBound(ocr_pages=3, audio_seconds=0))
 
-    _close(metering, metering.spend_account(None))
+    _close(metering, metering.model_account("openai/whisper-large-v3-turbo"))
     assert await upload.paused(held, BillingBound(ocr_pages=0, audio_seconds=60))
 
 
@@ -178,7 +180,7 @@ async def test_a_book_library_run_stops_at_the_fuse_and_says_so(
     ingests the rest."""
     from eulen.knowledge.ingestion.batch import BookLibraryIngestor
 
-    _close(metering, metering.spend_account(None))
+    _close(metering, metering.model_account("qwen/qwen3-embedding-4b"))
 
     ingestor = BookLibraryIngestor(
         database=cast("Database", None),
@@ -188,6 +190,7 @@ async def test_a_book_library_run_stops_at_the_fuse_and_says_so(
         english_configuration="english",
         arabic_configuration="arabic",
         metering=metering,
+        embedding_model="qwen/qwen3-embedding-4b",
     )
 
     async def one_entry(self: BookLibraryIngestor) -> tuple[object, ...]:

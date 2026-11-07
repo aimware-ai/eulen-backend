@@ -41,7 +41,6 @@ from eulen.inference.client import (
     WireContractViolationError,
 )
 from eulen.inference.metered import Turn
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages, count_tools
 from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
@@ -66,7 +65,7 @@ def _request() -> InferenceRequest:
     return InferenceRequest(
         messages=(Message.user("what are Newton's laws?"),),
         purpose=Purpose.CHAT,
-        effort=ReasoningEffort.HIGH,
+        effort="high",
     )
 
 
@@ -107,7 +106,11 @@ async def test_a_stream_whose_usage_arrived_is_charged_once() -> None:
     async for _ in turn.stream(_request()):
         pass
     turn.record_interrupted(
-        Purpose.CHAT, input_tokens=850, output_tokens=40, started=datetime.now(UTC)
+        Purpose.CHAT,
+        input_tokens=850,
+        output_tokens=40,
+        started=datetime.now(UTC),
+        reasoning_level="high",
     )
 
     assert [(call.input_tokens, call.output_tokens) for call in turn.calls] == [(900, 40)]
@@ -134,7 +137,11 @@ async def test_a_stream_stopped_before_its_usage_arrived_is_charged_for_what_it_
         await pumping
 
     turn.record_interrupted(
-        Purpose.CHAT, input_tokens=850, output_tokens=12, started=datetime.now(UTC)
+        Purpose.CHAT,
+        input_tokens=850,
+        output_tokens=12,
+        started=datetime.now(UTC),
+        reasoning_level="high",
     )
 
     assert [(call.input_tokens, call.output_tokens) for call in turn.calls] == [(850, 12)]
@@ -221,7 +228,7 @@ async def test_an_abandoned_call_offering_tools_is_estimated_with_them() -> None
     request = InferenceRequest(
         messages=(Message.user("what are Newton's laws?"),),
         purpose=Purpose.CHAT,
-        effort=ReasoningEffort.HIGH,
+        effort="high",
         tools=select_tools(registry),
     )
     turn = _turn(build_client(lambda _: stream_response(STREAM)))

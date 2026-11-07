@@ -19,7 +19,6 @@ from pydantic import BaseModel
 
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import InferenceError, InferenceRequest
-from eulen.inference.reasoning import INTERNAL_EFFORT
 from eulen.inference.structured import (
     SCHEMA_INSTRUCTION,
     StructuredOutput,
@@ -42,7 +41,7 @@ def router_request() -> InferenceRequest:
     return InferenceRequest(
         messages=(Message.system(SYSTEM_PROMPT), Message.user("what is mitosis?")),
         purpose=Purpose.ROUTER,
-        effort=INTERNAL_EFFORT,
+        effort="low",
     )
 
 
@@ -470,4 +469,4 @@ async def test_the_structured_call_carries_the_same_purpose_header_as_any_other(
 
     assert recorder.header("X-Eulen-Purpose") == Purpose.ROUTER.value
     # The internal rung, one step above the route's floor; see `reasoning.py`.
-    assert recorder.body()["reasoning_effort"] == INTERNAL_EFFORT.value
+    assert recorder.body()["reasoning_effort"] == "low"

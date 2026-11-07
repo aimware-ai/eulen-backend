@@ -167,12 +167,12 @@ def build_workspace_runtime(
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
-    Shares `inference.metered.client` and `ingestion.pipeline`/`ingestion.grobid` with
+    Shares `inference.gateway` and `ingestion.pipeline`/`ingestion.grobid` with
     the request path rather than building second copies of either — the same reasoning
     `chat/runtime.py`'s `build_chat_runtime` gives for sharing one embedder and one
     generation stream.
     """
-    embed: EmbedManyFn | None = build_embedder(inference.metered.client, settings.embedding_model)
+    embed: EmbedManyFn | None = build_embedder(inference.gateway, settings.embedding_model)
     ingestor = LibraryIngestor(
         database=database,
         storage=storage,

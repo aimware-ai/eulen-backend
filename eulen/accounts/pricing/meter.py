@@ -16,6 +16,7 @@ what makes the discrepancy visible to the monthly invoice reconciliation
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -56,15 +57,36 @@ class PricedVendorCall:
 
 
 class Meter:
-    """Prices model and vendor usage against the catalog, for one deployment's provider."""
+    """Prices model and vendor usage against the catalog, for one deployment's accounts.
 
-    def __init__(self, catalog: PriceCatalog, *, provider: str, service_tier: str) -> None:
+    A deployment bills its models through more than one provider — the chat model through its
+    own lab, every other model through the gateway — so the provider half of a price key is
+    looked up per model: `providers` names the models a provider other than `provider` bills,
+    and every other model is billed by `provider`.
+    """
+
+    def __init__(
+        self,
+        catalog: PriceCatalog,
+        *,
+        provider: str,
+        service_tier: str,
+        providers: Mapping[str, str] | None = None,
+    ) -> None:
         self._catalog = catalog
         self._provider = provider
         self._service_tier = service_tier
+        self._providers = dict(providers or {})
+
+    def provider_for(self, model: str) -> str:
+        """The account that bills `model`, which is also the spend-fuse account it counts
+        against (`credits.CreditService.model_account`)."""
+        return self._providers.get(model, self._provider)
 
     def key(self, model: str) -> ModelKey:
-        return ModelKey(provider=self._provider, model=model, service_tier=self._service_tier)
+        return ModelKey(
+            provider=self.provider_for(model), model=model, service_tier=self._service_tier
+        )
 
     def model_price(self, model: str, at: datetime) -> ModelPrice:
         """The catalogued rate for `model` at `at`; `UnpricedModelError` where none."""

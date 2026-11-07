@@ -55,7 +55,7 @@ from config import Environment, load_settings
 from eulen.accounts.events.activity import DEVELOPMENT_ACTIVITIES, Activity
 from eulen.accounts.events.tinybird import VendorTotals, build_cost_ledger_stream
 from eulen.accounts.ledger import AUXILIARY_PURPOSES
-from eulen.accounts.metering import MESSAGE_DIAL
+from eulen.accounts.metering import Action
 from eulen.accounts.pricing.units import CREDIT_USD
 
 EXIT_OK: Final = 0
@@ -217,13 +217,13 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
     from what the routing, memory and title around it cost — each charged to the student
     exactly, and `overhead_share` is the part of their charge the answer itself was not.
 
-    **A turn here is a message, not every reservation that spent something.** `turns`, the
-    per-turn calls and the share itself are over `MESSAGE_DIAL` reservations — the actions a
-    student's message opens, and the only ones §11.3 gives a post-turn retention to. A
-    memory-panel embedding, a library indexing run or a writer draft opens a reservation of
-    its own: counting it as a turn would fold work that is the student's own request into a
-    denominator about conversations, and the share would fall as those features were used.
-    Post-turn work carries its turn's action, so it stays on the turn that caused it.
+    **A turn here is a message, not every reservation that spent something.** `turns`, the per-turn
+    calls and the share itself are over `Action.REASONING_MESSAGE` reservations — the action a
+    student's message opens, and the only ones §11.3 gives a post-turn retention to. A memory-panel
+    embedding, a library indexing run or a writer draft opens a reservation of its own: counting it
+    as a turn would fold work that is the student's own request into a denominator about
+    conversations, and the share would fall as those features were used. Post-turn work carries its
+    turn's action, so it stays on the turn that caused it.
 
     **Two categories of overhead, reported apart because the product draws two lines.** The
     auxiliary calls are the five purposes §9.4 rule 2 enumerates. The memory embeddings are
@@ -248,7 +248,7 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
             since=since,
             until=until,
             auxiliary_purposes=frozenset(purpose.value for purpose in AUXILIARY_PURPOSES),
-            turn_actions=frozenset(action.value for action in MESSAGE_DIAL),
+            turn_actions=frozenset({Action.REASONING_MESSAGE.value}),
         )
 
     if share is None or share.turns == 0:

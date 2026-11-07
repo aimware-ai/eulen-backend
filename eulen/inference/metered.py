@@ -53,7 +53,7 @@ from pydantic import BaseModel
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import QueuePriority, entitlements_for
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
-from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, AbsorbedCause, Action, Attribution
+from eulen.accounts.metering import ACTION_POOL, AbsorbedCause, Action, Attribution
 from eulen.accounts.pricing.bounds import call_bound_usd
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription
@@ -74,7 +74,7 @@ from eulen.inference.client import (
     Usage,
     UsageReported,
 )
-from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.reasoning import ReasoningLevels
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
 from eulen.inference.tokens import count_messages, count_text, count_tools
 from eulen.inference.wire import serialise
@@ -176,6 +176,7 @@ def _abandoned_call(
             output_tokens if output_tokens is not None else client.output_bound(request)
         ),
         estimated=True,
+        reasoning_level=request.effort,
     )
 
 
@@ -253,7 +254,7 @@ def ceiling_bound(
     client: InferenceClient,
     *,
     input_tokens: int,
-    effort: ReasoningEffort,
+    effort: str,
     at: datetime,
 ) -> Decimal:
     """The most a call can cost whose input is already a ceiling rather than an estimate —
@@ -344,6 +345,11 @@ class Turn:
         return tuple(r.call for r in self._recorded if r.attribution is Attribution.STUDENT)
 
     @property
+    def levels(self) -> ReasoningLevels:
+        """The reasoning levels this turn's calls may be sent at (`InferenceClient.levels`)."""
+        return self._client.levels
+
+    @property
     def performed(self) -> bool:
         """Whether any of the student's work has been recorded yet (§18.5)."""
         return any(r.attribution is Attribution.STUDENT for r in self._recorded)
@@ -383,7 +389,7 @@ class Turn:
 
     def _record(
         self,
-        purpose: Purpose,
+        request: InferenceRequest,
         usage: Usage,
         *,
         started: datetime,
@@ -391,10 +397,11 @@ class Turn:
         absorbed: AbsorbedCause | None,
     ) -> ModelCall:
         call = usage.as_model_call(
-            purpose,
+            request.purpose,
             model_requested=self._client.model,
             occurred_at=started,
             provider_request_id=provider_request_id,
+            reasoning_level=request.effort,
         )
         self._recorded.append(
             Recorded(
@@ -406,7 +413,13 @@ class Turn:
         return call
 
     def record_interrupted(
-        self, purpose: Purpose, *, input_tokens: int, output_tokens: int, started: datetime
+        self,
+        purpose: Purpose,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        started: datetime,
+        reasoning_level: str,
     ) -> None:
         """File the work a stream performed before a student stopped or steered it (§18.5).
 
@@ -436,6 +449,7 @@ class Turn:
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                     estimated=True,
+                    reasoning_level=reasoning_level,
                 )
             )
         )
@@ -606,7 +620,7 @@ class Turn:
             # budget. The student is charged nothing either way: the caller fails the turn
             # and `release` re-attributes every line here to platform.
             self._record(
-                request.purpose,
+                request,
                 empty.usage,
                 started=started,
                 provider_request_id=empty.provider_request_id,
@@ -630,7 +644,7 @@ class Turn:
                 self.record_abandoned(request, started=started)
             raise
         self._record(
-            request.purpose,
+            request,
             completion.usage,
             started=started,
             provider_request_id=completion.provider_request_id,
@@ -672,7 +686,7 @@ class Turn:
                         await self._admission.record_success(lease)
                     if isinstance(event, UsageReported):
                         self._record(
-                            request.purpose,
+                            request,
                             event.usage,
                             started=started,
                             provider_request_id=None,
@@ -690,7 +704,7 @@ class Turn:
                 # gets.
                 await self._admission.record_failure(lease)
                 self._record(
-                    request.purpose,
+                    request,
                     empty.usage,
                     started=started,
                     provider_request_id=empty.provider_request_id,
@@ -748,7 +762,7 @@ class Turn:
 
         def record_discarded(usage: Usage) -> None:
             self._record(
-                request.purpose,
+                request,
                 usage,
                 started=started,
                 provider_request_id=None,
@@ -779,7 +793,7 @@ class Turn:
                 self.record_abandoned(request, started=started)
             raise
         self._record(
-            request.purpose, result.usage, started=started, provider_request_id=None, absorbed=None
+            request, result.usage, started=started, provider_request_id=None, absorbed=None
         )
         await self.persist()
         return result
@@ -896,6 +910,7 @@ class PlatformWork:
                 model_requested=self._client.model,
                 occurred_at=started,
                 provider_request_id=provider_request_id,
+                reasoning_level=request.effort,
             )
         )
 
@@ -972,16 +987,19 @@ class MeteredInference:
         subscription: Subscription,
         *,
         action: Action,
+        reasoning_level: str | None = None,
         at: datetime | None = None,
     ) -> AsyncIterator[Turn]:
-        """Hold, run, and charge one chat turn (§18.5, §18.6).
+        """Hold, run, and charge one chat turn at `reasoning_level` (§18.5, §18.6).
 
         Refuses before the block is entered — an unentitled, blocked or over-concurrent
         student never reaches a provider call, and the refusal they get is the specific one
         §18.8 requires rather than a generic failure.
         """
         moment = at if at is not None else datetime.now(UTC)
-        admission = await self._credits.reserve(subscription, action=action, now=moment)
+        admission = await self._credits.reserve(
+            subscription, action=action, now=moment, reasoning_level=reasoning_level
+        )
         if admission.reservation is None:
             raise refusal_error(admission)
         async with self.adopt(subscription, admission.reservation) as turn:
@@ -1010,7 +1028,9 @@ class MeteredInference:
             await self._release(subscription, turn)
             raise
         if turn.performed:
-            await self._settle(subscription, turn, retain=reservation.action in MESSAGE_DIAL)
+            await self._settle(
+                subscription, turn, retain=reservation.action is Action.REASONING_MESSAGE
+            )
         else:
             await self._release(subscription, turn)
 
@@ -1043,8 +1063,8 @@ class MeteredInference:
             reservation=Reservation(
                 id=reservation_id,
                 user_id=user_id,
-                action=Action.LOW_REASONING_MESSAGE,
-                pool=ACTION_POOL[Action.LOW_REASONING_MESSAGE],
+                action=Action.REASONING_MESSAGE,
+                pool=ACTION_POOL[Action.REASONING_MESSAGE],
                 credits=Decimal(0),
                 from_overage=False,
             ),
@@ -1085,8 +1105,8 @@ class MeteredInference:
                 )
 
     async def _require_open_account(self) -> None:
-        """Refuse work while the provider's account is over its daily spend ceiling."""
-        account = self._credits.spend_account(None)
+        """Refuse work while the chat model's account is over its daily spend ceiling."""
+        account = self._credits.model_account(self._client.model)
         if await self._credits.fuse.closed(account, datetime.now(UTC)):
             raise ProviderPausedError
 

@@ -42,16 +42,15 @@ from sqlalchemy import select
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine, LedgerStatus
-from eulen.accounts.models import DEFAULT_REASONING_TEMPERATURE
 from eulen.chat import turn
 from eulen.chat.models import Generation, GenerationStatus
 from eulen.chat.runtime import ChatRuntime
 from eulen.chat.streaming import EventKind
-from eulen.inference.reasoning import WIRE_EFFORT
 from eulen.knowledge.routing import RoutingDecision
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import NO_RETRIEVAL, install
 from tests.eulen.inference.conftest import (
+    LEVELS,
     OUTPUT_CAPS,
     chunk_payload,
     completion_payload,
@@ -61,8 +60,8 @@ from tests.eulen.inference.conftest import (
 
 TOKEN = "output-bound-student"
 
-CAP = OUTPUT_CAPS[WIRE_EFFORT[DEFAULT_REASONING_TEMPERATURE].value]
-"""The `max_tokens` the default dial's turn carries — `medium` → wire `high`, 96,000.
+CAP = OUTPUT_CAPS[LEVELS.default]
+"""The `max_tokens` a turn at the default level carries — `high`, 96,000.
 
 Read from the suite's own cap mapping rather than written out, because what these tests
 assert is the *relationship* between the cap and what the provider reported; a literal here
@@ -226,7 +225,7 @@ async def test_a_generation_past_the_cap_is_logged_with_both_numbers(
     assert warned.levelno == logging.WARNING
     fields = vars(warned)
     assert (fields["output_tokens"], fields["max_output_tokens"]) == (OVER_CAP, CAP)
-    assert fields["reasoning_effort"] == WIRE_EFFORT[DEFAULT_REASONING_TEMPERATURE].value
+    assert fields["reasoning_effort"] == LEVELS.default
 
 
 async def test_the_row_keeps_the_provider_count_rather_than_the_cap(
@@ -244,7 +243,7 @@ async def test_the_row_keeps_the_provider_count_rather_than_the_cap(
 
     generation = await _generation(runtime)
     assert generation.usage_output_tokens == OVER_CAP
-    assert generation.reasoning_effort == WIRE_EFFORT[DEFAULT_REASONING_TEMPERATURE].value
+    assert generation.reasoning_effort == LEVELS.default
 
     # **Asserted on the line, because that is where the charge was drawn from.** The
     # generation row is one call's record and `ledger_lines` is one call's record, so they

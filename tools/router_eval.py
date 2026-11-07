@@ -61,7 +61,7 @@ from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
-from eulen.accounts.metering import MESSAGE_ACTION
+from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing import catalog
 from eulen.accounts.pricing.holds import serving_configuration
@@ -207,7 +207,9 @@ async def _classify(
         parent=parent,
         idempotency_key=None,
     )
-    async with inference.metered.turn(subscription, action=MESSAGE_ACTION[prepared.dial]) as turn:
+    async with inference.metered.turn(
+        subscription, action=Action.REASONING_MESSAGE, reasoning_level=prepared.dial
+    ) as turn:
         started = time.monotonic()
         decision = await runner.classify(turn, prepared, subscription, _no_queue)
         latency_ms = int((time.monotonic() - started) * 1000)

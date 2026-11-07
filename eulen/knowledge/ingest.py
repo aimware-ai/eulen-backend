@@ -52,7 +52,7 @@ from eulen.inference.client import (
     InferenceError,
     ProviderRejectedRequestError,
 )
-from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, build_inference_client
+from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT, build_gateway_client
 from eulen.inference.visual_embedding import VisualEmbedder, VisualEmbeddingClient
 from eulen.knowledge.corpus import (
     PageEmbedded,
@@ -149,13 +149,14 @@ async def run(settings: AppSettings) -> BatchReport:
     database = Database(settings)
     storage = ObjectStorage(settings)
     client = httpx2.AsyncClient()
-    inference = build_inference_client(settings)
+    inference = build_gateway_client(settings)
     visual = VisualEmbeddingClient(
-        base_url=settings.visual_embedding_base_url,
+        base_url=settings.model_gateway_base_url,
         model=settings.visual_embedding_model,
         credential=CredentialReference(
-            entry_point=CREDENTIAL_ENTRY_POINT, read=lambda: settings.inference_api_key
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT, read=lambda: settings.model_gateway_api_key
         ),
+        dimensions=VISUAL_EMBEDDING_DIMENSIONS,
         timeout_seconds=settings.visual_embedding_request_timeout_seconds,
         max_retries=settings.visual_embedding_max_retries,
         image_long_side=settings.visual_embedding_image_long_side,

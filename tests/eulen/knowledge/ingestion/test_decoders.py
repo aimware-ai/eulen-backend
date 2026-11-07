@@ -161,7 +161,10 @@ def test_every_row_is_offered_where_everything_is_installed(ocr: SeenOcr) -> Non
         require_module(module)
     decoders.reset()
     settings = load_settings(Environment.TEST).model_copy(
-        update={"transcription_model": "whisper-test", "inference_base_url": "https://x.test/v1"}
+        update={
+            "transcription_model": "openai/whisper-large-v3-turbo",
+            "model_gateway_base_url": "https://x.test/v1",
+        }
     )
     pipeline = Pipeline(parsers=build_parsers(settings, ocr), ocr_engine=ocr)
 

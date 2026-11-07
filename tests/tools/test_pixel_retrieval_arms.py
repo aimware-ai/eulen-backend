@@ -312,8 +312,9 @@ async def test_a_page_is_embedded_as_a_passage_in_the_document_formulation() -> 
     assert request.headers["Authorization"] == "Bearer visual-recorded-key"
     assert route.bodies[0] == {
         "model": pixel_retrieval.VISUAL_MODEL,
-        "input": [message["content"]],
-        "input_type": "passage",
+        "input": [{"content": message["content"]}],
+        "input_type": "search_document",
+        "dimensions": 2048,
         "encoding_format": "float",
     }
 
@@ -368,8 +369,9 @@ async def test_every_page_is_rendered_and_embedded_through_the_variant_cache(
     assert sorted(vectors) == [(document.id, 1), (document.id, 2)]
     assert len(route.bodies) == 2
     for body in route.bodies:
-        assert body["input_type"] == "passage"
-        [parts] = body["input"]
+        assert body["input_type"] == "search_document"
+        [page] = body["input"]
+        parts = page["content"]
         # Image-only: the pages' text is not sent in this variant.
         assert [part["type"] for part in parts] == ["image_url"]
 
@@ -392,7 +394,7 @@ async def test_the_text_arm_sends_the_pages_own_text_beside_the_image(tmp_path: 
         [document], {document.id: extraction}, tmp_path, route.client(_Spend()), with_text=True
     )
 
-    [parts] = [body["input"][0] for body in route.bodies]
+    [parts] = [body["input"][0]["content"] for body in route.bodies]
     assert parts[1] == {"type": "text", "text": "the page's own OCR text"}
 
 

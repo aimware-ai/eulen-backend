@@ -70,61 +70,6 @@ class Language(StrEnum):
     AR = "ar"
 
 
-class ReasoningTemperature(StrEnum):
-    """§9.5's user-facing dial: how much the model should think about a turn.
-
-    Three positions, and the vocabulary is deliberately the student's rather than the
-    provider's — `EULEN_UX_BLUEPRINT.md` §6.5 places it beside the composer as "how much
-    should I think about this?", not as an effort parameter. These three are the
-    user-facing subset of a four-rung ladder whose fourth rung is internal and never
-    exposed (§9.5); the ladder and the wire vocabulary it maps onto are
-    `eulen/inference/reasoning.py`'s concern, and the mapping is **not symmetric**
-    (§32.34) — every rung sits one step above the wire state of the same name — which is
-    exactly why the vocabularies are separate enums rather than one.
-
-    **This setting adjusts reasoning intensity and nothing else** (§9.5). It never
-    disables, removes or degrades a surrounding tool or capability — web search,
-    memory, attachments — and the decoupling is structural rather than documentary: the
-    tool-selection function does not receive it (§32.33).
-
-    Stored on `users` because §4.2 puts it there and because §9.5 makes it a per-user
-    default carried across sessions rather than a per-request choice with no memory.
-    """
-
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-
-
-DEFAULT_REASONING_TEMPERATURE: Final = ReasoningTemperature.MEDIUM
-"""Where the dial sits for an account that has never moved it.
-
-**[DECIDED — founder, 2026-08-24, and confirmed against measurement 2026-09-20.]** No
-upstream document fixed the starting position, and it is a user-visible product decision
-rather than an implementation detail: it decides what a student's first turn feels like,
-and — at §18.3's weights — what a tier's window actually buys.
-
-**It is now a measured default rather than an assumed one, and the distinction is the
-point.** `eval/thinking/` ran 504 primary and 252 held-out turns through this path at every
-reasoning effort the route accepts, in both languages, judged blind by three independent
-sources. **No rung separated from any other on answer quality** — every preregistered
-comparison was null after Holm correction on both splits, and the reliability gate failed
-on English, which under the preregistration means no judge-derived ranking is reportable at
-all. The founders kept `MEDIUM` on 2026-09-20 knowing that.
-
-So what changed here is not the value but its standing: this is the position the product
-was measured at and held, rather than the position nobody had tested. A future change to it
-is a change to a measured baseline, and `eval/thinking/REPORT.md` is what it has to argue
-against.
-
-**The traffic-mix question that used to sit here has been answered.** It read: whether a
-Medium default moves real traffic far enough from `economics/`'s Low-dominant illustrative
-mix to matter is a measurement §25.2's ledger takes. It did matter — not because of the
-mix, but because the weights themselves were assumed. §18.3's weights and the cost of a
-credit were re-derived from measured traffic on 2026-09-22 (`eval/economics/`), and the
-dial's three positions are now priced at what they actually cost.
-"""
-
 DEFAULT_LANGUAGE: Final = Language.EN
 """The language for a user who has not chosen one, and for an unauthenticated caller
 whose `Accept-Language` says nothing usable.
@@ -292,37 +237,30 @@ class User(Base):
     in no language, so this carries a default rather than a null.
     """
 
-    reasoning_default: Mapped[ReasoningTemperature] = mapped_column(
-        native_enum(ReasoningTemperature, "reasoning_temperature"),
-        server_default=text(f"'{DEFAULT_REASONING_TEMPERATURE.value}'"),
-        nullable=False,
-    )
-    """§9.5's dial, persisted as a per-user default and carried across sessions.
+    reasoning_default: Mapped[str | None] = mapped_column(default=None)
+    """§9.5's reasoning level, persisted as a per-user default and carried across sessions, or
+    null for a student who has not chosen one.
 
-    Not null, for the same reason `preferred_language` is not: every turn is generated at
-    some reasoning intensity, so "unset" would mean a default chosen somewhere else and
-    a student's stored preference silently disagreeing with what they were served.
+    **Text, not an enum, because the served model decides the set** (`accounts.reasoning`):
+    a model change is a configuration change, and a column constrained to one model's levels
+    would make it a migration. Null reads as the configured default
+    (`ReasoningLevels.resolve`), and so does a stored level the served model no longer
+    accepts — the stored value is kept, so the student's own choice returns if a later model
+    accepts it again.
 
-    **The tier gate lives in `entitlements.py`, not here.** Idle gets Low and Medium;
-    High is *visible but locked* and refused server-side if sent (§9.5). A column
-    constraint would make the refusal a database error rather than the typed, honest
-    entitlement refusal §26.3 requires — and would leave a Mach subscriber's stored
-    `high` unreadable the moment they paused.
+    **The tier gate lives in `entitlements.py`, not here.** A level above a tier's ceiling is
+    *visible but locked* and refused server-side if sent (§9.5). A column constraint would
+    make the refusal a database error rather than the typed, honest entitlement refusal §26.3
+    requires — and would leave a Mach subscriber's stored level unreadable the moment they
+    paused.
     """
 
-    council_reasoning_default: Mapped[ReasoningTemperature] = mapped_column(
-        native_enum(ReasoningTemperature, "reasoning_temperature"),
-        server_default=text(f"'{DEFAULT_REASONING_TEMPERATURE.value}'"),
-        nullable=False,
-    )
-    """Council's own Low/Medium/High dial, independent of `reasoning_default` (§13.4).
+    council_reasoning_default: Mapped[str | None] = mapped_column(default=None)
+    """Council's own reasoning level, independent of `reasoning_default` (§13.4), or null.
 
-    A separate stored *preference*, sharing `reasoning_default`'s Postgres enum type
-    rather than minting a second one for the same three values: a student might run
-    everyday Chat at Medium and push Council to High, so the two columns must vary
-    independently, but what either can hold is the same closed set. Maps to the wire
-    through the same `eulen/inference/reasoning.py` table Chat uses — the dial is
-    independent, the ladder beneath it is not.
+    A separate stored *preference*: a student might run everyday Chat at one level and push
+    Council higher, so the two columns must vary independently, but what either can hold is
+    the same set, resolved the same way.
     """
 
     timezone: Mapped[str | None] = mapped_column(default=None)

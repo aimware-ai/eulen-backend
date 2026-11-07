@@ -218,8 +218,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "credit_pool",
         "credit_action",
         "credit_ledger_status",
-        # Phase 5 — §9.5's dial, on `users` (§4.2).
-        "reasoning_temperature",
+        # Phase 5's `reasoning_temperature` is absent by design: 0056 made the reasoning level
+        # text, because the served model decides the levels (`accounts.reasoning`).
         # Phase 6 — §7's conversation model and §11.2's memory rows.
         "message_role",
         "generation_status",

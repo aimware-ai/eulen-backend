@@ -27,11 +27,10 @@ from pathlib import Path
 import pytest
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import ReasoningTemperature
 from eulen.inference import reasoning as reasoning_module
 from eulen.inference import tools as tools_module
 from eulen.inference.client import InferenceClient, InferenceRequest
-from eulen.inference.reasoning import WIRE_EFFORT, effort_for
+from eulen.inference.reasoning import effort_for
 from eulen.inference.tools import (
     DuplicateToolError,
     ToolDefinition,
@@ -40,7 +39,7 @@ from eulen.inference.tools import (
 )
 from eulen.inference.wire import Message
 from tests.conftest import REPOSITORY_ROOT
-from tests.eulen.inference.conftest import build_client
+from tests.eulen.inference.conftest import LEVELS, build_client
 
 TOOLS_MODULE = REPOSITORY_ROOT / "eulen" / "inference" / "tools.py"
 
@@ -48,10 +47,10 @@ REASONING_IDENTIFIERS = (
     "reasoning",
     "reasoning_default",
     "reasoning_effort",
-    "ReasoningEffort",
-    "ReasoningTemperature",
+    "reasoning_levels",
+    "ReasoningLevels",
+    "levels",
     "effort_for",
-    "WIRE_EFFORT",
     "temperature",
     "effort",
 )
@@ -138,11 +137,11 @@ def registry() -> ToolRegistry:
     return built
 
 
-def test_the_tool_set_is_identical_across_every_dial_position(
+def test_the_tool_set_is_identical_across_every_reasoning_level(
     registry: ToolRegistry,
 ) -> None:
     """§29.2's assertion, at the level a caller actually sees."""
-    offered = {temperature: select_tools(registry) for temperature in ReasoningTemperature}
+    offered = {level: select_tools(registry) for level in LEVELS.levels}
 
     # Compared by name and by declaration, not by identity: what must be identical is
     # what the model is told, and a `ToolDefinition` carries a schema dict that no set
@@ -158,8 +157,8 @@ def test_the_serialised_request_offers_the_same_tools_at_every_setting(
     """The same assertion against the bytes, which is what the model actually receives.
 
     Holding everything else fixed: the same messages, the same purpose, the same tools.
-    Only `reasoning_effort` differs between the three payloads, and that difference is
-    the entire permitted effect of the dial.
+    Only `reasoning_effort` differs between the payloads, and that difference is the entire
+    permitted effect of the level.
     """
     client = build_client()
     messages = (Message.system("prefix"), Message.user("question"))
@@ -168,39 +167,45 @@ def test_the_serialised_request_offers_the_same_tools_at_every_setting(
         temperature: client.payload(
             _request(messages, registry, temperature),
         )
-        for temperature in ReasoningTemperature
+        for temperature in LEVELS.levels
     }
 
     tool_payloads = {temperature: body["tools"] for temperature, body in payloads.items()}
     assert len({repr(tools) for tools in tool_payloads.values()}) == 1
 
     efforts = {body["extra_body"]["reasoning_effort"] for body in payloads.values()}
-    assert efforts == {effort.value for effort in WIRE_EFFORT.values()}
-    assert len(efforts) == len(ReasoningTemperature), "three positions, three behaviours"
+    assert efforts == set(LEVELS.levels)
+    assert len(efforts) == len(LEVELS.levels), "one behaviour per level, none aliased"
 
 
 def _request(
     messages: tuple[Message, ...],
     registry: ToolRegistry,
-    temperature: ReasoningTemperature,
+    temperature: str,
 ) -> InferenceRequest:
     return InferenceRequest(
         messages=messages,
         purpose=Purpose.CHAT,
-        effort=effort_for(Purpose.CHAT, temperature),
+        effort=effort_for(Purpose.CHAT, temperature, LEVELS),
         tools=select_tools(registry),
     )
 
 
 def test_a_client_is_constructible_without_naming_a_reasoning_setting() -> None:
-    """A last structural check: the client's own construction has no dial in it.
+    """A last structural check: the client's own construction chooses no level.
 
-    The dial reaches the wire only through an `InferenceRequest`'s already-mapped
-    `effort`, so there is no per-process default anybody could set and forget.
+    A level reaches the wire only through an `InferenceRequest`'s already-decided `effort`,
+    so there is no per-process default anybody could set and forget. The client is given the
+    *set* of levels it may send (`levels`, which readiness compares with the provider's), and
+    nothing it sends is read from it.
     """
     parameters = inspect.signature(InferenceClient.__init__).parameters
 
-    assert all(identifier not in parameters for identifier in REASONING_IDENTIFIERS)
+    assert all(
+        identifier not in parameters
+        for identifier in REASONING_IDENTIFIERS
+        if identifier not in {"levels", "ReasoningLevels"}
+    )
     assert "credential" in parameters
 
 

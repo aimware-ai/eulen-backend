@@ -181,7 +181,7 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
             for start in range(0, len(texts), EMBEDDING_BATCH):
                 batch = texts[start : start + EMBEDDING_BATCH]
                 started = datetime.now(UTC)
-                answered = await client.embed(batch, model=model)
+                answered = await client.embed(batch, model=model, dimensions=EMBEDDING_DIMENSIONS)
                 calls.append(answered.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started))
                 if len(answered.vectors) != len(batch):
                     logger.warning(

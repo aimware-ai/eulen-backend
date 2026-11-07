@@ -28,6 +28,7 @@ from typing import Any
 import httpx2
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import (
     AdjustResult,
@@ -50,7 +51,7 @@ from eulen.chat.models import Thread
 from eulen.chat.streaming import Event
 from eulen.data.engine import Database
 from eulen.inference.client import Completion, InferenceRequest, ProviderError, Usage
-from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.reasoning import ReasoningLevels, reasoning_levels
 from eulen.inference.structured import StructuredResult
 from eulen.inference.wire import Message, ToolCall
 from eulen.knowledge.corpus import Embedded
@@ -296,7 +297,12 @@ class ScriptedClient:
     def calls(self, purpose: str) -> list[InferenceRequest]:
         return [request for request in self.requests if request.purpose.value == purpose]
 
-    def max_output_tokens(self, effort: ReasoningEffort) -> int:
+    @property
+    def levels(self) -> ReasoningLevels:
+        """The configured levels, as `InferenceClient.levels` gives the request builders."""
+        return reasoning_levels(load_settings(Environment.TEST))
+
+    def max_output_tokens(self, effort: str) -> int:
         return 4_096
 
     def output_bound(self, request: InferenceRequest) -> int:

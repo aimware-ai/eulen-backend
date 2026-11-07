@@ -412,7 +412,10 @@ class BookLibraryIngestor:
         vendor = BILLED_OCR_ENGINES.get(self.pipeline.ocr_engine_name or "")
         if vendor is not None and await fuse.closed(vendor.value, now):
             return True
-        return await fuse.closed(self.metering.spend_account(None), now)
+        for model in (self.embedding_model, self.visual_model if self.embed_page else None):
+            if model is not None and await fuse.closed(self.metering.model_account(model), now):
+                return True
+        return False
 
     async def _manifest(self) -> tuple[ManifestEntry, ...]:
         if not self.storage.is_configured():

@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
+from config import Environment, load_settings
 from eulen.accounts.entitlements import QueuePriority
 from eulen.accounts.models import Language
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.inference.admission import Lease
 from eulen.inference.client import Completion, Usage
 from eulen.inference.metered import AdmissionDeadlineError, PlatformWork
@@ -37,6 +39,7 @@ REQUEST = recaps.build_request(
         milestones=(),
     ),
     Language.EN,
+    reasoning_levels(load_settings(Environment.TEST)),
 )
 
 

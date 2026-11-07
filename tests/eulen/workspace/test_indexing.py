@@ -38,7 +38,7 @@ __all__ = ["metering", "metering_settings", "student"]  # fixtures this module r
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
-EMBEDDING_MODEL = "BAAI/bge-m3"
+EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
 
 
 def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], object]:

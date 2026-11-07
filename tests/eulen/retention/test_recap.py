@@ -22,7 +22,9 @@ from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from config import Environment, load_settings
+from eulen.accounts.models import Language, User
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.agent.models import (
     ScheduledTask,
     ScheduleKind,
@@ -404,12 +406,13 @@ def test_the_phrasing_call_has_no_triggering_turn_and_is_therefore_platform_cost
         milestones=(),
     )
 
-    request = recaps.build_request(facts, Language.EN)
+    levels = reasoning_levels(load_settings(Environment.TEST))
+    request = recaps.build_request(facts, Language.EN, levels)
 
     assert request.purpose is Purpose.AGENT_TASK
-    # And at a fixed Low rung rather than the student's dial: this is Aimware's own cost,
+    # And at the internal level rather than the student's own: this is Aimware's own cost,
     # so a preference about answer quality does not get to spend it (§9.5, §18.9 Group A).
-    assert recaps.RECAP_TEMPERATURE is ReasoningTemperature.LOW
+    assert request.effort == levels.internal == "low"
 
 
 # ------------------------------------------------------------------ idempotency ---

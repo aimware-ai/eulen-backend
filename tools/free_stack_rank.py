@@ -83,8 +83,8 @@ from tools.free_stack_v2 import (
 )
 from tools.scratch import ScratchDatabase
 
-DOCUMENTED_ROUTE: Final = "https://api.deepinfra.com/v1/inference"
-DOCUMENTED_MODEL: Final = "Qwen/Qwen3-Reranker-0.6B"
+DOCUMENTED_ROUTE: Final = "https://openrouter.ai/api/v1"
+DOCUMENTED_MODEL: Final = "cohere/rerank-5-fast"
 """`OPERATIONS.md`'s documented defaults for the hosted route — used only where the settings surface
 configures none, and recorded in the run header so a result names the route it was measured on."""
 
@@ -142,15 +142,15 @@ def build_reranker(
     settings: AppSettings, client: httpx2.AsyncClient
 ) -> tuple[HostedReranker, dict[str, Any]]:
     """The hosted reranker as `rerank.build` makes it, from the settings or the documented route."""
-    configured = bool(settings.retrieval_reranker_base_url and settings.retrieval_reranker_model)
-    base_url = settings.retrieval_reranker_base_url or DOCUMENTED_ROUTE
+    configured = bool(settings.model_gateway_base_url and settings.retrieval_reranker_model)
+    base_url = settings.model_gateway_base_url or DOCUMENTED_ROUTE
     model = settings.retrieval_reranker_model or DOCUMENTED_MODEL
     built = rerank.build(
         model=model,
         base_url=base_url,
         credential=CredentialReference(
-            entry_point="RETRIEVAL_RERANKER_API_KEY",
-            read=lambda: settings.retrieval_reranker_api_key or settings.inference_api_key,
+            entry_point="MODEL_GATEWAY_API_KEY",
+            read=lambda: settings.model_gateway_api_key,
         ),
         timeout_seconds=settings.retrieval_reranker_timeout_seconds,
         max_retries=settings.retrieval_reranker_max_retries,

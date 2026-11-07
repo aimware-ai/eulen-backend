@@ -36,22 +36,23 @@ from typing import Final
 from config.base import AppSettings
 from eulen.accounts.buckets import Capacities
 from eulen.accounts.metering import Action, Pool
-from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.reasoning import ReasoningLevels
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 
 
 class ReasoningCeiling(StrEnum):
-    """The highest reasoning setting a tier may select (§9.5).
+    """How far up the served model's levels a tier may select (§9.5).
 
-    Idle gets Low/Medium; Mach and Escape get the full range. On Idle, High is
-    **visible but locked**, not hidden — the API returns the option with an entitlement
-    flag and the server refuses the parameter if it is sent anyway. Phase 5 owns the
-    dial and the refusal; this is the entitlement the capabilities endpoint publishes so
-    the client can render the lock rather than guess at it.
+    Relative to the levels the served model offers rather than naming one, because the
+    provider decides the set (`accounts.reasoning`): Idle gets every level but the most
+    intensive, Mach and Escape get them all — the same split the tiers had when the levels
+    were a fixed ladder. On Idle the top level is **visible but locked**, not hidden — the API
+    publishes the permitted levels beside the full set and the server refuses the parameter
+    if it is sent anyway.
     """
 
-    MEDIUM = "medium"
-    HIGH = "high"
+    BELOW_HIGHEST = "below_highest"
+    ALL = "all"
 
 
 class DeepResearchAccess(StrEnum):
@@ -162,7 +163,7 @@ class TierEntitlements:
 MATRIX: Final[dict[Tier, TierEntitlements]] = {
     Tier.IDLE: TierEntitlements(
         tier=Tier.IDLE,
-        reasoning_ceiling=ReasoningCeiling.MEDIUM,
+        reasoning_ceiling=ReasoningCeiling.BELOW_HIGHEST,
         queue_priority=QueuePriority.STANDARD,
         deep_research=DeepResearchAccess.NONE,
         council=False,
@@ -180,7 +181,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
     ),
     Tier.MACH: TierEntitlements(
         tier=Tier.MACH,
-        reasoning_ceiling=ReasoningCeiling.HIGH,
+        reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.PRIORITY,
         deep_research=DeepResearchAccess.LIMITED,
         council=False,
@@ -198,7 +199,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
     ),
     Tier.ESCAPE: TierEntitlements(
         tier=Tier.ESCAPE,
-        reasoning_ceiling=ReasoningCeiling.HIGH,
+        reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.HIGHEST,
         deep_research=DeepResearchAccess.FULL,
         # Council stays Escape-exclusive as a **product** decision, not a cost-driven
@@ -301,38 +302,34 @@ def capacities_for(settings: AppSettings, tier: Tier, pool: Pool) -> Capacities:
     )
 
 
-_REASONING_CEILING: Final[dict[ReasoningCeiling, frozenset[ReasoningTemperature]]] = {
-    ReasoningCeiling.MEDIUM: frozenset({ReasoningTemperature.LOW, ReasoningTemperature.MEDIUM}),
-    ReasoningCeiling.HIGH: frozenset(
-        {ReasoningTemperature.LOW, ReasoningTemperature.MEDIUM, ReasoningTemperature.HIGH}
-    ),
-}
-"""Which dial positions each ceiling admits (§9.5).
+def permitted_levels(entitlements: TierEntitlements, levels: ReasoningLevels) -> tuple[str, ...]:
+    """The levels this tier may select, least to most intensive (§9.5's tier gate).
 
-A table rather than an ordering comparison. The three positions have a natural order and
-a `>=` would read fine today, but the gate is about *which settings a plan includes*
-rather than about how intense they are — and a table is what keeps a future fourth
-position from silently becoming available to Idle because it sorted low.
-"""
-
-
-def permits_reasoning(entitlements: TierEntitlements, temperature: ReasoningTemperature) -> bool:
-    """Whether this tier may select `temperature` (§9.5's tier gate).
-
-    Idle gets Low and Medium; Mach and Escape get the full range. On Idle, High is
-    **visible but locked, never hidden** — the capabilities endpoint returns the ceiling
-    so a client can render the lock honestly, and the server refuses the parameter if it
-    is sent anyway. Both halves are required: publishing the lock without enforcing it
-    would make the gate client-trusted (§5.3), and enforcing it without publishing it
-    would make a locked option look like a bug.
-
-    Deliberately separate from `permits` above. That one answers "may this tier perform
-    this metered action"; this one answers "may this tier select this intensity of the
-    action it is already entitled to". Folding them together would make an Idle student's
-    attempt at High reasoning indistinguishable from an Idle student's attempt at Deep
-    Research, and the two are different refusals with different remedies.
+    The most intensive level is the one Idle does without; a served model with a single level
+    leaves Idle that one, because a tier that could select nothing could not send a turn.
     """
-    return temperature in _REASONING_CEILING[entitlements.reasoning_ceiling]
+    if entitlements.reasoning_ceiling is ReasoningCeiling.ALL or len(levels.levels) == 1:
+        return levels.levels
+    return levels.levels[:-1]
+
+
+def permits_reasoning(entitlements: TierEntitlements, level: str, levels: ReasoningLevels) -> bool:
+    """Whether this tier may select `level` (§9.5's tier gate).
+
+    On Idle, the most intensive level is **visible but locked, never hidden** — the
+    capabilities endpoint publishes the permitted levels beside the full set so a client can
+    render the lock honestly, and the server refuses the parameter if it is sent anyway. Both
+    halves are required: publishing the lock without enforcing it would make the gate
+    client-trusted (§5.3), and enforcing it without publishing it would make a locked option
+    look like a bug.
+
+    Deliberately separate from `permits` below. That one answers "may this tier perform this
+    metered action"; this one answers "may this tier select this intensity of the action it
+    is already entitled to". Folding them together would make an Idle student's attempt at
+    the top level indistinguishable from an Idle student's attempt at Deep Research, and the
+    two are different refusals with different remedies.
+    """
+    return level in permitted_levels(entitlements, levels)
 
 
 def permits(entitlements: TierEntitlements, action: Action) -> bool:

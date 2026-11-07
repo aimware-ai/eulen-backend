@@ -12,24 +12,41 @@ from urllib.parse import urlsplit
 
 from config.base import AppSettings
 
+EVALUATION_ROUTES: Final = {
+    "inference": ("deepseek", "api.deepseek.com", ""),
+    "gateway": ("openrouter", "openrouter.ai", "/api/v1"),
+}
+"""The two accounts a paid evaluation may spend on — (provider, host, path) — and nothing else:
+the chat model on DeepSeek's own route, every other model on the gateway."""
 
-def require_evaluation_route(settings: AppSettings) -> None:
-    """The approved published rates apply only to the registered provider and tier."""
-    route = urlsplit(settings.inference_base_url or "")
-    if (
-        settings.inference_provider != "deepinfra"
-        or settings.inference_service_tier != "standard"
-        or route.scheme != "https"
-        or route.hostname != "api.deepinfra.com"
+
+def _route_is(url: str | None, host: str, path: str) -> bool:
+    route = urlsplit(url or "")
+    return not (
+        route.scheme != "https"
+        or route.hostname != host
         or route.port not in (None, 443)
         or route.username
         or route.password
-        or route.path.rstrip("/") != "/v1/openai"
+        or route.path.rstrip("/") != path
         or route.query
         or route.fragment
+    )
+
+
+def require_evaluation_route(settings: AppSettings) -> None:
+    """The approved published rates apply only to the registered providers and tier."""
+    chat_provider, chat_host, chat_path = EVALUATION_ROUTES["inference"]
+    gateway_provider, gateway_host, gateway_path = EVALUATION_ROUTES["gateway"]
+    if (
+        settings.inference_provider != chat_provider
+        or settings.model_gateway_provider != gateway_provider
+        or settings.inference_service_tier != "standard"
+        or not _route_is(settings.inference_base_url, chat_host, chat_path)
+        or not _route_is(settings.model_gateway_base_url, gateway_host, gateway_path)
     ):
         raise ValueError(
-            "Paid stopping evaluation requires its registered DeepInfra standard route."
+            "Paid stopping evaluation requires its registered DeepSeek and gateway routes."
         )
 
 

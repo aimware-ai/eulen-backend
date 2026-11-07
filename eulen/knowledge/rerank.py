@@ -6,16 +6,16 @@ in this backend that makes an answer both better and cheaper, which is why §10.
 after every cheap signal rather than instead of one.
 
 **Charged to the action that caused it** (§18.9, §32.83). Where the
-deployment reranks on a priced provider account, each provider receipt is charged once with
-the reranking purpose: to the student's turn or run through the caller's `charge`, or to
-Eulen through the deployment's `record` when no action asked (an evaluation, a sweep). A
-self-hosted route with no per-token price charges nobody. Unknown usage is reported as
-unverified, never as free.
+deployment reranks on the model gateway, each provider receipt is charged once with the
+reranking purpose: to the student's turn or run through the caller's `charge`, or to Eulen
+through the deployment's `record` when no action asked (an evaluation, a sweep). The local CPU
+path is billed by nobody and charges nobody. Unknown usage is reported as unverified, never as
+free.
 
 **The model is configuration, and its absence is a state rather than a failure** (§32.44).
 `:func:`build`` returns a real implementation either way: a configured `retrieval_reranker_model`
-with a `retrieval_reranker_base_url` produces the hosted GPU route below, a model without a
-route produces the local in-process cross-encoder, and a completely unset stage produces
+with the model gateway configured produces the hosted route below, a model without a gateway
+produces the local in-process cross-encoder, and a completely unset stage produces
 `NoReranker`. The hybrid arms and the silo boost still rank in every one of those cases, so an
 unconfigured reranker degrades ordering rather than removing grounding — the same
 "configuration is not availability" honesty the provider client, the embedding model and every
@@ -23,12 +23,11 @@ retrieval source already follow.
 
 **Two transports, because the hosting model is a deployment choice (§30.3).**
 
-- `HostedReranker` reaches a GPU-backed rerank route over HTTP. It is the production path: a
-  multilingual cross-encoder on the request host's own CPU measured ~2.4 s per candidate
-  (`eval/launch/free_stack_rerank.json`), against an eight-second descent, so the stage is
-  served where GPU inference is cheap and warm. The route is provider-agnostic — Eulen's own
-  inference account, a self-hosted HuggingFace TEI server, a dedicated or serverless GPU host —
-  because the endpoint is a variable, never a vendored client.
+- `HostedReranker` reaches the model gateway's `POST /rerank` route over HTTP. It is the
+  production path: a multilingual cross-encoder on the request host's own CPU measured ~2.4 s
+  per candidate (`eval/launch/free_stack_rerank.json`), against an eight-second descent, so the
+  stage is served where inference is cheap and warm. The endpoint is a variable, never a
+  vendored client.
 - `CrossEncoderReranker` runs the model in-process through the `rerankers` library for a
   deployment that has a transformer runtime on the host and hardware that can finish inside the
   budget. It is the escape hatch, not the default.
@@ -185,7 +184,7 @@ def _log(
 
 @dataclass(slots=True)
 class HostedReranker:
-    """§10.5's rerank stage, served by a GPU-backed rerank route (§10.5, §18.9).
+    """§10.5's rerank stage, served by the model gateway's rerank route (§10.5, §18.9).
 
     The production transport. One instance per process, holding the shared `httpx2.AsyncClient`
     every other rung's HTTP traffic uses where one is supplied — the same seam
@@ -193,13 +192,12 @@ class HostedReranker:
     testing needs a transport it can intercept, and a deployment builds and owns its own
     connection pool otherwise.
 
-    **The request contract is the account's native rerank shape.** A single query is broadcast
-    across the candidate documents — `{"queries": [query], "documents": [text, ...]}` — and the
-    route answers relevance scores in the same order, which the client maps back **by index**
-    rather than by text (two chunks of one page can share a sentence). Responses that carry an
-    explicit `results: [{index, relevance_score}]` list instead are understood too, so a
-    self-hosted TEI or a third-party reranker that speaks that shape works against the same
-    configuration.
+    **The request contract is the gateway's** (https://openrouter.ai/docs — Rerank):
+    `POST {base_url}/rerank` with `{"model", "query", "documents": [text, ...], "top_n"}`,
+    answered by `{"results": [{"index", "relevance_score"}, ...], "usage": {"total_tokens",
+    "search_units"}}`. `top_n` is the whole candidate set, so every candidate comes back scored;
+    the client maps each back **by index** rather than by text (two chunks of one page can share
+    a sentence).
     """
 
     base_url: str
@@ -307,10 +305,12 @@ class HostedReranker:
         caller records it as a contract failure rather than a transport one.
         """
         key = self.credential.resolve()
-        route = f"{self.base_url.rstrip('/')}/{self.model}"
+        route = f"{self.base_url.rstrip('/')}/rerank"
         body: dict[str, Any] = {
-            "queries": [query],
+            "model": self.model,
+            "query": query,
             "documents": [passage.text for passage in passages],
+            "top_n": len(passages),
         }
         assert self.http_client is not None  # narrowed by __post_init__
         # `record` is set only where this route bills per token; an unbilled route charges
@@ -424,7 +424,7 @@ class HostedReranker:
             receipt = response.json()
         except ValueError:
             receipt = None
-        tokens = receipt.get("input_tokens") if isinstance(receipt, dict) else None
+        tokens = _billed_tokens(receipt)
         if type(tokens) is int and tokens >= 0:
             recording = asyncio.ensure_future(
                 recorder(
@@ -457,50 +457,45 @@ class HostedReranker:
             await self.http_client.aclose()
 
 
+def _billed_tokens(payload: Any) -> int | None:
+    """The input tokens a rerank response says were billed (`usage.total_tokens`), or `None`
+    where it does not say."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+    return tokens if type(tokens) is int and tokens >= 0 else None
+
+
 def _ordered(
     payload: Any, passages: Sequence[Passage]
 ) -> tuple[tuple[Passage, ...], int | None] | None:
     """A rerank response body, mapped onto `passages`, or `None` where it is unusable.
 
-    Two shapes are accepted, because the hosting model is configuration: a positional
-    `{"scores": [...]}` aligned to the input documents (the account's own route), and an indexed
-    `{"results": [{"index": i, "relevance_score": s}, ...]}` (Cohere/Jina/TEI). Anything else —
-    a missing list, a count that does not match the candidate set, an out-of-range index — is
-    `None`, which the caller turns into a degradation rather than a guess.
+    The gateway's shape: an indexed `{"results": [{"index": i, "relevance_score": s}, ...]}`.
+    Anything else — a missing list, a count that does not match the candidate set, an
+    out-of-range or repeated index — is `None`, which the caller turns into a degradation
+    rather than a guess.
     """
     if not isinstance(payload, dict):
         return None
-    input_tokens = payload.get("input_tokens")
-    tokens = input_tokens if type(input_tokens) is int and input_tokens >= 0 else None
-
-    indexed: list[tuple[int, float]]
-    if isinstance(payload.get("scores"), list):
-        scores = payload["scores"]
-        if len(scores) != len(passages):
-            logger.info(
-                "Hosted rerank returned a different number of scores; keeping the produced order"
-            )
-            return None
-        indexed = [(index, _number(value)) for index, value in enumerate(scores)]
-    elif isinstance(payload.get("results"), list):
-        results = payload["results"]
-        if len(results) != len(passages):
-            logger.info(
-                "Hosted rerank returned a different number of results; keeping the produced order"
-            )
-            return None
-        indexed = []
-        seen: set[int] = set()
-        for entry in results:
-            if not isinstance(entry, dict):
-                return None
-            rank = entry.get("index")
-            if type(rank) is not int or not 0 <= rank < len(passages) or rank in seen:
-                return None
-            seen.add(rank)
-            indexed.append((rank, _number(entry.get("relevance_score"))))
-    else:
+    tokens = _billed_tokens(payload)
+    results = payload.get("results")
+    if not isinstance(results, list):
         return None
+    if len(results) != len(passages):
+        logger.info(
+            "Hosted rerank returned a different number of results; keeping the produced order"
+        )
+        return None
+    indexed: list[tuple[int, float]] = []
+    seen: set[int] = set()
+    for entry in results:
+        if not isinstance(entry, dict):
+            return None
+        rank = entry.get("index")
+        if type(rank) is not int or not 0 <= rank < len(passages) or rank in seen:
+            return None
+        seen.add(rank)
+        indexed.append((rank, _number(entry.get("relevance_score"))))
 
     ordered: list[Passage] = []
     for index, score in sorted(indexed, key=lambda entry: -entry[1]):
@@ -528,7 +523,7 @@ class CrossEncoderReranker:
 
     **The escape hatch rather than the default.** This path needs a transformer runtime on
     the request host and, on CPU, the ~2.4 s per candidate the module docstring records; a
-    deployment is better served by pointing `retrieval_reranker_base_url` at a GPU host.
+    deployment is better served by the hosted route on the model gateway.
     It exists because "a model without an endpoint" is a real configuration, not a mistake.
     """
 
@@ -688,7 +683,7 @@ def build(
     Selection is by configuration, in the order that keeps a hosted deployment from silently
     falling back to CPU inference:
 
-    1. `base_url` **and** `model` **and** `credential` → the hosted GPU route.
+    1. `base_url` **and** `model` **and** `credential` → the hosted route on the gateway.
     2. `model` alone → the local in-process cross-encoder through `rerankers`.
     3. neither → `NoReranker`, the honest absent state.
     """

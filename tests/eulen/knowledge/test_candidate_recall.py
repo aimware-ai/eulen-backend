@@ -59,7 +59,7 @@ from eulen.knowledge.models import (
 MODEL = "eulen/test-recall-embedder"
 """The chunk embedding model every seeded row is written under."""
 
-PAGE_MODEL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+PAGE_MODEL = "cohere/embed-5-fast"
 """The configured visual embedder's model — the page table's own key."""
 
 PAGE_INDEX = "ix_corpus_page_embeddings_embedding"

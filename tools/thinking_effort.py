@@ -70,7 +70,7 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.metering import CreditLedgerEntry
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
@@ -80,7 +80,6 @@ from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
 from eulen.inference import context as assembly
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.runtime import build_inference_runtime, output_caps
 from eulen.knowledge import retrieval
 from eulen.knowledge.runtime import build_knowledge_runtime
@@ -133,12 +132,12 @@ def arm_caps(settings: AppSettings) -> dict[str, int]:
     and the nearest product bound where it is not — Low's for `none` and `minimal`, Max's
     for `xhigh` — so no arm runs uncapped and none is capped below what it sits beside."""
     caps = output_caps(settings)
-    caps[ArmEffort.NONE] = caps[ArmEffort.MINIMAL] = caps[ReasoningEffort.LOW]
-    caps[ArmEffort.XHIGH] = caps[ReasoningEffort.MAX]
+    caps[ArmEffort.NONE] = caps[ArmEffort.MINIMAL] = caps["low"]
+    caps[ArmEffort.XHIGH] = caps["max"]
     return caps
 
 
-DIAL: Final = ReasoningTemperature.MEDIUM
+DIAL: Final = "high"
 """The dial position every arm's account sits at.
 
 Held constant for the same reason everything else is: the arm pins the wire effort
@@ -184,16 +183,15 @@ class PinnedEffortRunner(TurnRunner):
         self._grounding: retrieval.Grounding | None = None
         self._assembly: assembly.Assembly | None = None
 
-    def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
-        """The arm's pinned wire effort, ignoring the ladder.
+    def effort(self, dial: str) -> str:
+        """The arm's pinned wire effort, ignoring the student's level.
 
-        The declared type stays `ReasoningEffort` because that is what `TurnRunner.effort`
-        promises and what `InferenceRequest` holds. What is returned is an `ArmEffort`,
-        which is a `StrEnum` over the route's larger accepted set; both serialise through
-        the same `request.effort.value` access, and the wider vocabulary stays in this
-        harness rather than leaking into the product's enum.
+        An `ArmEffort` is a `StrEnum`, so it is the `str` `TurnRunner.effort` promises and
+        `InferenceRequest.effort` holds. The arm vocabulary is the route the experiment was run
+        against, which is wider than the configured levels; it stays in this harness rather
+        than leaking into the product's levels.
         """
-        return self._arm  # type: ignore[return-value]
+        return self._arm
 
     async def ground(
         self,
@@ -247,7 +245,7 @@ async def _students(
     database: Database,
     scenarios: list[dict[str, Any]],
     *,
-    dial: ReasoningTemperature = DIAL,
+    dial: str = DIAL,
 ) -> dict[tuple[str | None, str | None, str], uuid.UUID]:
     """One account per (university, major, language) the corpus names.
 
@@ -274,7 +272,7 @@ async def _students(
     async with database.session() as session:
         for index, (university, major, language) in enumerate(scopes):
             user = User(
-                email=f"thinking-{dial.value}-{index}@{EVAL_EMAIL_DOMAIN}",
+                email=f"thinking-{dial}-{index}@{EVAL_EMAIL_DOMAIN}",
                 university_id=tier1.scope_id(university),
                 major_id=tier1.scope_id(major),
                 preferred_language=Language(language),
@@ -647,7 +645,7 @@ async def sweep(
         "resumed_from_units": len(done),
         "seed": seed,
         "concurrency": concurrency,
-        "dial": DIAL.value,
+        "dial": DIAL,
         "provider": settings.inference_provider,
         "service_tier": settings.inference_service_tier,
         "model": settings.inference_model,

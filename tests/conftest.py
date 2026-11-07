@@ -544,7 +544,7 @@ def admin_signature(
     return f"t={issued},v1={signed}"
 
 
-CATALOGUED_CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+CATALOGUED_CHAT_MODEL = "deepseek-flash"
 """The chat model `eulen/accounts/pricing/catalog.toml` prices, which the suite's application
 runs as."""
 

@@ -33,7 +33,7 @@ from tools import reconcile_invoice as tool
 
 def _totals(model: str, usd: str) -> ModelTotals:
     return ModelTotals(
-        provider="deepinfra",
+        provider="deepseek",
         model=model,
         calls=10,
         input_tokens=1000,
@@ -158,7 +158,7 @@ async def test_the_lines_that_are_estimates_are_reported_beside_the_divergence(
             session,
             reservation_id=reservation_id,
             user_id=user.id,
-            action=Action.HIGH_REASONING_MESSAGE,
+            action=Action.REASONING_MESSAGE,
             held_credits=Decimal("5"),
         )
         # The hold landed: the call was made and abandoned in flight, so its row is the one
@@ -234,7 +234,7 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
                 session,
                 reservation_id=uuid.uuid4(),
                 user_id=user.id,
-                action=Action.HIGH_REASONING_MESSAGE,
+                action=Action.REASONING_MESSAGE,
                 held_credits=held,
             )
             # A swept hold is one that landed — credits gone from the bucket — and whose

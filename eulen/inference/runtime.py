@@ -35,7 +35,7 @@ from eulen.data.redis import RedisConnection
 from eulen.inference.admission import DEFAULT_NAMESPACE, AdmissionController
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
-from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.reasoning import reasoning_levels
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tools import ToolRegistry
 from eulen.observability.health import Dependency, DependencyRegistry
@@ -53,6 +53,9 @@ vendor name there would be the internal disclosure §21.2 forbids.
 CREDENTIAL_ENTRY_POINT: Final = "INFERENCE_API_KEY"
 """The variable a credential failure is allowed to name (§9.3, §21.1)."""
 
+GATEWAY_CREDENTIAL_ENTRY_POINT: Final = "MODEL_GATEWAY_API_KEY"
+"""The variable a gateway credential failure is allowed to name (§9.3, §21.1)."""
+
 STATE_ATTRIBUTE: Final = "inference"
 """Where the runtime lives on `app.state`."""
 
@@ -64,12 +67,17 @@ class InferenceRuntime:
     `tools` is here and empty. Phase 7 registers retrieval into it, Phase 8 the source
     stack, Phase 10 the agentic surface — and every one of them registers into the
     registry `select_tools` reads, which is the registry that cannot see the reasoning
-    dial (§32.33).
+    level (§32.33).
+
+    `gateway` is the model gateway's client (`build_gateway_client`), which every text
+    embedding is made through; metering is applied by its callers, which hold for and charge
+    each embedding exactly as they did when embeddings shared the chat model's account.
     """
 
     metered: MeteredInference
     admission: AdmissionController
     tools: ToolRegistry
+    gateway: InferenceClient
 
 
 def build_inference_client(
@@ -111,29 +119,49 @@ def build_inference_client(
         ),
         context_window_tokens=settings.inference_context_window_tokens,
         http_client=http_client,
+        levels=reasoning_levels(settings),
+    )
+
+
+def build_gateway_client(settings: AppSettings) -> InferenceClient:
+    """The model gateway's client: every model besides the chat model (§9.1).
+
+    The same client type, so every rule §9.3 requires of a provider call — the capability
+    check first, the credential resolved per request from a reference, the failure taxonomy —
+    holds for an embedding exactly as for a chat call. Built with `embedding_model` as its
+    model, so it is unconfigured (`capability()` is `absent`) unless both the gateway and an
+    embedding model are set; it is never sent a reasoning level, and never probed for
+    readiness, because the gateway's chat catalogue does not list embedding models.
+    """
+    return InferenceClient(
+        base_url=settings.model_gateway_base_url,
+        model=settings.embedding_model,
+        credential=CredentialReference(
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.model_gateway_api_key,
+        ),
+        timeout_seconds=settings.inference_request_timeout_seconds,
+        max_retries=settings.inference_max_retries,
+        attachment_byte_budget=settings.inference_attachment_byte_budget,
+        max_output_tokens={},
+        context_window_tokens=settings.inference_context_window_tokens,
     )
 
 
 def output_caps(settings: AppSettings) -> dict[str, int]:
-    """The `max_tokens` every wire effort carries, from the settings surface
+    """The `max_tokens` every reasoning level carries, from the settings surface
     (`eulen.accounts.pricing.bounds`) — the one mapping every `InferenceClient` is built with."""
-    return {effort: output_cap(settings, effort) for effort in ReasoningEffort}
+    return {level: output_cap(settings, level) for level in reasoning_levels(settings).levels}
 
 
-def stream_deadlines(settings: AppSettings) -> dict[ReasoningEffort, float]:
-    """The total stream deadline each wire effort has of its own, in seconds.
+def stream_deadlines(settings: AppSettings) -> dict[str, float]:
+    """The total stream deadline each reasoning level has of its own, in seconds.
 
-    The three rungs a student's dial reaches are the three `output_caps` sizes, and each is
-    sized to its own cap (`config.base.inference_stream_deadline_seconds_*`) so that a
-    longer answer cannot run past the clock that bounds it. Every other effort — the
-    internal `low` rung the router, memory judge and titling use — has no entry and takes
-    `inference_stream_deadline_seconds`, which the client is built with as its fallback.
+    Each is sized to its own output cap (`config.base.inference_stream_deadline_seconds_by_level`)
+    so that a longer answer cannot run past the clock that bounds it. A level with no entry
+    takes `inference_stream_deadline_seconds`, which the client is built with as its fallback.
     """
-    return {
-        ReasoningEffort.MEDIUM: settings.inference_stream_deadline_seconds_medium,
-        ReasoningEffort.HIGH: settings.inference_stream_deadline_seconds_high,
-        ReasoningEffort.MAX: settings.inference_stream_deadline_seconds_max,
-    }
+    return dict(settings.inference_stream_deadline_seconds_by_level)
 
 
 def build_inference_runtime(
@@ -183,6 +211,7 @@ def build_inference_runtime(
         ),
         admission=admission,
         tools=ToolRegistry(),
+        gateway=build_gateway_client(settings),
     )
 
 
