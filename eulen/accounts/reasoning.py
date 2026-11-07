@@ -85,11 +85,6 @@ class ReasoningLevels:
             return self.default
         return stored
 
-    @property
-    def thinking(self) -> tuple[str, ...]:
-        """The levels at which the model thinks — every level but `none`."""
-        return tuple(level for level in self.levels if level != NONE)
-
 
 def reasoning_levels(settings: AppSettings) -> ReasoningLevels:
     """The deployment's levels, from the settings surface."""

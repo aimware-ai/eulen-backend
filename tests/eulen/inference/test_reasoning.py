@@ -38,7 +38,6 @@ def test_the_levels_are_exactly_the_served_models() -> None:
     assert not {"medium", "xhigh", "minimal", "off"} & set(LEVELS.levels)
     assert LEVELS.default == "high"
     assert LEVELS.internal == "low"
-    assert LEVELS.thinking == ("low", "high", "max")
     assert NONE == "none"
 
 
