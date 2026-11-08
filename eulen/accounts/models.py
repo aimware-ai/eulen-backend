@@ -237,15 +237,13 @@ class User(Base):
     in no language, so this carries a default rather than a null.
     """
 
-    reasoning_default: Mapped[str | None] = mapped_column()
+    reasoning_default: Mapped[str | None] = mapped_column(default=None)
     """§9.5's reasoning level, persisted as a per-user default and carried across sessions, or
     null for a student who has not chosen one.
 
     **Text, not an enum, because the served model decides the set** (`accounts.reasoning`):
     a model change is a configuration change, and a column constrained to one model's levels
-    would make it a migration. No ORM default, so an insert that does not set it leaves it out
-    and the database writes the null — an insert that named it would fail against a schema
-    from before migration 0056, where the column is still an enum. Null reads as the configured
+    would make it a migration. Null reads as the configured
     default (`ReasoningLevels.resolve`), and so does a stored level the served model no longer
     accepts — the stored value is kept, so the student's own choice returns if a later model
     accepts it again.
@@ -257,7 +255,7 @@ class User(Base):
     paused.
     """
 
-    council_reasoning_default: Mapped[str | None] = mapped_column()
+    council_reasoning_default: Mapped[str | None] = mapped_column(default=None)
     """Council's own reasoning level, independent of `reasoning_default` (§13.4), or null.
 
     A separate stored *preference*: a student might run everyday Chat at one level and push

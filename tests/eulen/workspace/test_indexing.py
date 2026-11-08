@@ -26,6 +26,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Tier
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
@@ -112,7 +113,7 @@ async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
     price = metering.meter.model_price(EMBEDDING_MODEL, datetime.now(UTC))
     assert entry.action is Action.LIBRARY_INDEXING
     assert entry.status is LedgerStatus.SETTLED
-    assert entry.charged_credits == price.cost_usd(input_tokens=36) / Decimal("0.001")
+    assert entry.charged_credits == charge_credits(price.cost_usd(input_tokens=36))
     assert entry.held_credits >= entry.charged_credits
     assert len(calls) == 1
     async with database.session() as session:

@@ -470,6 +470,7 @@ async def provision(
     evidence: str,
     at: datetime,
     discount: Decimal | None = None,
+    discount_limit: Decimal | None = None,
     admin_user_id: uuid.UUID | None = None,
     stripe_customer_id: str | None = None,
 ) -> ProvisionedSeats:
@@ -500,8 +501,14 @@ async def provision(
         raise ValueError("A seat must be paid through a date that has not yet passed.")
 
     band = discount_for(seats)
-    applied = band.discount if discount is None else discount
-    if applied < band.discount:
+    floor = band.discount if discount_limit is None else min(band.discount, discount_limit)
+    applied = floor if discount is None else discount
+    if discount_limit is not None and applied > discount_limit:
+        raise ValueError(
+            f"A {tier.value} seat can be discounted by at most {discount_limit:.2%}: it keeps "
+            "its plan's windows whatever it sold for (§32.107)."
+        )
+    if applied < floor:
         raise ValueError(
             f"A {seats}-seat institution qualifies for at least "
             f"{band.discount:.0%}; {applied:.0%} was supplied."

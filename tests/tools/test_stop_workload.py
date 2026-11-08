@@ -193,7 +193,7 @@ async def test_visual_receipt_is_counted_against_its_own_cap(tmp_path: Path) -> 
         json={"model": VISUAL, "input": [[{"type": "text", "text": "question"}]]},
     )
     await receipts.request(request)
-    assert receipts.reserved == Decimal("0.0512")  # 128,000 tokens at $0.40 per million
+    assert receipts.reserved == Decimal("0.054016")  # 128,000 tokens at $0.422 per million
     await receipts.response(
         httpx2.Response(
             200,

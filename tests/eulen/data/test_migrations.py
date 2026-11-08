@@ -27,6 +27,7 @@ import base64
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -39,7 +40,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import get_settings
 from eulen.accounts.ledger import ComputePurpose, Purpose
-from eulen.accounts.models import User
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageRole, Thread
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
@@ -62,6 +62,17 @@ from tests.conftest import (
 
 _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
+
+
+def _old_schema_user(connection: Connection) -> SimpleNamespace:
+    """A user row at an old revision. By hand, because `User` describes head's columns: the ORM
+    would write a text null into what that revision still holds as an enum."""
+    identifier = uuid.uuid4()
+    connection.execute(
+        text("INSERT INTO users (id, email) VALUES (:id, :email)"),
+        {"id": identifier, "email": f"{identifier.hex}@example.edu.jo"},
+    )
+    return SimpleNamespace(id=identifier)
 
 
 def _config() -> AlembicConfig:
@@ -838,15 +849,10 @@ def _seed_plain_connections(connection: Connection) -> list[tuple[uuid.UUID, str
     _run(connection, "head")
     from sqlalchemy.orm import Session
 
-    from eulen.accounts.models import User
     from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
 
     with Session(bind=connection) as session:
-        zotero_user, mendeley_user = (
-            User(email=f"{uuid.uuid4().hex}@example.edu.jo") for _ in range(2)
-        )
-        session.add_all([zotero_user, mendeley_user])
-        session.flush()
+        zotero_user, mendeley_user = _old_schema_user(connection), _old_schema_user(connection)
         session.add_all(
             [
                 ReferenceManagerConnection(
@@ -1073,9 +1079,7 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             await connection.run_sync(_run, "0033")
 
         async with engine.begin() as connection, AsyncSession(bind=connection) as session:
-            user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
-            session.add(user)
-            await session.flush()
+            user = await connection.run_sync(_old_schema_user)
             user_id = user.id
 
             session.add_all(
@@ -1351,9 +1355,7 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
             await connection.run_sync(_run, "0041")
 
         async with engine.begin() as connection, AsyncSession(bind=connection) as session:
-            user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
-            session.add(user)
-            await session.flush()
+            user = await connection.run_sync(_old_schema_user)
 
             # A student's imported references: the document shares its id with the library item.
             for label, doi, preprint in (

@@ -743,6 +743,9 @@ class CreditService:
             if exhausted:
                 return Refusal.FREE_ALLOWANCE_EXHAUSTED
             return await self._beyond_idle_bound(session, subscription.user_id, hold, price)
+        capacities = self._capacities(subscription, ACTION_POOL[action])
+        if hold > min(capacities.five_hour, capacities.five_day):
+            return None  # No window can hold it, which is the refusal the student needs.
         more = hold
         if action is Action.REASONING_MESSAGE:
             more = max(hold, self._unfinished_bounds(price)[0])

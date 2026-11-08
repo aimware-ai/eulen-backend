@@ -319,7 +319,7 @@ async def test_a_message_holds_its_dials_calibrated_hold(
     admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
     after = await _remaining_5h(metering, database, subscription, now)
 
-    expected = metering.turn_hold(Action.REASONING_MESSAGE, now)
+    expected = metering.turn_hold(metering.settings.inference_default_reasoning_level, now)
     assert admission.reservation is not None
     assert admission.reservation.credits == expected
     assert expected == expected.to_integral_value() and expected > 0
@@ -496,7 +496,7 @@ async def test_overage_is_not_offered_to_an_account_that_lost_a_dispute(
         plan(student, Tier.IDLE),
         action=Action.ATTACHMENT_PROCESSING,
         now=datetime.now(UTC),
-        hold=Decimal(500),
+        hold=Decimal(metering.settings.credits_idle_5h + 1),
     )
     assert refused.refusal is Refusal.EXCEEDS_WINDOW
     assert refused.overage_available is False
@@ -893,7 +893,7 @@ async def test_a_top_up_draws_the_same_source_and_is_refused_when_it_cannot(
     refused = await metering.top_up(
         subscription,
         reservation=extended,
-        amount=Decimal(1_000),
+        amount=Decimal(100_000),
         step="impossible",
         now=now,
     )

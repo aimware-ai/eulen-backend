@@ -254,18 +254,11 @@ async def provision_institution(
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        limit = runtime.credits.seat_discount_limit(body.tier, datetime.now(UTC))
-        if body.discount is None:
-            applied = min(discount_for(body.seats).discount, limit)
-        elif _decimal(body.discount) > limit:
-            # A seat keeps the plan's windows whatever it was sold at, so a deeper discount
-            # would put its worst case above 49% of what it earns (§32.107).
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"A {body.tier.value} seat can be discounted by at most {limit:.4f}.",
-            )
-        else:
-            applied = _decimal(body.discount)
+        limit = (
+            None
+            if body.tier is Tier.IDLE  # `provision` refuses it; there is no price to limit.
+            else runtime.credits.seat_discount_limit(body.tier, datetime.now(UTC))
+        )
         try:
             provisioned = await provision(
                 session,
@@ -276,7 +269,8 @@ async def provision_institution(
                 actor=body.operator,
                 evidence=body.evidence,
                 at=datetime.now(UTC),
-                discount=applied,
+                discount=None if body.discount is None else _decimal(body.discount),
+                discount_limit=limit,
                 admin_user_id=body.admin_user_id,
                 stripe_customer_id=body.stripe_customer_id,
             )
@@ -313,6 +307,11 @@ async def quote(request: Request, seats: int, tier: Tier) -> QuoteResponse:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="A seat count cannot be negative.",
+        )
+    if tier is Tier.IDLE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idle has no seats to quote.",
         )
     band = discount_for(seats)
     limit = runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))

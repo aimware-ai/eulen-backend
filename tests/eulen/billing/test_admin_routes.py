@@ -67,10 +67,10 @@ async def _quote(api: httpx2.AsyncClient, seats: int) -> httpx2.Response:
     # it sends, and empty bytes.
     return await api.get(
         QUOTE,
-        params={"seats": seats},
+        params={"seats": seats, "tier": "plus"},
         headers={
             "X-Eulen-Admin-Signature": admin_signature(
-                b"", method="GET", target=f"{QUOTE}?seats={seats}"
+                b"", method="GET", target=f"{QUOTE}?seats={seats}&tier=plus"
             )
         },
     )
@@ -271,20 +271,29 @@ async def test_the_schedules_discount_is_applied_by_default(
     response = await _provision(api, {"name": "X", "tier": Tier.PLUS.value, "seats": 60})
 
     assert response.status_code == 200
-    assert response.json()["discount"] == pytest.approx(0.20)
+    # The schedule's 20%, held to what the plan's 49% ceiling allows (§32.107).
+    assert 0.10 < response.json()["discount"] < 0.11
 
 
 async def test_a_negotiated_rate_better_than_the_band_is_recorded(
     api: httpx2.AsyncClient, database: Database
 ) -> None:
-    """§19.6's top band is "up to 35–40% negotiable" — a negotiating position rather than
-    a computable number — so a closed deal can be better than the schedule."""
+    """A closed deal can be better than the schedule, inside what the ceiling allows."""
+    response = await _provision(
+        api, {"name": "X", "tier": Tier.PRO.value, "seats": 5, "discount": 0.05}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["discount"] == pytest.approx(0.05)
+
+
+async def test_a_discount_past_the_cost_ceiling_is_refused(api: httpx2.AsyncClient) -> None:
+    """A seat keeps its plan's windows whatever it sold for (§32.107)."""
     response = await _provision(
         api, {"name": "X", "tier": Tier.PRO.value, "seats": 600, "discount": 0.40}
     )
 
-    assert response.status_code == 200
-    assert response.json()["discount"] == pytest.approx(0.40)
+    assert response.status_code == 422
 
 
 async def test_a_rate_worse_than_the_band_is_refused(api: httpx2.AsyncClient) -> None:
@@ -342,7 +351,10 @@ async def test_the_quote_follows_the_published_schedule(
 
     assert response.status_code == 200
     assert response.json()["seats"] == seats
-    assert response.json()["discount"] == pytest.approx(discount)
+    # The schedule, held to what Plus's 49% ceiling allows (§32.107).
+    assert response.json()["discount"] <= discount
+    assert response.json()["discount"] == pytest.approx(min(discount, 0.1043), abs=0.0002)
+    assert response.json()["limited_by_cost_ceiling"] is (discount > 0.11)
 
 
 async def test_only_the_flagship_band_is_negotiable(api: httpx2.AsyncClient) -> None:

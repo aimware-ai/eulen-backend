@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Final
 
 from config.base import AppSettings
@@ -157,7 +157,8 @@ def maximum_seat_discount(settings: AppSettings, tier: Tier, chat_price: ModelPr
     )
     needed = allowance_usd(settings, tier) + recap_bound_usd(settings, chat_price)
     discount = Decimal(1) - needed / (kept * full)
-    return max(Decimal(0), discount)
+    # Down to what `institutions.discount` can store, so storing it cannot round it up.
+    return max(Decimal(0), discount).quantize(Decimal("0.0001"), rounding=ROUND_FLOOR)
 
 
 def require_within_ceiling(settings: AppSettings, chat_price: ModelPrice) -> None:

@@ -1532,6 +1532,9 @@ class RecordingPageSpend:
     def spend_account(self, owner: Any) -> str:
         return "platform"
 
+    def model_account(self, model: str) -> str:
+        return "openrouter"
+
     async def record_platform_call(
         self, *, purpose: Any, call: ModelCall, at: datetime, activity: Any = None
     ) -> None:

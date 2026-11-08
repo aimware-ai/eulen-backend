@@ -416,7 +416,7 @@ class _Inference:
         self.requests: list[tuple[str, ...]] = []
         self.closed = False
 
-    async def embed(self, texts: Any, *, model: str) -> Embedding:
+    async def embed(self, texts: Any, *, model: str, dimensions: int | None = None) -> Embedding:
         self.requests.append(tuple(texts))
         return Embedding(
             vectors=tuple(_one_hot(text) for text in texts),

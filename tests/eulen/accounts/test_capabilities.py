@@ -369,6 +369,15 @@ async def test_an_upgrade_raises_the_ceiling_without_re_granting_the_balance(
     so the balance is carried forward and clamped. That is visible from here: the caps
     move, the remaining balance does not jump with them.
     """
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.UPGRADE,
+            at=datetime.now(UTC),
+        )
     idle = await _usage(api)
 
     async with database.session() as session:
