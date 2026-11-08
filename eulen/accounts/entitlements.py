@@ -7,7 +7,7 @@ may do so it can render honestly (§26.2's capabilities endpoint exists precisel
 client hardcodes a tier rule) — but being told is not being granted, and every gate is
 re-checked where the capability is actually used.
 
-**Dormancy is computed, never materialised** (§32.58, §19.5). A paused Escape subscriber
+**Dormancy is computed, never materialised** (§32.58, §19.5). A paused Pro subscriber
 keeps every row they had: their scheduled tasks, their user-created skills, their
 in-flight Deep Research. What changes is the answer this module gives. No job rewrites a
 student's data on downgrade, because a resume has to be *exact* rather than
@@ -45,7 +45,7 @@ class ReasoningCeiling(StrEnum):
 
     Relative to the levels the served model offers rather than naming one, because the
     provider decides the set (`accounts.reasoning`): Idle gets every level but the most
-    intensive, Mach and Escape get them all — the same split the tiers had when the levels
+    intensive, Plus and Pro get them all — the same split the tiers had when the levels
     were a fixed ladder. On Idle the top level is **visible but locked**, not hidden — the API
     publishes the permitted levels beside the full set and the server refuses the parameter
     if it is sent anyway.
@@ -59,12 +59,12 @@ class DeepResearchAccess(StrEnum):
     """§10.2's "Not included / Limited / Full" split (`EULEN_UX_BLUEPRINT.md`).
 
     The three-way shape is economically necessary rather than a tier convention:
-    simulated under heavy usage, unrestricted Deep Research on Mach costs roughly 21
-    percentage points of gross margin, enough to push Mach below its target
+    simulated under heavy usage, unrestricted Deep Research on Plus costs roughly 21
+    percentage points of gross margin, enough to push Plus below its target
     (`EULEN_UNIT_ECONOMICS.md` §10.2).
 
     **`LIMITED` carries a number, and it lives in configuration, not here.** §33.2 item 2
-    is closed (founder, 2026-09-27): Mach's allowance is `deep_research_mach_run_cap_per_5d`
+    is closed (founder, 2026-09-27): Plus's allowance is `deep_research_plus_run_cap_per_5d`
     = 1 run per rolling 5 days (`config/base.py`), enforced in `eulen.agent.deep_research`.
     This enum is the three-way *shape* and deliberately holds no number, so the value can
     never drift from the one place it is configured.
@@ -136,10 +136,10 @@ class TierEntitlements:
     agent_tasks: bool
     scheduled_tasks: bool
     study_groups: bool
-    """Whether this tier may **create** a study group — Escape only (§16.5, §32.55)."""
+    """Whether this tier may **create** a study group — Pro only (§16.5, §32.55)."""
 
     study_group_membership: bool
-    """Whether this tier may **join** one, by invite — Mach and Escape, never Idle
+    """Whether this tier may **join** one, by invite — Plus and Pro, never Idle
     (founder, 2026-08-21; §16.5, §32.55).
 
     A separate field rather than folded into `study_groups`, because the two gates differ
@@ -179,8 +179,8 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         grounded_retrieval=True,
     ),
-    Tier.MACH: TierEntitlements(
-        tier=Tier.MACH,
+    Tier.PLUS: TierEntitlements(
+        tier=Tier.PLUS,
         reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.PRIORITY,
         deep_research=DeepResearchAccess.LIMITED,
@@ -197,14 +197,14 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         grounded_retrieval=True,
     ),
-    Tier.ESCAPE: TierEntitlements(
-        tier=Tier.ESCAPE,
+    Tier.PRO: TierEntitlements(
+        tier=Tier.PRO,
         reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.HIGHEST,
         deep_research=DeepResearchAccess.FULL,
-        # Council stays Escape-exclusive as a **product** decision, not a cost-driven
-        # one: its simulated margin impact is within ±0.1 percentage points on both Mach
-        # and Escape (`EULEN_UNIT_ECONOMICS.md` §10.2). Recorded so the gate is never
+        # Council stays Pro-exclusive as a **product** decision, not a cost-driven
+        # one: its simulated margin impact is within ±0.1 percentage points on both Plus
+        # and Pro (`EULEN_UNIT_ECONOMICS.md` §10.2). Recorded so the gate is never
         # later defended as economically necessary when it is not.
         council=True,
         agent_tasks=True,
@@ -232,7 +232,7 @@ _ENTITLED_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
 """Statuses that still carry their tier's entitlements.
 
 `past_due` is here and `paused` is not — see this module's docstring. `institutional` is
-here because §19.6 is explicit that a seat *is* a full Mach or Escape subscription and
+here because §19.6 is explicit that a seat *is* a full Plus or Pro subscription and
 every entitlement applies to an institutional student exactly as it does to anyone else
 on that tier.
 """
@@ -259,7 +259,7 @@ def entitlements_for(subscription: Subscription) -> TierEntitlements:
 def is_dormant(subscription: Subscription) -> bool:
     """Whether the account holds a tier it is not currently drawing on (§19.5).
 
-    True for a paused Mach or Escape subscriber, and false for a student who is
+    True for a paused Plus or Pro subscriber, and false for a student who is
     genuinely on Idle. The distinction is what lets a client say "your tasks are paused,
     not gone" to the first and say nothing to the second.
     """
@@ -268,14 +268,14 @@ def is_dormant(subscription: Subscription) -> bool:
 
 _GENERAL_CAPACITY: Final[dict[Tier, tuple[str, str]]] = {
     Tier.IDLE: ("credits_idle_5h", "credits_idle_5d"),
-    Tier.MACH: ("credits_mach_5h", "credits_mach_5d"),
-    Tier.ESCAPE: ("credits_escape_5h", "credits_escape_5d"),
+    Tier.PLUS: ("credits_plus_5h", "credits_plus_5d"),
+    Tier.PRO: ("credits_pro_5h", "credits_pro_5d"),
 }
 
 _WEB_SEARCH_CAPACITY: Final[dict[Tier, tuple[str, str]]] = {
     Tier.IDLE: ("web_search_credits_idle_5h", "web_search_credits_idle_5d"),
-    Tier.MACH: ("web_search_credits_mach_5h", "web_search_credits_mach_5d"),
-    Tier.ESCAPE: ("web_search_credits_escape_5h", "web_search_credits_escape_5d"),
+    Tier.PLUS: ("web_search_credits_plus_5h", "web_search_credits_plus_5d"),
+    Tier.PRO: ("web_search_credits_pro_5h", "web_search_credits_pro_5d"),
 }
 """Which configuration field holds each tier's capacity, per pool.
 

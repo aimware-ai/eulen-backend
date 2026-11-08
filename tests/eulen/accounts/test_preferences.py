@@ -88,7 +88,7 @@ async def test_a_refused_dial_change_stores_nothing(
 async def test_a_paid_tier_may_select_the_top_level(
     api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
 ) -> None:
-    await subscribe(student, Tier.MACH)
+    await subscribe(student, Tier.PLUS)
 
     response = await _preferences(api, reasoning_default="max")
 
@@ -101,7 +101,7 @@ async def test_a_level_the_served_model_does_not_offer_is_invalid_not_aliased(
 ) -> None:
     """`medium` is what the previous ladder sent, and DeepSeek silently runs it as `high`: it
     is refused as invalid at every tier rather than stored or mapped onto a neighbour."""
-    await subscribe(student, Tier.ESCAPE)
+    await subscribe(student, Tier.PRO)
 
     response = await _preferences(api, reasoning_default="medium")
 
@@ -118,9 +118,9 @@ async def test_a_paused_subscriber_is_gated_at_idles_ceiling(
     resume restores exactly what the student had. What changes is the answer the gate
     gives while the plan is paused.
     """
-    await subscribe(student, Tier.MACH)
+    await subscribe(student, Tier.PLUS)
     await _preferences(api, reasoning_default="max")
-    await subscribe(student, Tier.MACH, SubscriptionStatus.PAUSED)
+    await subscribe(student, Tier.PLUS, SubscriptionStatus.PAUSED)
 
     stored = await _me(api)
     refused = await _preferences(api, reasoning_default="max")
@@ -138,8 +138,8 @@ async def test_the_capabilities_endpoint_publishes_the_ceiling_the_server_enforc
     body = response.json()
     assert body["capabilities"]["reasoning_ceiling"] == "below_highest"
     assert body["capabilities"]["reasoning_levels"] == ["none", "low", "high"]
-    assert body["tiers"]["mach"]["reasoning_ceiling"] == "all"
-    assert body["tiers"]["mach"]["reasoning_levels"] == ["none", "low", "high", "max"]
+    assert body["tiers"]["plus"]["reasoning_ceiling"] == "all"
+    assert body["tiers"]["plus"]["reasoning_levels"] == ["none", "low", "high", "max"]
     assert body["reasoning"] == {"levels": ["none", "low", "high", "max"], "default": "high"}
 
 

@@ -43,10 +43,12 @@ from eulen.accounts.copy import (
     CAPTCHA_REQUIRED,
     CONFIRMATION_REQUIRED,
     CONTEXT_TOO_LARGE,
+    COST_CEILING_REACHED,
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     EMAIL_UNVERIFIED,
     EXCEEDS_WINDOW,
     EXCEEDS_WINDOW_WITH_OVERAGE,
+    FREE_ALLOWANCE_EXHAUSTED,
     MEMORY_FULL,
     NO_BILLING_ACCOUNT,
     NOT_EDITABLE,
@@ -130,6 +132,8 @@ class ErrorCode(StrEnum):
     because there is none."""
 
     TOO_MANY_ACTIONS = "too_many_actions"
+    COST_CEILING_REACHED = "cost_ceiling_reached"
+    FREE_ALLOWANCE_EXHAUSTED = "free_allowance_exhausted"
     """§18.5's concurrency limit: the student already has the most metered actions running
     at once that one account may. Its remedy is letting one finish — not waiting for a
     window, and not upgrading."""
@@ -318,9 +322,9 @@ class ErrorCode(StrEnum):
     `confirmed: true`. A client bug must not spend a student's quota silently."""
 
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED = "deep_research_allowance_exhausted"
-    """Mach's own "limited" Deep Research allowance (§12.4), distinct from
+    """Plus's own "limited" Deep Research allowance (§12.4), distinct from
     `window_exhausted`: the general credit pool is a different ceiling with a
-    different remedy, and §12.5 records it usually cannot afford a run on Mach at all
+    different remedy, and §12.5 records it usually cannot afford a run on Plus at all
     regardless of this one."""
 
     INVALID_SCOPE = "invalid_scope"
@@ -639,6 +643,25 @@ def too_many_actions() -> ApiError:
     )
 
 
+def cost_ceiling_reached(*, reset_at: datetime | None) -> ApiError:
+    """The rolling 31-day cost ceiling (§32.107). `429`: it lifts by itself, and says when."""
+    return ApiError(
+        ErrorCode.COST_CEILING_REACHED,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        copy=COST_CEILING_REACHED,
+        details={"reset_at": None if reset_at is None else reset_at.isoformat()},
+    )
+
+
+def free_allowance_exhausted() -> ApiError:
+    """Idle's one-time allowance, spent (§32.107). `403`: only upgrading helps."""
+    return ApiError(
+        ErrorCode.FREE_ALLOWANCE_EXHAUSTED,
+        status.HTTP_403_FORBIDDEN,
+        copy=FREE_ALLOWANCE_EXHAUSTED,
+    )
+
+
 def confirmation_required() -> ApiError:
     """§12.2's precondition: a Deep Research request with no `confirmed: true`.
 
@@ -654,7 +677,7 @@ def confirmation_required() -> ApiError:
 
 
 def deep_research_allowance_exhausted() -> ApiError:
-    """Mach's own rolling run-count cap (§12.4, §18.9)."""
+    """Plus's own rolling run-count cap (§12.4, §18.9)."""
     return ApiError(
         ErrorCode.DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
         status.HTTP_429_TOO_MANY_REQUESTS,

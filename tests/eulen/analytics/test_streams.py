@@ -136,7 +136,7 @@ def test_a_usage_rollup_serialises_credits_as_strings() -> None:
     row = streams.UsageRollup(
         occurred_at=datetime.now(UTC),
         user_id="u",
-        tier="mach",
+        tier="plus",
         pool="general",
         remaining_5h=Decimal("123.4500"),
         remaining_5d=Decimal("456.7800"),
@@ -249,7 +249,7 @@ async def test_an_unreachable_stream_is_swallowed_rather_than_raised() -> None:
             streams.UsageRollup(
                 occurred_at=datetime.now(UTC),
                 user_id="u",
-                tier="mach",
+                tier="plus",
                 pool="general",
                 remaining_5h=Decimal(1),
                 remaining_5d=Decimal(1),

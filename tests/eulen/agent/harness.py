@@ -451,7 +451,7 @@ class World:
     user: User = field(init=False)
     thread_id: uuid.UUID = field(init=False)
 
-    def subscription(self, tier: Tier = Tier.ESCAPE) -> Subscription:
+    def subscription(self, tier: Tier = Tier.PRO) -> Subscription:
         return Subscription(user_id=self.user.id, tier=tier, status=SubscriptionStatus.ACTIVE)
 
 
@@ -522,7 +522,7 @@ class Retrieval:
 
 
 async def build_world(database: Database, settings: AppSettings, **overrides: Any) -> World:
-    """A student on Escape with a thread, a credit service over `FakeBuckets`, and doubles."""
+    """A student on Pro with a thread, a credit service over `FakeBuckets`, and doubles."""
     from types import SimpleNamespace
 
     settings = settings.model_copy(

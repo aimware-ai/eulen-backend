@@ -113,7 +113,7 @@ async def _student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.PRO)
     return user_id
 
 
@@ -889,12 +889,12 @@ async def test_an_allowance_is_consumed_only_by_a_run_the_student_received(
     provider: Provider,
     status: str,
 ) -> None:
-    """**Mach's single slot survives an Eulen-side failure** (founder, 2026-10-13): a run the
+    """**Plus's single slot survives an Eulen-side failure** (founder, 2026-10-13): a run the
     student never received a report from does not spend it, while a run that did — or that the
-    student cancelled — does. Mach is the tier whose allowance is a number, so it is the one
+    student cancelled — does. Plus is the tier whose allowance is a number, so it is the one
     this is about."""
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     thread_id = await open_thread(api, TOKEN)
 
     first = await api.post(

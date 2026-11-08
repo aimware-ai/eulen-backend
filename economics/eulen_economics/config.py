@@ -234,7 +234,7 @@ class OveragePricing(BaseModel):
     DECIDED (founder, this session): 1.4x, a modest markup within the
     founder-approved 1.3x-1.5x range -- see `providers.py`'s
     `default_overage_pricing()` for the simulated reasoning (it closes the
-    Deep-Research-on-Mach heavy-usage margin gap cleanly). Still fully
+    Deep-Research-on-Plus heavy-usage margin gap cleanly). Still fully
     configurable -- pass a different `OveragePricing` to test any other
     value.
     """
@@ -249,7 +249,7 @@ class EulenEconomicConfig(BaseModel):
 
     Every downstream module (actions, tiers, buckets, simulate) reads from
     an instance of this class. To run a "what if we switched providers" or
-    "what if Deep Research were Escape-only" scenario, construct a modified
+    "what if Deep Research were Pro-only" scenario, construct a modified
     copy via `.model_copy(update={...})` -- never edit values in place in
     downstream code.
     """
@@ -298,8 +298,8 @@ class EulenEconomicConfig(BaseModel):
 
     def with_tier_update(self, tier_name: str, **updates: object) -> "EulenEconomicConfig":
         """Return a copy of this config with one tier's economics/entitlements
-        changed -- e.g. `.with_tier_update("mach", allow_deep_research=True)`
-        to test moving Deep Research eligibility onto Mach.
+        changed -- e.g. `.with_tier_update("plus", allow_deep_research=True)`
+        to test moving Deep Research eligibility onto Plus.
 
         The updated tier is **reconstructed, not `model_copy`d**. Pydantic's
         `model_copy(update=...)` skips validation by design, which for a

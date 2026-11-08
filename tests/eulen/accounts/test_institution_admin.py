@@ -55,7 +55,7 @@ async def institution(database: Database, admin: uuid.UUID) -> ProvisionedSeats:
             session,
             **contract(),
             name="University of Jordan",
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=3,
             admin_user_id=admin,
         )
@@ -119,7 +119,7 @@ async def test_the_admin_sees_the_pool_they_bought(
     body = response.json()
     assert body["institution_id"] == str(institution.institution.id)
     assert body["institution_name"] == "University of Jordan"
-    assert body["tier"] == Tier.MACH
+    assert body["tier"] == Tier.PLUS
     assert body["seats_purchased"] == 3
     assert body["seats_redeemed"] == 0
     assert len(body["seats"]) == 3
@@ -199,7 +199,7 @@ async def test_a_second_institution_is_invisible(
             session,
             **contract(),
             name="Yarmouk University",
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             seats=5,
             admin_user_id=other_admin,
         )
@@ -342,7 +342,7 @@ async def test_another_institutions_students_are_not_counted(
             session,
             **contract(),
             name="Yarmouk University",
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=2,
             admin_user_id=other_admin,
         )

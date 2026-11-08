@@ -34,9 +34,9 @@ CREDIT_USD = 0.001
 window costs."""
 
 DECIDED_CAPACITIES: dict[str, tuple[int, int, int, int]] = {
-    "idle": (69, 225, 13, 45),
-    "mach": (203, 660, 34, 112),
-    "escape": (627, 2040, 83, 270),
+    "idle": (1500, 1500, 300, 300),
+    "plus": (225, 734, 37, 124),
+    "pro": (710, 2308, 93, 305),
 }
 """Each tier's decided windows in credits -- general 5h, general 5d, web-search 5h,
 web-search 5d -- exactly as `config/base.py` states them. Every ceiling and share below
@@ -246,26 +246,26 @@ def default_tiers() -> dict[str, TierEconomics]:
             allow_council=False,
             reasoning_ceiling="below_highest",
         ),
-        "mach": TierEconomics(
-            name="Mach",
+        "plus": TierEconomics(
+            name="Plus",
             monthly_price_usd=10.0,
-            target_monthly_cogs_ceiling_usd=ceiling("mach"),
+            target_monthly_cogs_ceiling_usd=ceiling("plus"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
-            bucket_5h_fraction_of_5d=general_5h_share("mach"),
-            web_search_budget_fraction_of_monthly_cogs=web_search_share("mach"),
-            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("mach"),
+            bucket_5h_fraction_of_5d=general_5h_share("plus"),
+            web_search_budget_fraction_of_monthly_cogs=web_search_share("plus"),
+            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("plus"),
             allow_deep_research=True,  # "limited" per AIMWARE_CONCEPT.md Sec 4.9.2 tier matrix
-            allow_council=False,  # Escape-exclusive per EULEN_UX_BLUEPRINT.md Sec 7.6
+            allow_council=False,  # Pro-exclusive per EULEN_UX_BLUEPRINT.md Sec 7.6
             reasoning_ceiling="all",
         ),
-        "escape": TierEconomics(
-            name="Escape",
+        "pro": TierEconomics(
+            name="Pro",
             monthly_price_usd=30.0,
-            target_monthly_cogs_ceiling_usd=ceiling("escape"),
+            target_monthly_cogs_ceiling_usd=ceiling("pro"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
-            bucket_5h_fraction_of_5d=general_5h_share("escape"),
-            web_search_budget_fraction_of_monthly_cogs=web_search_share("escape"),
-            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("escape"),
+            bucket_5h_fraction_of_5d=general_5h_share("pro"),
+            web_search_budget_fraction_of_monthly_cogs=web_search_share("pro"),
+            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("pro"),
             allow_deep_research=True,  # "full" access
             allow_council=True,
             reasoning_ceiling="all",
@@ -276,7 +276,7 @@ def default_tiers() -> dict[str, TierEconomics]:
 def default_overage_pricing() -> OveragePricing:
     # DECIDED (founder, this session): a modest overage markup, not sold at
     # cost. 1.4x is the midpoint of the founder-approved 1.3x-1.5x range --
-    # simulated to close the Deep-Research-on-Mach heavy-usage margin gap
+    # simulated to close the Deep-Research-on-Plus heavy-usage margin gap
     # (71.9% -> ~75%+) while remaining a genuinely modest markup, not a
     # punitive one.
     return OveragePricing(price_multiplier=1.4)

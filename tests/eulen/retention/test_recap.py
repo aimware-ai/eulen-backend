@@ -251,10 +251,10 @@ async def test_the_topics_are_the_students_own_activity_wherever_it_happened(
     assert facts.topics == ("Group revision",)
 
 
-async def test_monitoring_results_are_escape_only(session: AsyncSession) -> None:
-    """§17.3: Escape only, "since Mach has no agent tasks to report on".
+async def test_monitoring_results_are_pro_only(session: AsyncSession) -> None:
+    """§17.3: Pro only, "since Plus has no agent tasks to report on".
 
-    A "what your tasks found" section for a Mach student would be a heading with nothing
+    A "what your tasks found" section for a Plus student would be a heading with nothing
     honest under it.
     """
     user = await account(session)
@@ -507,7 +507,7 @@ def test_the_window_is_the_seven_days_prior_to_the_week_the_job_runs_in() -> Non
     assert recaps.week_bounds(date(2026, 9, 10)) == (date(2026, 8, 31), date(2026, 9, 6))
 
 
-# --------------------------------------------------- §17.3's task clause (Escape) ---
+# --------------------------------------------------- §17.3's task clause (Pro) ---
 
 
 async def monitored(
@@ -546,10 +546,10 @@ async def monitored(
     await session.flush()
 
 
-async def test_escape_is_told_only_what_its_monitoring_tasks_actually_surfaced(
+async def test_pro_is_told_only_what_its_monitoring_tasks_actually_surfaced(
     session: AsyncSession,
 ) -> None:
-    """§17.3's task clause is Escape-only, and §14.1 makes a finding the exception.
+    """§17.3's task clause is Pro-only, and §14.1 makes a finding the exception.
 
     A run that failed, or that ran and found nothing (`surfaced=False`), is not a result the
     student can act on; a run outside the week belongs to another week's recap. Carrying any

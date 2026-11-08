@@ -119,7 +119,7 @@ async def test_a_transition_writes_the_plan_the_snapshot_and_the_event(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -128,13 +128,13 @@ async def test_a_transition_writes_the_plan_the_snapshot_and_the_event(
 
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
     assert subscription.stripe_customer_id == "cus_test"
 
     snapshots = await _snapshots(database, student)
     assert len(snapshots) == 1
     assert snapshots[0].from_tier is Tier.IDLE
-    assert snapshots[0].to_tier is Tier.MACH
+    assert snapshots[0].to_tier is Tier.PLUS
     assert snapshots[0].reason is TransitionReason.CHECKOUT
     assert snapshots[0].at == at
 
@@ -143,21 +143,21 @@ async def test_a_transition_writes_the_plan_the_snapshot_and_the_event(
     # The published `user.plan_changed` keys (§4 of `docs/integration-eulen.md`), not the
     # snapshot columns' `from_tier`/`to_tier`.
     assert events[0].payload["data"]["previous_plan"] == "idle"
-    assert events[0].payload["data"]["new_plan"] == "mach"
+    assert events[0].payload["data"]["new_plan"] == "plus"
 
 
 async def test_a_redelivered_transition_records_once(
     database: Database, student: uuid.UUID
 ) -> None:
     """§19.2 assumes at-least-once delivery, so the same webhook arrives here twice. The
-    second must not write a second snapshot saying the plan changed from Mach to Mach."""
+    second must not write a second snapshot saying the plan changed from Plus to Plus."""
     at = datetime.now(UTC)
     for _ in range(3):
         async with database.session() as session:
             await transition(
                 session,
                 student,
-                tier=Tier.MACH,
+                tier=Tier.PLUS,
                 status=SubscriptionStatus.ACTIVE,
                 reason=TransitionReason.CHECKOUT,
                 at=at,
@@ -192,7 +192,7 @@ async def test_two_first_transitions_of_one_account_both_land(
             await transition(
                 session,
                 student,
-                tier=Tier.MACH,
+                tier=Tier.PLUS,
                 status=SubscriptionStatus.ACTIVE,
                 reason=TransitionReason.RENEWAL,
                 at=at,
@@ -202,7 +202,7 @@ async def test_two_first_transitions_of_one_account_both_land(
         await transition(
             winner,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -225,7 +225,7 @@ async def test_two_first_transitions_of_one_account_both_land(
             .all()
         )
     assert len(rows) == 1
-    assert rows[0].tier is Tier.MACH
+    assert rows[0].tier is Tier.PLUS
     # One transition, whichever delivery wrote it: the second found the plan already where
     # its event said it should be, which is a redelivery rather than a change.
     assert len(await _snapshots(database, student)) == 1
@@ -233,14 +233,14 @@ async def test_two_first_transitions_of_one_account_both_land(
 
 async def test_a_status_only_move_still_records(database: Database, student: uuid.UUID) -> None:
     """§19.5's pause is frequently a *status* change that leaves the tier alone — a
-    past-due Mach subscriber is still on Mach. A snapshot comparing only tiers would show
+    past-due Plus subscriber is still on Plus. A snapshot comparing only tiers would show
     nothing happened on the transition the section is actually about."""
     at = datetime.now(UTC)
     async with database.session() as session:
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -249,7 +249,7 @@ async def test_a_status_only_move_still_records(database: Database, student: uui
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.PAST_DUE,
             reason=TransitionReason.PAYMENT_FAILED,
             at=at + timedelta(days=30),
@@ -273,7 +273,7 @@ async def test_identifiers_are_carried_forward_not_cleared_by_omission(
         await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -308,7 +308,7 @@ async def test_pause_keeps_the_tier(database: Database, student: uuid.UUID) -> N
         await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -318,7 +318,7 @@ async def test_pause_keeps_the_tier(database: Database, student: uuid.UUID) -> N
             session, student, reason=TransitionReason.PAYMENT_FAILED, at=at + timedelta(days=30)
         )
 
-    assert paused.tier is Tier.ESCAPE
+    assert paused.tier is Tier.PRO
     assert paused.status is SubscriptionStatus.PAUSED
     assert effective_tier(paused) is Tier.IDLE
     assert is_dormant(paused) is True
@@ -339,7 +339,7 @@ async def test_downgrade_then_re_upgrade_restores_entitlements_exactly(
         original = await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -354,13 +354,13 @@ async def test_downgrade_then_re_upgrade_restores_entitlements_exactly(
     async with database.session() as session:
         dormant = await resolve(session, student)
     assert entitlements_for(dormant).council is False
-    assert dormant.tier is Tier.ESCAPE  # nothing was rewritten
+    assert dormant.tier is Tier.PRO  # nothing was rewritten
 
     async with database.session() as session:
         resumed = await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.RENEWAL,
             at=at + timedelta(days=31),
@@ -390,7 +390,7 @@ async def test_nothing_is_deleted_in_between(database: Database, student: uuid.U
         await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -408,7 +408,7 @@ async def test_nothing_is_deleted_in_between(database: Database, student: uuid.U
         after = await resolve(session, student)
 
     assert (after.id, after.stripe_customer_id, after.stripe_subscription_id) == identity
-    assert after.tier is Tier.ESCAPE
+    assert after.tier is Tier.PRO
 
 
 async def test_the_audit_trail_is_append_only(database: Database, student: uuid.UUID) -> None:
@@ -416,10 +416,10 @@ async def test_the_audit_trail_is_append_only(database: Database, student: uuid.
     has to survive the thing it records."""
     at = datetime.now(UTC)
     moves = (
-        (Tier.MACH, SubscriptionStatus.ACTIVE, TransitionReason.CHECKOUT),
-        (Tier.ESCAPE, SubscriptionStatus.ACTIVE, TransitionReason.UPGRADE),
-        (Tier.ESCAPE, SubscriptionStatus.PAUSED, TransitionReason.CANCELLED),
-        (Tier.ESCAPE, SubscriptionStatus.ACTIVE, TransitionReason.RENEWAL),
+        (Tier.PLUS, SubscriptionStatus.ACTIVE, TransitionReason.CHECKOUT),
+        (Tier.PRO, SubscriptionStatus.ACTIVE, TransitionReason.UPGRADE),
+        (Tier.PRO, SubscriptionStatus.PAUSED, TransitionReason.CANCELLED),
+        (Tier.PRO, SubscriptionStatus.ACTIVE, TransitionReason.RENEWAL),
     )
     for index, (tier, status, reason) in enumerate(moves):
         async with database.session() as session:

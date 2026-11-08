@@ -25,7 +25,7 @@ from eulen.accounts.metering import Pool
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.subscriptions import Tier
 
-MONTHLY_PRICE_USD: Final = {Tier.MACH: Decimal(10), Tier.ESCAPE: Decimal(30)}
+MONTHLY_PRICE_USD: Final = {Tier.PLUS: Decimal(10), Tier.PRO: Decimal(30)}
 """The decided monthly prices (`AIMWARE_CONCEPT.md` §4.9.2), against which the bound is
 stated. Annual billing discounts neither the windows nor this bound's month."""
 
@@ -42,7 +42,7 @@ def worst_month_usd(settings: AppSettings, tier: Tier) -> Decimal:
     return MONTH_OF_REFILLS * per_window * CREDIT_USD
 
 
-@pytest.mark.parametrize("tier", [Tier.MACH, Tier.ESCAPE])
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO])
 def test_a_paid_tiers_worst_month_costs_at_most_half_its_price(tier: Tier) -> None:
     settings = load_settings(Environment.TEST)
 
@@ -54,17 +54,17 @@ def test_the_decided_windows_sit_just_under_the_bound() -> None:
     makes the capacities the largest the decision allows."""
     settings = load_settings(Environment.TEST)
 
-    assert worst_month_usd(settings, Tier.MACH).quantize(Decimal("0.01")) == Decimal("4.99")
-    assert worst_month_usd(settings, Tier.ESCAPE).quantize(Decimal("0.01")) == Decimal("14.95")
+    assert worst_month_usd(settings, Tier.PLUS).quantize(Decimal("0.01")) == Decimal("4.99")
+    assert worst_month_usd(settings, Tier.PRO).quantize(Decimal("0.01")) == Decimal("14.95")
 
 
 def test_a_window_pushed_past_the_bound_fails_here() -> None:
-    settings = load_settings(Environment.TEST).model_copy(update={"credits_mach_5d": 700.0})
+    settings = load_settings(Environment.TEST).model_copy(update={"credits_plus_5d": 700.0})
 
-    assert worst_month_usd(settings, Tier.MACH) > MONTHLY_PRICE_USD[Tier.MACH] * WORST_CASE_SHARE
+    assert worst_month_usd(settings, Tier.PLUS) > MONTHLY_PRICE_USD[Tier.PLUS] * WORST_CASE_SHARE
 
 
-@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.MACH, Tier.ESCAPE])
+@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.PLUS, Tier.PRO])
 def test_each_five_hour_window_is_its_five_day_one_over_three_and_a_quarter(tier: Tier) -> None:
     """`EULEN_UNIT_ECONOMICS.md` §10.3's decided ratio, rounded down to whole credits."""
     settings = load_settings(Environment.TEST)

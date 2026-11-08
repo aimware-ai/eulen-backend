@@ -251,7 +251,7 @@ async def _students(
 
     Language is part of the key because `users.language` is what `region_a` and the
     retrieval request read, and a single account cannot be an Arabic and an English student
-    at once. Escape rather than Idle for the reason `tools/gold_answers.py` gives: Idle's
+    at once. Pro rather than Idle for the reason `tools/gold_answers.py` gives: Idle's
     window holds fewer credits than this run spends, and a bucket that hard-blocked halfway
     through would leave the evidence half-written.
 
@@ -281,7 +281,7 @@ async def _students(
             session.add(user)
             await session.flush()
             session.add(
-                Subscription(user_id=user.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+                Subscription(user_id=user.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE)
             )
             await session.flush()
             students[(university, major, language)] = user.id

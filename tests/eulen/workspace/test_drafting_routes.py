@@ -65,7 +65,7 @@ async def student(
     """A student on a plan, because a draft is a model call and its hold is a real one: the
     request's bound includes the effort's whole output cap, which a free window does not cover."""
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     return user_id
 
 
@@ -440,7 +440,7 @@ async def test_a_credit_refusal_does_not_burn_the_idempotency_key(
     document_id = await _create(api)
     answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
 
-    # Mach's 5-hour window is 203 credits, so two holds a credit apart leave nothing a draft
+    # Plus's 5-hour window is 203 credits, so two holds a credit apart leave nothing a draft
     # can hold — the same real exhaustion `test_shared_threads` induces.
     holds = []
     async with workspace.database.session() as session:

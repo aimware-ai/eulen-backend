@@ -83,7 +83,7 @@ def _turn(client: InferenceClient, scripts: _Scripts | None = None) -> Turn:
         metering=cast("CreditService", _Budget()),
         database=cast("Database", None),
         subscription=Subscription(
-            user_id=uuid.uuid4(), tier=Tier.MACH, status=SubscriptionStatus.ACTIVE
+            user_id=uuid.uuid4(), tier=Tier.PLUS, status=SubscriptionStatus.ACTIVE
         ),
         reservation=cast("Reservation", None),
     )

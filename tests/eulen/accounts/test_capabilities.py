@@ -53,7 +53,7 @@ from eulen.data.redis import Cache
 from tests.conftest import StubIdentityProvider, bearer
 
 TOKEN = "student-token"
-MACH_YEAR = "price_mach_year_test"
+PLUS_YEAR = "price_plus_year_test"
 
 
 @pytest.fixture
@@ -126,7 +126,7 @@ async def test_the_callers_own_row_is_their_tiers_row(
 async def test_every_tier_is_published_not_only_the_callers(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
-    """§10.1 shows the three tiers together with Mach visually central, so a client
+    """§10.1 shows the three tiers together with Plus visually central, so a client
     rendering that comparison needs every row.
 
     Serving them is what stops it keeping its own copy — which is the exact failure
@@ -145,13 +145,13 @@ async def test_every_tier_is_published_not_only_the_callers(
 async def test_an_upgraded_account_is_told_what_it_bought(
     api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
-    """The row served follows the plan, so a Mach subscriber is not still being told
+    """The row served follows the plan, so a Plus subscriber is not still being told
     Idle's answer by a response assembled at signup."""
     async with database.session() as session:
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -159,10 +159,10 @@ async def test_an_upgraded_account_is_told_what_it_bought(
 
     body = await _capabilities(api)
 
-    assert body["tier"] == Tier.MACH
-    assert body["held_tier"] == Tier.MACH
+    assert body["tier"] == Tier.PLUS
+    assert body["held_tier"] == Tier.PLUS
     for name in CapabilityMatrix.model_fields:
-        assert body["capabilities"][name] == _expected(Tier.MACH, name), name
+        assert body["capabilities"][name] == _expected(Tier.PLUS, name), name
 
 
 async def test_a_paused_subscriber_is_described_rather_than_emptied(
@@ -171,14 +171,14 @@ async def test_a_paused_subscriber_is_described_rather_than_emptied(
     """§19.5 and §32.58: dormancy is computed at use time, never materialised.
 
     The two tiers differ and `dormant` says why — which is what lets a client say "your
-    tasks are paused, not gone" instead of showing an Escape subscriber an empty room.
+    tasks are paused, not gone" instead of showing a Pro subscriber an empty room.
     """
     now = datetime.now(UTC)
     async with database.session() as session:
         await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=now,
@@ -191,7 +191,7 @@ async def test_a_paused_subscriber_is_described_rather_than_emptied(
     body = await _capabilities(api)
 
     assert body["tier"] == Tier.IDLE
-    assert body["held_tier"] == Tier.ESCAPE
+    assert body["held_tier"] == Tier.PRO
     assert body["status"] == SubscriptionStatus.PAUSED
     assert body["dormant"] is True
     assert body["capabilities"]["council"] is MATRIX[Tier.IDLE].council
@@ -280,21 +280,25 @@ async def test_a_configured_price_is_published_with_its_daily_equivalent(
     $96.00 a year is 26 cents a day — rather than authored anywhere.
     """
     accounts = _accounts(api_app)
-    settings = accounts.settings.model_copy(update={"stripe_price_mach_year": MACH_YEAR})
+    settings = accounts.settings.model_copy(update={"stripe_price_plus_year": PLUS_YEAR})
     gateway = build_stripe_gateway(
         settings.model_copy(update={"stripe_secret_key": "sk_test_unreachable"}),
         api_app.state.redis,
     )
     await Cache(api_app.state.redis).set(
-        PRICE_CACHE_SEGMENT, MACH_YEAR, value="96.00|USD", ttl=timedelta(minutes=5)
+        PRICE_CACHE_SEGMENT, PLUS_YEAR, value="96.00|USD", ttl=timedelta(minutes=5)
     )
-    setattr(api_app.state, STATE_ATTRIBUTE, replace(accounts, plans=StripeCatalogue(gateway)))
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(accounts, plans=StripeCatalogue(gateway, accounts.settings)),
+    )
 
     body = await _capabilities(api)
 
     assert len(body["plans"]) == 1
     plan = body["plans"][0]
-    assert plan["tier"] == Tier.MACH
+    assert plan["tier"] == Tier.PLUS
     assert plan["interval"] == BillingInterval.YEAR
     assert Decimal(plan["amount"]) == Decimal("96.00")
     assert plan["currency"] == "USD"
@@ -371,7 +375,7 @@ async def test_an_upgrade_raises_the_ceiling_without_re_granting_the_balance(
         await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.UPGRADE,
             at=datetime.now(UTC),

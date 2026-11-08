@@ -218,7 +218,7 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
     )
 
 
-async def _mach_runs_in_window(
+async def _plus_runs_in_window(
     session: AsyncSession, user_id: uuid.UUID, *, since: datetime
 ) -> int:
     """How many Deep Research runs this student has started in the trailing window
@@ -228,7 +228,7 @@ async def _mach_runs_in_window(
     2026-10-13). The allowance is for the capability the student actually drew on; a run they
     never received a report from because Eulen could not deliver one — a provider failure, an
     internal error, a hold closed under it, a checkpoint it could not resume from — must not burn
-    their single Mach slot, and excluding it here *is* the refund, atomically: the run's terminal
+    their single Plus slot, and excluding it here *is* the refund, atomically: the run's terminal
     `failed` state and this count are the same row read at different times, so there is no
     separate credit to return and no window in which the two disagree. A run the student
     **cancelled** counts, because that is the student's own choice to have drawn on it (§12.3
@@ -335,7 +335,7 @@ async def start(
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
 
     Refuses in this order, each a distinct honest reason (§26.3): unconfirmed, then
-    not entitled, then Mach's own rolling allowance, then the general pool's own
+    not entitled, then Plus's own rolling allowance, then the general pool's own
     admission. Nothing expensive happens before the last of these — the hold is the
     first thing that can cost anything.
 
@@ -359,7 +359,7 @@ async def start(
         # The student's own row, locked before the key is looked up, so two retries that arrive
         # at once serialise: the second waits for the first's run to commit and finds it, rather
         # than both missing it and racing the unique constraint to a `500`. The same lock the
-        # Mach allowance takes below; re-taking it in one transaction is free.
+        # Plus allowance takes below; re-taking it in one transaction is free.
         await lock_account(session, user.id)
         existing = await session.scalar(
             select(DeepResearchRun).where(
@@ -376,7 +376,7 @@ async def start(
         raise errors.not_entitled()
 
     if entitlements.deep_research is DeepResearchAccess.LIMITED:
-        # Serialise this student's Mach admissions for the rest of the transaction, so the
+        # Serialise this student's Plus admissions for the rest of the transaction, so the
         # count and the insert it permits are one decision: two concurrent starts would
         # otherwise both read room for the single run and both take it. This is the caller's
         # own transaction, and the row it locks is the student's — the admission itself
@@ -385,8 +385,8 @@ async def start(
         await lock_account(session, user.id)
         window_start = moment - timedelta(days=5)
         if (
-            await _mach_runs_in_window(session, user.id, since=window_start)
-            >= settings.deep_research_mach_run_cap_per_5d
+            await _plus_runs_in_window(session, user.id, since=window_start)
+            >= settings.deep_research_plus_run_cap_per_5d
         ):
             raise errors.deep_research_allowance_exhausted()
 

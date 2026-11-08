@@ -1,6 +1,6 @@
 """Study groups over the wire (§16.5, §32.55).
 
-The founder decisions are the assertions: **Escape creates; Mach and Escape join, by a
+The founder decisions are the assertions: **Pro creates; Plus and Pro join, by a
 single-use expiring invite; Idle is excluded**; ownership never transfers; the owner alone
 moderates. An invite is a secret returned once and stored only as its hash, and every way a
 token can be wrong is refused identically so a prober learns nothing (§21.2).
@@ -81,7 +81,7 @@ async def test_a_token_beyond_any_mint_is_refused_at_the_schema(
     `secrets.token_urlsafe(TOKEN_BYTES)` mints, not a format — so a redeem cannot hash and
     look up an unbounded string. Validation, so no group needs to exist for the refusal, and
     every way a token can be *wrong* still gets the identical answer it always did (§21.2)."""
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
 
     response = await api.post(
         "/v1/study-groups/join", json={"token": "x" * 129}, headers=bearer(JOINER)
@@ -93,13 +93,13 @@ async def test_a_token_beyond_any_mint_is_refused_at_the_schema(
 # ----------------------------------------------------------------------- creating ---
 
 
-async def test_an_escape_student_creates_a_group_and_owns_it(
+async def test_an_pro_student_creates_a_group_and_owns_it(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
 
     group_id = await _group(api)
     members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(OWNER))
@@ -115,8 +115,8 @@ async def test_an_escape_student_creates_a_group_and_owns_it(
     ]
 
 
-@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.MACH])
-async def test_only_escape_creates_a_group(
+@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.PLUS])
+async def test_only_pro_creates_a_group(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -133,17 +133,17 @@ async def test_only_escape_creates_a_group(
 # ------------------------------------------------------------------------- joining ---
 
 
-@pytest.mark.parametrize("tier", [Tier.MACH, Tier.ESCAPE])
-async def test_mach_and_escape_join_by_invite(
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO])
+async def test_plus_and_pro_join_by_invite(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     tier: Tier,
 ) -> None:
-    """The regression for Mach: redemption was gated on the *create* flag, which is Escape
-    only, so every Mach student the founder decision admits was refused."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    """The regression for Plus: redemption was gated on the *create* flag, which is Pro
+    only, so every Plus student the founder decision admits was refused."""
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     token = await _invite(api, group_id, role=GroupRole.READER.value)
     joiner_id = await _on(api, identity, subscribe, JOINER, tier)
@@ -169,7 +169,7 @@ async def test_an_idle_student_holding_an_invite_is_refused_with_the_entitlement
 ) -> None:
     """§16.5: "the API refuses with an entitlement error naming the requirement" — and the
     invite is left unredeemed, so the student can use it after upgrading."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     token = await _invite(api, group_id)
     joiner_id = await _on(api, identity, subscribe, JOINER, Tier.IDLE)
@@ -178,7 +178,7 @@ async def test_an_idle_student_holding_an_invite_is_refused_with_the_entitlement
     assert refused.status_code == status.HTTP_403_FORBIDDEN
     assert refused.json()["error"]["code"] == "not_entitled"
 
-    await subscribe(joiner_id, Tier.MACH)
+    await subscribe(joiner_id, Tier.PLUS)
     assert (await _join(api, token)).status_code == status.HTTP_200_OK
 
 
@@ -188,11 +188,11 @@ async def test_an_invite_is_single_use_and_stored_only_as_its_hash(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     token = await _invite(api, group_id)
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
-    await _on(api, identity, subscribe, "third", Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
+    await _on(api, identity, subscribe, "third", Tier.PRO)
 
     assert (await _join(api, token)).status_code == status.HTTP_200_OK
     again = await _join(api, token, who="third")
@@ -212,10 +212,10 @@ async def test_an_expired_or_unknown_invite_is_refused_identically(
     agent: AgentRuntime,
 ) -> None:
     """One refusal for every way a token can be wrong (§21.2)."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     token = await _invite(api, group_id)
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
     async with agent.database.session() as session:
         invite = (await session.execute(select(StudyGroupInvite))).scalars().one()
         invite.expires_at = datetime.now(UTC) - timedelta(seconds=1)
@@ -233,10 +233,10 @@ async def test_a_member_cannot_join_the_same_group_twice(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     first, second = await _invite(api, group_id), await _invite(api, group_id)
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
 
     assert (await _join(api, first)).status_code == status.HTTP_200_OK
     assert (await _join(api, second)).status_code == status.HTTP_404_NOT_FOUND
@@ -253,7 +253,7 @@ async def test_an_invite_cannot_grant_ownership(
 ) -> None:
     """The regression: the refusal was raised and never caught, so the request was a
     `500`. Ownership has no succession (§16.5), so it is a validation refusal."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
 
     response = await api.post(
@@ -272,9 +272,9 @@ async def test_only_the_owner_invites_and_removes(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PRO)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
 
     invite = await api.post(f"/v1/study-groups/{group_id}/invites", json={}, headers=bearer(JOINER))
@@ -309,9 +309,9 @@ async def test_a_group_is_invisible_to_anyone_outside_it(
 ) -> None:
     """Invite-only, no discovery (founder, 2026-08-21): an outsider cannot list the
     members, and a group that does not exist looks the same as one they are not in."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
     missing = str(uuid.uuid4())
 
     outsider = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
@@ -335,9 +335,9 @@ async def test_an_outsider_learns_nothing_even_about_a_group_that_exists(
 ) -> None:
     """§21.2: owner-only routes answer a non-member exactly as they answer a missing group —
     a `403` would confirm to someone probing ids that the group is real."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
 
     invite = await api.post(f"/v1/study-groups/{group_id}/invites", json={}, headers=bearer(JOINER))
     delete = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(JOINER))
@@ -356,9 +356,9 @@ async def test_a_student_lists_their_groups_with_their_role_in_each(
 ) -> None:
     """How a member who joined by invite finds the group again — and only the owner is shown
     how many reports await them."""
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
 
     owners = (await api.get("/v1/study-groups", headers=bearer(OWNER))).json()
@@ -394,12 +394,12 @@ async def test_a_suspended_member_still_sees_their_groups_but_not_inside_them(
 ) -> None:
     """§16.5: a participant who drops to Idle is suspended, and restored on re-upgrade with
     nothing lost — the membership row is never touched (§32.58)."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
 
-    await subscribe(joiner_id, Tier.MACH, SubscriptionStatus.PAUSED)
+    await subscribe(joiner_id, Tier.PLUS, SubscriptionStatus.PAUSED)
     listed = await api.get("/v1/study-groups", headers=bearer(JOINER))
     inside = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
 
@@ -407,7 +407,7 @@ async def test_a_suspended_member_still_sees_their_groups_but_not_inside_them(
     assert inside.status_code == status.HTTP_403_FORBIDDEN
     assert inside.json()["error"]["code"] == "not_entitled"
 
-    await subscribe(joiner_id, Tier.MACH)
+    await subscribe(joiner_id, Tier.PLUS)
     restored = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
     assert restored.status_code == status.HTTP_200_OK
 
@@ -418,12 +418,12 @@ async def test_a_suspended_owner_moderates_but_does_not_grow_the_group(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
 
-    await subscribe(owner_id, Tier.ESCAPE, SubscriptionStatus.PAUSED)
+    await subscribe(owner_id, Tier.PRO, SubscriptionStatus.PAUSED)
     invite = await api.post(f"/v1/study-groups/{group_id}/invites", json={}, headers=bearer(OWNER))
     removed = await api.delete(
         f"/v1/study-groups/{group_id}/members/{joiner_id}", headers=bearer(OWNER)
@@ -442,9 +442,9 @@ async def test_members_are_listed_under_the_names_they_chose(
 ) -> None:
     """§16.5's visible permissions are only readable with names; a member who set none is
     listed as having none, never as a fabricated one."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
     async with agent.database.session() as session:
         joiner = await session.get(User, joiner_id)
@@ -468,9 +468,9 @@ async def test_a_member_leaves_by_removing_themselves(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
 
     left = await api.delete(
@@ -489,7 +489,7 @@ async def test_the_owner_cannot_leave_a_group_with_no_succession(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
 
     response = await api.delete(
@@ -508,10 +508,10 @@ async def test_the_owner_deletes_the_group_and_it_disappears_for_everyone(
 ) -> None:
     """§16.5's "delete": a flag, not a row deletion — and an outstanding invite into the
     deleted group is as dead as an expired one. Idempotent for the owner."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     outstanding = await _invite(api, group_id)
-    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
 
     deleted = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(OWNER))
     again = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(OWNER))
@@ -532,9 +532,9 @@ async def test_only_the_owner_deletes_the_group(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, JOINER, Tier.PRO)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
 
     response = await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(JOINER))
@@ -552,12 +552,12 @@ async def test_deleting_an_account_takes_it_out_of_its_groups(
     """§4.6 and §16.5, through the real `DELETE /v1/me`. A member's account leaves the group
     as a member does; the owner's ends it, because ownership has no succession and a group
     nobody can moderate is the state the owner's inability to leave exists to prevent."""
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
     outstanding = await _invite(api, group_id)
-    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
-    await _on(api, identity, subscribe, "group-late", Tier.MACH)
+    await _on(api, identity, subscribe, "group-late", Tier.PLUS)
 
     left = await api.delete("/v1/me", headers=bearer(JOINER))
 
@@ -598,11 +598,11 @@ async def test_only_the_owner_decides_whether_members_may_steer_each_other(
 ) -> None:
     """§7.9's one group setting: off by default, the owner's alone to change, and — to
     anyone outside the group — a group that does not exist (§21.2)."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     group_id = await _group(api)
-    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
-    await _on(api, identity, subscribe, "group-outsider", Tier.ESCAPE)
+    await _on(api, identity, subscribe, "group-outsider", Tier.PRO)
     allow = {"members_may_steer_others": True}
 
     by_member = await api.patch(f"/v1/study-groups/{group_id}", json=allow, headers=bearer(JOINER))

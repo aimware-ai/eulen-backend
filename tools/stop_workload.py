@@ -484,7 +484,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
                             session.add(user)
                             await session.flush()
                             subscription = Subscription(
-                                user_id=user.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
+                                user_id=user.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE
                             )
                             session.add(subscription)
                             await session.flush()

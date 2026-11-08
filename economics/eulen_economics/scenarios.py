@@ -291,7 +291,7 @@ def scenario_overage_markup_sweep(
                 swept_config, tier_name, n_users, simulated_days,
                 profile.distribution, profile.action_mix, seed=2002,
             )
-            for tier_name in ("mach", "escape")
+            for tier_name in ("plus", "pro")
         }
     return OverageMarkupScenario(
         price_multipliers=list(price_multipliers), results_by_multiplier=results
@@ -415,8 +415,8 @@ def scenario_growth_capacity(
 
 @dataclass
 class InstitutionalDiscountScenario:
-    mach: InstitutionalDiscountSweep
-    escape: InstitutionalDiscountSweep
+    plus: InstitutionalDiscountSweep
+    pro: InstitutionalDiscountSweep
 
 
 def scenario_institutional_discounts(
@@ -426,11 +426,11 @@ def scenario_institutional_discounts(
     margin_floor: float = DEFAULT_MARGIN_FLOOR,
 ) -> InstitutionalDiscountScenario:
     return InstitutionalDiscountScenario(
-        mach=scenario_institutional_discount_sweep(
-            config, "mach", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+        plus=scenario_institutional_discount_sweep(
+            config, "plus", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
         ),
-        escape=scenario_institutional_discount_sweep(
-            config, "escape", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+        pro=scenario_institutional_discount_sweep(
+            config, "pro", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
         ),
     )
 
@@ -445,9 +445,9 @@ class FullScenarioSuite:
     baseline: CostAndCapacityScenario
     provider_switch: ProviderSwitchScenario
     usage_stress: UsageStressScenarios
-    deep_research_on_mach: TierEligibilityScenario
-    council_on_mach: TierEligibilityScenario
-    council_on_escape: TierEligibilityScenario
+    deep_research_on_plus: TierEligibilityScenario
+    council_on_plus: TierEligibilityScenario
+    council_on_pro: TierEligibilityScenario
     price_sensitivity: PriceSensitivityScenario
     overage_markup_sweep: OverageMarkupScenario
     web_search_cap_sweep: WebSearchCapSweep
@@ -466,9 +466,9 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
     baseline = scenario_cost_and_capacity(cfg, "baseline_deepseek")
     provider_switch = scenario_provider_switch(cfg)
     usage_stress = scenario_usage_stress(cfg)
-    deep_research_on_mach = scenario_feature_eligibility(cfg, "deep_research", "mach")
-    council_on_mach = scenario_feature_eligibility(cfg, "council", "mach")
-    council_on_escape = scenario_feature_eligibility(cfg, "council", "escape")
+    deep_research_on_plus = scenario_feature_eligibility(cfg, "deep_research", "plus")
+    council_on_plus = scenario_feature_eligibility(cfg, "council", "plus")
+    council_on_pro = scenario_feature_eligibility(cfg, "council", "pro")
     price_sensitivity = scenario_price_sensitivity(cfg)
     overage_markup_sweep = scenario_overage_markup_sweep(cfg)
     web_search_cap_sweep = scenario_web_search_cap_sweep(cfg)
@@ -480,9 +480,9 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         baseline=baseline,
         provider_switch=provider_switch,
         usage_stress=usage_stress,
-        deep_research_on_mach=deep_research_on_mach,
-        council_on_mach=council_on_mach,
-        council_on_escape=council_on_escape,
+        deep_research_on_plus=deep_research_on_plus,
+        council_on_plus=council_on_plus,
+        council_on_pro=council_on_pro,
         price_sensitivity=price_sensitivity,
         overage_markup_sweep=overage_markup_sweep,
         web_search_cap_sweep=web_search_cap_sweep,

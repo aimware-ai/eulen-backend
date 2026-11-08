@@ -152,7 +152,7 @@ def context(built: retention_jobs.RetentionJobs) -> dict[str, Any]:
 
 
 async def account(
-    session: AsyncSession, *, tier: Tier = Tier.MACH, timezone: str | None = AMMAN
+    session: AsyncSession, *, tier: Tier = Tier.PLUS, timezone: str | None = AMMAN
 ) -> User:
     user = User(
         email=f"{uuid.uuid4().hex[:8]}@example.edu.jo",
@@ -570,10 +570,10 @@ async def test_a_failed_phrasing_call_produces_no_recap_and_no_notification(
 async def test_an_idle_student_gets_no_recap_even_after_studying(
     database: Database, session: AsyncSession
 ) -> None:
-    """§10.2's matrix puts the weekly recap on Mach and Escape.
+    """§10.2's matrix puts the weekly recap on Plus and Pro.
 
     The tier is re-derived through `entitlements_for` at generation time rather than
-    filtered on `subscriptions.tier`, because a paused subscriber's row still says Escape
+    filtered on `subscriptions.tier`, because a paused subscriber's row still says Pro
     and only the resolver knows that means Idle today (§32.58).
     """
     user = await account(session, tier=Tier.IDLE)
@@ -898,14 +898,14 @@ async def test_students_the_sweep_declines_never_keep_it_from_the_rest(
     past this page, and its cursor travels in its reference."""
     monkeypatch.setattr(retention_jobs, "RECAP_BATCH", 1)
     week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
-    idle, mach = await account(session, tier=Tier.IDLE), await account(session)
-    for user in (idle, mach):
+    idle, plus = await account(session, tier=Tier.IDLE), await account(session)
+    for user in (idle, plus):
         await studied(session, user, week_start, days=2)
     await session.commit()
-    first, second = sorted((idle, mach), key=lambda user: user.id)
+    first, second = sorted((idle, plus), key=lambda user: user.id)
     # Whichever sorts first, the declined student is put there by giving it the Idle tier.
     async with database.session() as writer:
-        for user, tier in ((first, Tier.IDLE), (second, Tier.MACH)):
+        for user, tier in ((first, Tier.IDLE), (second, Tier.PLUS)):
             stored = (
                 await writer.execute(select(Subscription).where(Subscription.user_id == user.id))
             ).scalar_one()

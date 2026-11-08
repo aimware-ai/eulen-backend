@@ -89,7 +89,7 @@ class ProvisionRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     tier: Tier
-    """Mach or Escape — one tier per institution, not a mix. Idle is refused."""
+    """Plus or Pro — one tier per institution, not a mix. Idle is refused."""
 
     seats: int = Field(gt=0, le=10_000)
     discount: float | None = Field(default=None, ge=0, lt=1)
@@ -215,6 +215,9 @@ class QuoteResponse(BaseModel):
 
     seats: int
     discount: float
+    limited_by_cost_ceiling: bool
+    """Whether the plan's 49% ceiling held the discount below the schedule's band (§32.107)."""
+
     negotiable: bool
     """Whether the rate is a floor rather than the rate — true only on the 500+ band,
     where §19.6 puts the figure in a negotiation rather than in a table."""
@@ -251,6 +254,18 @@ async def provision_institution(
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
+        limit = runtime.credits.seat_discount_limit(body.tier, datetime.now(UTC))
+        if body.discount is None:
+            applied = min(discount_for(body.seats).discount, limit)
+        elif _decimal(body.discount) > limit:
+            # A seat keeps the plan's windows whatever it was sold at, so a deeper discount
+            # would put its worst case above 49% of what it earns (§32.107).
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"A {body.tier.value} seat can be discounted by at most {limit:.4f}.",
+            )
+        else:
+            applied = _decimal(body.discount)
         try:
             provisioned = await provision(
                 session,
@@ -261,7 +276,7 @@ async def provision_institution(
                 actor=body.operator,
                 evidence=body.evidence,
                 at=datetime.now(UTC),
-                discount=None if body.discount is None else _decimal(body.discount),
+                discount=applied,
                 admin_user_id=body.admin_user_id,
                 stripe_customer_id=body.stripe_customer_id,
             )
@@ -286,7 +301,7 @@ async def provision_institution(
     summary="The volume discount for a seat count",
     dependencies=[SignedRequest],
 )
-async def quote(seats: int) -> QuoteResponse:
+async def quote(request: Request, seats: int, tier: Tier) -> QuoteResponse:
     """§19.6's volume-discount schedule, as a lookup.
 
     Exists so sales tooling quotes the same schedule provisioning applies, rather than
@@ -300,7 +315,13 @@ async def quote(seats: int) -> QuoteResponse:
             detail="A seat count cannot be negative.",
         )
     band = discount_for(seats)
-    return QuoteResponse(seats=seats, discount=float(band.discount), negotiable=band.negotiable)
+    limit = runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))
+    return QuoteResponse(
+        seats=seats,
+        discount=float(min(band.discount, limit)),
+        limited_by_cost_ceiling=band.discount > limit,
+        negotiable=band.negotiable,
+    )
 
 
 @router.get(

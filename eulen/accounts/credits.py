@@ -14,7 +14,7 @@ the work and refunded down to the charge; an action that cost more than it held 
 the difference, because the cost was the student's.
 
 **A tier gate and a usage block are different facts, and this module never conflates
-them** (§18.8, §26.3). An Idle student asking for Deep Research is *not entitled*; a Mach
+them** (§18.8, §26.3). An Idle student asking for Deep Research is *not entitled*; a Plus
 student who has spent their window is *blocked until an exact instant*; a student with
 three actions already running is asked to let one finish. Each has its own error code, its
 own copy and its own remedy.
@@ -45,6 +45,7 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment
 from config.base import AppSettings
 from eulen.accounts import errors, ledger
 from eulen.accounts.buckets import (
@@ -52,6 +53,14 @@ from eulen.accounts.buckets import (
     Capacities,
     PoolState,
     overage_purchases_blocked,
+)
+from eulen.accounts.cost_ceiling import (
+    CEILING_PERIOD,
+    ceiling_breakdown,
+    free_usage_exhausted,
+    input_equivalent_tokens,
+    maximum_seat_discount,
+    require_within_ceiling,
 )
 from eulen.accounts.entitlements import (
     TierEntitlements,
@@ -97,9 +106,10 @@ from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedErr
 from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergences
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for, require_priced
-from eulen.accounts.pricing.units import charge_credits
+from eulen.accounts.pricing.units import charge_credits, hold_credits
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.reasoning import reasoning_levels
+from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database, queue_after_commit
 from eulen.data.locks import lock_admission
@@ -109,6 +119,16 @@ logger = logging.getLogger(__name__)
 ABSORBED_WINDOW: timedelta = timedelta(days=5)
 """The trailing window the absorbed budget is measured over — the general pool's 5-day
 window, so the budget and the capacity it is a fraction of refresh at the same pace."""
+
+
+@dataclass(frozen=True, slots=True)
+class FreeAllowance:
+    """Idle's one-time allowance, as a student is shown it (§32.107)."""
+
+    input_tokens_used: int
+    input_tokens_limit: int
+    output_tokens_used: int
+    output_tokens_limit: int
 
 
 class Refusal(StrEnum):
@@ -127,6 +147,13 @@ class Refusal(StrEnum):
     Neither of the two above: the tier includes the capability, and waiting never helps,
     because a window refills only to its capacity. Only purchased credits, where a
     deployment sells them, can pay for such an action (§18.7's overage is drawn whole)."""
+
+    COST_CEILING = "cost_ceiling"
+    """The student's real cost over the trailing 31 days has reached their plan's ceiling
+    (§32.107). Waiting helps, and purchased credits still pay."""
+
+    FREE_ALLOWANCE_EXHAUSTED = "free_allowance_exhausted"
+    """Idle's one-time allowance is spent (§32.107). Only upgrading helps."""
 
     TOO_MANY_ACTIONS = "too_many_actions"
     """`metering_max_concurrent_actions` are already running for this student (§18.5).
@@ -286,6 +313,8 @@ class CreditService:
         require_priced(settings, resolved, datetime.now(UTC))
         self._meter = meter_for(settings, resolved)
         self._holds = HoldPolicy(settings)
+        if settings.environment is Environment.PRODUCTION and settings.inference_model is not None:
+            require_within_ceiling(settings, self.model_price(datetime.now(UTC)))
         if settings.inference_model is not None:
             served = self._meter.key(settings.inference_model)
             calibration = calibration_for(served)
@@ -388,6 +417,10 @@ class CreditService:
     def turn_hold(self, level: str, at: datetime) -> Decimal:
         """What a chat turn at reasoning `level` holds before it starts (§18.5)."""
         return self._holds.turn(self.model_price(at), level)
+
+    def seat_discount_limit(self, tier: Tier, at: datetime) -> Decimal:
+        """The largest institutional discount `tier` can be sold at inside the ceiling."""
+        return maximum_seat_discount(self._settings, tier, self.model_price(at))
 
     def typical_turn(self, level: str, at: datetime) -> Decimal | None:
         """What a turn at reasoning `level` usually costs, for §18.8's disclosure."""
@@ -500,6 +533,22 @@ class CreditService:
                     usage=await self.usage(session, subscription, now),
                     pool=pool,
                 )
+            # Under the admission lock, so two admissions cannot both see the same room.
+            from_overage: bool | None = None
+            refused = await self._refused_by_cost(session, subscription, action, hold, now)
+            if refused is not None:
+                usage = await self.usage(session, subscription, now)
+                if usage.overage_credits < hold:
+                    return Admission(
+                        reservation=None,
+                        refusal=refused,
+                        usage=usage,
+                        pool=pool,
+                        reset_at=await self._ceiling_lifts_at(session, subscription, now, refused),
+                        held_credits=hold,
+                    )
+                # What the student bought is theirs to spend, and pays for itself.
+                from_overage = True
             # The first phase: what the action asks to hold, written before anything is
             # taken. Nothing may book against it until the landing below agrees.
             await ledger.open_reservation(
@@ -518,8 +567,9 @@ class CreditService:
                 pool=pool,
                 amount=-hold,
                 # §18.7's check order picks the ledger at the instant of the debit, so the
-                # movement records none and the landing writes the answer onto both rows.
-                from_overage=None,
+                # movement records none and the landing writes the answer onto both rows —
+                # unless the cost ceiling has already ruled the windows out.
+                from_overage=from_overage,
                 at=now,
                 capacities=capacities,
                 reference=action.value,
@@ -604,6 +654,13 @@ class CreditService:
         op_id = f"top:{reservation.id}:{step}"
         capacities = self._capacities(subscription, reservation.pool)
         async with self._database.session() as session:
+            # A step that ran before is counted in what is running, so a retry close to the
+            # ceiling can be refused: the action then ends the way any refused step does.
+            await lock_admission(session, reservation.user_id)
+            if not reservation.from_overage and await self._top_up_breaks_ceiling(
+                session, subscription, amount, now
+            ):
+                return None
             await self._movements.queue(
                 session,
                 op_id=op_id,
@@ -631,6 +688,99 @@ class CreditService:
         async with self._database.session() as session:
             entry = await ledger.entry_for(session, reservation.id)
             return None if entry is None else ledger.reservation_of(entry)
+
+    def _unfinished_bounds(self, price: ModelPrice) -> tuple[Decimal, Decimal]:
+        """The most a message and a retention can cost, at their hard bounds (§32.107)."""
+        policy = self._holds
+        top = reasoning_levels(self._settings).levels[-1]
+        retention = hold_credits(policy.retention_usd(price, None))
+        return hold_credits(policy.turn_usd(price, top, None)) + retention, retention
+
+    async def _beyond_ceiling(
+        self, session: AsyncSession, user_id: uuid.UUID, tier: Tier, more: Decimal, now: datetime
+    ) -> bool:
+        """Whether `more` would take this student past their plan's 31-day ceiling (§32.107).
+
+        What they really cost, plus the worst case of everything still running, plus `more`.
+        """
+        price = self.model_price(now)
+        cap = ceiling_breakdown(self._settings, tier, price).usage_cap_credits
+        message, retention = self._unfinished_bounds(price)
+        spent = await ledger.cost_since(session, user_id, since=now - CEILING_PERIOD)
+        running = await ledger.running_bound(
+            session, user_id, message_bound=message, retention_bound=retention
+        )
+        return spent + running + more > cap
+
+    async def _refused_by_cost(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        action: Action,
+        hold: Decimal,
+        now: datetime,
+    ) -> Refusal | None:
+        """The ceiling a paying student has reached, or the allowance Idle has spent."""
+        if self._settings.inference_model is None:
+            return None  # Nothing a student does can reach a model here.
+        tier = effective_tier(subscription)
+        price = self.model_price(now)
+        if tier is Tier.IDLE:
+            used = await ledger.free_usage(
+                session, subscription.user_id, provider=self._settings.inference_provider
+            )
+            exhausted = free_usage_exhausted(
+                self._settings,
+                input_tokens=used.input_tokens,
+                output_tokens=used.output_tokens,
+                other_credits=used.other_credits,
+                chat_price=price,
+            )
+            return Refusal.FREE_ALLOWANCE_EXHAUSTED if exhausted else None
+        more = hold
+        if action is Action.REASONING_MESSAGE:
+            more = max(hold, self._unfinished_bounds(price)[0])
+        beyond = await self._beyond_ceiling(session, subscription.user_id, tier, more, now)
+        return Refusal.COST_CEILING if beyond else None
+
+    async def _top_up_breaks_ceiling(
+        self, session: AsyncSession, subscription: Subscription, amount: Decimal, now: datetime
+    ) -> bool:
+        tier = effective_tier(subscription)
+        if tier is Tier.IDLE or self._settings.inference_model is None:
+            return False
+        return await self._beyond_ceiling(session, subscription.user_id, tier, amount, now)
+
+    async def _ceiling_lifts_at(
+        self, session: AsyncSession, subscription: Subscription, now: datetime, refusal: Refusal
+    ) -> datetime | None:
+        if refusal is not Refusal.COST_CEILING:
+            return None
+        oldest = await ledger.oldest_cost_at(
+            session, subscription.user_id, since=now - CEILING_PERIOD
+        )
+        return None if oldest is None else oldest + CEILING_PERIOD
+
+    async def free_allowance(
+        self, session: AsyncSession, subscription: Subscription, now: datetime
+    ) -> FreeAllowance | None:
+        """What remains of Idle's one-time allowance, or `None` on a paid plan (§32.107)."""
+        if effective_tier(subscription) is not Tier.IDLE or self._settings.inference_model is None:
+            return None
+        used = await ledger.free_usage(
+            session, subscription.user_id, provider=self._settings.inference_provider
+        )
+        input_used = input_equivalent_tokens(
+            input_tokens=used.input_tokens,
+            other_credits=used.other_credits,
+            chat_price=self.model_price(now),
+        )
+        return FreeAllowance(
+            input_tokens_used=input_used,
+            input_tokens_limit=self._settings.idle_lifetime_input_tokens,
+            output_tokens_used=used.output_tokens,
+            output_tokens_limit=self._settings.idle_lifetime_output_tokens,
+        )
 
     async def _other_budget(
         self, session: AsyncSession, subscription: Subscription, spent: Pool, now: datetime
@@ -1402,6 +1552,10 @@ def refusal_error(admission: Admission) -> errors.ApiError:
         return errors.not_entitled()
     if admission.refusal is Refusal.TOO_MANY_ACTIONS:
         return errors.too_many_actions()
+    if admission.refusal is Refusal.COST_CEILING:
+        return errors.cost_ceiling_reached(reset_at=admission.reset_at)
+    if admission.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED:
+        return errors.free_allowance_exhausted()
 
     pool = admission.pool if admission.pool is not None else Pool.GENERAL
     budget = admission.usage.budget(pool)

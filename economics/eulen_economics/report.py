@@ -194,9 +194,9 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     )
     w("")
     for label, scen in (
-        ("Deep Research on Mach", suite.deep_research_on_mach),
-        ("Council on Mach", suite.council_on_mach),
-        ("Council on Escape", suite.council_on_escape),
+        ("Deep Research on Plus", suite.deep_research_on_plus),
+        ("Council on Plus", suite.council_on_plus),
+        ("Council on Pro", suite.council_on_pro),
     ):
         w(f"### {label}")
         w("")
@@ -220,11 +220,11 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         "measuring directly rather than assumed."
     )
     w("")
-    w("| Overage price multiplier | Mach true margin | Escape true margin |")
+    w("| Overage price multiplier | Plus true margin | Pro true margin |")
     w("|---|---|---|")
     for mult in suite.overage_markup_sweep.price_multipliers:
         r = suite.overage_markup_sweep.results_by_multiplier[mult]
-        w(f"| {mult:.1f}x | {_fmt_pct(r['mach'].implied_margin)} | {_fmt_pct(r['escape'].implied_margin)} |")
+        w(f"| {mult:.1f}x | {_fmt_pct(r['plus'].implied_margin)} | {_fmt_pct(r['pro'].implied_margin)} |")
     w("")
 
     # --- Web-search cap sweep ---
@@ -241,14 +241,14 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("")
     w(
         "| Budget share | Idle calls/5h | Idle calls/mo | Idle added $/mo | "
-        "Mach calls/5h | Mach calls/mo | Mach added $/mo | "
-        "Escape calls/5h | Escape calls/mo | Escape added $/mo |"
+        "Plus calls/5h | Plus calls/mo | Plus added $/mo | "
+        "Pro calls/5h | Pro calls/mo | Pro added $/mo |"
     )
     w("|---|---|---|---|---|---|---|---|---|---|")
     for fraction in suite.web_search_cap_sweep.budget_fractions:
         caps = suite.web_search_cap_sweep.capacities_by_fraction[fraction]
         cells = [_fmt_pct(fraction)]
-        for tier_name in ("idle", "mach", "escape"):
+        for tier_name in ("idle", "plus", "pro"):
             cap = caps[tier_name]
             cells.extend(
                 [
@@ -278,8 +278,8 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     )
     w("")
     w(
-        "| Price x | Credits per default turn | Idle turns/5d | Mach turns/5d | "
-        "Escape turns/5d | Idle worst/mo | Mach worst/mo | Escape worst/mo |"
+        "| Price x | Credits per default turn | Idle turns/5d | Plus turns/5d | "
+        "Pro turns/5d | Idle worst/mo | Plus worst/mo | Pro worst/mo |"
     )
     w("|---|---|---|---|---|---|---|---|")
     sensitivity = suite.price_sensitivity
@@ -288,9 +288,9 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         worst = sensitivity.worst_case_monthly_cogs_usd[multiplier]
         w(
             f"| {multiplier:g}x | {sensitivity.credits_per_default_turn[multiplier]:,.2f} | "
-            f"{turns['idle']:,.0f} | {turns['mach']:,.0f} | {turns['escape']:,.0f} | "
-            f"{_fmt_usd(worst['idle'])} | {_fmt_usd(worst['mach'])} | "
-            f"{_fmt_usd(worst['escape'])} |"
+            f"{turns['idle']:,.0f} | {turns['plus']:,.0f} | {turns['pro']:,.0f} | "
+            f"{_fmt_usd(worst['idle'])} | {_fmt_usd(worst['plus'])} | "
+            f"{_fmt_usd(worst['pro'])} |"
         )
     w("")
 
@@ -363,14 +363,14 @@ def render_markdown(suite: FullScenarioSuite) -> str:
     w("## 10. Institutional volume-discount sweep (heavy usage, per-seat)")
     w("")
     w(
-        f"Margin floor used to bound a defensible schedule: **{_fmt_pct(suite.institutional_discounts.mach.margin_floor)}** "
+        f"Margin floor used to bound a defensible schedule: **{_fmt_pct(suite.institutional_discounts.plus.margin_floor)}** "
         "true margin under heavy usage -- BEST-JUDGMENT, not externally sourced; "
         "see `institutional.py` for the reasoning. Swept by discounting "
         "`monthly_price_usd` only; bucket sizes, action costs, and usage pattern "
         "are identical to the retail tier."
     )
     w("")
-    for label, sweep in (("Mach", suite.institutional_discounts.mach), ("Escape", suite.institutional_discounts.escape)):
+    for label, sweep in (("Plus", suite.institutional_discounts.plus), ("Pro", suite.institutional_discounts.pro)):
         w(f"### {label}")
         w("")
         w("| Discount | Effective price/mo | True margin | Clears floor? |")

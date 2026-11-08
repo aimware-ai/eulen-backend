@@ -169,7 +169,7 @@ class StudentPool:
         queue = self.idle.get(tier)
         if queue:
             return queue.popleft()
-        for other in ("escape", "mach", "idle"):
+        for other in ("pro", "plus", "idle"):
             if self.idle.get(other):
                 self.fallbacks += 1
                 return self.idle[other].popleft()
@@ -371,7 +371,7 @@ class Driver:
     async def _session(self, *, turns: int, slot: Slot | None) -> None:
         mix: Mix = self.phase.mix
         large = self.rng.random() < mix.large_context_share
-        student = self.pool.take("escape" if large else self._tier())
+        student = self.pool.take("pro" if large else self._tier())
         number = next(self.sessions)
         self.active_sessions += 1
         opened = False

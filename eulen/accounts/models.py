@@ -253,7 +253,7 @@ class User(Base):
     **The tier gate lives in `entitlements.py`, not here.** A level above a tier's ceiling is
     *visible but locked* and refused server-side if sent (§9.5). A column constraint would
     make the refusal a database error rather than the typed, honest entitlement refusal §26.3
-    requires — and would leave a Mach subscriber's stored level unreadable the moment they
+    requires — and would leave a Plus subscriber's stored level unreadable the moment they
     paused.
     """
 
@@ -288,7 +288,7 @@ class User(Base):
     than about capability.
 
     **Off by default, and that is not a paywall.** Every tier includes web search — Idle
-    capped, Mach higher, Escape highest — and the differentiation is the separate quota of
+    capped, Plus higher, Pro highest — and the differentiation is the separate quota of
     §18.2, not this flag. What the default expresses is that Eulen does not go out to the
     general web until asked: the hierarchy's honest posture is that a web page is a lower
     rung than a student's own course material (§22.4), and switching it on is the student

@@ -31,7 +31,7 @@ ECONOMICS = Path(__file__).resolve().parents[2] / "economics"
 
 # `eval/economics/REPORT.md` §13, and `EULEN_UNIT_ECONOMICS.md` §5.1. Deliberately a
 # literal: the point of this file is that these do not move when the sizing constant does.
-MONTHLY_BUDGET_CEILING_USD = {"idle": 1.00, "mach": 2.50, "escape": 6.00}
+MONTHLY_BUDGET_CEILING_USD = {"idle": 1.00, "plus": 2.50, "pro": 6.00}
 
 
 @pytest.fixture(scope="module")

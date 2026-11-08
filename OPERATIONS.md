@@ -592,7 +592,7 @@ seat ending with consent and a card (a monthly subscription, `seat_fallback`); a
 an authentication-required card (`refused`, paused, nothing created); and a late renewal (the
 fallback set to end at its period end). It needs no webhook event beyond those already handled —
 `checkout.session.completed` (setup mode) and `customer.subscription.*` — and the monthly price
-id for each tier (`STRIPE_PRICE_MACH_MONTH`, `STRIPE_PRICE_ESCAPE_MONTH`); a tier with no monthly
+id for each tier (`STRIPE_PRICE_PLUS_MONTH`, `STRIPE_PRICE_PRO_MONTH`); a tier with no monthly
 price always pauses.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
@@ -919,7 +919,7 @@ peg, no `w_aux` and no safety margin: `CREDIT_WEIGHT_*`, `CREDIT_COST_USD` and e
 in `eulen/accounts/pricing/catalog.toml`. **Remove those variables from every environment**; the
 application no longer reads them.
 
-| | Idle | Mach | Escape |
+| | Idle | Plus | Pro |
 |---|---|---|---|
 | General 5h / 5d | 69 / 225 | 203 / 660 | 627 / 2,040 |
 | Web search 5h / 5d | 13 / 45 | 34 / 112 | 83 / 270 |
@@ -985,8 +985,8 @@ are sized so one runaway day costs at most about a month of the plan the account
 the table and the reasoning are in `config/base.py`. **Raise one when the business grows
 into it, not when it trips**: a warning on an ordinary day means the ceiling is near what
 the product now legitimately spends. For `deepseek` the ceiling should stay above the
-paying cohort's worst day. The per-student figures this used to quote ($0.48 per Escape
-student, $0.16 per Mach student) were computed at the previous provider's price; DeepSeek's
+paying cohort's worst day. The per-student figures this used to quote ($0.48 per Pro
+student, $0.16 per Plus student) were computed at the previous provider's price; DeepSeek's
 peak rates are five times its input and about seven times its output rate, so they must be
 re-derived before the ceiling is sized against them.
 
@@ -1305,7 +1305,7 @@ a browser session a crashed process left open. Below it, usually a free allowanc
    shortfall before. An exhausted Idle 5-hour window costs **$0.123**; the old model
    believed $0.075.
 3. **The monthly COGS ceilings are derived as of 2026-09-22, and the 1.95× is resolved.**
-   Mach's $2.50 and Escape's $6.00 are corroborated by an independent inference-share
+   Plus's $2.50 and Pro's $6.00 are corroborated by an independent inference-share
    benchmark ($2.30 / $6.90) and are conservative against the AI-native gross-margin band.
    Idle's $1.00 is supported only above ~8% freemium conversion; the base-case range is
    $0.30–$0.50. **The 1.95× describes a student who exhausts every window** — on the

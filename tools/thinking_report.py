@@ -442,8 +442,8 @@ class CreditModel:
             credit_usd=float(CREDIT_USD),
             windows={
                 "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
-                "mach": (settings.credits_mach_5h, settings.credits_mach_5d),
-                "escape": (settings.credits_escape_5h, settings.credits_escape_5d),
+                "plus": (settings.credits_plus_5h, settings.credits_plus_5d),
+                "pro": (settings.credits_pro_5h, settings.credits_pro_5d),
             },
         )
 

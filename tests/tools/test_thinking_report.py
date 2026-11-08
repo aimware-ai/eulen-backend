@@ -24,8 +24,8 @@ RECORDED_UNDER = report.CreditModel(
     credit_usd=0.001,
     windows={
         "idle": (123.0, 400.0),
-        "mach": (203.0, 660.0),
-        "escape": (627.0, 2040.0),
+        "plus": (203.0, 660.0),
+        "pro": (627.0, 2040.0),
     },
 )
 """§18's model the committed statistics state: the fixed $0.001 credit and the six decided

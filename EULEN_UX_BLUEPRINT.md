@@ -151,19 +151,19 @@ assistant at all, not a premium add-on. Idle gets:
   build a real habit, per `AIMWARE_CONCEPT.md` §4.8.1's own calibration principle,
   not a crippled trial.
 
-### 3.3 What Mach ($10) adds
+### 3.3 What Plus ($10) adds
 
 Elevated usage multiplier, priority queue, higher attachment/web-search caps,
 limited deep-research escalation, document/spreadsheet/slide working support in the
 Writer surface, agent-created skills, Low/Medium/High reasoning, a basic Dashboard.
-The step from Idle to Mach is "the same Eulen, with more room" — not new
+The step from Idle to Plus is "the same Eulen, with more room" — not new
 capabilities gated for their own sake.
 
-### 3.4 What Escape ($30) adds
+### 3.4 What Pro ($30) adds
 
 Highest usage multiplier and priority, full deep-research access, agent
 multi-tasking and scheduled tasks (§7.4), user-created skills, the full Dashboard,
-prioritized compute. The step from Mach to Escape is "Eulen doing work in the
+prioritized compute. The step from Plus to Pro is "Eulen doing work in the
 background, not just answering when asked" — the agentic layer is what's actually
 being paid for at this tier.
 
@@ -174,7 +174,7 @@ being paid for at this tier.
 Per the founder's decision, Eulen ships as a full workspace: **Chat**, **Library**,
 and **Writer** are three coequal top-level surfaces from day one, plus a
 **Dashboard** (named directly in the concept doc's tier matrix as a differentiated
-feature), **Council** (Escape-exclusive, §4.7), and **Settings**.
+feature), **Council** (Pro-exclusive, §4.7), and **Settings**.
 
 ```
 ┌──────────┬──────────────────────────────────┐
@@ -248,8 +248,8 @@ actually working on rather than being two separate tools. Concretely:
   navigation shell, the same citation/grounding plumbing, and the same
   Eulen-drafts-with-you interaction model as the document editor.
 - **Tier gate, per the founder's decision:** Idle gets the document canvas only —
-  prose drafting and academic writing, no spreadsheet or slide sub-editor. Mach and
-  Escape unlock all three sub-editors (§7.1–§7.3, §10.2).
+  prose drafting and academic writing, no spreadsheet or slide sub-editor. Plus and
+  Pro unlock all three sub-editors (§7.1–§7.3, §10.2).
 - Eulen drafts *with* the student inline — suggestions, autocomplete, and edits
   appear in the document, attributable and reversible, never a silent full
   replacement.
@@ -262,11 +262,11 @@ actually working on rather than being two separate tools. Concretely:
 ### 4.4 Dashboard
 
 Named directly in `AIMWARE_CONCEPT.md` §4.9.2 ("personalized dashboard with task
-widgets" — not included on Idle, basic on Mach, full on Escape) but left undefined
+widgets" — not included on Idle, basic on Plus, full on Pro) but left undefined
 there. Concrete widget set, `[BEST-JUDGMENT]`, informed by the features decided
 elsewhere in this document:
 
-| Widget | Idle | Mach | Escape |
+| Widget | Idle | Plus | Pro |
 |---|---|---|---|
 | Streak (§9.7) | — | ✓ | ✓ |
 | Usage window remaining (§10.3) | — | ✓ | ✓ |
@@ -293,7 +293,7 @@ Web-only at MVP (`AIMWARE_CONCEPT.md` §4.12, Stage 1). Persistent left-hand rai
 above — familiar to anyone who's used any chat-based AI product, extended with the
 workspace surfaces rather than replacing the pattern outright. RTL mirrors the
 entire layout, not just the text direction (§12.6). Council (§4.7) adds a fifth nav
-item, visible only on Escape — on Idle/Mach it simply isn't in the rail, rather than
+item, visible only on Pro — on Idle/Plus it simply isn't in the rail, rather than
 appearing greyed-out, consistent with how the reasoning-temperature tier gate
 handles a locked option (§6.5) versus a capability that doesn't exist for that tier
 at all.
@@ -301,7 +301,7 @@ at all.
 ### 4.7 Council
 
 **Per the founder's decision: an independent, top-level surface, not a mode inside
-Chat or a behavior folded into High reasoning.** Escape-exclusive. Where Chat is
+Chat or a behavior folded into High reasoning.** Pro-exclusive. Where Chat is
 Eulen answering directly, Council is Eulen answering by first deliberating with
 itself — inspired by the mechanism in `karpathy/llm-council` (independent parallel
 takes → cross-review → a synthesized final answer), rebuilt around Eulen-native
@@ -382,7 +382,7 @@ real use, never as a cold ask.
 
 By week two or three of real use, a returning student's experience is shaped by
 three accumulating things: the memory panel actually knowing them, a streak
-reflecting real study activity (§9.7), and — for Mach/Escape — agent tasks quietly
+reflecting real study activity (§9.7), and — for Plus/Pro — agent tasks quietly
 doing recurring work in the background that shows up on the Dashboard. This is where
 Eulen stops feeling like a tool that's opened and closed and starts feeling like
 something with continuity.
@@ -404,7 +404,7 @@ alike (`AIMWARE_CONCEPT.md` §4.9.3).
 a self-serve checkout — there is no institutional sign-up page. Once a deal
 closes, the institution gets one designated admin account and a dashboard showing
 seats used, who holds each one, and usage statistics. Billing is one lump invoice
-covering the seat pool, at the annual Mach-or-Escape sticker price times seat
+covering the seat pool, at the annual Plus-or-Pro sticker price times seat
 count (one tier per institution, not a mix), with a volume discount. Its copy
 register throughout is `AIMWARE_VOICE.md` §5.8, unchanged — warmth without wit,
 no procurement dialect.
@@ -413,7 +413,7 @@ no procurement dialect.
 student redeems it as part of account creation — this is what puts them on the
 institutional plan; possessing a valid key is the proof of eligibility, with no
 separate university-email verification layered on top. From there, their
-experience is identical to any Mach/Escape student's, with one addition: they can
+experience is identical to any Plus/Pro student's, with one addition: they can
 still add a personal payment method in Settings → Billing even though nothing is
 being charged to it under normal circumstances. That card exists purely as a
 standing fallback for two cases — buying overage beyond what the seat includes
@@ -534,11 +534,11 @@ button follows §6.5's reasoning-temperature pattern instead — visible to ever
 student, shown locked on Idle rather than hidden:
 
 > *(Idle, tapping the locked button)*
-> "Deep research is part of Mach and Escape — Idle doesn't include it."
+> "Deep research is part of Plus and Pro — Idle doesn't include it."
 > `[ See plans ]`
 
-On Mach, the button is active and draws against the *limited* deep-research
-allowance named in §10.2; on Escape, against the full allowance. The confirmation
+On Plus, the button is active and draws against the *limited* deep-research
+allowance named in §10.2; on Pro, against the full allowance. The confirmation
 copy above doesn't change with remaining budget — only the composer's usage-window
 indicator (§10.3) does.
 
@@ -547,7 +547,7 @@ sides: Perplexity's proliferation of separately-named modes that even
 professional reviewers confused (fully manual, and multiplied — Deep Research,
 Labs, Pro Search, and Focus modes all doing adjacent things under different
 names, `EULEN_COMPETITIVE_LANDSCAPE.md` point 3 and `docs/evaluations/competitors/PERPLEXITY_RESEARCH.md`
-§14), and a fully silent escalation that would spend a Mach/Escape student's
+§14), and a fully silent escalation that would spend a Plus/Pro student's
 limited quota without their awareness (fully automatic). Adding a manual trigger
 doesn't reopen that risk, because Eulen still exposes exactly one named
 deep-research capability with one confirmation shape, reached by two doors
@@ -571,8 +571,8 @@ settings-only — it's a per-conversation-relevant choice, not a rare account
 preference. Copy is strictly experience-only (`EULEN_VOICE.md` §2.7): something
 like "How much should I think about this?" with Low/Medium/High as the options,
 never implying the setting touches tool availability. Range is tier-gated
-(`AIMWARE_CONCEPT.md` §4.9.2: Idle gets Low/Medium, Mach/Escape get the full range)
-— on Idle, High is visible but shown as a Mach/Escape unlock, not hidden entirely,
+(`AIMWARE_CONCEPT.md` §4.9.2: Idle gets Low/Medium, Plus/Pro get the full range)
+— on Idle, High is visible but shown as a Plus/Pro unlock, not hidden entirely,
 consistent with the "disclose limits, don't hide them" principle running through
 `CLAUDE.md` §6.
 
@@ -625,14 +625,14 @@ import), Writer (document canvas only — prose and academic writing, per §4.3'
 gate), reasoning Low/Medium, capped web search, platform-provided skills, standard
 queue.
 
-### 7.2 Mach adds
+### 7.2 Plus adds
 
 Elevated usage multiplier and priority queue, higher attachment/web-search caps,
 *limited* deep-research escalation access, the spreadsheet and slide sub-editors in
 Writer (full document/spreadsheet/slide throughput), agent-created skills,
 Low/Medium/High reasoning, basic Dashboard, and joining a study group by invite (§7.7).
 
-### 7.3 Escape adds
+### 7.3 Pro adds
 
 Highest usage multiplier and priority, *full* deep-research access, agent
 multi-tasking and scheduled tasks (§7.4), user-created and shareable skills, full
@@ -642,7 +642,7 @@ shared threads (§7.7).
 ### 7.4 Agent tasks — concrete specification
 
 Per the founder's decision, all three candidate shapes are in scope, as genuinely
-distinct capabilities under one "agent tasks" umbrella (Escape-tier, per
+distinct capabilities under one "agent tasks" umbrella (Pro-tier, per
 `AIMWARE_CONCEPT.md` §4.9.2's "agent multi-tasking" and "scheduled/automated tasks"
 rows):
 
@@ -677,11 +677,11 @@ exactly:
 
 - **Platform-provided (Idle+):** a small, curated library Aimware ships and
   maintains — the safe, always-available default set.
-- **Agent-created (Mach+):** Eulen can notice a pattern in how the student
+- **Agent-created (Plus+):** Eulen can notice a pattern in how the student
   repeatedly asks for something and offer to save it as a skill — "Want me to save
   this as something you can reuse?" — never created silently, always an offer the
   student accepts or dismisses.
-- **User-created (Escape):** the student authors and saves a fully custom skill from
+- **User-created (Pro):** the student authors and saves a fully custom skill from
   scratch, reusable across every future conversation.
 
 Skills are invoked the same way regardless of provenance — typed or selected inline
@@ -715,7 +715,7 @@ unpublished skill needs no review at all.
 ### 7.6 Council — concrete specification
 
 **Per the founder's decision: an independent feature with its own interface (§4.7),
-Escape-exclusive, and its own reasoning-temperature control, separate from the
+Pro-exclusive, and its own reasoning-temperature control, separate from the
 main Low/Medium/High dial used everywhere else (§6.5).** Concept and base mechanism
 are drawn from `karpathy/llm-council` — independent parallel takes on the same
 question, cross-reviewed, then synthesized into one final answer — rebuilt around
@@ -750,13 +750,13 @@ differently than, the dial governing ordinary Chat turns. A student might run
 everyday Chat at Medium but push Council to High for a question that specifically
 warrants it.
 
-**Tier gate and quota:** Escape-exclusive (§7.3, §10.2). Council draws against the
+**Tier gate and quota:** Pro-exclusive (§7.3, §10.2). Council draws against the
 **same general usage pool** as everything else, not a separate dedicated
 allowance — settled by the usage-limit cost modeling behind the credit values in
 `AIMWARE_CONCEPT.md` §4.8.1 (see §10.2 above, `EULEN_UNIT_ECONOMICS.md`
-§10). That same modeling confirmed Council's Escape-exclusivity is a product/
+§10). That same modeling confirmed Council's Pro-exclusivity is a product/
 positioning choice, not an economic necessity — its simulated margin impact is
-negligible everywhere it was tested, including on Mach.
+negligible everywhere it was tested, including on Plus.
 
 ### 7.7 Study groups & shared threads — concrete specification
 
@@ -773,10 +773,10 @@ single-user-by-default design. **Resolved in the backend architecture (§16.5, �
 and no longer open:** permissions are owner, contributor and reader; joining is by a
 single-use, expiring invite; and **every participant's turns draw against their own usage
 window — a shared thread is never split or pooled**, so a student is only ever blocked by
-their own limit, which they can see. Tier gate, by founder decision of 2026-08-21: **Escape
-creates a group; Mach and Escape join one by invite; Idle is excluded** — the "Escape-only,
+their own limit, which they can see. Tier gate, by founder decision of 2026-08-21: **Pro
+creates a group; Plus and Pro join one by invite; Idle is excluded** — the "Pro-only,
 consistent with Council and agent tasks" gate this paragraph first fixed was widened for
-membership, so that a group is reachable without every member paying for Escape.
+membership, so that a group is reachable without every member paying for Pro.
 
 ---
 
@@ -850,8 +850,8 @@ consistent with the same line Anara and Perplexity's memory controls draw
 | Preferences | Language (English/Arabic), reasoning temperature default, role |
 | Memory | The full "what I remember" panel (§6.6) |
 | Notifications | Category toggles (§9.6) |
-| Billing | Plan (Idle/Mach/Escape, or institutional seat, §5.9), usage window status, overage credits, payment method (Stripe) — a personal card is addable even on an institutional seat, as a standing overage/fallback method |
-| Skills | Saved skills (§7.5), organized by provenance; published/shared skills (Escape) |
+| Billing | Plan (Idle/Plus/Pro, or institutional seat, §5.9), usage window status, overage credits, payment method (Stripe) — a personal card is addable even on an institutional seat, as a standing overage/fallback method |
+| Skills | Saved skills (§7.5), organized by provenance; published/shared skills (Pro) |
 
 ### 9.6 Notification categories
 
@@ -915,7 +915,7 @@ than introducing a second one.
 
 ### 10.1 Tier presentation
 
-Idle / Mach / Escape shown together, Mach visually central, per `CLAUDE.md` §6's
+Idle / Plus / Pro shown together, Plus visually central, per `CLAUDE.md` §6's
 anchor-and-compromise structure — this is already the natural shape of three flat,
 decided tiers (`AIMWARE_CONCEPT.md` §4.9.1). Price shown with an honest
 daily-equivalent figure beneath the sticker price (same section) — a unit
@@ -927,7 +927,7 @@ tier-comparison view described above.
 
 ### 10.2 Entitlement matrix (refined)
 
-| Axis | Idle | Mach ($10) | Escape ($30) |
+| Axis | Idle | Plus ($10) | Pro ($30) |
 |---|---|---|---|
 | Usage window multiplier | Baseline | Elevated | Highest |
 | Queue priority | Standard | Priority | Highest priority |
@@ -955,13 +955,13 @@ Numeric multipliers and caps stay unspecified in this table deliberately — it 
 the *shape* of entitlement, not the numbers. Final per-tier 5h/5d credit
 values, and the economic validation behind two of this matrix's rows
 specifically, live in `AIMWARE_CONCEPT.md` §4.8.1 and `EULEN_UNIT_ECONOMICS.md`
-§10: **Deep research escalation**'s "Limited on Mach / Full on Escape" split is
+§10: **Deep research escalation**'s "Limited on Plus / Full on Pro" split is
 economically necessary, not just a product-tier convention — simulated under
-heavy usage, unrestricted Deep Research access on Mach costs roughly 21
-percentage points of gross margin, enough to push Mach below its target; **Council**
-staying Escape-exclusive, by contrast, is confirmed to be a pure product/
+heavy usage, unrestricted Deep Research access on Plus costs roughly 21
+percentage points of gross margin, enough to push Plus below its target; **Council**
+staying Pro-exclusive, by contrast, is confirmed to be a pure product/
 positioning choice — its simulated margin impact is negligible (within noise)
-on both Mach and Escape, so nothing about its cost requires gating it there.
+on both Plus and Pro, so nothing about its cost requires gating it there.
 
 Council and Deep Research both draw against the **same general credit pool**
 described in §10.3/§10.4, not a separate dedicated allowance — the simulation
@@ -1008,7 +1008,7 @@ Claude's own consumer overage model. Presented plainly at the moment of the bloc
 Per the founder's decision (§5.9 has the full onboarding-flow detail). Recapped
 here for the pricing/entitlement view specifically:
 
-- A seat *is* an annual Mach or Escape subscription — not a distinct institutional
+- A seat *is* an annual Plus or Pro subscription — not a distinct institutional
   tier with its own feature set. Everything else in this document's entitlement
   matrix (§10.2) applies to an institutional student exactly as it does to anyone
   else on that tier.
@@ -1036,7 +1036,7 @@ Per the founder's decision: **paused, resumable on re-upgrade — nothing is los
 Scheduled agent tasks (§7.4), in-flight deep research, user-created and shareable
 skills (§7.5), and Council/study-group access (§7.6, §7.7) all go dormant rather
 than being deleted or becoming permanently inaccessible when a student drops from
-Escape/Mach to Idle or a payment fails. Re-upgrading picks everything back up
+Pro/Plus to Idle or a payment fails. Re-upgrading picks everything back up
 exactly where it was. This is the most generous of the three options considered and
 was chosen specifically to avoid punishing a lapsed card the same way as a
 deliberate downgrade — the product doesn't need to distinguish the two cases,
@@ -1085,7 +1085,7 @@ already governing the streak (§9.7), applies here without exception:
   touched that week, drawn from real thread activity, never a generic "keep
   studying" filler line.
 - **What the recurring-monitoring agent tasks surfaced** (§7.4, point 1) —
-  Escape only, since Mach doesn't have agent tasks to report on at all (see the
+  Pro only, since Plus doesn't have agent tasks to report on at all (see the
   tier reasoning below).
 - **Notable milestones** — a real, checkable event: a first deep-research session
   (§6.3), a deadline-prep plan (§7.4, point 2) completed, a new memory-panel
@@ -1103,16 +1103,16 @@ seven days prior — a fixed, predictable cadence rather than a rolling "every 7
 days since signup" window, so it reads as a natural weekly check-in rather than
 an arbitrary per-user timer.
 
-**Tier availability, and why.** Mach and Escape, not Idle — the same logic
+**Tier availability, and why.** Plus and Pro, not Idle — the same logic
 `AIMWARE_CONCEPT.md` §4.9.2 and this blueprint's own Dashboard widget table
 (§4.4) already apply to every other Dashboard-adjacent feature: until there's a
 real Dashboard and real accumulated usage history, there's nothing genuine to
 summarize, and Idle has neither. This split wasn't separately specified by the
 founder, so the reasoning is stated explicitly rather than assumed: the recap's
-actual *content* varies between Mach and Escape the same way the Dashboard's own
-widget table already varies by tier — a Mach student's recap has streak, topics
-covered, and milestones; an Escape student's recap has all of that plus the
-recurring-monitoring section, because only Escape has agent tasks (§7.3)
+actual *content* varies between Plus and Pro the same way the Dashboard's own
+widget table already varies by tier — a Plus student's recap has streak, topics
+covered, and milestones; a Pro student's recap has all of that plus the
+recurring-monitoring section, because only Pro has agent tasks (§7.3)
 generating that data in the first place. This isn't a new gating rule invented
 for the recap — it falls directly out of what each tier already has to draw on.
 
@@ -1126,7 +1126,7 @@ added or dressed up for the shared version that isn't already in the recap the
 student already has — and is purely optional, per point 5's "desirability
 first, share prompt second."
 
-> **Your week, Feb 2–8** *(an Escape-tier recap)*
+> **Your week, Feb 2–8** *(a Pro-tier recap)*
 >
 > Nine days in a row now.
 >
@@ -1293,8 +1293,8 @@ handful the founder settled directly.
 |---|---|---|---|
 | Grounded chat answer with inline citation | Chat (§6.2) | Inline in the conversation | N/A |
 | Prose document | Writer (§4.3) | Document canvas | DOCX, PDF |
-| Spreadsheet | Writer (§4.3, Mach+) | Spreadsheet sub-editor | CSV, XLSX |
-| Slide deck | Writer (§4.3, Mach+) | Slide sub-editor | PDF, PPTX |
+| Spreadsheet | Writer (§4.3, Plus+) | Spreadsheet sub-editor | CSV, XLSX |
+| Slide deck | Writer (§4.3, Plus+) | Slide sub-editor | PDF, PPTX |
 | Saved source / passage | Library (§4.2) | Library item | BibTeX, RIS |
 | Deep research report | Chat, Deep Research (§6.3) | Structured report in-thread | DOCX, PDF |
 | Study plan / practice questions | Agent tasks (§7.4) | Dashboard + notification | DOCX, PDF |
@@ -1317,7 +1317,7 @@ consistent with how this audience actually uses flashcards.
 ### 13.3 Export, per the founder's decision: full parity, every tier
 
 DOCX/PDF for documents, CSV/XLSX for tables and spreadsheets, PPTX for slides,
-BibTeX/RIS for citations — available identically across Idle, Mach, and Escape, not
+BibTeX/RIS for citations — available identically across Idle, Plus, and Pro, not
 tier-gated. This matches the baseline every competitor researched ships and
 directly answers the "you own your work" expectation the competitive research
 flagged as a real trust requirement for academic users (Perplexity's Pages was
@@ -1347,14 +1347,14 @@ each row records how the item was subsequently resolved, or why it stays out of 
   coursework, not a general research tool adapted for students.
 - **Voice:** Eulen, a real character (`EULEN_VOICE.md`) — precise like Elicit, quietly
   credible like Anara, first-person, its own thing entirely.
-- **Shape:** a full workspace — Chat, Library, Writer, Dashboard, and (Escape)
+- **Shape:** a full workspace — Chat, Library, Writer, Dashboard, and (Pro)
   Council — not a single chat window.
 - **Trust mechanism:** every grounded claim shows its source, inline, checkable,
   always; the academic source stack's raw-retrieval path is verified real, not
   assumed (§12.7).
 - **Escalation:** deep research is offered — auto-suggested or manually triggered,
   never sprung or hidden.
-- **Deliberation:** Council (Escape) makes Eulen's own reasoning process visible by
+- **Deliberation:** Council (Pro) makes Eulen's own reasoning process visible by
   design, on its own surface, with its own reasoning-temperature control.
 - **Memory:** visible, editable, the primary vehicle for warmth.
 - **Outputs:** full export parity (DOCX/PDF/CSV/XLSX/PPTX/BibTeX/RIS) across every

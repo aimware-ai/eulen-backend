@@ -150,7 +150,7 @@ async def test_a_format_not_offered_for_the_document_is_refused_up_front(
     reason: str,
 ) -> None:
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     contents: dict[str, dict[str, Any]] = {
         "doc": DOC,
         "sheet": {"sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}}}]},

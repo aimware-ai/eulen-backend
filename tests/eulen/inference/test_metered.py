@@ -110,7 +110,7 @@ async def student(database: Database) -> uuid.UUID:
         return user.id
 
 
-def subscription(user_id: uuid.UUID, tier: Tier = Tier.MACH) -> Subscription:
+def subscription(user_id: uuid.UUID, tier: Tier = Tier.PLUS) -> Subscription:
     """The plan row a turn is metered against.
 
     Built rather than transitioned: what this module exercises is the settle path, and
@@ -951,7 +951,7 @@ async def test_a_step_its_hold_cannot_cover_tops_the_hold_up_first(
 ) -> None:
     """Deep Research holds each step's hard bound just before it runs (§12.5): an action
     opened on a one-credit hold makes its call only after the hold has grown to cover it."""
-    plan = subscription(student, Tier.ESCAPE)
+    plan = subscription(student, Tier.PRO)
     service = metered(database, redis, metering, _answered())
     reservation = await _held(
         database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
@@ -974,8 +974,8 @@ async def test_a_step_the_window_cannot_hold_is_never_made(
 ) -> None:
     """A step that cannot be held ends the steps there — before the call, never mid-call —
     and the action's own report is what still runs (`eulen.agent.deep_research`)."""
-    plan = subscription(student, Tier.ESCAPE)
-    five_hour = capacities_for(metering.settings, Tier.ESCAPE, Pool.GENERAL).five_hour
+    plan = subscription(student, Tier.PRO)
+    five_hour = capacities_for(metering.settings, Tier.PRO, Pool.GENERAL).five_hour
     await _held(
         database,
         metering,
@@ -1004,7 +1004,7 @@ async def test_what_is_kept_for_the_report_is_not_spent_by_the_steps_before_it(
     """The report's synthesis is held from the start and set aside (§12.5): a step whose
     bound the whole hold would cover still tops up, because the protected part is not its
     to spend."""
-    plan = subscription(student, Tier.ESCAPE)
+    plan = subscription(student, Tier.PRO)
     service = metered(database, redis, metering, _answered())
     bound = request_bound(metering, service.client, chat(), datetime.now(UTC))
     hold = hold_credits(usd_of(bound)) + Decimal(1)

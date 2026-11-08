@@ -21,7 +21,7 @@ exponential think time between them; with the measured turn latency the default 
 a three-turn session last about ten minutes, which is that shape — not a new one.
 
 **Tier mix is a design choice, not a forecast.** No document states one. Each simulated student
-is Idle, Mach or Escape with equal probability so that every priority class has enough turns for
+is Idle, Plus or Pro with equal probability so that every priority class has enough turns for
 its own admission-wait estimate; priority changes queue position only (§20.2), so the mix moves
 *who* waits, not how much capacity there is.
 
@@ -47,7 +47,7 @@ class Mix:
     """What a session does besides chat, and how big its messages are."""
 
     council_share: float = 0.0
-    """Of sessions whose student is entitled to Council (Mach and Escape), the share that start one
+    """Of sessions whose student is entitled to Council (Plus and Pro), the share that start one
     deliberation (§13) before their first turn: N concurrent takes, N reviews, one synthesis."""
     large_context_share: float = 0.0
     """The share of sessions whose first message is a large pasted document."""
@@ -111,7 +111,7 @@ class Scenario:
     phases: tuple[Phase, ...]
     shape: SessionShape = field(default_factory=SessionShape)
     tier_shares: Mapping[str, float] = field(
-        default_factory=lambda: {"idle": 1 / 3, "mach": 1 / 3, "escape": 1 / 3}
+        default_factory=lambda: {"idle": 1 / 3, "plus": 1 / 3, "pro": 1 / 3}
     )
     users: int = 0
     """How many students are seeded. Zero means `required_users`, which is enough that no
@@ -125,8 +125,8 @@ class Scenario:
         if not self.phases:
             raise ValueError(f"Scenario {self.name!r} has no phases.")
         total = sum(self.tier_shares.values())
-        if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "mach", "escape"}:
-            raise ValueError("Tier shares must be idle/mach/escape and sum to one.")
+        if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "plus", "pro"}:
+            raise ValueError("Tier shares must be idle/plus/escape and sum to one.")
 
     def required_users(self) -> int:
         """How many students to seed so a student is rarely reused within one run.

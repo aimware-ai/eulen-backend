@@ -83,7 +83,7 @@ async def test_an_unsigned_request_is_refused(api: httpx2.AsyncClient) -> None:
     """A route that mints paid subscriptions admits nothing without a signature, and the
     refusal is a bare status: the caller is an operator's tooling, not a student, so
     §26.3's bilingual error envelope does not apply here."""
-    response = await api.post(PROVISION, json={"name": "X", "tier": "mach", "seats": 10})
+    response = await api.post(PROVISION, json={"name": "X", "tier": "plus", "seats": 10})
 
     assert response.status_code == 401
 
@@ -103,7 +103,7 @@ async def test_an_unsigned_request_is_refused_before_its_body_is_read(
 
 
 async def test_a_forged_signature_is_refused(api: httpx2.AsyncClient) -> None:
-    payload = json.dumps({"name": "X", "tier": "mach", "seats": 10}).encode("utf-8")
+    payload = json.dumps({"name": "X", "tier": "plus", "seats": 10}).encode("utf-8")
     forged = admin_signature(payload, method="POST", target=PROVISION, secret="not-the-secret")
 
     response = await api.post(
@@ -118,7 +118,7 @@ async def test_a_forged_signature_is_refused(api: httpx2.AsyncClient) -> None:
 async def test_a_body_altered_after_signing_is_refused(api: httpx2.AsyncClient) -> None:
     """The signature covers the body, so raising a ten-seat order to a thousand invalidates
     it. Signing only the timestamp would make the credential a bearer token with a clock."""
-    payload, headers = _signed({"name": "X", "tier": "mach", "seats": 10})
+    payload, headers = _signed({"name": "X", "tier": "plus", "seats": 10})
     tampered = payload.replace(b'"seats": 10', b'"seats": 1000')
 
     response = await api.post(PROVISION, content=tampered, headers=headers)
@@ -130,7 +130,7 @@ async def test_a_stale_request_is_refused(api: httpx2.AsyncClient) -> None:
     """§23.2's tolerance: beyond five minutes a captured request stops being replayable,
     which is the whole reason the timestamp is inside the signed material."""
     payload, headers = _signed(
-        {"name": "X", "tier": "mach", "seats": 10}, timestamp=int(time.time()) - 3600
+        {"name": "X", "tier": "plus", "seats": 10}, timestamp=int(time.time()) - 3600
     )
 
     response = await api.post(PROVISION, content=payload, headers=headers)
@@ -141,7 +141,7 @@ async def test_a_stale_request_is_refused(api: httpx2.AsyncClient) -> None:
 async def test_a_malformed_signature_header_is_refused(api: httpx2.AsyncClient) -> None:
     """One outcome for every failure. The differences between them are useful only to
     someone attacking the surface."""
-    payload = json.dumps({"name": "X", "tier": "mach", "seats": 10}).encode("utf-8")
+    payload = json.dumps({"name": "X", "tier": "plus", "seats": 10}).encode("utf-8")
 
     response = await api.post(
         PROVISION,
@@ -192,7 +192,7 @@ async def test_provisioning_creates_an_institution_and_returns_its_keys(
 ) -> None:
     """§19.6: a deal closes, and someone has to produce N activation keys."""
     response = await _provision(
-        api, {"name": "University of Jordan", "tier": Tier.MACH.value, "seats": 12}
+        api, {"name": "University of Jordan", "tier": Tier.PLUS.value, "seats": 12}
     )
 
     assert response.status_code == 200
@@ -204,7 +204,7 @@ async def test_provisioning_creates_an_institution_and_returns_its_keys(
         institution = await session.get(Institution, uuid.UUID(body["institution_id"]))
         assert institution is not None
         assert institution.name == "University of Jordan"
-        assert institution.tier is Tier.MACH
+        assert institution.tier is Tier.PLUS
         # §19.6: a seat is a full **annual** subscription. There is no monthly seat.
         assert institution.billing_interval is BillingInterval.YEAR
         seats = await session.scalar(
@@ -225,7 +225,7 @@ async def test_a_stripe_customer_id_beyond_its_ceiling_is_refused(
         api,
         {
             "name": "University of Jordan",
-            "tier": Tier.MACH.value,
+            "tier": Tier.PLUS.value,
             "seats": 12,
             "stripe_customer_id": "x" * 256,
         },
@@ -239,7 +239,7 @@ async def test_only_the_hash_of_a_key_is_stored(
 ) -> None:
     """§19.6: keys are stored hashed, and the plaintext exists exactly once — in this
     response, in an operator's hands. A database read must not be a key read."""
-    response = await _provision(api, {"name": "X", "tier": Tier.ESCAPE.value, "seats": 3})
+    response = await _provision(api, {"name": "X", "tier": Tier.PRO.value, "seats": 3})
     keys = response.json()["activation_keys"]
 
     async with database.session() as session:
@@ -254,7 +254,7 @@ async def test_a_provisioned_seat_starts_available(
     api: httpx2.AsyncClient, database: Database
 ) -> None:
     """Minted, not assigned. Who holds a seat is decided by whoever redeems its key."""
-    await _provision(api, {"name": "X", "tier": Tier.MACH.value, "seats": 2})
+    await _provision(api, {"name": "X", "tier": Tier.PLUS.value, "seats": 2})
 
     async with database.session() as session:
         seats = (await session.execute(select(InstitutionSeat))).scalars().all()
@@ -268,7 +268,7 @@ async def test_the_schedules_discount_is_applied_by_default(
 ) -> None:
     """Sales tooling and provisioning read one schedule (§19.6), so a quote and the deal
     that follows it cannot drift apart."""
-    response = await _provision(api, {"name": "X", "tier": Tier.MACH.value, "seats": 60})
+    response = await _provision(api, {"name": "X", "tier": Tier.PLUS.value, "seats": 60})
 
     assert response.status_code == 200
     assert response.json()["discount"] == pytest.approx(0.20)
@@ -280,7 +280,7 @@ async def test_a_negotiated_rate_better_than_the_band_is_recorded(
     """§19.6's top band is "up to 35–40% negotiable" — a negotiating position rather than
     a computable number — so a closed deal can be better than the schedule."""
     response = await _provision(
-        api, {"name": "X", "tier": Tier.ESCAPE.value, "seats": 600, "discount": 0.40}
+        api, {"name": "X", "tier": Tier.PRO.value, "seats": 600, "discount": 0.40}
     )
 
     assert response.status_code == 200
@@ -291,14 +291,14 @@ async def test_a_rate_worse_than_the_band_is_refused(api: httpx2.AsyncClient) ->
     """Recording a discount the schedule would not have offered is almost always a typo
     rather than a negotiation, and it is the sort of typo that survives into an invoice."""
     response = await _provision(
-        api, {"name": "X", "tier": Tier.MACH.value, "seats": 600, "discount": 0.05}
+        api, {"name": "X", "tier": Tier.PLUS.value, "seats": 600, "discount": 0.05}
     )
 
     assert response.status_code == 422
 
 
 async def test_an_idle_institution_is_refused(api: httpx2.AsyncClient) -> None:
-    """§19.6: an institutional seat is a Mach or Escape subscription. There is no free
+    """§19.6: an institutional seat is a Plus or Pro subscription. There is no free
     seat pool to provision, and a licence for Idle would be a contract for nothing."""
     response = await _provision(api, {"name": "X", "tier": Tier.IDLE.value, "seats": 10})
 
@@ -308,7 +308,7 @@ async def test_an_idle_institution_is_refused(api: httpx2.AsyncClient) -> None:
 async def test_a_seatless_order_is_refused(api: httpx2.AsyncClient) -> None:
     """Refused by the request model before the service is reached — an institution with
     no seats is not a deal that closed."""
-    response = await _provision(api, {"name": "X", "tier": Tier.MACH.value, "seats": 0})
+    response = await _provision(api, {"name": "X", "tier": Tier.PLUS.value, "seats": 0})
 
     assert response.status_code == 422
 
@@ -318,7 +318,7 @@ async def test_a_refused_provisioning_leaves_nothing_behind(
 ) -> None:
     """The institution row is written before the seats are minted, so a validation that
     fails late must still leave no half-provisioned institution."""
-    await _provision(api, {"name": "X", "tier": Tier.MACH.value, "seats": 600, "discount": 0.05})
+    await _provision(api, {"name": "X", "tier": Tier.PLUS.value, "seats": 600, "discount": 0.05})
 
     async with database.session() as session:
         institutions = (await session.execute(select(Institution))).scalars().all()

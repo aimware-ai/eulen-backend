@@ -333,7 +333,7 @@ async def apply_preference_edit(
     refuse and one place too early to explain.
 
     **Web search carries no tier gate at all, and its absence is the decision.** Every tier
-    includes it — Idle capped, Mach higher, Escape highest (`EULEN_UX_BLUEPRINT.md` §10.2)
+    includes it — Idle capped, Plus higher, Pro highest (`EULEN_UX_BLUEPRINT.md` §10.2)
     — and what differs is the separate quota of §18.2, enforced where the call is actually
     made. A gate here would refuse a capability every plan carries.
     """

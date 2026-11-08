@@ -45,15 +45,15 @@ def build_stripe_gateway(settings: AppSettings, redis: RedisConnection) -> Strip
     that has created only monthly prices advertises only monthly, and one with no Stripe
     at all advertises nothing — which is the honest state rather than an error (§32.44).
 
-    Only Mach and Escape appear. Idle is free, so there is no price to configure and
+    Only Plus and Pro appear. Idle is free, so there is no price to configure and
     nothing to sell; a price id for it would be a checkout that charges zero, which is a
     confusing way to say "you already have this".
     """
     configured = (
-        (Tier.MACH, BillingInterval.MONTH, settings.stripe_price_mach_month),
-        (Tier.MACH, BillingInterval.YEAR, settings.stripe_price_mach_year),
-        (Tier.ESCAPE, BillingInterval.MONTH, settings.stripe_price_escape_month),
-        (Tier.ESCAPE, BillingInterval.YEAR, settings.stripe_price_escape_year),
+        (Tier.PLUS, BillingInterval.MONTH, settings.stripe_price_plus_month),
+        (Tier.PLUS, BillingInterval.YEAR, settings.stripe_price_plus_year),
+        (Tier.PRO, BillingInterval.MONTH, settings.stripe_price_escape_month),
+        (Tier.PRO, BillingInterval.YEAR, settings.stripe_price_escape_year),
     )
     return StripeGateway(
         secret_key=settings.stripe_secret_key,

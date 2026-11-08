@@ -345,12 +345,12 @@ async def test_erasing_a_reference_import_drops_its_record(session: AsyncSession
 
 async def _group_reading(session: AsyncSession, owner: User, member: User) -> uuid.UUID:
     """A group `owner` created and `member` joined on a plan that admits them (§16.5)."""
-    session.add(Subscription(user_id=member.id, tier=Tier.MACH, status=SubscriptionStatus.ACTIVE))
+    session.add(Subscription(user_id=member.id, tier=Tier.PLUS, status=SubscriptionStatus.ACTIVE))
     group = await study_groups.create_group(
         session,
         owner=owner,
         subscription=Subscription(
-            user_id=owner.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
+            user_id=owner.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE
         ),
         name="Algorithms",
         max_owned=10,

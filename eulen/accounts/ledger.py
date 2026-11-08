@@ -39,7 +39,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -809,6 +809,118 @@ async def in_flight(session: AsyncSession, user_id: uuid.UUID, *, since: datetim
         )
     )
     return int(count or 0)
+
+
+async def cost_since(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> Decimal:
+    """Credits' worth of real cost this student caused since `since`, whoever bore it (§32.107).
+
+    Student and Eulen lines alike, because a failed call Eulen absorbed was paid for all the
+    same. Lines funded by purchased credits are left out: the student paid for those.
+    """
+    total = await session.scalar(
+        select(func.coalesce(func.sum(LedgerLine.credits), 0))
+        .join(
+            CreditLedgerEntry,
+            CreditLedgerEntry.reservation_id == LedgerLine.reservation_id,
+        )
+        .where(
+            LedgerLine.user_id == user_id,
+            LedgerLine.occurred_at >= since,
+            CreditLedgerEntry.from_overage.is_not(True),
+        )
+    )
+    return Decimal(total or 0)
+
+
+async def oldest_cost_at(
+    session: AsyncSession, user_id: uuid.UUID, *, since: datetime
+) -> datetime | None:
+    """When the oldest line still inside the ceiling's period happened: the earliest instant
+    the rolling total can fall (§18.8's obligation to say when)."""
+    found: datetime | None = await session.scalar(
+        select(func.min(LedgerLine.occurred_at)).where(
+            LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since
+        )
+    )
+    return found
+
+
+async def running_bound(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    message_bound: Decimal,
+    retention_bound: Decimal,
+) -> Decimal:
+    """The most this student's unfinished actions can still cost (§32.107).
+
+    A message holds a prediction, so it is counted at its hard bound; every other action already
+    holds at its bound. A settled turn whose post-turn work has not been charged can still
+    spend its retention. No age filter: a row a dead process left behind is still unaccounted
+    money until the sweeper closes it.
+    """
+    rows = await session.execute(
+        select(
+            CreditLedgerEntry.action,
+            CreditLedgerEntry.held_credits,
+            CreditLedgerEntry.status,
+        ).where(
+            CreditLedgerEntry.user_id == user_id,
+            CreditLedgerEntry.from_overage.is_not(True),
+            or_(
+                CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
+                and_(
+                    CreditLedgerEntry.status == LedgerStatus.SETTLED,
+                    CreditLedgerEntry.retained_credits.is_not(None),
+                    CreditLedgerEntry.retention_charged_credits.is_(None),
+                ),
+            ),
+        )
+    )
+    total = Decimal(0)
+    for action, held, entry_status in rows:
+        if entry_status is LedgerStatus.SETTLED:
+            total += retention_bound
+        elif action is Action.REASONING_MESSAGE:
+            total += max(held, message_bound)
+        else:
+            total += held
+    return total
+
+
+@dataclass(frozen=True, slots=True)
+class FreeUsage:
+    """What an account has used of Idle's one-time allowance."""
+
+    input_tokens: int
+    output_tokens: int
+    other_credits: Decimal
+    """Vendor calls and every model the chat provider does not bill, in credits."""
+
+
+async def free_usage(session: AsyncSession, user_id: uuid.UUID, *, provider: str) -> FreeUsage:
+    """An account's whole-life usage, for Idle's one-time allowance (§32.107).
+
+    Every line counts, a failure Eulen absorbed included: the allowance is a bound on what the
+    account can cost, and the provider billed those tokens either way.
+    """
+    row = (
+        await session.execute(
+            select(
+                func.coalesce(
+                    func.sum(LedgerLine.input_tokens).filter(LedgerLine.provider == provider), 0
+                ),
+                func.coalesce(func.sum(LedgerLine.output_tokens), 0),
+                func.coalesce(
+                    func.sum(LedgerLine.credits).filter(
+                        or_(LedgerLine.provider.is_(None), LedgerLine.provider != provider)
+                    ),
+                    0,
+                ),
+            ).where(LedgerLine.user_id == user_id)
+        )
+    ).one()
+    return FreeUsage(int(row[0]), int(row[1]), Decimal(row[2]))
 
 
 async def absorbed_since(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> Decimal:

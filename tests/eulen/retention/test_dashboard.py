@@ -123,15 +123,15 @@ async def test_idle_receives_no_dashboard_payload_at_all(
     assert built is None
 
 
-async def test_a_paused_escape_subscriber_resolves_to_idle_and_gets_none(
+async def test_a_paused_pro_subscriber_resolves_to_idle_and_gets_none(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§32.58's computed dormancy showing through.
 
-    Nothing was rewritten on downgrade — the row still says Escape — and the dashboard is
+    Nothing was rewritten on downgrade — the row still says Pro — and the dashboard is
     absent because the *resolver* answers Idle today.
     """
-    user = await account(session, Tier.ESCAPE, status=SubscriptionStatus.PAUSED)
+    user = await account(session, Tier.PRO, status=SubscriptionStatus.PAUSED)
 
     built = await dashboards.build(
         session,
@@ -144,19 +144,19 @@ async def test_a_paused_escape_subscriber_resolves_to_idle_and_gets_none(
     assert built is None
 
 
-# ------------------------------------------------------------ Mach and Escape ---
+# ------------------------------------------------------------ Plus and Pro ---
 
 
-async def test_mach_gets_the_basic_widget_set_and_no_agent_widgets(
+async def test_plus_gets_the_basic_widget_set_and_no_agent_widgets(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
-    """§17.1's split: "basic on Mach, full on Escape".
+    """§17.1's split: "basic on Plus, full on Pro".
 
-    The two Escape-only widgets are not queried at all on Mach rather than queried and
-    discarded — a Mach student has no agent tasks, so both queries would be round trips
+    The two Pro-only widgets are not queried at all on Plus rather than queried and
+    discarded — a Plus student has no agent tasks, so both queries would be round trips
     guaranteed to return nothing.
     """
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
 
     built = await dashboards.build(
         session,
@@ -172,11 +172,11 @@ async def test_mach_gets_the_basic_widget_set_and_no_agent_widgets(
     assert built.monitoring_results == ()
 
 
-async def test_escape_gets_its_deadlines_and_monitoring_results(
+async def test_pro_gets_its_deadlines_and_monitoring_results(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
-    """§17.1: "upcoming deadlines and recurring-monitoring results (Escape only)"."""
-    user = await account(session, Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+    """§17.1: "upcoming deadlines and recurring-monitoring results (Pro only)"."""
+    user = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
     task = ScheduledTask(
         user_id=user.id,
         kind=TaskKind.DEADLINE_PREP,
@@ -225,7 +225,7 @@ async def test_a_monitoring_run_that_surfaced_nothing_is_not_a_result(
     A dashboard listing every run would invert that — most of them found nothing, which is
     the ordinary outcome rather than a finding.
     """
-    user = await account(session, Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
     task = ScheduledTask(
         user_id=user.id,
         kind=TaskKind.RECURRING_MONITORING,
@@ -268,7 +268,7 @@ async def test_a_widget_with_no_source_is_absent_rather_than_zeroed(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """A card about nothing is worse than no card (§17.1, §17.5)."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
 
     built = await dashboards.build(
         session,
@@ -292,7 +292,7 @@ async def test_an_archived_thread_stays_off_the_dashboard(
 ) -> None:
     """A student who archived a conversation has said they do not want it in front of
     them, and a dashboard is exactly in front of them."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
     session.add(Thread(user_id=user.id, title="Live", archived_at=None))
     session.add(Thread(user_id=user.id, title="Archived", archived_at=NOW))
     await session.flush()
@@ -315,7 +315,7 @@ async def test_a_shared_conversation_the_student_takes_part_in_is_theirs_to_come
     """§16.5.1: a thread someone else started, in a group the student is in, is on their
     dashboard once they have written in it — and not before, and not once they have left
     the group (their copy of it is one of their own threads)."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
     classmate = User(email="classmate@example.edu.jo", email_verified_at=NOW)
     session.add(classmate)
     await session.flush()
@@ -358,8 +358,8 @@ async def test_the_suggested_skill_is_a_real_published_row_the_student_lacks(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§17.1's "suggested skill", without inventing a recommendation model."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
-    author = await account(session, Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+    author = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
     skill = Skill(
         owner_user_id=author.id,
         provenance=SkillProvenance.USER_CREATED,
@@ -391,8 +391,8 @@ async def test_a_skill_the_student_already_adopted_is_not_suggested(
 ) -> None:
     """Adoption copies the body (§15.4), so `adopted_from_skill_id` is the only record that
     the student already has it — and a suggestion they already took is not a suggestion."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
-    author = await account(session, Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+    author = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
     published = Skill(
         owner_user_id=author.id,
         provenance=SkillProvenance.USER_CREATED,
@@ -436,7 +436,7 @@ async def test_the_streak_widget_reads_the_roll_in_the_students_own_day(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§17.2's local day, reaching the surface a student actually looks at."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
     today = local_day(NOW, resolve_zone(AMMAN))
     session.add(DailyActivity(user_id=user.id, local_day=today, turns=4, timezone=AMMAN))
     session.add(
@@ -461,7 +461,7 @@ async def test_the_latest_recap_is_the_one_the_student_already_has(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§17.3: the full recap is the student's first, in the Dashboard, complete."""
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
     session.add(
         Recap(
             user_id=user.id,
@@ -505,7 +505,7 @@ async def test_the_usage_widget_reads_both_pools_live(
     before they are hit" (§18.8) — and §18.2's two pools are two independent budgets, so a
     student out of web search is never told they are out of messages.
     """
-    user = await account(session, Tier.MACH, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
 
     built = await dashboards.build(
         session,
@@ -531,8 +531,8 @@ async def test_an_unknown_account_cannot_be_read_through_another_students_dashbo
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """Every query is scoped to the principal's own id; there is no route that takes one."""
-    owner = await account(session, Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
-    stranger = await account(session, Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+    owner = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    stranger = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
     session.add(Thread(user_id=owner.id, title="Owner's thread"))
     await session.flush()
 

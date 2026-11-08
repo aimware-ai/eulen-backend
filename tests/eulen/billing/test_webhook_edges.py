@@ -94,11 +94,11 @@ async def test_a_paid_invoice_restores_an_account_that_was_past_due(
         billing_app, api, database, "customer.subscription.created", subscription_object(student)
     )
     await _deliver(billing_app, api, database, "invoice.payment_failed", _invoice(student))
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.PAST_DUE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.PAST_DUE)
 
     await _deliver(billing_app, api, database, "invoice.paid", _invoice(student))
 
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
 
 @pytest.mark.parametrize("event_type", ["invoice.paid", "invoice.payment_failed"])
@@ -121,19 +121,19 @@ async def test_a_subscription_records_upgrade_downgrade_and_an_unmapped_status(
     await _deliver(
         billing_app, api, database, "customer.subscription.created", subscription_object(student)
     )
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
     renewed = subscription_object(student)
     await _deliver(billing_app, api, database, "customer.subscription.updated", renewed)
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
     unmapped = subscription_object(student, status="some_future_status")
     await _deliver(billing_app, api, database, "customer.subscription.updated", unmapped)
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.PAUSED)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.PAUSED)
 
     past_due = subscription_object(student, status="past_due")
     await _deliver(billing_app, api, database, "customer.subscription.updated", past_due)
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.PAST_DUE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.PAST_DUE)
 
 
 @pytest.mark.parametrize(
@@ -198,12 +198,12 @@ async def test_a_deletion_pauses_and_one_without_a_user_is_ignored(
     anonymous = subscription_object(student)
     anonymous["metadata"] = {}
     await _deliver(billing_app, api, database, "customer.subscription.deleted", anonymous)
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
     await _deliver(
         billing_app, api, database, "customer.subscription.deleted", subscription_object(student)
     )
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.PAUSED)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.PAUSED)
 
 
 async def test_a_completed_checkout_does_not_activate_and_the_subscription_does(
@@ -238,7 +238,7 @@ async def test_a_completed_checkout_does_not_activate_and_the_subscription_does(
     await _deliver(
         billing_app, api, database, "customer.subscription.created", subscription_object(student)
     )
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
     async with database.session() as session:
         reasons = (
@@ -283,12 +283,12 @@ async def test_an_overage_purchase_that_cannot_be_priced_grants_nothing(
     assert await _balance(database, student) is not None
 
 
-ESCAPE_MONTHLY = "price_escape_month_test"
+PRO_MONTHLY = "price_pro_month_test"
 
 
 @pytest.fixture
 def two_plan_app(billing_app: FastAPI) -> FastAPI:
-    """The billing application with Escape priced as well, so a move between two paid
+    """The billing application with Pro priced as well, so a move between two paid
     plans has a direction."""
     from dataclasses import replace
     from decimal import Decimal
@@ -297,14 +297,14 @@ def two_plan_app(billing_app: FastAPI) -> FastAPI:
     from eulen.billing.factories import build_stripe_gateway
     from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
     from eulen.billing.service import EventProcessor, OverageRate
-    from tests.eulen.billing.test_webhook import MACH_MONTHLY
+    from tests.eulen.billing.test_webhook import PLUS_MONTHLY
 
     accounts = getattr(billing_app.state, STATE_ATTRIBUTE)
     assert isinstance(accounts, AccountsRuntime)
     settings = accounts.settings.model_copy(
         update={
-            "stripe_price_mach_month": MACH_MONTHLY,
-            "stripe_price_escape_month": ESCAPE_MONTHLY,
+            "stripe_price_plus_month": PLUS_MONTHLY,
+            "stripe_price_escape_month": PRO_MONTHLY,
         }
     )
     runtime = getattr(billing_app.state, BILLING_STATE)
@@ -336,13 +336,13 @@ async def test_moving_between_paid_plans_records_the_direction(
 
     from eulen.accounts.subscriptions import EntitlementSnapshot, TransitionReason
 
-    escape = subscription_object(student, price_id=ESCAPE_MONTHLY)
+    escape = subscription_object(student, price_id=PRO_MONTHLY)
     await _deliver(two_plan_app, api, database, "customer.subscription.created", escape)
-    mach = subscription_object(student)
-    await _deliver(two_plan_app, api, database, "customer.subscription.updated", mach)
+    plus = subscription_object(student)
+    await _deliver(two_plan_app, api, database, "customer.subscription.updated", plus)
     await _deliver(two_plan_app, api, database, "customer.subscription.updated", escape)
 
-    assert await _plan(database, student) == (Tier.ESCAPE, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PRO, SubscriptionStatus.ACTIVE)
     async with database.session() as session:
         reasons = (
             (
@@ -392,7 +392,7 @@ async def test_a_subscription_without_a_readable_period_end_still_moves_the_plan
 
     await _deliver(billing_app, api, database, "customer.subscription.created", obj)
 
-    assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
 
 async def test_an_event_whose_data_is_not_an_object_changes_nothing(

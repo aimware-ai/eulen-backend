@@ -592,9 +592,9 @@ class AppSettings(BaseSettings):
     Admission orders waiting requests by a **virtual deadline** — arrival instant plus a
     per-class offset — so a Standard-class request's effective priority rises with wait
     time by construction rather than by a timer that could be forgotten. This value is
-    Standard's offset and the ceiling it buys: an Idle request outranks any Escape
-    request arriving more than 30 seconds after it, and any Mach request arriving more
-    than 15 seconds after it (Mach takes half the offset, Escape none).
+    Standard's offset and the ceiling it buys: an Idle request outranks any Pro
+    request arriving more than 30 seconds after it, and any Plus request arriving more
+    than 15 seconds after it (Plus takes half the offset, Pro none).
 
     **[DECIDED — founder, 2026-08-24]** Without aging, "priority queue" degrades into
     "Idle does not work during exam week", which is a different product from the one
@@ -911,18 +911,18 @@ class AppSettings(BaseSettings):
     """Signing secret for `stripe.Webhook.construct_event`. Required in production: an
     unverified webhook is an unauthenticated write to entitlement state (§19.2)."""
 
-    stripe_price_mach_month: str | None = None
-    """Stripe price id — Mach, monthly (§19.2)."""
+    stripe_price_plus_month: str | None = None
+    """Stripe price id — Plus, monthly (§19.2)."""
 
-    stripe_price_mach_year: str | None = None
-    """Stripe price id — Mach, annual. Annual ships at launch and is the default toggle
+    stripe_price_plus_year: str | None = None
+    """Stripe price id — Plus, annual. Annual ships at launch and is the default toggle
     position (§19.2)."""
 
     stripe_price_escape_month: str | None = None
-    """Stripe price id — Escape, monthly (§19.2)."""
+    """Stripe price id — Pro, monthly (§19.2)."""
 
     stripe_price_escape_year: str | None = None
-    """Stripe price id — Escape, annual (§19.2)."""
+    """Stripe price id — Pro, annual (§19.2)."""
 
     stripe_price_overage_credits: str | None = None
     """Stripe price id for an overage credit purchase (§18.7)."""
@@ -967,41 +967,75 @@ class AppSettings(BaseSettings):
     # every window in a 31-day month — costs at most **50% of its price**, including the web
     # search pool and the company-absorbed budget below. With a fixed-dollar credit that cost
     # is exact: a 31-day month refills 6.2 five-day windows, so the bound is
-    # `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Mach: $4.99 of $10.
-    # Escape: $14.95 of $30. Idle earns no revenue, so its bound is a cost of acquisition, not
+    # `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Plus: $4.99 of $10.
+    # Pro: $14.95 of $30. Idle earns no revenue, so its bound is a cost of acquisition, not
     # a margin: its windows are the largest that keep the average Idle student's plan-covered
     # cost inside the $1.00 budget (§18.1, founder decision 2026-11-07). Each 5-hour capacity
     # is the 5-day one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md` §10.3's decided
     # ratio).
 
-    credits_idle_5h: float = Field(default=69.0, ge=0.0)
-    """Idle's 5-hour general-pool capacity, in credits (§18.1). [DECIDED — founder,
-    2026-11-07]
+    # -- What each plan sells for, and what it may cost (§32.107) ------------------------
 
-    $0.069 of cost: about 8 messages at the default level, at about $0.0085 a message with
-    its auxiliary work (`economics/`, DeepSeek's peak price). Was 123 until the provider
-    change raised a message's cost about sixfold."""
+    plan_price_plus_month_usd: float = Field(default=20.0, gt=0.0)
+    """Plus, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
 
-    credits_idle_5d: float = Field(default=225.0, ge=0.0)
-    """Idle's 5-day general-pool capacity (§18.1). [DECIDED — founder, 2026-11-07] $0.225 of
-    cost, about 26 default-level messages.
+    plan_price_plus_year_usd: float = Field(default=200.0, gt=0.0)
+    """Plus, billed yearly: two months free, the annual price Claude Pro and Perplexity Pro also
+    charge (§32.107). The windows are sized for this, the plan's lowest revenue."""
 
-    The largest 5-day window, in steps of 5 credits, whose population-average plan-covered
-    cost stays under Idle's $1.00 monthly budget (`eval/economics/REPORT.md` §13) in each of
-    six independent 2,000-student simulated months — the worst of the six is $0.995
-    (`economics/`, `EULEN_BACKEND_ARCHITECTURE.md` §32.104). Was 400."""
+    plan_price_pro_month_usd: float = Field(default=60.0, gt=0.0)
+    """Pro, billed monthly: three times Plus, the ratio the two plans always had (§32.107)."""
 
-    credits_mach_5h: float = Field(default=203.0, ge=0.0)
-    """Mach's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+    plan_price_pro_year_usd: float = Field(default=600.0, gt=0.0)
+    """Pro, billed yearly: two months free, like Plus."""
 
-    credits_mach_5d: float = Field(default=660.0, ge=0.0)
-    """Mach's 5-day general-pool capacity (§18.1). [DECIDED] $0.66 of cost."""
+    cost_ceiling_fraction: float = Field(default=0.49, gt=0.0, le=0.49)
+    """The share of a plan's lowest monthly revenue that one student may cost, over any 31 days,
+    everything included (`eulen.accounts.cost_ceiling`). **[DECIDED — founder, 2026-11-08]**
+    Bounded at 0.49 here, so no environment can raise it."""
 
-    credits_escape_5h: float = Field(default=627.0, ge=0.0)
-    """Escape's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+    shared_cost_contribution_fraction: float = Field(default=0.05, ge=0.0, le=0.2)
+    """The share of revenue set aside toward the bills every student shares: Firecrawl, the
+    hosted browser, Tinybird, Railway, Postgres, Redis, storage, email and error tracking.
 
-    credits_escape_5d: float = Field(default=2040.0, ge=0.0)
-    """Escape's 5-day general-pool capacity (§18.1). [DECIDED] $2.04 of cost.
+    A contribution, not a recovery: Eulen absorbs the rest, so it depends on no subscriber
+    count, and students never carry the whole bill (founder, 2026-11-08). Adjustable because
+    the bills and the student count move; `tools.cost_ceiling` reports what share of the bill
+    it recovers at a given number of subscribers, which is the number to watch."""
+
+    payment_fee_fraction: float = Field(default=0.044, ge=0.0, le=0.2)
+    """The card processor's percentage: Stripe's 2.9% plus its 1.5% for a card issued abroad,
+    which is what a student in Jordan, Palestine or Iraq pays with."""
+
+    payment_fee_fixed_usd: float = Field(default=0.30, ge=0.0)
+    """The card processor's fixed fee per successful charge."""
+
+    idle_lifetime_input_tokens: int = Field(default=1_000_000, gt=0)
+    """Idle's one-time allowance, in input tokens. Reached, or its output sibling reached, and
+    the account is behind the paywall until it upgrades. **[DECIDED — founder, 2026-11-08]**"""
+
+    idle_lifetime_output_tokens: int = Field(default=1_000_000, gt=0)
+    """Idle's one-time allowance, in output tokens: whichever threshold comes first."""
+
+    credits_idle_5h: float = Field(default=1500.0, ge=0.0)
+    """Not Idle's limit, and set where it can never be one: Idle's allowance is one-time
+    and counted in tokens (`idle_lifetime_*`, §32.107), and reaching it costs at most 1,500
+    credits. The windows remain because every action holds against one."""
+
+    credits_idle_5d: float = Field(default=1500.0, ge=0.0)
+    """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""
+
+    credits_plus_5h: float = Field(default=225.0, ge=0.0)
+    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+
+    credits_plus_5d: float = Field(default=734.0, ge=0.0)
+    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.734 of cost."""
+
+    credits_pro_5h: float = Field(default=710.0, ge=0.0)
+    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+
+    credits_pro_5d: float = Field(default=2308.0, ge=0.0)
+    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $2.308 of cost.
 
     The 5-day:5-hour ratio is 3.25x across every tier, deliberately widened from a
     first-pass 2.222x so a realistic multi-day exam-period pattern fits without granting
@@ -1013,23 +1047,23 @@ class AppSettings(BaseSettings):
     # capacities keep the number of calls each tier bought when a call was costed at $0.006
     # (`EULEN_UNIT_ECONOMICS.md` §2.2), rounded down to whole credits.
 
-    web_search_credits_idle_5h: float = Field(default=13.0, ge=0.0)
+    web_search_credits_idle_5h: float = Field(default=300.0, ge=0.0)
     """Idle's 5-hour web-search capacity, in credits (§18.2)."""
 
-    web_search_credits_idle_5d: float = Field(default=45.0, ge=0.0)
+    web_search_credits_idle_5d: float = Field(default=300.0, ge=0.0)
     """Idle's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_mach_5h: float = Field(default=34.0, ge=0.0)
-    """Mach's 5-hour web-search capacity (§18.2)."""
+    web_search_credits_plus_5h: float = Field(default=37.0, ge=0.0)
+    """Plus's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_mach_5d: float = Field(default=112.0, ge=0.0)
-    """Mach's 5-day web-search capacity (§18.2)."""
+    web_search_credits_plus_5d: float = Field(default=124.0, ge=0.0)
+    """Plus's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_escape_5h: float = Field(default=83.0, ge=0.0)
-    """Escape's 5-hour web-search capacity (§18.2)."""
+    web_search_credits_pro_5h: float = Field(default=93.0, ge=0.0)
+    """Pro's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_escape_5d: float = Field(default=270.0, ge=0.0)
-    """Escape's 5-day web-search capacity (§18.2)."""
+    web_search_credits_pro_5d: float = Field(default=305.0, ge=0.0)
+    """Pro's 5-day web-search capacity (§18.2)."""
 
     # -- What Eulen absorbs, and how much of it (§18.9) --------------------------------
 
@@ -1041,7 +1075,7 @@ class AppSettings(BaseSettings):
     structured-output attempt, the work of a turn that failed on Eulen's side — and every
     item on it is bounded per event. This bounds their sum per student: once it is spent,
     the optional items are skipped and the product degrades honestly (§10.12's uncited
-    answer) rather than absorbing without limit. Idle 11.25, Mach 33, Escape 102 credits."""
+    answer) rather than absorbing without limit. Plus 36.7, Pro 115.4 credits."""
 
     # -- The company-wide spend fuse (§18.9, `eulen.accounts.fuse`) --------------------
 
@@ -1741,14 +1775,14 @@ class AppSettings(BaseSettings):
     deep_research_stop_weight_saturation: float = Field(default=0.3, ge=0.0, le=1.0)
     """The saturation term's weight in §12.3's stop-condition formula."""
 
-    deep_research_mach_run_cap_per_5d: int = Field(default=1, ge=0)
-    """Mach's "limited" Deep Research allowance, as a run count per rolling 5 days
+    deep_research_plus_run_cap_per_5d: int = Field(default=1, ge=0)
+    """Plus's "limited" Deep Research allowance, as a run count per rolling 5 days
     (§12.4). **[DECIDED — founder, 2026-09-27; closes §33.2 item 2]**
 
     One run per rolling 5 days. What a run costs is no longer a weight: it is metered
     step by step at the catalogued price of every call it makes, holding only what its next
     step needs plus its report's synthesis, which is held from the start so a run always
-    delivers what it researched (`eulen.agent.deep_research`). A Mach student's windows
+    delivers what it researched (`eulen.agent.deep_research`). A Plus student's windows
     therefore pay for the run exactly, and this count is what "limited" means beside them.
     Counted independently of the general pool's own admission check; a run must pass both.
 
@@ -1757,7 +1791,7 @@ class AppSettings(BaseSettings):
     student never received a report from because Eulen could not deliver one must not burn
     their single slot. Only runs that reached a terminal state that was not Eulen's fault —
     completed, or cancelled by the student — count against it
-    (`eulen.agent.deep_research._mach_runs_in_window`)."""
+    (`eulen.agent.deep_research._plus_runs_in_window`)."""
 
     deep_research_suggest_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     """The `deep_research_score` at or above which Eulen surfaces the auto-suggested door

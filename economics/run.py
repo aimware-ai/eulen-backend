@@ -49,11 +49,11 @@ def main() -> None:
         "the DeepSeek cost per message at current defaults."
     )
     print(
-        f"Deep Research on Mach costs {suite.deep_research_on_mach.margin_delta * 100:.1f} "
+        f"Deep Research on Plus costs {suite.deep_research_on_plus.margin_delta * 100:.1f} "
         "percentage points of margin (heavy-usage simulation)."
     )
     print(
-        f"Council on Mach costs {suite.council_on_mach.margin_delta * 100:.1f} "
+        f"Council on Plus costs {suite.council_on_plus.margin_delta * 100:.1f} "
         "percentage points of margin (heavy-usage simulation)."
     )
 

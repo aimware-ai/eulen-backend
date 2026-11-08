@@ -41,11 +41,11 @@ SLIDES = {"slides": [{"title": "Cell division", "bullets": ["Prophase", "Metapha
 
 
 @pytest.fixture
-async def mach(
+async def plus(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     return user_id
 
 
@@ -70,7 +70,7 @@ async def _rendered(
 async def test_a_spreadsheet_exports_as_xlsx_and_csv(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
@@ -89,7 +89,7 @@ async def test_a_spreadsheet_exports_as_xlsx_and_csv(
 async def test_a_deck_exports_as_pptx(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
@@ -106,7 +106,7 @@ async def test_a_deck_exports_as_pptx(
 async def test_a_deck_exports_as_pdf(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
@@ -120,7 +120,7 @@ async def test_a_deck_exports_as_pdf(
 async def test_a_library_item_exports_as_bibtex_and_ris(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
@@ -152,7 +152,7 @@ async def test_a_library_item_exports_as_bibtex_and_ris(
 async def test_a_document_pdf_embeds_a_chart_and_carries_an_invalid_diagrams_source(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
@@ -187,7 +187,7 @@ async def test_a_document_pdf_embeds_a_chart_and_carries_an_invalid_diagrams_sou
 async def test_a_document_docx_embeds_a_chart_and_carries_what_has_no_picture_as_source(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
@@ -222,7 +222,7 @@ async def test_a_document_docx_embeds_a_chart_and_carries_what_has_no_picture_as
 async def test_a_deck_pptx_embeds_a_chart_and_carries_what_has_no_picture_as_source(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
-    mach: uuid.UUID,
+    plus: uuid.UUID,
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:

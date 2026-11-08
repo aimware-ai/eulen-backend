@@ -79,9 +79,9 @@ async def _signed_in(api: httpx2.AsyncClient, identity: StubIdentityProvider, to
 async def student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> str:
-    """A Mach student, so a test's several turns never meet the window."""
+    """A Plus student, so a test's several turns never meet the window."""
     user_id = await _signed_in(api, identity, TOKEN)
-    await subscribe(uuid.UUID(user_id), Tier.MACH)
+    await subscribe(uuid.UUID(user_id), Tier.PLUS)
     return user_id
 
 

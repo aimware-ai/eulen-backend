@@ -146,7 +146,7 @@ def chatting(api_app: FastAPI, agent: AgentRuntime) -> ChatRuntime:
 
 @dataclass(frozen=True, slots=True)
 class Circle:
-    """A group with one of each role: its Escape owner, a Mach contributor, a Mach reader."""
+    """A group with one of each role: its Pro owner, a Plus contributor, a Plus reader."""
 
     group_id: str
     owner_id: uuid.UUID
@@ -183,16 +183,16 @@ async def _circle(
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     *,
-    member_tier: Tier = Tier.MACH,
+    member_tier: Tier = Tier.PLUS,
 ) -> Circle:
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
     created = await api.post(
         "/v1/study-groups", json={"name": "Cell biology"}, headers=bearer(OWNER)
     )
     assert created.status_code == status.HTTP_200_OK, created.text
     group_id = str(created.json()["id"])
     member_id = await _on(api, identity, subscribe, MEMBER, member_tier)
-    reader_id = await _on(api, identity, subscribe, READER, Tier.MACH)
+    reader_id = await _on(api, identity, subscribe, READER, Tier.PLUS)
     await _join(api, group_id, MEMBER, GroupRole.CONTRIBUTOR)
     await _join(api, group_id, READER, GroupRole.READER)
     return Circle(group_id, owner_id, member_id, reader_id)
@@ -258,7 +258,7 @@ async def test_a_shared_thread_is_read_by_every_member_and_by_nobody_else(
     """Sharing publishes what is already in the thread to the whole group, readers
     included; to anyone outside it the thread does not exist (§21.2)."""
     circle = await _circle(api, identity, subscribe)
-    await _on(api, identity, subscribe, STRANGER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, STRANGER, Tier.PRO)
     thread_id = await _thread(api, OWNER)
     assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
 
@@ -345,7 +345,7 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     owner_before = await _remaining(api, OWNER)
     async with chatting.database.session() as session:
         member_plan = await resolve_subscription(session, circle.member_id)
-        # Mach's 5-hour window is 203 credits and a message holds a whole number of them, so
+        # Plus's 5-hour window is 203 credits and a message holds a whole number of them, so
         # two holds that sum to the window leave less than one: nothing a turn holds fits.
         for hold in (Decimal(100), Decimal(103)):
             held = await chatting.metered.credits.reserve(
@@ -426,13 +426,13 @@ async def test_a_suspended_participant_is_refused_and_restored_on_return(
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
 
-    await subscribe(circle.member_id, Tier.MACH, SubscriptionStatus.PAUSED)
+    await subscribe(circle.member_id, Tier.PLUS, SubscriptionStatus.PAUSED)
     read = await _read(api, thread_id, MEMBER)
     sent = await _send(api, thread_id, MEMBER)
     assert read.status_code == sent.status_code == status.HTTP_403_FORBIDDEN
     assert _code(read) == _code(sent) == "not_entitled"
 
-    await subscribe(circle.member_id, Tier.MACH)
+    await subscribe(circle.member_id, Tier.PLUS)
     assert (await _read(api, thread_id, MEMBER)).status_code == status.HTTP_200_OK
     assert (await _send(api, thread_id, MEMBER)).status_code == status.HTTP_200_OK
 
@@ -446,7 +446,7 @@ async def test_a_suspended_creator_reads_their_thread_but_posts_to_the_group_on_
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
 
-    await subscribe(circle.owner_id, Tier.ESCAPE, SubscriptionStatus.PAUSED)
+    await subscribe(circle.owner_id, Tier.PRO, SubscriptionStatus.PAUSED)
 
     assert (await _read(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
     sent = await _send(api, thread_id, OWNER)
@@ -532,7 +532,7 @@ async def test_who_may_share_what(
     """Only a thread's creator shares it, only as a contributor or the owner, only into a
     group they are in, and only into one group at a time. A repeat is the same share."""
     circle = await _circle(api, identity, subscribe)
-    await _on(api, identity, subscribe, STRANGER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, STRANGER, Tier.PRO)
     owners = await _thread(api, OWNER)
     readers = await _thread(api, READER)
     strangers = await _thread(api, STRANGER)
@@ -820,7 +820,7 @@ async def test_a_turn_in_a_shared_thread_is_shown_none_of_the_students_skills(
     install_chat(
         api_app, provider_for(routing=RoutingDecision(needs_retrieval=False), bodies=bodies)
     )
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.ESCAPE)
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.PRO)
     authored = await api.post(
         "/v1/skills",
         json={
@@ -1014,7 +1014,7 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
     that would hide it. Its searches leave the member's own uploads unread; the same run
     in their private thread reads them, so the difference is the thread."""
     install_chat(api_app, provider_for())
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.ESCAPE)
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.PRO)
     await _book(researching)
     await _own_upload(researching, circle.member_id)
     shared = await _shared_thread(api, circle)
@@ -1048,7 +1048,7 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
         assert exported.status_code == status.HTTP_202_ACCEPTED, (token, exported.text)
 
 
-async def test_a_mach_members_allowance_is_theirs_in_an_escape_owners_thread(
+async def test_a_plus_members_allowance_is_theirs_in_an_pro_owners_thread(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     identity: StubIdentityProvider,
@@ -1056,9 +1056,9 @@ async def test_a_mach_members_allowance_is_theirs_in_an_escape_owners_thread(
     researching: AgentRuntime,
     provider: Provider,
 ) -> None:
-    """The acting participant's entitlements govern, never the thread's owner's. Mach's one
-    Deep Research run per rolling five days is the member's in the owner's Escape thread —
-    a second is refused — while the owner, on Escape's full allowance, is not limited by it."""
+    """The acting participant's entitlements govern, never the thread's owner's. Plus's one
+    Deep Research run per rolling five days is the member's in the owner's Pro thread —
+    a second is refused — while the owner, on Pro's full allowance, is not limited by it."""
     install_chat(api_app, provider_for())
     circle = await _circle(api, identity, subscribe)
     await _book(researching)
@@ -1399,7 +1399,7 @@ async def test_a_departed_members_deep_research_lands_in_their_copy(
     it — their copy of the thread — and not in front of the group they left. They can find
     it from the run, and export it from there."""
     runtime = install_chat(api_app, provider_for())
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.ESCAPE)
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.PRO)
     await _book(researching)
     thread_id = await _shared_thread(api, circle)
     assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK

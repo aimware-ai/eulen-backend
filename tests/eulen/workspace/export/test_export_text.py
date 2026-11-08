@@ -40,7 +40,7 @@ ILLEGAL_CHARACTERS = {
     "backspace": "\x08",
     "vertical-tab": "\x0b",
     "form-feed": "\x0c",
-    "escape": "\x1b",
+    "pro": "\x1b",
     "unit-separator": "\x1f",
     "noncharacter-fffe": "\ufffe",
     "noncharacter-ffff": "\uffff",

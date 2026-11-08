@@ -2,10 +2,10 @@
 
 `AIMWARE_CONCEPT.md` Sec 4.9.3 already decided the *mechanics* of
 institutional licensing (sales-assisted sign-up, per-seat activation keys,
-one annual Mach-or-Escape tier per institution, invoice-then-Stripe-fallback
+one annual Plus-or-Pro tier per institution, invoice-then-Stripe-fallback
 billing) -- the one piece left open was the volume-discount *schedule*
 itself. Per the founder's explicit instruction, that schedule should follow
-from Mach/Escape's own already-decided pricing and this package's own
+from Plus/Pro's own already-decided pricing and this package's own
 completed margin simulations, not from new external research: an
 institutional deal is priced off the same product, at the same cost, sold in
 bulk -- the only question this module answers is how much discount that
@@ -39,7 +39,7 @@ DEFAULT_SIMULATED_DAYS = 30
 # (Supabase/Tinybird/hosting, the memory layer's own LLM-mediated write
 # path), and is consistent with common enterprise/wholesale SaaS practice of
 # selling bulk seats at a real, but bounded, margin compression relative to
-# retail -- retail Mach/Escape margins run 75-96% across profiles (Sec 4 of
+# retail -- retail Plus/Pro margins run 75-96% across profiles (Sec 4 of
 # the generated report), so a 50% floor represents a genuine, substantial
 # discount headroom, not a token one.
 DEFAULT_MARGIN_FLOOR = 0.50

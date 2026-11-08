@@ -259,7 +259,7 @@ async def start(
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
 
-    Escape-exclusivity and the general-pool admission are both enforced by
+    Pro-exclusivity and the general-pool admission are both enforced by
     `credit_service.reserve` refusing before any reservation is taken — the same
     "refuses before the block is entered" property `MeteredInference.turn` documents,
     reused manually here for the reason `deep_research.py`'s own docstring gives:

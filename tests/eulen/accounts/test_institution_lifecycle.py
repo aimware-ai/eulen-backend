@@ -78,7 +78,7 @@ async def _institution(
             session,
             **contract(days=days),
             name="University of Jordan",
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=seats,
             stripe_customer_id=stripe_customer_id,
         )
@@ -155,7 +155,7 @@ async def test_provisioning_records_the_term_on_every_seat_and_in_the_history(
     terms = contract(days=200)
     async with database.session() as session:
         provisioned = await provision(
-            session, **terms, name="Yarmouk University", tier=Tier.ESCAPE, seats=3
+            session, **terms, name="Yarmouk University", tier=Tier.PRO, seats=3
         )
         institution_id = provisioned.institution.id
 
@@ -180,7 +180,7 @@ async def test_a_term_that_has_already_ended_is_refused(database: Database) -> N
     before it becomes a contract nobody can use."""
     async with database.session() as session:
         with pytest.raises(ValueError, match="not yet passed"):
-            await provision(session, **contract(days=-1), name="Late U", tier=Tier.MACH, seats=5)
+            await provision(session, **contract(days=-1), name="Late U", tier=Tier.PLUS, seats=5)
 
 
 async def test_a_stripe_customer_names_one_institution(database: Database) -> None:
@@ -194,7 +194,7 @@ async def test_a_stripe_customer_names_one_institution(database: Database) -> No
                 session,
                 **contract(),
                 name="Second U",
-                tier=Tier.MACH,
+                tier=Tier.PLUS,
                 seats=5,
                 stripe_customer_id="cus_institution",
             )
@@ -211,7 +211,7 @@ async def test_a_students_stripe_customer_cannot_become_an_institutions(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -225,7 +225,7 @@ async def test_a_students_stripe_customer_cannot_become_an_institutions(
                 session,
                 **contract(),
                 name="Borrowed U",
-                tier=Tier.MACH,
+                tier=Tier.PLUS,
                 seats=5,
                 stripe_customer_id="cus_student",
             )
@@ -378,7 +378,7 @@ async def test_a_renewal_extends_every_seat_and_resumes_only_what_the_seat_cover
         await transition(
             session,
             personal,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -416,7 +416,7 @@ async def test_a_renewal_extends_every_seat_and_resumes_only_what_the_seat_cover
         assert stays.current_period_end == renewed_to
 
         resumed = await resolve(session, paused)
-        assert (resumed.tier, resumed.status) == (Tier.MACH, SubscriptionStatus.INSTITUTIONAL)
+        assert (resumed.tier, resumed.status) == (Tier.PLUS, SubscriptionStatus.INSTITUTIONAL)
         assert resumed.current_period_end == renewed_to
 
         untouched = await resolve(session, personal)
@@ -581,7 +581,7 @@ async def test_a_held_seat_is_the_accounts_own_and_still_paid_for(database: Data
         await transition(
             session,
             other,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.INSTITUTIONAL,
             reason=TransitionReason.SEAT_REDEEMED,
             at=datetime.now(UTC),

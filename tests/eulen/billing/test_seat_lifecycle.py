@@ -4,7 +4,7 @@ where they agreed to it (§19.5, §19.6, §32.100, §32.101).
 Every seat stops at its own `paid_through`, and these tests move time by handing the sweep
 an instant past that date — the seat is provisioned for real, redeemed for real, and ended
 by the same code the worker runs. Postgres and Redis are real; **Stripe is never reached**:
-the gateway is fully configured — a key, the return URLs, a Mach monthly price — and the
+the gateway is fully configured — a key, the return URLs, a Plus monthly price — and the
 calls that would cross the network are recorded and answered by the test, which is the
 only way a decline, an outage and a lost response can each be produced on demand.
 
@@ -73,7 +73,7 @@ from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
 
-MACH_MONTH = "price_mach_month_test"
+PLUS_MONTH = "price_plus_month_test"
 CUSTOMER = "cus_seat_holder_test"
 CARD = "pm_card_test"
 FALLBACK = "sub_fallback_test"
@@ -95,7 +95,7 @@ class ScriptedGateway(StripeGateway):
             webhook_secret=None,
             cache=Cache(redis),
             cache_ttl=timedelta(minutes=5),
-            prices=(PriceRef(tier=Tier.MACH, interval=BillingInterval.MONTH, price_id=MACH_MONTH),),
+            prices=(PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id=PLUS_MONTH),),
             overage_price_id=None,
             checkout_success_url="https://eulen.ai/billing/done",
             checkout_cancel_url="https://eulen.ai/billing/cancelled",
@@ -210,7 +210,7 @@ async def seated(
         provisioned = await provision(
             session,
             name=INSTITUTION,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=2,
             **(terms if terms is not None else contract(days=days)),
         )
@@ -249,10 +249,10 @@ async def consented(
             holder.user_id,
             version="2026-10-22",
             language=Language.EN,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             price=Price(
-                price_id=MACH_MONTH,
-                tier=Tier.MACH,
+                price_id=PLUS_MONTH,
+                tier=Tier.PLUS,
                 interval=BillingInterval.MONTH,
                 amount_usd=amount,
                 currency="USD",
@@ -340,7 +340,7 @@ async def test_a_seat_that_ends_pauses_its_holder_at_its_own_date(
 
     assert report.paused == 1
     tier, status, _, _, _ = await plan(database, holder.user_id)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.PAUSED)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.PAUSED)
     reason, at = (await snapshots(database, holder.user_id))[-1]
     assert reason is TransitionReason.SEAT_LAPSED
     assert at == holder.paid_through
@@ -400,7 +400,7 @@ async def test_an_ended_seat_does_not_touch_a_personal_plan_in_force(
         await transition(
             session,
             holder.user_id,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -565,7 +565,7 @@ async def test_a_consenting_holder_is_carried_on_by_their_own_card(
     assert report.charged == 1
     tier, status, interval, subscription_id, period_end = await plan(database, holder.user_id)
     assert (tier, status, interval) == (
-        Tier.MACH,
+        Tier.PLUS,
         SubscriptionStatus.ACTIVE,
         BillingInterval.MONTH,
     )
@@ -595,7 +595,7 @@ async def test_the_charge_names_its_student_its_row_and_its_idempotency_key(
     (asked,) = gateway.charges
     assert asked == {
         "customer_id": CUSTOMER,
-        "price_id": MACH_MONTH,
+        "price_id": PLUS_MONTH,
         "payment_method_id": CARD,
         "metadata": {
             "eulen_user_id": str(holder.user_id),
@@ -890,7 +890,7 @@ async def test_a_plan_bought_while_the_charge_was_in_flight_stays_and_the_fallba
             await transition(
                 session,
                 holder.user_id,
-                tier=Tier.ESCAPE,
+                tier=Tier.PRO,
                 status=SubscriptionStatus.ACTIVE,
                 reason=TransitionReason.CHECKOUT,
                 at=datetime.now(UTC),
@@ -903,7 +903,7 @@ async def test_a_plan_bought_while_the_charge_was_in_flight_stays_and_the_fallba
     (charge,) = await charges(database, holder.seat_id)
     assert charge.state is SeatFallbackState.CHARGED
     tier, status, _, subscription_id, _ = await plan(database, holder.user_id)
-    assert (tier, status, subscription_id) == (Tier.ESCAPE, SubscriptionStatus.ACTIVE, "sub_own")
+    assert (tier, status, subscription_id) == (Tier.PRO, SubscriptionStatus.ACTIVE, "sub_own")
     assert report.fallbacks_ended == 1
     assert gateway.ended == [(FALLBACK, f"{charge.idempotency_key}:end")]
 

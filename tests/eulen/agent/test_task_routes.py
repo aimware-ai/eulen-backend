@@ -49,7 +49,7 @@ async def _escape(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.PRO)
     return user_id
 
 
@@ -260,14 +260,14 @@ async def test_a_deadline_the_clocks_skip_is_refused_and_one_they_repeat_takes_t
     assert [entry["id"] for entry in listed.json()] == [repeated.json()["id"]]
 
 
-async def test_agent_tasks_are_escape_only(
+async def test_agent_tasks_are_pro_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     thread_id = await open_thread(api, TOKEN)
 
     response = await _create(api, _monitoring(thread_id))
@@ -438,7 +438,7 @@ async def test_another_students_task_is_not_found_everywhere(
     thread_id = await open_thread(api, TOKEN)
     task_id = (await _create(api, _monitoring(thread_id))).json()["id"]
     other_id = await signed_in(api, identity, OTHER)
-    await subscribe(other_id, Tier.ESCAPE)
+    await subscribe(other_id, Tier.PRO)
 
     patch = await api.patch(
         f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(OTHER)

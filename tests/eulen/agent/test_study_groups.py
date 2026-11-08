@@ -68,10 +68,10 @@ def _plan(user: User, tier: Tier) -> Subscription:
 
 
 async def _shared(session: AsyncSession) -> tuple[User, Thread, uuid.UUID]:
-    """An Escape owner, their group, and a thread of theirs shared into it."""
+    """A Pro owner, their group, and a thread of theirs shared into it."""
     owner = await _user(session)
     group = await study_groups.create_group(
-        session, owner=owner, subscription=_plan(owner, Tier.ESCAPE), name="Anatomy", max_owned=10
+        session, owner=owner, subscription=_plan(owner, Tier.PRO), name="Anatomy", max_owned=10
     )
     thread = Thread(user_id=owner.id, shared_thread_id=group.id)
     session.add(thread)
@@ -221,7 +221,7 @@ async def test_an_invite_expires_at_the_instant_it_says(session: AsyncSession) -
         session,
         group,
         requesting_user_id=owner.id,
-        subscription=_plan(owner, Tier.ESCAPE),
+        subscription=_plan(owner, Tier.PRO),
         role=GroupRole.READER,
         ttl_hours=48,
         max_members=50,
@@ -234,14 +234,14 @@ async def test_an_invite_expires_at_the_instant_it_says(session: AsyncSession) -
             session,
             token=token,
             user=joiner,
-            subscription=_plan(joiner, Tier.MACH),
+            subscription=_plan(joiner, Tier.PLUS),
             now=expires_at,
         )
     member = await study_groups.redeem_invite(
         session,
         token=token,
         user=joiner,
-        subscription=_plan(joiner, Tier.MACH),
+        subscription=_plan(joiner, Tier.PLUS),
         now=expires_at - timedelta(seconds=1),
     )
     assert member.role is GroupRole.READER
@@ -689,11 +689,11 @@ async def test_paid_work_is_delivered_where_its_payer_can_still_read_it(
 
 
 def _escape(user_id: uuid.UUID) -> Subscription:
-    return Subscription(user_id=user_id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+    return Subscription(user_id=user_id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE)
 
 
-def _mach(user_id: uuid.UUID) -> Subscription:
-    return Subscription(user_id=user_id, tier=Tier.MACH, status=SubscriptionStatus.ACTIVE)
+def _plus(user_id: uuid.UUID) -> Subscription:
+    return Subscription(user_id=user_id, tier=Tier.PLUS, status=SubscriptionStatus.ACTIVE)
 
 
 async def _invited(
@@ -744,7 +744,7 @@ async def test_one_invite_admits_one_student_however_many_redeem_it_at_once(
             assert user is not None
             try:
                 await study_groups.redeem_invite(
-                    session, token=token, user=user, subscription=_mach(second_id)
+                    session, token=token, user=user, subscription=_plus(second_id)
                 )
             except study_groups.InviteInvalidError:
                 return False
@@ -754,7 +754,7 @@ async def test_one_invite_admits_one_student_however_many_redeem_it_at_once(
         user = await holding.get(User, first_id)
         assert user is not None
         await study_groups.redeem_invite(
-            holding, token=token, user=user, subscription=_mach(first_id)
+            holding, token=token, user=user, subscription=_plus(first_id)
         )
         racing = asyncio.create_task(second_redeemer())
         await until_waiting_on_a_lock(database)
@@ -779,7 +779,7 @@ async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Da
             assert user is not None
             try:
                 await study_groups.redeem_invite(
-                    session, token=second_token, user=user, subscription=_mach(joiner_id)
+                    session, token=second_token, user=user, subscription=_plus(joiner_id)
                 )
             except study_groups.InviteInvalidError as refused:
                 return str(refused)
@@ -789,7 +789,7 @@ async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Da
         user = await holding.get(User, joiner_id)
         assert user is not None
         await study_groups.redeem_invite(
-            holding, token=first_token, user=user, subscription=_mach(joiner_id)
+            holding, token=first_token, user=user, subscription=_plus(joiner_id)
         )
         racing = asyncio.create_task(redeem_again())
         await until_waiting_on_a_lock(database)
@@ -811,7 +811,7 @@ async def test_a_group_holds_no_more_seats_than_it_is_allowed(session: AsyncSess
             session,
             group,
             requesting_user_id=owner.id,
-            subscription=_plan(owner, Tier.ESCAPE),
+            subscription=_plan(owner, Tier.PRO),
             role=GroupRole.CONTRIBUTOR,
             ttl_hours=24,
             max_members=3,
@@ -827,7 +827,7 @@ async def test_a_group_holds_no_more_seats_than_it_is_allowed(session: AsyncSess
 
     joiner = await _user(session)
     await study_groups.redeem_invite(
-        session, token=first, user=joiner, subscription=_mach(joiner.id), now=issued
+        session, token=first, user=joiner, subscription=_plus(joiner.id), now=issued
     )
     with pytest.raises(ApiError) as still_full:
         await invite(issued)
@@ -851,7 +851,7 @@ async def test_a_revoked_invite_stops_redeeming_and_gives_its_seat_back(
             session,
             group,
             requesting_user_id=owner.id,
-            subscription=_plan(owner, Tier.ESCAPE),
+            subscription=_plan(owner, Tier.PRO),
             role=GroupRole.READER,
             ttl_hours=24,
             max_members=max_members,
@@ -875,11 +875,11 @@ async def test_a_revoked_invite_stops_redeeming_and_gives_its_seat_back(
     assert await study_groups.open_invites(session, group, requesting_user_id=owner.id) == []
     with pytest.raises(study_groups.InviteInvalidError):
         await study_groups.redeem_invite(
-            session, token=token, user=joiner, subscription=_mach(joiner.id)
+            session, token=token, user=joiner, subscription=_plus(joiner.id)
         )
     redeemable = await invite(3)
     await study_groups.redeem_invite(
-        session, token=redeemable, user=joiner, subscription=_mach(joiner.id)
+        session, token=redeemable, user=joiner, subscription=_plus(joiner.id)
     )
     used = (
         await session.execute(
@@ -899,7 +899,7 @@ async def test_an_account_owns_no_more_live_groups_than_the_limit(session: Async
 
     async def create(who: User, name: str) -> StudyGroup:
         return await study_groups.create_group(
-            session, owner=who, subscription=_plan(who, Tier.ESCAPE), name=name, max_owned=2
+            session, owner=who, subscription=_plan(who, Tier.PRO), name=name, max_owned=2
         )
 
     first = await create(owner, "A")
@@ -926,7 +926,7 @@ async def test_every_change_to_who_is_in_a_group_is_recorded(session: AsyncSessi
             session,
             group,
             requesting_user_id=owner.id,
-            subscription=_plan(owner, Tier.ESCAPE),
+            subscription=_plan(owner, Tier.PRO),
             role=role,
             ttl_hours=24,
             max_members=50,
@@ -934,7 +934,7 @@ async def test_every_change_to_who_is_in_a_group_is_recorded(session: AsyncSessi
         return token
 
     await study_groups.redeem_invite(
-        session, token=await invite(), user=member, subscription=_mach(member.id)
+        session, token=await invite(), user=member, subscription=_plus(member.id)
     )
     theirs = Thread(user_id=member.id)
     session.add(theirs)
@@ -949,7 +949,7 @@ async def test_every_change_to_who_is_in_a_group_is_recorded(session: AsyncSessi
         session, group, requesting_user_id=owner.id, target_user_id=member.id
     )
     await study_groups.redeem_invite(
-        session, token=await invite(GroupRole.READER), user=guest, subscription=_mach(guest.id)
+        session, token=await invite(GroupRole.READER), user=guest, subscription=_plus(guest.id)
     )
     await study_groups.remove_member(
         session, group, requesting_user_id=guest.id, target_user_id=guest.id
@@ -996,7 +996,7 @@ async def test_deleting_an_account_leaves_its_groups_and_ends_those_it_owns(
     friend = await _user(session)
 
     owned = await study_groups.create_group(
-        session, owner=leaver, subscription=_plan(leaver, Tier.ESCAPE), name="Mine", max_owned=10
+        session, owner=leaver, subscription=_plan(leaver, Tier.PRO), name="Mine", max_owned=10
     )
     session.add(StudyGroupMember(group_id=owned.id, user_id=friend.id, role=GroupRole.CONTRIBUTOR))
     mine = Thread(user_id=leaver.id, shared_thread_id=owned.id)
@@ -1007,7 +1007,7 @@ async def test_deleting_an_account_leaves_its_groups_and_ends_those_it_owns(
     )
 
     joined = await study_groups.create_group(
-        session, owner=friend, subscription=_plan(friend, Tier.ESCAPE), name="Theirs", max_owned=10
+        session, owner=friend, subscription=_plan(friend, Tier.PRO), name="Theirs", max_owned=10
     )
     session.add(StudyGroupMember(group_id=joined.id, user_id=leaver.id, role=GroupRole.CONTRIBUTOR))
     theirs = Thread(user_id=leaver.id, shared_thread_id=joined.id)

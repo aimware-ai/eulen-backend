@@ -279,7 +279,7 @@ async def create(
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
 
-    Escape-only (§14.1), enforced the same way every other tier gate is: a live
+    Pro-only (§14.1), enforced the same way every other tier gate is: a live
     `entitlements_for` check, refused with the typed, honest `not_entitled` response
     rather than a generic one.
     """

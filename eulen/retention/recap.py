@@ -26,9 +26,9 @@ from the same content the student already has.
 runs through `MeteredInference.platform`, reaching §25.2's per-call stream with a
 `purpose` and no student, and moving no bucket.
 
-**Tier-gated to Mach and Escape** (§17.3, §10.2's matrix), and the monitoring half to
-Escape alone — because Mach has no agent tasks to report on, so a "what your tasks found"
-section for a Mach student would be a heading with nothing honest under it.
+**Tier-gated to Plus and Pro** (§17.3, §10.2's matrix), and the monitoring half to
+Pro alone — because Plus has no agent tasks to report on, so a "what your tasks found"
+section for a Plus student would be a heading with nothing honest under it.
 
 ## Model Experience
 
@@ -87,7 +87,7 @@ and a student with thirty threads in a week does not want the thirty back.
 """
 
 MAX_TASK_RESULTS: Final = 5
-"""Surfaced monitoring results carried into the recap (Escape only)."""
+"""Surfaced monitoring results carried into the recap (Pro only)."""
 
 MAX_SUMMARY_CHARACTERS: Final = 1_200
 """Ceiling on the phrased paragraph.
@@ -144,7 +144,7 @@ class Facts:
     """
 
     task_results: tuple[str, ...]
-    """What recurring-monitoring tasks surfaced, Escape only (§17.3, §14.3).
+    """What recurring-monitoring tasks surfaced, Pro only (§17.3, §14.3).
 
     Only runs that actually surfaced something. A monitoring run that found nothing is
     not a result, and a degraded run is reported through its own notification (§14.3)
@@ -189,7 +189,7 @@ async def collect(
     describing, and a student who did not has nothing that could be said about it without
     inventing something (§17.3).
 
-    `include_tasks` is §17.3's Escape-only clause, resolved by the caller from the tier
+    `include_tasks` is §17.3's Pro-only clause, resolved by the caller from the tier
     rather than re-derived here — entitlement lives in `accounts/entitlements.py` and a
     second copy of a tier rule is a second answer to it.
     """

@@ -281,7 +281,7 @@ async def test_an_event_does_not_survive_a_rolled_back_cause(database: Database)
     """
     async with database.session() as session:
         event = await Outbox(session).record(
-            EventType.USER_PLAN_CHANGED, datetime.now(UTC), {"tier": "mach"}
+            EventType.USER_PLAN_CHANGED, datetime.now(UTC), {"tier": "plus"}
         )
         assert event is not None, "a minted id cannot collide, so this row is new"
         event_id = event.event_id

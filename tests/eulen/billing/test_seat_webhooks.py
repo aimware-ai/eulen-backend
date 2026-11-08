@@ -71,7 +71,7 @@ from tests.eulen.billing.test_subscription_identity import (
     _subscription,
 )
 from tests.eulen.billing.test_webhook import (
-    MACH_MONTHLY,
+    PLUS_MONTHLY,
     _run,
     billing_app,
     checkout_object,
@@ -89,7 +89,7 @@ INSTITUTION_CUSTOMER = "cus_institution_1"
 
 
 async def _institution(
-    database: Database, *, tier: Tier = Tier.MACH, customer: str | None = INSTITUTION_CUSTOMER
+    database: Database, *, tier: Tier = Tier.PLUS, customer: str | None = INSTITUTION_CUSTOMER
 ) -> tuple[uuid.UUID, tuple[str, ...]]:
     """A provisioned institution, its id and its plaintext keys."""
     async with database.session() as session:
@@ -105,12 +105,12 @@ async def _institution(
 
 
 async def _on_personal_plan(database: Database, user_id: uuid.UUID) -> None:
-    """The student pays for Mach monthly with their own card: `cus_test_1`, `sub_test_1`."""
+    """The student pays for Plus monthly with their own card: `cus_test_1`, `sub_test_1`."""
     async with database.session() as session:
         await transition(
             session,
             user_id,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -250,7 +250,7 @@ async def test_an_institutions_failed_invoice_never_reaches_a_students_plan(
     await _deliver_once(billing_app, api, database, "invoice.payment_failed", invoice)
 
     tier, status, customer, subscription_id, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert (customer, subscription_id) == ("cus_test_1", "sub_test_1")
     assert await _reasons(database, student) == [TransitionReason.CHECKOUT]
 
@@ -299,7 +299,7 @@ async def test_any_other_event_for_the_institution_is_acknowledged_and_ignored(
     )
 
     tier, status, _, subscription_id, _ = await _account(database, student)
-    assert (tier, status, subscription_id) == (Tier.MACH, SubscriptionStatus.ACTIVE, "sub_test_1")
+    assert (tier, status, subscription_id) == (Tier.PLUS, SubscriptionStatus.ACTIVE, "sub_test_1")
     assert [row.kind for row in await _events(database, institution_id)] == [
         InstitutionEventKind.PROVISIONED
     ]
@@ -311,10 +311,10 @@ async def test_any_other_event_for_the_institution_is_acknowledged_and_ignored(
 async def test_a_personal_plan_that_ends_hands_the_student_back_to_their_seat(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
-    """The student redeemed a key while paying for Mach; the seat — Escape, still paid for
+    """The student redeemed a key while paying for Plus; the seat — Pro, still paid for
     — waited behind the plan. The plan ends, and the seat covers them instead of a pause,
     dated to the seat's own term (§32.101)."""
-    _, keys = await _institution(database, tier=Tier.ESCAPE)
+    _, keys = await _institution(database, tier=Tier.PRO)
     await _on_personal_plan(database, student)
     seat_id = await _hold_behind_plan(database, student, keys[0])
 
@@ -323,7 +323,7 @@ async def test_a_personal_plan_that_ends_hands_the_student_back_to_their_seat(
     )
 
     tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.ESCAPE, SubscriptionStatus.INSTITUTIONAL)
+    assert (tier, status) == (Tier.PRO, SubscriptionStatus.INSTITUTIONAL)
     assert period_end == await _paid_through(database, seat_id)
     assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_RESUMED
 
@@ -332,7 +332,7 @@ async def test_a_personal_plan_that_ends_after_the_seat_did_is_paused(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
     """A seat past its own paid-through date covers nobody: the ordinary §19.5 pause."""
-    _, keys = await _institution(database, tier=Tier.ESCAPE)
+    _, keys = await _institution(database, tier=Tier.PRO)
     await _on_personal_plan(database, student)
     seat_id = await _hold_behind_plan(database, student, keys[0])
     await _expire(database, seat_id)
@@ -342,7 +342,7 @@ async def test_a_personal_plan_that_ends_after_the_seat_did_is_paused(
     )
 
     tier, status, _, _, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.PAUSED)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.PAUSED)
     assert (await _reasons(database, student))[-1] is TransitionReason.CANCELLED
 
 
@@ -351,7 +351,7 @@ async def test_a_cancelled_personal_plan_hands_the_student_back_to_their_seat_to
 ) -> None:
     """Stripe also reports an ended plan as an update with a terminal status. It is the same
     fact, so it has the same answer — the seat, not a pause."""
-    _, keys = await _institution(database, tier=Tier.ESCAPE)
+    _, keys = await _institution(database, tier=Tier.PRO)
     await _on_personal_plan(database, student)
     seat_id = await _hold_behind_plan(database, student, keys[0])
 
@@ -364,7 +364,7 @@ async def test_a_cancelled_personal_plan_hands_the_student_back_to_their_seat_to
     )
 
     tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.ESCAPE, SubscriptionStatus.INSTITUTIONAL)
+    assert (tier, status) == (Tier.PRO, SubscriptionStatus.INSTITUTIONAL)
     assert period_end == await _paid_through(database, seat_id)
     assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_RESUMED
 
@@ -382,7 +382,7 @@ async def test_a_period_end_is_read_from_the_subscription_item(
     await _deliver(billing_app, api, database, "customer.subscription.created", obj)
 
     tier, status, _, _, stored = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert stored == datetime.fromtimestamp(period_end, tz=UTC)
 
 
@@ -453,7 +453,7 @@ async def _charge(database: Database, seat_id: uuid.UUID, state: SeatFallbackSta
                 paid_through=paid_through,
                 state=state,
                 idempotency_key=f"eulen-seat-fallback:{charge_id}",
-                price_id=MACH_MONTHLY,
+                price_id=PLUS_MONTHLY,
                 started_at=datetime.now(UTC),
             )
         )
@@ -504,7 +504,7 @@ async def test_a_fallback_subscription_settles_its_pending_charge(
     assert charge.settled_at is not None
     tier, status, _, subscription_id, _ = await _account(database, student)
     assert (tier, status, subscription_id) == (
-        Tier.MACH,
+        Tier.PLUS,
         SubscriptionStatus.ACTIVE,
         "sub_fallback_1",
     )
@@ -536,7 +536,7 @@ async def test_an_abandoned_charge_stripe_completed_is_adopted(
     assert charge.state is SeatFallbackState.CHARGED
     assert charge.stripe_subscription_id == "sub_fallback_1"
     tier, status, _, _, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_FALLBACK
 
 
@@ -555,7 +555,7 @@ async def test_a_fallback_never_replaces_a_plan_the_student_pays_for(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),

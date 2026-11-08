@@ -4,7 +4,7 @@ consenting to §19.6's personal-card fallback (§19.6, §32.101).
 **Stripe is never reached.** The gateway is fully configured and its outbound calls are
 recorded rather than made, as `test_billing_routes.py` does — what these tests need is what
 the routes *send* and what they *store*, and a live sandbox is a test that can charge
-someone (§29.3). The recording also prices Mach monthly at a fixed $10.00, because the
+someone (§29.3). The recording also prices Plus monthly at a fixed $10.00, because the
 consent a student gives names a price and the stored row must hold that same figure.
 
 **The fallback is off by default** (founder, 2026-10-22), so each test that needs it on
@@ -64,9 +64,9 @@ from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import contract
 from tests.eulen.billing.test_billing_routes import (
-    MACH_MONTH,
-    MACH_YEAR,
     OVERAGE_PRICE,
+    PLUS_MONTH,
+    PLUS_YEAR,
     RecordingGateway,
 )
 
@@ -121,15 +121,15 @@ class FallbackGateway(RecordingGateway):
 
 
 def _gateway(settings: AppSettings, redis: RedisConnection) -> FallbackGateway:
-    """Configured the way a deployment that sells Mach monthly and annually is."""
+    """Configured the way a deployment that sells Plus monthly and annually is."""
     return FallbackGateway(
         secret_key="sk_test_unreachable",
         webhook_secret=settings.stripe_webhook_secret,
         cache=Cache(redis),
         cache_ttl=timedelta(minutes=5),
         prices=(
-            PriceRef(tier=Tier.MACH, interval=BillingInterval.MONTH, price_id=MACH_MONTH),
-            PriceRef(tier=Tier.MACH, interval=BillingInterval.YEAR, price_id=MACH_YEAR),
+            PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id=PLUS_MONTH),
+            PriceRef(tier=Tier.PLUS, interval=BillingInterval.YEAR, price_id=PLUS_YEAR),
         ),
         overage_price_id=OVERAGE_PRICE,
         checkout_success_url="https://eulen.ai/billing/done",
@@ -205,7 +205,7 @@ def keys(database: Database) -> Keys:
                 session,
                 **contract(days=days, at=at),
                 name="Jordan University of Science and Technology",
-                tier=Tier.MACH,
+                tier=Tier.PLUS,
                 seats=seats,
             )
             return provisioned_seats.keys
@@ -253,7 +253,7 @@ async def _on_fallback(database: Database, key: str, user_id: uuid.UUID) -> uuid
                 state=SeatFallbackState.CHARGED,
                 idempotency_key=f"eulen-seat-fallback:{charge_id}",
                 key_generation=0,
-                price_id=MACH_MONTH,
+                price_id=PLUS_MONTH,
                 stripe_subscription_id=FALLBACK_SUBSCRIPTION,
                 started_at=datetime.now(UTC),
                 settled_at=datetime.now(UTC),
@@ -262,7 +262,7 @@ async def _on_fallback(database: Database, key: str, user_id: uuid.UUID) -> uuid
         await transition(
             session,
             user_id,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.SEAT_FALLBACK,
             at=datetime.now(UTC),
@@ -334,7 +334,7 @@ async def test_a_student_paying_for_a_plan_of_their_own_is_refused(
         await transition(
             session,
             student,
-            tier=Tier.ESCAPE,
+            tier=Tier.PRO,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -350,7 +350,7 @@ async def test_a_student_paying_for_a_plan_of_their_own_is_refused(
     assert (await _seat(database, minted[0])).status is SeatStatus.AVAILABLE
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert (subscription.status, subscription.tier) == (SubscriptionStatus.ACTIVE, Tier.ESCAPE)
+    assert (subscription.status, subscription.tier) == (SubscriptionStatus.ACTIVE, Tier.PRO)
     assert subscription.stripe_subscription_id == "sub_own"
     assert subscription.institution_seat_id is None
 
@@ -440,7 +440,7 @@ async def test_a_renewal_and_a_redemption_of_its_seats_never_wait_on_each_other(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.PAUSED,
             reason=TransitionReason.SEAT_LAPSED,
             at=datetime.now(UTC),
@@ -688,7 +688,7 @@ async def test_consent_records_the_terms_and_sends_a_student_with_no_card_to_sav
     (consent,) = await _consents(database, student)
     assert consent.wording_version == SEAT_FALLBACK_CONSENT_VERSION
     assert consent.language is Language.EN
-    assert consent.tier is Tier.MACH
+    assert consent.tier is Tier.PLUS
     assert consent.amount_minor == 1000
     assert consent.currency == "usd"
     assert consent.withdrawn_at is None

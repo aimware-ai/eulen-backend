@@ -154,8 +154,8 @@ class Action(StrEnum):
 
     **Its own action rather than `AGENT_TASK`, and the difference is the tier gate.** Drafting
     and cards are *workspace* capabilities — `EULEN_UX_BLUEPRINT.md` §10.2 gives Idle prose
-    drafting and §16.2 gives Mach and Escape all three sub-editors — while `agent_tasks` is
-    Escape's alone (§14.1). Charging a draft as an agent-task run would have made the document
+    drafting and §16.2 gives Plus and Pro all three sub-editors — while `agent_tasks` is
+    Pro's alone (§14.1). Charging a draft as an agent-task run would have made the document
     canvas a paid tier's feature under the name of one the blueprint grants at every tier.
 
     No capability gate of its own, and it draws the general pool, exactly as a chat message

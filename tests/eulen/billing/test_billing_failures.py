@@ -87,7 +87,7 @@ async def test_an_unanswering_processor_is_billing_unavailable_at_every_route(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -97,7 +97,7 @@ async def test_an_unanswering_processor_is_billing_unavailable_at_every_route(
     responses = [
         await api.post(
             "/v1/billing/checkout",
-            json={"tier": "mach", "interval": "month"},
+            json={"tier": "plus", "interval": "month"},
             headers=bearer(TOKEN),
         ),
         await api.post("/v1/billing/overage", headers=bearer(TOKEN)),
@@ -134,7 +134,7 @@ async def test_a_webhook_whose_dispatch_fails_is_still_acknowledged_and_swept(
     )
     assert swept == 1
     async with database.session() as session:
-        assert (await resolve(session, student)).tier is Tier.MACH
+        assert (await resolve(session, student)).tier is Tier.PLUS
 
 
 async def test_a_vanished_event_is_nothing_to_process(
@@ -375,4 +375,4 @@ async def test_a_recovered_event_is_applied_on_a_later_sweep(
     [recovered] = await _stored(database, event_id)
     assert recovered.processed_at is not None
     async with database.session() as session:
-        assert (await resolve(session, student)).tier is Tier.MACH
+        assert (await resolve(session, student)).tier is Tier.PLUS

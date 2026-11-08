@@ -50,7 +50,7 @@ async def generator(
 ) -> str:
     """A student on a plan: generation is a model call, and its hold is a real one."""
     user_id = await signed_in_fresh(api, identity, GENERATOR)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     return GENERATOR
 
 

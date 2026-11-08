@@ -14,7 +14,7 @@ never an architectural change.
 by hand. This package makes that methodology executable, testable, and
 extensible to the full space of scenarios the founder asked to be able to
 test -- provider pricing changes, usage distributions, tier-eligibility
-questions ("should Deep Research be Mach-eligible or Escape-only?"),
+questions ("should Deep Research be Plus-eligible or Pro-only?"),
 concurrency spikes, and margin sensitivity -- so decisions are made
 against measured simulation output, not arbitrary numbers.
 

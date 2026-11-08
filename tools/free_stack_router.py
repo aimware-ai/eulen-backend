@@ -26,7 +26,7 @@ real message opens — against a scratch database and the real inference route, 
 - whether the decision was the router's or its fallback (`RoutingDecision.unavailable()`), because a
   classifier outage is a different fact from a classification.
 
-The student is a fresh Escape account, so the escalation clause is sent and region A carries the
+The student is a fresh Pro account, so the escalation clause is sent and region A carries the
 student's interface language. One turn per thread and no history: a first message, the case the
 retrieval question is about. A follow-up's terms depend on what it refers back to, which is a
 different measurement of a different set of questions.
@@ -172,9 +172,9 @@ async def measure(split_: data.Split, *, network: str, per_language: int, resume
 
 
 async def _students(database: Database) -> dict[str, uuid.UUID]:
-    """One Escape account per interface language.
+    """One Pro account per interface language.
 
-    Escape rather than Idle, so the escalation clause is sent — the tier that can act on it — and
+    Pro rather than Idle, so the escalation clause is sent — the tier that can act on it — and
     the window is not exhausted halfway through the set. The subscription row is written
     directly, for the reason `tools.gold_answers._students` gives: every `TransitionReason` names
     something that did not happen here.
@@ -189,7 +189,7 @@ async def _students(database: Database) -> dict[str, uuid.UUID]:
             session.add(user)
             await session.flush()
             session.add(
-                Subscription(user_id=user.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+                Subscription(user_id=user.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE)
             )
             await session.flush()
             students[language] = user.id

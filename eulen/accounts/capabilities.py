@@ -39,7 +39,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 
 from config.base import AppSettings
-from eulen.accounts.credits import Budget, CreditService, Usage
+from eulen.accounts.credits import Budget, CreditService, FreeAllowance, Usage
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.entitlements import (
     MATRIX,
@@ -186,7 +186,7 @@ class CapabilitiesResponse(BaseModel):
     status: SubscriptionStatus
     dormant: bool
     """Whether entitlements are paused rather than absent (§19.5). What lets a client say
-    "your tasks are paused, not gone" instead of showing an Escape subscriber an empty
+    "your tasks are paused, not gone" instead of showing a Pro subscriber an empty
     room."""
 
     capabilities: CapabilityMatrix
@@ -196,7 +196,7 @@ class CapabilitiesResponse(BaseModel):
     tiers: dict[Tier, CapabilityMatrix]
     """The whole matrix, not only this account's row.
 
-    §10.1 of the blueprint shows all three tiers together with Mach visually central, so
+    §10.1 of the blueprint shows all three tiers together with Plus visually central, so
     a client rendering the comparison needs every row — and serving them is what stops it
     keeping its own copy, which is the failure this endpoint exists to prevent.
     """
@@ -221,6 +221,17 @@ class BudgetResponse(BaseModel):
     (§18.8)."""
 
 
+class FreeAllowanceResponse(BaseModel):
+    """Idle's one-time allowance: either side reaching its limit ends it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    input_tokens_used: int
+    input_tokens_limit: int
+    output_tokens_used: int
+    output_tokens_limit: int
+
+
 class UsageResponse(BaseModel):
     """`GET /v1/usage` (§26.2), and the shape §18.8 requires on every generation
     response."""
@@ -234,6 +245,10 @@ class UsageResponse(BaseModel):
     overage_credits: Decimal
     """Purchased credits remaining (§18.7). Reported plainly and never used as a prompt:
     overage is presented at the moment of a block, not pre-sold."""
+
+    free_allowance: FreeAllowanceResponse | None = None
+    """Idle's one-time allowance (§32.107); absent on a paid plan. Idle's limit is this, not
+    the windows above."""
 
 
 def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> CapabilityMatrix:
@@ -268,11 +283,19 @@ def _budget(budget: Budget) -> BudgetResponse:
     )
 
 
-def _usage(usage: Usage) -> UsageResponse:
+def _usage(usage: Usage, allowance: FreeAllowance | None) -> UsageResponse:
     return UsageResponse(
         general=_budget(usage.general),
         web_search=_budget(usage.web_search),
         overage_credits=usage.overage_credits,
+        free_allowance=None
+        if allowance is None
+        else FreeAllowanceResponse(
+            input_tokens_used=allowance.input_tokens_used,
+            input_tokens_limit=allowance.input_tokens_limit,
+            output_tokens_used=allowance.output_tokens_used,
+            output_tokens_limit=allowance.output_tokens_limit,
+        ),
     )
 
 
@@ -378,8 +401,9 @@ async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse
     drift from the first.
     """
     runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    subscription = principal.entitlements.subscription
     async with runtime.database.session() as session:
-        usage = await runtime.credits.usage(
-            session, principal.entitlements.subscription, datetime.now(UTC)
-        )
-    return _usage(usage)
+        usage = await runtime.credits.usage(session, subscription, now)
+        allowance = await runtime.credits.free_allowance(session, subscription, now)
+    return _usage(usage, allowance)

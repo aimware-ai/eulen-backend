@@ -209,7 +209,7 @@ async def generate(
 
     Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
     admission every other model call uses. `WRITER_DRAFT` rather than `AGENT_TASK` because
-    `agent_tasks` is Escape's alone (§14.1), and a set is a workspace artifact a student asks
+    `agent_tasks` is Pro's alone (§14.1), and a set is a workspace artifact a student asks
     for: §16.3 has sets produced by *skills*, which Idle has.
 
     **The write happens inside the hold**, so a set Eulen could not store is a set the student

@@ -65,7 +65,7 @@ async def test_an_account_cannot_own_more_groups_than_the_limit_and_deleting_one
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
     first = await _create(api, "One")
     assert (await _create(api, "Two")).status_code == status.HTTP_200_OK
 
@@ -84,7 +84,7 @@ async def test_a_group_name_is_trimmed_and_cannot_be_blank(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
 
     blank = await _create(api, "   ")
     padded = await _create(api, "  Organic chemistry  ")
@@ -101,8 +101,8 @@ async def test_open_invites_hold_seats_until_the_owner_withdraws_them(
 ) -> None:
     """The owner and two open invites fill three seats. The list shows the invites without
     their tokens; withdrawing one frees its seat, and the withdrawn token no longer works."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
-    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     group_id = str((await _create(api)).json()["id"])
     withdrawn = (await _invite(api, group_id)).json()["token"]
     assert (await _invite(api, group_id)).status_code == status.HTTP_200_OK
@@ -141,9 +141,9 @@ async def test_only_the_owner_sees_or_withdraws_a_groups_invites(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
-    await _on(api, identity, subscribe, JOINER, Tier.MACH)
-    await _on(api, identity, subscribe, "limits-outsider", Tier.ESCAPE)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
+    await _on(api, identity, subscribe, "limits-outsider", Tier.PRO)
     group_id = str((await _create(api)).json()["id"])
     token = (await _invite(api, group_id)).json()["token"]
     joined = await api.post("/v1/study-groups/join", json={"token": token}, headers=bearer(JOINER))
@@ -176,8 +176,8 @@ async def test_an_invite_already_redeemed_cannot_be_withdrawn(
     agent: AgentRuntime,
 ) -> None:
     """Its student is a member: removing them is the remedy, and the refusal says so."""
-    await _on(api, identity, subscribe, OWNER, Tier.ESCAPE)
-    await _on(api, identity, subscribe, JOINER, Tier.MACH)
+    await _on(api, identity, subscribe, OWNER, Tier.PRO)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
     group_id = str((await _create(api)).json()["id"])
     token = (await _invite(api, group_id)).json()["token"]
     [open_invite] = (

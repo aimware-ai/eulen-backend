@@ -139,7 +139,7 @@ def test_idle_may_select_every_level_but_the_most_intensive() -> None:
     assert permits_reasoning(idle, "high", LEVELS)
 
 
-@pytest.mark.parametrize("tier", [Tier.MACH, Tier.ESCAPE])
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO])
 def test_paid_tiers_get_the_full_range(tier: Tier) -> None:
     assert MATRIX[tier].reasoning_ceiling is ReasoningCeiling.ALL
     assert permitted_levels(MATRIX[tier], LEVELS) == LEVELS.levels

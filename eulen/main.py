@@ -168,7 +168,7 @@ def _build_lifespan(
             app.state,
             STATE_ATTRIBUTE,
             build_accounts_runtime(
-                settings, database, redis, http, metering, StripeCatalogue(gateway)
+                settings, database, redis, http, metering, StripeCatalogue(gateway, settings)
             ),
         )
 

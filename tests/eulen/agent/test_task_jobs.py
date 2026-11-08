@@ -341,7 +341,7 @@ async def _student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.PRO)
     return user_id
 
 
@@ -472,7 +472,7 @@ async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking
     occurrence is scheduled exactly as it would have been, so a re-upgrade resumes on time."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
 
     outcome = await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None)))
 
@@ -512,7 +512,7 @@ async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
         deadline_at=deadline.isoformat(),
     )
     preserved = (await _task_row(agent, task_id)).next_run_at
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
 
     outcome = await _run_next(agent, task_id, _collaborators(agent))
 
@@ -530,7 +530,7 @@ async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
         assert rearmed is not None and rearmed.kind == tasks.RUN_SCHEDULED_TASK
 
     # Re-upgrade: the preserved occurrence runs, and a one-shot task then ends.
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.PRO)
     provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
     assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
 

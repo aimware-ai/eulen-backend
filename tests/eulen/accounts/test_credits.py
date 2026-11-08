@@ -122,7 +122,7 @@ async def student(database: Database) -> uuid.UUID:
         return user.id
 
 
-def plan(user_id: uuid.UUID, tier: Tier = Tier.MACH) -> Subscription:
+def plan(user_id: uuid.UUID, tier: Tier = Tier.PLUS) -> Subscription:
     return Subscription(user_id=user_id, tier=tier, status=SubscriptionStatus.ACTIVE)
 
 
@@ -365,11 +365,11 @@ async def test_an_idle_account_is_not_entitled_to_deep_research_and_spends_nothi
     assert await _remaining_5h(metering, database, subscription, now) == before
 
 
-async def test_council_is_escape_only(
+async def test_council_is_pro_only(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    for tier in (Tier.IDLE, Tier.MACH):
+    for tier in (Tier.IDLE, Tier.PLUS):
         refused = await metering.reserve(
             plan(student, tier),
             action=Action.COUNCIL_DELIBERATION,
@@ -378,7 +378,7 @@ async def test_council_is_escape_only(
         )
         assert refused.refusal is Refusal.NOT_ENTITLED
     allowed = await metering.reserve(
-        plan(student, Tier.ESCAPE),
+        plan(student, Tier.PRO),
         action=Action.COUNCIL_DELIBERATION,
         now=now,
         hold=Decimal(10),
@@ -417,7 +417,7 @@ async def test_an_action_larger_than_the_window_is_not_reported_as_exhaustion(
 ) -> None:
     """No refill ever makes a hold larger than the whole window affordable: its own refusal,
     with no reset instant, and nothing spent."""
-    subscription = plan(student, Tier.MACH)
+    subscription = plan(student, Tier.PLUS)
     now = datetime.now(UTC)
     before = await _remaining_5h(metering, database, subscription, now)
     refused = await metering.reserve(
@@ -477,9 +477,9 @@ async def test_an_admission_reports_both_budgets(
         hold=Decimal(5),
     )
 
-    assert admission.usage.general.remaining_5h == Decimal(str(api_settings.credits_mach_5h))
+    assert admission.usage.general.remaining_5h == Decimal(str(api_settings.credits_plus_5h))
     assert admission.usage.web_search.remaining_5h == Decimal(
-        str(api_settings.web_search_credits_mach_5h)
+        str(api_settings.web_search_credits_plus_5h)
     ) - Decimal(5)
 
 
@@ -979,7 +979,7 @@ async def test_eulen_absorbs_failures_only_up_to_its_budget(
     already absorbed for this student in the trailing five days."""
     subscription = plan(student)
     now = datetime.now(UTC)
-    budget = Decimal(str(api_settings.credits_mach_5d)) * Decimal(
+    budget = Decimal(str(api_settings.credits_plus_5d)) * Decimal(
         str(api_settings.absorbed_budget_fraction)
     )
     failed = call(10_000, 5_000, at=now)

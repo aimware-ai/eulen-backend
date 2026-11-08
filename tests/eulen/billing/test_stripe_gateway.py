@@ -53,8 +53,8 @@ def test_a_monthly_price_is_restated_per_day_over_thirty_days() -> None:
     whether ten dollars a month is worth it, and 30 is the month a person means.
     """
     price = Price(
-        price_id="price_mach_month",
-        tier=Tier.MACH,
+        price_id="price_plus_month",
+        tier=Tier.PLUS,
         interval=BillingInterval.MONTH,
         amount_usd=Decimal("10.00"),
         currency="USD",
@@ -64,8 +64,8 @@ def test_a_monthly_price_is_restated_per_day_over_thirty_days() -> None:
 
 def test_an_annual_price_is_restated_over_a_year() -> None:
     price = Price(
-        price_id="price_escape_year",
-        tier=Tier.ESCAPE,
+        price_id="price_pro_year",
+        tier=Tier.PRO,
         interval=BillingInterval.YEAR,
         amount_usd=Decimal("288.00"),
         currency="USD",
@@ -78,8 +78,8 @@ def test_the_daily_equivalent_never_rounds_down_into_a_cheaper_claim() -> None:
     the plan costs less than it does. $30/30 days is exactly a dollar; $30.15 is not, and
     must not present as one."""
     price = Price(
-        price_id="price_escape_month",
-        tier=Tier.ESCAPE,
+        price_id="price_pro_month",
+        tier=Tier.PRO,
         interval=BillingInterval.MONTH,
         amount_usd=Decimal("30.15"),
         currency="USD",
@@ -156,18 +156,18 @@ def test_only_configured_prices_appear_in_the_catalogue() -> None:
     with no Stripe at all advertises nothing — the honest state rather than an error."""
     settings = load_settings(Environment.TEST).model_copy(
         update={
-            "stripe_price_mach_month": "price_mm",
+            "stripe_price_plus_month": "price_mm",
             "stripe_price_escape_year": "price_ey",
         }
     )
     built = build_stripe_gateway(settings, RedisConnection(settings))
 
     assert set(built.catalogue) == {
-        PriceRef(tier=Tier.MACH, interval=BillingInterval.MONTH, price_id="price_mm"),
-        PriceRef(tier=Tier.ESCAPE, interval=BillingInterval.YEAR, price_id="price_ey"),
+        PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id="price_mm"),
+        PriceRef(tier=Tier.PRO, interval=BillingInterval.YEAR, price_id="price_ey"),
     }
-    assert built.price_ref_for(Tier.MACH, BillingInterval.MONTH) is not None
-    assert built.price_ref_for(Tier.MACH, BillingInterval.YEAR) is None
+    assert built.price_ref_for(Tier.PLUS, BillingInterval.MONTH) is not None
+    assert built.price_ref_for(Tier.PLUS, BillingInterval.YEAR) is None
 
 
 def test_idle_has_no_price() -> None:
@@ -176,8 +176,8 @@ def test_idle_has_no_price() -> None:
     already have this"."""
     settings = load_settings(Environment.TEST).model_copy(
         update={
-            "stripe_price_mach_month": "price_mm",
-            "stripe_price_mach_year": "price_my",
+            "stripe_price_plus_month": "price_mm",
+            "stripe_price_plus_year": "price_my",
             "stripe_price_escape_month": "price_em",
             "stripe_price_escape_year": "price_ey",
         }
@@ -331,7 +331,7 @@ def unique_ref() -> PriceRef:
     flushed — so a fixed id would serve a later run the amount an earlier one recorded.
     """
     return PriceRef(
-        tier=Tier.MACH,
+        tier=Tier.PLUS,
         interval=BillingInterval.YEAR,
         price_id=f"price_{uuid.uuid4().hex}",
     )
@@ -476,7 +476,7 @@ async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(
     built, _, checkout, _ = configured(redis)
 
     url = await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -487,7 +487,7 @@ async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(
     assert url == "https://stripe.test/session"
     parameters, _ = checkout.calls[0]
     assert parameters["mode"] == "subscription"
-    assert parameters["line_items"] == [{"price": "price_mach_year", "quantity": 1}]
+    assert parameters["line_items"] == [{"price": "price_plus_year", "quantity": 1}]
     assert parameters["success_url"] == "https://eulen.ai/billing/done"
     assert parameters["cancel_url"] == "https://eulen.ai/billing/cancelled"
     assert parameters["client_reference_id"] == "user-1"
@@ -504,10 +504,10 @@ async def test_a_subscription_session_copies_the_metadata_onto_the_subscription(
     `users.email` is deliberately not unique (§4.2).
     """
     built, _, checkout, _ = configured(redis)
-    metadata = {"eulen_user_id": "user-1", "eulen_tier": "mach"}
+    metadata = {"eulen_user_id": "user-1", "eulen_tier": "plus"}
 
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -549,7 +549,7 @@ async def test_a_known_customer_is_reused_and_an_unknown_one_is_an_email(
     built, _, checkout, _ = configured(redis)
 
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id="cus_known",
@@ -557,7 +557,7 @@ async def test_a_known_customer_is_reused_and_an_unknown_one_is_an_email(
         metadata={},
     )
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-2",
         customer_id=None,
@@ -582,7 +582,7 @@ async def test_an_idempotency_key_reaches_stripe_as_a_request_option(
     built, _, checkout, _ = configured(redis)
 
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -591,7 +591,7 @@ async def test_an_idempotency_key_reaches_stripe_as_a_request_option(
         idempotency_key="idem-1",
     )
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -610,7 +610,7 @@ async def test_a_failed_session_is_an_honest_none(redis: RedisConnection) -> Non
 
     assert (
         await built.checkout_session(
-            price_id="price_mach_year",
+            price_id="price_plus_year",
             mode="subscription",
             client_reference_id="user-1",
             customer_id=None,
