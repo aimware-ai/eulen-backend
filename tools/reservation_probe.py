@@ -1,0 +1,742 @@
+"""Measure what the provider does that the 31-day ceiling depends on (§32.108).
+
+```
+uv run --frozen python -m tools.reservation_probe run --out eval/reservations/probe/<run> \\
+    --budget-usd 1.50 --cases contract
+```
+
+**Spends money. Only ever dispatched by CI's `reservation_probe` input, with an approved cap.**
+The protocol and its decision rules are `eval/reservations/PROTOCOL.md`, written before any run.
+Every request is held at its worst case against `--budget-usd` before it leaves, and a request the
+cap cannot hold is not sent. Every response is kept, unedited, beside what was asked
+(`journal.jsonl`), with no header and no credential.
+
+The four facts, none of which recorded usage can settle because they concern the served route:
+
+- `max_tokens`: does it bound the whole output, reasoning included, on every level?
+- input: how far above the local estimate does the provider's count land, at each size?
+- cache: does the usage block report cached input where the ledger reads it?
+- disconnect: is a stream the client closed billed for what was delivered, or for all of it?
+
+`council` measures what a Council session's calls write, which nothing has recorded. `gateway`
+compares what OpenRouter reports charging with what the catalog would charge.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.models import Language
+from eulen.accounts.pricing.bounds import INPUT_TOLERANCE, OUTPUT_TOLERANCE, input_bound
+from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
+from eulen.agent.council import (
+    PANELIST_ROLES,
+    REVIEW_INSTRUCTION_TEMPLATE,
+    SYNTHESIS_INSTRUCTION,
+)
+from eulen.inference.prompt import region_a
+from eulen.inference.tokens import count_messages
+from eulen.inference.wire import Message, serialise
+
+DEEPSEEK: Final = "https://api.deepseek.com"
+OPENROUTER: Final = "https://openrouter.ai/api/v1"
+CHAT_MODEL: Final = "deepseek-flash"
+EMBEDDING_MODEL: Final = "qwen/qwen3-embedding-4b"
+ALLOWED_HOSTS: Final = frozenset({"api.deepseek.com", "openrouter.ai"})
+
+LEVELS: Final = ("none", "low", "high", "max")
+OUTPUT_CAPS: Final = (64, 512, 2048)
+SIZES: Final = (1_000, 8_000, 64_000, 262_144)
+FULL_OUTPUT: Final = 30_000
+"""The output each disconnect request may write: long enough that being billed for all of it
+is unmistakable against being billed for the little that was delivered."""
+
+CONTROL_REQUESTS: Final = 5
+DISCONNECTED_REQUESTS: Final = 15
+ABANDONED_REQUESTS: Final = 5
+CHUNKS_BEFORE_DISCONNECT: Final = 64
+ABANDON_AFTER_SECONDS: Final = 5.0
+BALANCE_POLL_SECONDS: Final = 30.0
+BALANCE_STABLE_POLLS: Final = 3
+BALANCE_MAX_POLLS: Final = 20
+
+LONG_ANSWER: Final = (
+    "Write the integers from 1 to 40000 in order, one per line, with no other text. "
+    "Do not stop early and do not summarise."
+)
+LONG_REASONING: Final = (
+    "A 0.500 g sample of an unknown diprotic acid is titrated with 0.1000 M NaOH. Derive, in "
+    "exhaustive step-by-step detail, the full titration curve at every 0.5 mL from 0 to 100 mL, "
+    "checking each value twice. Show every calculation."
+)
+
+
+class BudgetExceededError(RuntimeError):
+    """The next request could cost more than the approved cap has left. It was not sent."""
+
+
+def peak_price() -> ModelPrice:
+    """The catalogued peak rate. Off-peak the invoice is half of this; the hold never assumes so."""
+    return default_catalog().model_price(
+        ModelKey(provider="deepseek", model=CHAT_MODEL, service_tier="standard"),
+        datetime.now(UTC),
+    )
+
+
+def worst_case_usd(price: ModelPrice, *, estimated_input: int, max_tokens: int) -> Decimal:
+    """What a request can cost at most: its prompt at the tolerance, uncached, and its full cap."""
+    return price.cost_usd(
+        input_tokens=input_bound(estimated_input),
+        output_tokens=int(Decimal(max_tokens) * OUTPUT_TOLERANCE) + 1,
+    )
+
+
+class Spend:
+    """Hold every request's worst case before it leaves. The cap cannot be crossed."""
+
+    def __init__(self, cap: Decimal) -> None:
+        if not cap.is_finite() or cap <= 0:
+            raise ValueError("An approved, finite cap is required.")
+        self.cap = cap
+        self.held = Decimal(0)
+
+    def hold(self, usd: Decimal) -> None:
+        if self.held + usd > self.cap:
+            raise BudgetExceededError(f"{self.held + usd} would exceed the approved {self.cap}.")
+        self.held += usd
+
+    def settle(self, held: Decimal, actual: Decimal) -> None:
+        """Replace a request's worst case with what the provider says it cost."""
+        self.held += actual - held
+
+
+class Journal:
+    """Everything sent and received, in order, without a header or a credential."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = directory / "journal.jsonl"
+        if self.path.exists():
+            raise ValueError("A probe's journal is written once: use a fresh directory.")
+        directory.mkdir(parents=True, exist_ok=True)
+
+    def write(self, event: str, **fields: Any) -> None:
+        record = {"at": datetime.now(UTC).isoformat(), "event": event, **fields}
+        with self.path.open("a", encoding="utf-8") as output:
+            output.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def _digested(body: Mapping[str, Any]) -> dict[str, Any]:
+    """A request as journalled: a very large prompt is kept as its length and digest."""
+    text = json.dumps(body, ensure_ascii=False, sort_keys=True)
+    if len(text) <= 65_536:
+        return dict(body)
+    return {
+        **{key: value for key, value in body.items() if key != "messages"},
+        "messages_characters": len(text),
+        "messages_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class Observed:
+    """One provider answer, as far as the client saw it."""
+
+    usage: Mapping[str, Any] | None
+    finish_reason: str | None
+    delivered_characters: int
+    status: int
+    answer: str = ""
+
+
+def wire_body(
+    messages: Sequence[Message], *, level: str, max_tokens: int, stream: bool = False
+) -> dict[str, Any]:
+    """The body production sends (`InferenceClient.payload`), minus its transport headers."""
+    body: dict[str, Any] = {
+        "model": CHAT_MODEL,
+        "messages": serialise(tuple(messages), attachment_byte_budget=262_144),
+        "reasoning_effort": level,
+        "max_tokens": max_tokens,
+        "stream": stream,
+    }
+    if stream:
+        body["stream_options"] = {"include_usage": True}
+    return body
+
+
+def provider_cost(price: ModelPrice, usage: Mapping[str, Any]) -> Decimal:
+    """What a usage block costs at the catalogued peak rate, the cached share read as Eulen does."""
+    cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    return price.cost_usd(
+        input_tokens=max(int(usage["prompt_tokens"]) - cached, 0),
+        cached_input_tokens=cached,
+        output_tokens=int(usage["completion_tokens"]),
+    )
+
+
+class Probe:
+    """The registered provider calls, each held and journalled."""
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        deepseek_key: str,
+        gateway_key: str | None,
+        spend: Spend,
+        journal: Journal,
+        sleep: Callable[[float], Any] = asyncio.sleep,
+    ) -> None:
+        self.client = client
+        self.deepseek_key = deepseek_key
+        self.gateway_key = gateway_key
+        self.spend = spend
+        self.journal = journal
+        self.price = peak_price()
+        self.sleep = sleep
+
+    def _url(self, base: str, path: str) -> httpx.URL:
+        url = httpx.URL(f"{base}{path}")
+        if url.scheme != "https" or url.host not in ALLOWED_HOSTS:
+            raise ValueError("A probe may call only its registered provider routes.")
+        return url
+
+    def _headers(self, key: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"}
+
+    def _hold(self, body: Mapping[str, Any]) -> Decimal:
+        worst = worst_case_usd(
+            self.price,
+            estimated_input=count_messages(body["messages"]),
+            max_tokens=int(body["max_tokens"]),
+        )
+        self.spend.hold(worst)
+        return worst
+
+    async def complete(self, case: str, body: dict[str, Any]) -> Observed:
+        worst = self._hold(body)
+        self.journal.write("request", case=case, body=_digested(body), held_usd=str(worst))
+        response = await self.client.post(
+            self._url(DEEPSEEK, "/chat/completions"),
+            headers=self._headers(self.deepseek_key),
+            json=body,
+        )
+        return self._closed(case, worst, response)
+
+    def _closed(self, case: str, worst: Decimal, response: httpx.Response) -> Observed:
+        payload = response.json()
+        self.journal.write("response", case=case, status=response.status_code, body=payload)
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        if usage is None:
+            return Observed(None, None, 0, response.status_code)
+        self.spend.settle(worst, provider_cost(self.price, usage))
+        choice = (payload.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        return Observed(
+            usage,
+            choice.get("finish_reason"),
+            len(message.get("content") or "") + len(message.get("reasoning_content") or ""),
+            response.status_code,
+            answer=str(message.get("content") or ""),
+        )
+
+    async def stream(
+        self, case: str, body: dict[str, Any], *, stop_after_chunks: int | None = None
+    ) -> Observed:
+        """A streamed request, closed by the client after `stop_after_chunks` if given."""
+        worst = self._hold(body)
+        self.journal.write(
+            "request",
+            case=case,
+            body=_digested(body),
+            held_usd=str(worst),
+            stop_after_chunks=stop_after_chunks,
+        )
+        usage: Mapping[str, Any] | None = None
+        finish: str | None = None
+        delivered = 0
+        chunks = 0
+        async with self.client.stream(
+            "POST",
+            self._url(DEEPSEEK, "/chat/completions"),
+            headers=self._headers(self.deepseek_key),
+            json=body,
+        ) as response:
+            async for line in response.aiter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                chunk = json.loads(line.removeprefix("data: "))
+                chunks += 1
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    delivered += len(delta.get("content") or "")
+                    delivered += len(delta.get("reasoning_content") or "")
+                    finish = choice.get("finish_reason") or finish
+                if stop_after_chunks is not None and chunks >= stop_after_chunks:
+                    break
+        self.journal.write(
+            "stream_end",
+            case=case,
+            chunks=chunks,
+            delivered_characters=delivered,
+            usage=usage,
+            finish_reason=finish,
+            status=response.status_code,
+        )
+        if usage is not None:
+            self.spend.settle(worst, provider_cost(self.price, usage))
+        return Observed(usage, finish, delivered, response.status_code)
+
+    async def abandon(self, case: str, body: dict[str, Any], *, after: float) -> None:
+        """A non-streamed request the client walks away from after `after` seconds."""
+        worst = self._hold(body)
+        self.journal.write("request", case=case, body=_digested(body), held_usd=str(worst))
+        try:
+            async with asyncio.timeout(after):
+                await self.client.post(
+                    self._url(DEEPSEEK, "/chat/completions"),
+                    headers=self._headers(self.deepseek_key),
+                    json=body,
+                    timeout=after * 2,
+                )
+        except TimeoutError:
+            self.journal.write("abandoned", case=case)
+
+    async def balance(self) -> Decimal:
+        response = await self.client.get(
+            self._url(DEEPSEEK, "/user/balance"), headers=self._headers(self.deepseek_key)
+        )
+        payload = response.json()
+        self.journal.write("balance", body=payload)
+        return Decimal(str(payload["balance_infos"][0]["total_balance"]))
+
+    async def stable_balance(self) -> Decimal:
+        """The balance once it has stopped moving: billing lands some time after a call ends."""
+        previous = await self.balance()
+        unchanged = 0
+        for _ in range(BALANCE_MAX_POLLS):
+            await self.sleep(BALANCE_POLL_SECONDS)
+            current = await self.balance()
+            unchanged = unchanged + 1 if current == previous else 0
+            previous = current
+            if unchanged >= BALANCE_STABLE_POLLS:
+                break
+        return previous
+
+    async def embed(self, case: str, text: str) -> dict[str, Any]:
+        if self.gateway_key is None:
+            raise ValueError("The gateway case needs a gateway key.")
+        response = await self.client.post(
+            self._url(OPENROUTER, "/embeddings"),
+            headers=self._headers(self.gateway_key),
+            json={
+                "model": EMBEDDING_MODEL,
+                "input": [text],
+                "dimensions": 1024,
+                "usage": {"include": True},
+            },
+        )
+        payload = response.json()
+        self.journal.write(
+            "response",
+            case=case,
+            status=response.status_code,
+            body={key: value for key, value in payload.items() if key != "data"},
+        )
+        return dict(payload)
+
+
+def _user(text: str) -> Message:
+    return Message.user(text)
+
+
+def _corpus_text(language: str | None, tokens: int, corpus: Path) -> str:
+    """Real academic text in `language` (both when `None`), repeated to reach about `tokens`."""
+    documents = [json.loads(line) for line in corpus.read_text(encoding="utf-8").splitlines()]
+    passages = [
+        str(chunk["text"]) if isinstance(chunk, dict) else str(chunk)
+        for document in documents
+        if language is None or document["language"] == language
+        for chunk in document["chunks"]
+    ]
+    text = "\n\n".join(passages)
+    while count_messages([{"role": "user", "content": text}]) < tokens:
+        text = f"{text}\n\n{text}"
+    characters = len(text)
+    low, high = 0, characters
+    while high - low > 64:
+        middle = (low + high) // 2
+        if count_messages([{"role": "user", "content": text[:middle]}]) < tokens:
+            low = middle
+        else:
+            high = middle
+    return text[:high]
+
+
+async def contract(probe: Probe, corpus: Path) -> dict[str, Any]:
+    """`max_tokens`, the input estimator and the cache fields: what a call's bound rests on."""
+    bounded: list[dict[str, Any]] = []
+    for level in LEVELS:
+        for cap in OUTPUT_CAPS:
+            prompt = _user(LONG_REASONING if level != "none" else LONG_ANSWER)
+            seen = await probe.complete(
+                "max_tokens", wire_body([prompt], level=level, max_tokens=cap)
+            )
+            if seen.usage is not None:
+                bounded.append(
+                    {
+                        "level": level,
+                        "cap": cap,
+                        "stream": False,
+                        "output": int(seen.usage["completion_tokens"]),
+                        "finish_reason": seen.finish_reason,
+                    }
+                )
+        seen = await probe.stream(
+            "max_tokens_stream",
+            wire_body([_user(LONG_REASONING)], level=level, max_tokens=512, stream=True),
+        )
+        if seen.usage is not None:
+            bounded.append(
+                {
+                    "level": level,
+                    "cap": 512,
+                    "stream": True,
+                    "output": int(seen.usage["completion_tokens"]),
+                    "finish_reason": seen.finish_reason,
+                }
+            )
+
+    estimates: list[dict[str, Any]] = []
+    for language in ("en", "ar", None):
+        for size in SIZES:
+            nonce = uuid.uuid4().hex
+            content = f"{nonce}\n\n{_corpus_text(language, size, corpus)}"
+            body = wire_body([_user(content)], level="none", max_tokens=1)
+            seen = await probe.complete("input_estimator", body)
+            if seen.usage is not None:
+                estimate = count_messages(body["messages"])
+                estimates.append(
+                    {
+                        "language": language or "mixed",
+                        "target": size,
+                        "estimate": estimate,
+                        "provider": int(seen.usage["prompt_tokens"]),
+                        "ratio": round(int(seen.usage["prompt_tokens"]) / estimate, 5),
+                    }
+                )
+
+    prefix = f"{uuid.uuid4().hex}\n\n{_corpus_text('en', 8_000, corpus)}"
+    cache: list[Mapping[str, Any]] = []
+    for attempt in range(3):
+        seen = await probe.complete("cache", wire_body([_user(prefix)], level="none", max_tokens=1))
+        if seen.usage is not None:
+            cache.append(seen.usage)
+        if attempt < 2:
+            await probe.sleep(10.0)
+
+    return {
+        "max_tokens": bounded,
+        "largest_output_over_cap": max(
+            (row["output"] / row["cap"] for row in bounded), default=None
+        ),
+        "tolerance": str(OUTPUT_TOLERANCE),
+        "input_estimator": estimates,
+        "largest_input_ratio": max((row["ratio"] for row in estimates), default=None),
+        "input_tolerance": str(INPUT_TOLERANCE),
+        "cache_usage": cache,
+    }
+
+
+def disconnect_verdict(
+    *,
+    control_expected_usd: Decimal,
+    control_charged_usd: Decimal,
+    disconnected_full_usd: Decimal,
+    disconnected_charged_usd: Decimal,
+) -> dict[str, Any]:
+    """Read the balance deltas under the rules registered in `PROTOCOL.md`.
+
+    The control arm calibrates the instrument: its usage is known, so charged / expected is the
+    rate actually applied (peak or off-peak) and shows the balance can be read at all. An
+    instrument off by more than 25% from the rate it should find settles nothing.
+    """
+    if control_expected_usd <= 0:
+        return {"verdict": "inconclusive", "reason": "the control produced no usage"}
+    rate = control_charged_usd / control_expected_usd
+    usable = abs(rate - Decimal(1)) <= Decimal("0.25") or abs(rate - Decimal("0.5")) <= Decimal(
+        "0.125"
+    )
+    if not usable:
+        return {
+            "verdict": "inconclusive",
+            "reason": "the balance did not track known usage",
+            "control_rate": str(rate),
+        }
+    expected_if_full = disconnected_full_usd * rate
+    share = disconnected_charged_usd / expected_if_full if expected_if_full > 0 else Decimal(0)
+    if share <= Decimal("0.20"):
+        verdict = "billing_stops_at_disconnect"
+    elif share >= Decimal("0.80"):
+        verdict = "billed_in_full"
+    else:
+        verdict = "inconclusive"
+    return {"verdict": verdict, "control_rate": str(rate), "share_of_full": str(round(share, 4))}
+
+
+async def disconnect(probe: Probe) -> dict[str, Any]:
+    """Is a stream the client closes billed for what arrived, or for the whole generation?"""
+    body = wire_body([_user(LONG_ANSWER)], level="none", max_tokens=FULL_OUTPUT, stream=True)
+    start = await probe.stable_balance()
+    control = await asyncio.gather(
+        *(probe.stream("disconnect_control", dict(body)) for _ in range(CONTROL_REQUESTS))
+    )
+    after_control = await probe.stable_balance()
+    completed = [seen for seen in control if seen.usage is not None]
+    expected = sum((provider_cost(probe.price, seen.usage or {}) for seen in completed), Decimal(0))
+    mean_full = expected / len(completed) if completed else Decimal(0)
+    cut = await asyncio.gather(
+        *(
+            probe.stream("disconnect_cut", dict(body), stop_after_chunks=CHUNKS_BEFORE_DISCONNECT)
+            for _ in range(DISCONNECTED_REQUESTS)
+        )
+    )
+    after_cut = await probe.stable_balance()
+    plain = wire_body([_user(LONG_ANSWER)], level="none", max_tokens=FULL_OUTPUT)
+    await asyncio.gather(
+        *(
+            probe.abandon("abandoned_nonstream", dict(plain), after=ABANDON_AFTER_SECONDS)
+            for _ in range(ABANDONED_REQUESTS)
+        )
+    )
+    after_abandon = await probe.stable_balance()
+    return {
+        "balances": [str(item) for item in (start, after_control, after_cut, after_abandon)],
+        "control_expected_usd": str(expected),
+        "delivered_characters_per_cut_stream": [seen.delivered_characters for seen in cut],
+        "stream": disconnect_verdict(
+            control_expected_usd=expected,
+            control_charged_usd=start - after_control,
+            disconnected_full_usd=mean_full * DISCONNECTED_REQUESTS,
+            disconnected_charged_usd=after_control - after_cut,
+        ),
+        "nonstream": disconnect_verdict(
+            control_expected_usd=expected,
+            control_charged_usd=start - after_control,
+            disconnected_full_usd=mean_full * ABANDONED_REQUESTS,
+            disconnected_charged_usd=after_cut - after_abandon,
+        ),
+    }
+
+
+async def council(probe: Probe, scenarios: Sequence[tuple[str, Language]]) -> dict[str, Any]:
+    """What each stage of a Council session writes and reads, at the default level.
+
+    The session's real structure and real prompts (`eulen.agent.council`), each stage reading
+    what the one before it wrote, so what a review or a synthesis reads is measured too.
+    """
+    written: dict[str, list[int]] = {purpose.value: [] for purpose in COUNCIL_PURPOSES}
+    read: dict[str, list[int]] = {purpose.value: [] for purpose in COUNCIL_PURPOSES}
+
+    async def stage(purpose: Purpose, prompts: Sequence[tuple[Message, ...]]) -> list[str]:
+        seen = await asyncio.gather(
+            *(
+                probe.complete(
+                    purpose.value,
+                    wire_body(prompt, level=COUNCIL_LEVEL, max_tokens=COUNCIL_CAP),
+                )
+                for prompt in prompts
+            )
+        )
+        _note(written, read, purpose.value, seen)
+        return [observed.answer for observed in seen]
+
+    for question, language in scenarios:
+        prefix = (region_a(language), Message.user(question))
+        takes = await stage(
+            Purpose.COUNCIL_TAKE,
+            [(*prefix, Message.user(role)) for role in PANELIST_ROLES],
+        )
+        reviews = await stage(
+            Purpose.COUNCIL_REVIEW,
+            [
+                (
+                    *prefix,
+                    Message.user(
+                        REVIEW_INSTRUCTION_TEMPLATE.format(
+                            others="\n\n".join(
+                                take for other, take in enumerate(takes) if other != position
+                            )
+                        )
+                    ),
+                )
+                for position in range(len(takes))
+            ],
+        )
+        await stage(
+            Purpose.COUNCIL_SYNTHESIS,
+            [
+                (
+                    *prefix,
+                    Message.user(
+                        SYNTHESIS_INSTRUCTION.format(deliberation="\n\n".join([*takes, *reviews]))
+                    ),
+                )
+            ],
+        )
+    return {"output_tokens": written, "input_tokens": read}
+
+
+COUNCIL_LEVEL: Final = "high"
+"""The served model's default level, which a Council session runs at unless its student chose."""
+
+COUNCIL_CAP: Final = 96_000
+"""The output cap production sends at that level."""
+
+COUNCIL_PURPOSES: Final = (
+    Purpose.COUNCIL_TAKE,
+    Purpose.COUNCIL_REVIEW,
+    Purpose.COUNCIL_SYNTHESIS,
+)
+
+
+def _note(
+    written: dict[str, list[int]],
+    read: dict[str, list[int]],
+    purpose: str,
+    seen: Sequence[Observed],
+) -> None:
+    for observed in seen:
+        if observed.usage is not None:
+            written[purpose].append(int(observed.usage["completion_tokens"]))
+            read[purpose].append(int(observed.usage["prompt_tokens"]))
+
+
+async def gateway(probe: Probe) -> dict[str, Any]:
+    """OpenRouter's reported charge beside the catalog's, for the 5.5% fee and the base rate."""
+    price = default_catalog().model_price(
+        ModelKey(provider="openrouter", model=EMBEDDING_MODEL, service_tier="standard"),
+        datetime.now(UTC),
+    )
+    rows: list[dict[str, Any]] = []
+    texts = ("الكيمياء التحليلية " * 40, "analytical chemistry " * 40, "statistics " * 400)
+    for text in texts:
+        payload = await probe.embed("gateway_embedding", text)
+        usage = payload.get("usage") or {}
+        tokens = int(usage.get("prompt_tokens") or 0)
+        rows.append(
+            {
+                "tokens": tokens,
+                "reported_cost_usd": usage.get("cost"),
+                "catalogued_usd": str(price.cost_usd(input_tokens=tokens)),
+            }
+        )
+    return {"embeddings": rows}
+
+
+CASES: Final = ("contract", "disconnect", "council", "gateway")
+
+
+async def run(
+    client: httpx.AsyncClient,
+    *,
+    out: Path,
+    budget: Decimal,
+    cases: Sequence[str],
+    deepseek_key: str,
+    gateway_key: str | None,
+    corpus: Path,
+    scenarios: Sequence[tuple[str, Language]],
+    sleep: Callable[[float], Any] = asyncio.sleep,
+) -> dict[str, Any]:
+    spend = Spend(budget)
+    journal = Journal(out)
+    probe = Probe(
+        client,
+        deepseek_key=deepseek_key,
+        gateway_key=gateway_key,
+        spend=spend,
+        journal=journal,
+        sleep=sleep,
+    )
+    report: dict[str, Any] = {"budget_usd": str(budget), "cases": list(cases)}
+    for case in cases:
+        if case == "contract":
+            report["contract"] = await contract(probe, corpus)
+        elif case == "disconnect":
+            report["disconnect"] = await disconnect(probe)
+        elif case == "council":
+            report["council"] = await council(probe, scenarios)
+        elif case == "gateway":
+            report["gateway"] = await gateway(probe)
+    report["held_at_end_usd"] = str(spend.held)
+    (out / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return report
+
+
+def _scenarios(path: Path) -> list[tuple[str, Language]]:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    chosen = document["scenarios"][:3]
+    return [
+        (scenario["turns"][0][language.value], language)
+        for scenario in chosen
+        for language in (Language.EN, Language.AR)
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tools.reservation_probe", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    runner = commands.add_parser("run")
+    runner.add_argument("--out", type=Path, required=True)
+    runner.add_argument("--budget-usd", type=Decimal, required=True)
+    runner.add_argument("--cases", required=True, help=f"Comma-separated, from {', '.join(CASES)}")
+    args = parser.parse_args(argv)
+    cases = [case.strip() for case in args.cases.split(",")]
+    if not set(cases) <= set(CASES):
+        parser.error(f"Unknown case in {cases}")
+    deepseek_key = os.environ.get("INFERENCE_API_KEY")
+    if not deepseek_key:
+        sys.stderr.write("INFERENCE_API_KEY is required.\n")
+        return 2
+
+    async def launch() -> None:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(1800.0, connect=30.0)) as client:
+            await run(
+                client,
+                out=args.out,
+                budget=args.budget_usd,
+                cases=cases,
+                deepseek_key=deepseek_key,
+                gateway_key=os.environ.get("MODEL_GATEWAY_API_KEY"),
+                corpus=Path("eval/gold/v2/corpus.jsonl"),
+                scenarios=_scenarios(Path("eval/thinking/corpus.json")),
+            )
+
+    asyncio.run(launch())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

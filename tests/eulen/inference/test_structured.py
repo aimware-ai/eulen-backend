@@ -93,6 +93,33 @@ async def test_the_primary_path_uses_native_json_schema_and_touches_no_message()
     assert result.fallback_used is False
 
 
+async def test_a_rejected_mode_falls_back_even_when_no_retry_could_be_afforded() -> None:
+    """DeepSeek refuses `json_schema` on every call (CI run 42514923903). The refusal bills
+    nothing, so the JSON-object call after it is the call itself: without this, a student whose
+    absorbed budget was spent lost the router and the memory judge on every turn."""
+    answers = iter(
+        [
+            httpx.Response(
+                400,
+                json={"error": {"message": "This response_format type is unavailable now"}},
+            ),
+            httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": true, "is_course_specific": false}'
+                ),
+            ),
+        ]
+    )
+    client = build_client(lambda _: next(answers))
+
+    result = await StructuredOutput(client).parse(
+        router_request(), GroundingDecision, allow_retry=False
+    )
+
+    assert result.fallback_used is True
+
+
 async def test_a_route_that_rejects_json_schema_falls_back_to_json_object() -> None:
     """§32.10's documented failure mode, reproduced and handled."""
     recorder = Recorder()

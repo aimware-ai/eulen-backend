@@ -455,6 +455,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # operation, inserted beside the write that authorised it and applied to the live
         # balances only after that transaction commits.
         "balance_movements",
+        # §32.108: what a student's calls in flight can cost, for the length of the call.
+        "call_exposures",
     }
 
 

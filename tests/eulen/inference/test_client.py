@@ -1001,17 +1001,25 @@ def _status(code: int) -> openai.APIStatusError:
     )
 
 
+def _connection_failure(cause: Exception) -> openai.APIConnectionError:
+    """As the SDK raises it: a connection error from the transport failure beneath it."""
+    error = openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    error.__cause__ = cause
+    return error
+
+
 @pytest.mark.parametrize(
     ("error", "expected", "rejected"),
     [
-        (openai.APIConnectionError(request=httpx.Request("POST", "http://x")), "reached", False),
+        (_connection_failure(httpx.ConnectError("refused")), "reached", False),
+        (_connection_failure(httpx.ReadError("reset")), "ended", False),
         (_status(403), "INFERENCE_API_KEY", True),
         (_status(404), "status 404", True),
         (_status(502), "status 502", False),
         (openai.APIError("odd", httpx.Request("POST", "http://x"), body=None), "failed", False),
         (RuntimeError("not the SDK's"), "failed", False),
     ],
-    ids=["unreachable", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
+    ids=["unreachable", "lost", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
 )
 def test_every_failure_lands_on_one_side_of_the_transient_split(
     error: Exception, expected: str, rejected: bool

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -105,11 +106,7 @@ def test_an_unmeasured_purpose_is_predicted_from_a_chat_answer_at_its_level() ->
 
 
 def test_a_model_with_no_record_is_predicted_at_its_cap() -> None:
-    other = default_catalog().model_price(
-        ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard"),
-        datetime(2026, 11, 8, tzinfo=UTC),
-    )
-    unknown = ModelPrice(**{**other.__dict__, "key": ModelKey("nobody", "nothing", "standard")})
+    unknown = dataclasses.replace(price(), key=ModelKey("nobody", "nothing", "standard"))
 
     assert policy().predicted_output(unknown, "chat", "high", cap=96_000) == 96_000
 

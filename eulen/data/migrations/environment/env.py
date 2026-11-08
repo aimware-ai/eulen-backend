@@ -33,6 +33,7 @@ from eulen.accounts.events.outbox import OutboundEvent
 from eulen.accounts.institutions import Institution, InstitutionEvent, InstitutionSeat
 from eulen.accounts.metering import (
     BalanceMovement,
+    CallExposure,
     CreditBucket,
     CreditLedgerEntry,
     LedgerLine,
@@ -109,6 +110,7 @@ MAPPED_MODELS = (
     AccountExport,
     Attachment,
     BalanceMovement,
+    CallExposure,
     Card,
     CardAttempt,
     CardSet,

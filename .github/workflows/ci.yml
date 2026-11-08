@@ -124,6 +124,19 @@ on:
         required: false
         default: false
         type: boolean
+      reservation_probe:
+        description: >-
+          Measure what the provider does that the 31-day cost ceiling rests on: comma-separated
+          cases from contract, disconnect, council, gateway (eval/reservations/PROTOCOL.md).
+          Spends provider credit up to reservation_budget_usd, so it is never implied by a push.
+        required: false
+        default: ""
+        type: string
+      reservation_budget_usd:
+        description: The approved hard cap for this reservation_probe run, in US dollars.
+        required: false
+        default: "0"
+        type: string
       stop_evaluation:
         description: >-
           Explicit scoped Deep Research work: refresh the exploratory calibration record,
@@ -1187,6 +1200,51 @@ jobs:
           git checkout -b "$branch"
           git add --force eval/economics/holds eulen/accounts/pricing/calibration
           git commit --message "Hold calibration run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, derive, check"
+          git push origin "$branch"
+
+  # The reservation probe, on an explicit dispatch only: it spends provider credit up to the cap
+  # it is handed, which is enforced per request by the tool. Its evidence leaves the runner the
+  # way `calibrate`'s does, as a commit to a branch of its own, written even when a case fails.
+  reservation-probe:
+    name: Reservation probe
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.reservation_probe != '' }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    environment: ci
+    timeout-minutes: 120
+    permissions:
+      contents: write # commit the raw evidence to reservation-evidence/<run>
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Measure
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+          CASES: ${{ inputs.reservation_probe }}
+          BUDGET: ${{ inputs.reservation_budget_usd }}
+        run: |
+          uv run --frozen python -m tools.reservation_probe run \
+            --out "eval/reservations/probe/${GITHUB_RUN_ID}" \
+            --budget-usd "$BUDGET" --cases "$CASES"
+
+      - name: Preserve the evidence
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="reservation-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/reservations/probe
+          git commit --message "Reservation probe run ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
           git push origin "$branch"
 
   # §10.13's memory arm, on an explicit dispatch only (`memory_eval`, B6). It reaches the live

@@ -13,6 +13,11 @@ written by `tools.economics_calibration derive`). Holds are priced from it at th
 they are taken, so a price change moves every hold with no re-measurement — and a *model*
 change, whose token behaviour is genuinely different, needs a new record.
 
+**A hold is not a bound, and the 31-day ceiling never reads one** (§32.108). What a call can
+cost at worst is checked as it leaves, on its real prompt (`CreditService.open_call`). So every
+hold here can be a prediction, including the calls that hold no calibration of a whole turn:
+`predicted_output` reads what calls of the same purpose and level have written.
+
 **A model with no calibration is not refused; it is held conservatively.** Pricing is what
 the product cannot run without (`eulen.accounts.pricing.readiness`); a calibration only makes holds
 tighter. Without one, a turn holds the sum of every call it can make at its hard bound

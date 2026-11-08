@@ -217,20 +217,21 @@ class StructuredOutput:
             raise ProviderTimeoutError(
                 "The provider did not answer within the request timeout."
             ) from expired
-        except openai.BadRequestError:
-            # §32.10's documented failure: the route refuses `json_schema` at request
-            # time. Nothing was generated, so nothing was spent.
-            logger.info(
-                "Route rejected json_schema mode; retrying in JSON-object mode",
-                extra={"model_purpose": request.purpose.value},
-            )
-            return await self._retry(
-                request, response_model, discarded=(), on_discarded=on_discarded
-            )
         except InstructorRetryException as invalid:
             # `instructor` wraps a provider failure in the same exception as an answer that
-            # did not validate. A provider failure is not an attempt that was thrown away:
-            # nothing came back to discard, and the caller degrades on what it really is.
+            # did not validate, and neither is that. A rejected mode is §32.10's documented
+            # failure: nothing was generated, so nothing was spent, and the JSON-object call
+            # that follows is the call itself rather than a retry anyone has to afford.
+            if isinstance(invalid.__cause__, openai.BadRequestError):
+                logger.info(
+                    "Route rejected json_schema mode; retrying in JSON-object mode",
+                    extra={"model_purpose": request.purpose.value},
+                )
+                return await self._retry(
+                    request, response_model, discarded=(), on_discarded=on_discarded
+                )
+            # Any other provider failure is not an attempt that was thrown away: nothing came
+            # back to discard, and the caller degrades on what it really is.
             if isinstance(invalid.__cause__, openai.OpenAIError):
                 raise translate(invalid.__cause__) from invalid
             # The route accepted the mode and the answer did not validate. That attempt's

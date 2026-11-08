@@ -457,11 +457,7 @@ async def test_no_sequence_of_calls_can_cross_the_ceiling(
             await metering.record_calls(
                 reservation.id,
                 [
-                    Recorded(
-                        call=output_call(tokens, now),
-                        attribution=generator.choice([Attribution.STUDENT, Attribution.PLATFORM]),
-                        cause=None,
-                    )
+                    Recorded(call=output_call(tokens, now))
                     if generator.random() < 0.5
                     else Recorded(
                         call=output_call(tokens, now),

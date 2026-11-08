@@ -24,14 +24,17 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import AbsorbedCause, Attribution
+from eulen.accounts.pricing.bounds import input_bound
+from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.data.engine import Database
 from eulen.inference.client import (
@@ -72,9 +75,9 @@ def _request() -> InferenceRequest:
 def _turn(client: InferenceClient, scripts: _Scripts | None = None) -> Turn:
     """A turn with the collaborators these paths do not use passed as stand-ins.
 
-    `stream` and `record_interrupted` price nothing and open no session, so `database` and
-    `reservation` are `None`; the one fact either reaches for is the attachment budget that
-    `record_abandoned` serialises a prompt with, which is read from the real test settings.
+    `stream` and `record_interrupted` open no session, so `database` and `reservation` are
+    `None`. What they do read comes from `_Budget`: the attachment budget `record_abandoned`
+    serialises a prompt with, and the price and clearance every call is checked against.
     """
     return Turn(
         client=client,
@@ -85,14 +88,25 @@ def _turn(client: InferenceClient, scripts: _Scripts | None = None) -> Turn:
         subscription=Subscription(
             user_id=uuid.uuid4(), tier=Tier.PLUS, status=SubscriptionStatus.ACTIVE
         ),
-        reservation=cast("Reservation", None),
+        reservation=cast("Reservation", SimpleNamespace(id=uuid.uuid4())),
     )
 
 
 class _Budget:
-    """What `record_abandoned` reads from metering: the attachment budget it serialises with."""
+    """What a turn reads from metering here: its settings, a price, and a call's clearance."""
 
     settings = load_settings(Environment.TEST)
+
+    def model_price(self, at: datetime) -> ModelPrice:
+        return default_catalog().model_price(
+            ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard"), at
+        )
+
+    async def open_call(self, *_: object, **__: object) -> CallClearance:
+        return CallClearance(allowed=True)
+
+    def predicted_output(self, _purpose: str, _level: str, *, cap: int, at: datetime) -> int:
+        return cap
 
 
 # ------------------------------------------------------------- the stop, exactly once ---
@@ -239,5 +253,7 @@ async def test_an_abandoned_call_offering_tools_is_estimated_with_them() -> None
     budget = _Budget.settings.inference_attachment_byte_budget
     messages_only = count_messages(serialise(request.messages, attachment_byte_budget=budget))
     assert request.tool_payloads(), "the request must actually offer a tool"
-    assert recorded.call.input_tokens == messages_only + count_tools(request.tool_payloads())
-    assert recorded.call.input_tokens > messages_only
+    # At the bound, because nobody saw how the call ended: tools included, at the tolerance.
+    estimate = messages_only + count_tools(request.tool_payloads())
+    assert recorded.call.input_tokens == input_bound(estimate)
+    assert estimate > messages_only

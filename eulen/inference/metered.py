@@ -30,8 +30,12 @@ charged for the work it did, because stopping was their choice (§18.5).
 **Eulen pays for its own failures, within a bound** (§18.9). A call that corrects Eulen's
 error — the citation-enforcing regeneration, a structured-output retry whose first answer
 did not validate — is recorded as `PLATFORM`, and is only made while the student's absorbed
-budget (`absorbed_budget_fraction`) can cover its hard bound. Once it cannot, the call is
-skipped and the product degrades honestly instead (§10.12's uncited answer).
+budget (`absorbed_budget_fraction`) can cover what it is predicted to cost. Once it cannot, the
+call is skipped and the product degrades honestly instead (§10.12's uncited answer).
+
+**Every call is cleared against the student's 31-day ceiling before it leaves** (§32.108), at
+the most it can cost, whoever is going to pay for it (`Turn._clear`). A hold is a prediction
+and can be wrong; this is the bound that cannot be, and it is checked call by call.
 
 **No database transaction is open across a provider call.** Hold and charge each take
 their own short session; the model call happens between them with no connection held.

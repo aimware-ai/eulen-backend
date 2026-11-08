@@ -291,7 +291,7 @@ async def test_a_streamed_call_returns_usage_before_it_finishes(
 
 
 CACHE_THRESHOLD_TOKENS = 1024
-"""The block size this route caches in, measured 2026-08-25.
+"""A prefix long enough for the route's cache to engage, measured 2026-08-25.
 
 A prefix shorter than this reports **zero** cached input however many times it is
 replayed, which is not the same fact as "the route does not report cached input" — the
@@ -341,9 +341,7 @@ async def test_an_identical_prefix_is_reported_as_cached_input(
 
     assert total(first) == total(second), "identical requests consume identical prompts"
     assert total(first) > CACHE_THRESHOLD_TOKENS, "the prefix must be past the cache block"
-    assert second.usage.cached_input_tokens % CACHE_THRESHOLD_TOKENS == 0, (
-        "the route reports cached input in whole blocks"
-    )
+    assert second.usage.cached_input_tokens <= total(second), "cached input is inside the total"
     print(  # noqa: T201
         "[§33.1 item 4] cached input on an identical prefix: "
         f"{first.usage.cached_input_tokens} then {second.usage.cached_input_tokens} "
