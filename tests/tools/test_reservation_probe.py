@@ -45,7 +45,13 @@ class Provider:
         self.requests.append(request)
         if request.url.path == "/user/balance":
             return httpx.Response(
-                200, json={"balance_infos": [{"total_balance": str(self.balance)}]}
+                200,
+                json={
+                    "balance_infos": [
+                        {"currency": "CNY", "total_balance": "999.00"},
+                        {"currency": "USD", "total_balance": str(self.balance)},
+                    ]
+                },
             )
         if request.url.path.endswith("/embeddings"):
             return httpx.Response(

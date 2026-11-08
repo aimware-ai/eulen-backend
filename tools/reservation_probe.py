@@ -52,7 +52,7 @@ from eulen.agent.council import (
     SYNTHESIS_INSTRUCTION,
 )
 from eulen.inference.prompt import region_a
-from eulen.inference.tokens import count_messages
+from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import Message, serialise
 from tools import spend as development_spend
 
@@ -357,7 +357,8 @@ class Probe:
         )
         payload = response.json()
         self.journal.write("balance", body=payload)
-        return Decimal(str(payload["balance_infos"][0]["total_balance"]))
+        usd = next(info for info in payload["balance_infos"] if info["currency"] == "USD")
+        return Decimal(str(usd["total_balance"]))
 
     async def stable_balance(self) -> Decimal:
         """The balance once it has stopped moving: billing lands some time after a call ends."""
@@ -375,6 +376,12 @@ class Probe:
     async def embed(self, case: str, text: str) -> dict[str, Any]:
         if self.gateway_key is None:
             raise ValueError("The gateway case needs a gateway key.")
+        price = default_catalog().model_price(
+            ModelKey(provider="openrouter", model=EMBEDDING_MODEL, service_tier="standard"),
+            datetime.now(UTC),
+        )
+        worst = price.cost_usd(input_tokens=input_bound(count_text(text)))
+        self.spend.hold(worst)
         response = await self.client.post(
             self._url(OPENROUTER, "/embeddings"),
             headers=self._headers(self.gateway_key),
@@ -392,6 +399,9 @@ class Probe:
             status=response.status_code,
             body={key: value for key, value in payload.items() if key != "data"},
         )
+        tokens = (payload.get("usage") or {}).get("prompt_tokens")
+        if tokens is not None:
+            self.spend.settle(worst, price.cost_usd(input_tokens=int(tokens)))
         return dict(payload)
 
 
