@@ -248,7 +248,7 @@ def default_tiers() -> dict[str, TierEconomics]:
         ),
         "plus": TierEconomics(
             name="Plus",
-            monthly_price_usd=10.0,
+            monthly_price_usd=20.0,
             target_monthly_cogs_ceiling_usd=ceiling("plus"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=general_5h_share("plus"),
@@ -260,7 +260,7 @@ def default_tiers() -> dict[str, TierEconomics]:
         ),
         "pro": TierEconomics(
             name="Pro",
-            monthly_price_usd=30.0,
+            monthly_price_usd=60.0,
             target_monthly_cogs_ceiling_usd=ceiling("pro"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=general_5h_share("pro"),

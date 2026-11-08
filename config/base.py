@@ -963,16 +963,12 @@ class AppSettings(BaseSettings):
 
     # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
     #
-    # **[DECIDED — founder, 2026-09-27]** A paid tier's worst case — a student who exhausts
-    # every window in a 31-day month — costs at most **50% of its price**, including the web
-    # search pool and the company-absorbed budget below. With a fixed-dollar credit that cost
-    # is exact: a 31-day month refills 6.2 five-day windows, so the bound is
-    # `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Plus: $4.99 of $10.
-    # Pro: $14.95 of $30. Idle earns no revenue, so its bound is a cost of acquisition, not
-    # a margin: its windows are the largest that keep the average Idle student's plan-covered
-    # cost inside the $1.00 budget (§18.1, founder decision 2026-11-07). Each 5-hour capacity
-    # is the 5-day one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md` §10.3's decided
-    # ratio).
+    # **[DECIDED — founder, 2026-11-08, §32.107]** Emptying every window of a 31-day period
+    # that began with them full costs at most what a paid plan's 49% ceiling leaves for usage,
+    # at its lowest revenue: `7.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Each
+    # 5-hour capacity is the 5-day one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md`
+    # §10.3's decided ratio). The windows shape use; `eulen.accounts.cost_ceiling`'s gate is the
+    # guarantee.
 
     # -- What each plan sells for, and what it may cost (§32.107) ------------------------
 

@@ -19,8 +19,7 @@ from __future__ import annotations
 import logging
 
 from config.base import AppSettings
-from eulen.accounts.cost_ceiling import plan_price_usd
-from eulen.accounts.subscriptions import PlanOffer
+from eulen.accounts.subscriptions import PlanOffer, plan_price_usd
 from eulen.billing.stripe_gateway import StripeGateway
 
 logger = logging.getLogger(__name__)
@@ -58,7 +57,7 @@ class StripeCatalogue:
                 # The ceiling and the windows are sized from the configured price, so a plan
                 # sold at another one has a cost bound nobody computed (§32.107).
                 logger.error(
-                    "A Stripe price differs from the configured plan price; the plan is not offered",
+                    "A Stripe price differs from the configured plan price; plan withheld",
                     extra={
                         "tier": price.tier.value,
                         "interval": price.interval.value,

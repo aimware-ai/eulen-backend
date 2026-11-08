@@ -1880,13 +1880,13 @@ Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DE
 
 | Tier | 5-hour window | 5-day window | Web search, 5h / 5d (§18.2) | Absorbed budget per 5 days (§18.9) | Was (peg-era credits) |
 |---|---|---|---|---|---|
-| Idle | **69** | **225** | 13 / 45 | 11.25 | 166 / 541; 123 / 400 until 2026-11-07 (§32.104) |
-| Plus | **203** | **660** | 34 / 112 | 33 | 416 / 1,353 |
-| Pro | **627** | **2,040** | 83 / 270 | 102 | 999 / 3,248 |
+| Idle | one-time allowance (§32.107) | | | | 123 / 400 until 2026-11-07; 69 / 225 until 2026-11-08 |
+| Plus | **225** | **734** | 37 / 124 | 36.7 | 203 / 660 as Mach until 2026-11-08 |
+| Pro | **710** | **2,308** | 93 / 305 | 115.4 | 627 / 2,040 as Escape until 2026-11-08 |
 
-**The governing bound is the worst case, and it is exact.** A paid tier's worst month — a student who exhausts every window of both pools for 31 days, plus every credit of company-absorbed failure they could cause — costs at most **half its price**. A 31-day month refills 6.2 five-day windows, so the bound is `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`: **$4.99 of Plus's $10 and $14.95 of Pro's $30.** Because a credit is a fixed dollar amount this is not an estimate, and no model or price change can move it. `tests/config/test_worst_case.py` fails if any combination of the environment-settable capacities breaks it. **[DECIDED — founder, 2026-09-27]**
+**The governing bound is a strict ceiling: over any 31 days, one paying student costs at most 49% of the plan's lowest monthly revenue**, everything included: their usage, the card processor's fee, their weekly recaps, and a fixed share of revenue toward shared costs. The windows are sized so that emptying them from a full start (7.2 five-day windows in 31 days) stays inside it: Plus 48.96%, Pro 48.99%. Windows cannot be the guarantee, because a failed call touches none of them; the guarantee is the admission gate of `eulen/accounts/cost_ceiling.py`, which counts real cost, charged and absorbed alike, and the worst case of everything still running. `tests/config/test_worst_case.py` and `tests/eulen/accounts/test_cost_ceiling.py` hold it. **[DECIDED — founder, 2026-11-08, §32.107]**
 
-Idle earns no revenue, so its bound is a cost of acquisition rather than a margin: its windows are the largest that keep the population-average Idle student's plan-covered cost inside its **$1.00** monthly budget — $0.069 per 5-hour window, about 8 messages at the default level at DeepSeek's peak price, and $0.225 per 5 days, about 26. **[DECIDED — founder, 2026-11-07, §32.104]** The 5-day:5-hour ratio is **3.25×** on every tier, the 5-hour figure rounded down, deliberately wide enough to absorb a multi-day exam period without granting five independent maximal days. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.3 for the ratio]**
+Idle earns no revenue, so it has its own hard cap: a one-time allowance per account of 1,000,000 input tokens or 1,000,000 output tokens, whichever comes first, then the paywall. **[DECIDED — founder, 2026-11-08, §32.107]** The 5-day:5-hour ratio is **3.25×** on both paid tiers, the 5-hour figure rounded down, deliberately wide enough to absorb a multi-day exam period without granting five independent maximal days. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.3 for the ratio]**
 
 **What this replaced, stated plainly because it reduces paid-tier generosity.** Until 2026-09-27 a credit was pegged to one Low-reasoning message and every other action carried a weight in those units; the windows above in the last column were re-derived on 2026-09-22 against a peg-inclusive cost of $0.00088 per credit. A peg to a message is a peg to a model and a price: every provider price change silently re-denominated every balance, and a window's worst case was a probabilistic estimate over a turn distribution. Measured, the old paid windows let an exhausting student cost more than the tier's own budget. The fixed-dollar credit removes the peg, the weights, the computed safety margin and `CREDIT_COST_USD` together (§18.3), and sizes the windows directly against the bound above. **In real terms Plus's and Pro's windows are smaller than they were** — that is the decision, not a side effect of it. **[DECIDED — founder, 2026-09-27]**
 
@@ -1995,7 +1995,7 @@ Three classification consequences follow:
 2. **Marginal per-request retrieval cost is user-attributed**, because it is caused by fulfilling the request. A web-search call is already charged its vendor price against its own pool (§18.2); academic-source calls caused by a turn are attributed to that turn.
 3. **Fixed subscription floors remain platform cost**, because they are paid whether or not any student makes a request. The dividing line in Group E below is therefore *marginal versus fixed*, not *external versus internal*.
 
-**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **That includes the cost nobody can measure**: a call abandoned in flight by a timeout or a shutdown is filed at its own request's bound under `failed_action`, flagged `estimated`, so a provider invoice has something to be reconciled *against* rather than a hole where an unknowable call was (§24.3.1). **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Idle 11.25, Plus 33, Pro 102 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
+**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **That includes the cost nobody can measure**: a call abandoned in flight by a timeout or a shutdown is filed at its own request's bound under `failed_action`, flagged `estimated`, so a provider invoice has something to be reconciled *against* rather than a hole where an unknowable call was (§24.3.1). **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Plus 36.7, Pro 115.4 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
 
 What remains here is the genuinely complete list of model-related cost Aimware absorbs rather than passing on. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 account for it — the part that matters, because **every group but one sits entirely outside those ceilings and is invisible to the current margin simulation.**
 
@@ -2147,7 +2147,7 @@ Queue priority by tier — Standard (Idle), Priority (Plus), Highest (Pro), with
 
 ### 19.2 Subscriptions
 
-Three plans: **Idle (free), Plus ($10/month), Pro ($30/month)**. **[DECIDED — §4.9.1]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
+Three plans: **Idle (free, a one-time allowance), Plus ($20/month or $200/year), Pro ($60/month or $600/year)**. **[DECIDED — founder, 2026-11-08, §32.107, superseding §4.9.1's names and prices]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
 
 Stripe integration follows the same discipline Track A applies to its own Stripe feed, for the same reasons:
 
@@ -2836,7 +2836,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 54 | Weekly recap | Fixed weekly cadence; no recap generated for an empty week; full content never share-gated | DECIDED blueprint §11.4 |
 | 55 | Notifications | Closed category enum; in-app SSE + email at MVP; transport-agnostic model | DECIDED blueprint §9.6 / ARCHITECTURE §32.56 |
 | 56 | Usage enforcement | Two continuous token buckets, most-restrictive-wins, atomic Lua; overage as a third non-time ledger | DECIDED §4.8 / usage-limit research §1.4 |
-| 57 | Credit values | Idle 69/225, Plus 203/660, Pro 627/2,040; 3.25× ratio; 1 credit = $0.001. **Re-decided 2026-09-27 against an exact worst case of half the tier's price** (Plus $4.99 of $10, Pro $14.95 of $30); Idle's re-sized from 123/400 on 2026-11-07 against its $1.00 average budget (§32.104); the peg-era 166/541, 416/1,353, 999/3,248 at $0.00088/credit are superseded | DECIDED §4.8.1, founder 2026-09-27, 2026-11-07 / §18.1 |
+| 57 | Credit values | Plus 225/734, Pro 710/2,308; Idle a one-time token allowance; 3.25× ratio; 1 credit = $0.001. Worst case 49% of the plan's lowest monthly revenue. Earlier values: 123/400, 203/660, 627/2,040 (2026-09-27) and the peg-era figures | DECIDED §4.8.1, founder 2026-09-27, 2026-11-08 / §18.1, §32.107 |
 | 58 | Reserve-then-settle | Reservation before work; settlement against provider `usage`; divergence monitored | DERIVED / ARCHITECTURE §32.65 |
 | 59 | Auxiliary model calls | **Billed to the triggering turn**, charged exactly per call; the additive `w_aux` is superseded | DECIDED founder 2026-08-21, 2026-09-27 / §32.68, §32.75 |
 | 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |
@@ -3843,6 +3843,21 @@ No other document required an edit, and none was made to one.
 **What is not true yet.** The turns are an earlier checkpoint of the served model's family on the previous provider. An Idle student holds 40 of 69 credits for a default turn, so one turn at a time holds credits on Idle; settlement returns most of it within the turn. Measuring the served model (`calibrate=true`, on hold) replaces the proxy.
 
 **Governs.** §18.5, `eulen/accounts/pricing/holds.py`.
+
+
+### 32.107 The plans become Idle, Plus and Pro, under a strict 49% cost ceiling
+
+**Decision (founder, 2026-11-08).** Mach is renamed **Plus** at $20 a month and Escape **Pro** at $60, Pro's price determined from market research and the plans' 1:3 ratio. Annual billing is two months free ($200, $600). Idle becomes a **one-time** allowance per account, 1M input or 1M output tokens, whichever comes first, then the paywall, tracked as acquisition cost with its own hard cap. **Over any 31 days, one paying student costs at most 49% of the plan's lowest monthly revenue**, in every circumstance. This supersedes `AIMWARE_CONCEPT.md` §4.9.1's names and prices and §32.104's Idle windows.
+
+**How it is enforced.** The windows are sized to fit, from a full start: Plus 225/734 and 37/124, Pro 710/2,308 and 93/305. The guarantee is the gate in `CreditService.reserve` and `top_up`: real cost over the trailing 31 days (charged and absorbed alike), plus the worst case of everything still running, plus this action's worst case, must fit the cap. Purchased credits are outside it, and an action the gate refuses may still be paid from them.
+
+**Cost allocation.** Student usage is charged exactly; OpenRouter's 5.5% purchase fee is inside each gateway model's catalogued rate; card processing and bounded weekly recaps come off the cap; shared bills (Firecrawl, hosted browser, Tinybird, Railway, Postgres, Redis, storage, email, error tracking) contribute a fixed 5% of revenue, which depends on no subscriber count and leaves Eulen absorbing the rest. Book-library OCR, corpus embeddings and general evaluation stay outside, as shared investment.
+
+**Consequences.** Institutional seats are limited to about 10% off, because a seat keeps its plan's windows; a deeper discount is refused. A plan whose Stripe price differs from its configured price is withheld. Evidence, research and the full arithmetic: `EULEN_PLANS_AND_PRICING.md`; `tools.cost_ceiling` reproduces every figure.
+
+**Not yet true.** Message counts rest on token shapes from an earlier checkpoint. Regional pricing, which the affordability evidence argues for, is not built. No live Stripe prices exist for the new amounts.
+
+**Governs.** §18.1, §18.5, §18.9, §19.2, §19.6, `eulen/accounts/cost_ceiling.py`.
 
 ---
 

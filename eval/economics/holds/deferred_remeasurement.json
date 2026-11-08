@@ -28,6 +28,7 @@
   "modules": {
     "eulen/agent/council.py": "a617f21e84a0300f666638ceebf1a29425a9b05a330281718ada1249a4d82d3e",
     "eulen/agent/deep_research.py": "af971b1191b479639ea8db7bc01470032d55b008242c43b716b0ec0c7d2ce3df",
+    "eulen/agent/skills.py": "dbee69edab4093977a001d5b266f24a26bd84462ebb10030257e8f66fb2ceab1",
     "eulen/agent/tasks.py": "c60a3e65d2bd1a4619205573c77374a2fe413f7093966589cfd4050c7c014cfe",
     "eulen/agent/toolloop.py": "f9aeb275a3b7404386c7568f7bbe2914f1687e7cf3e0039669457ce15f85a14f",
     "eulen/knowledge/ingestion/source.py": "a27f4568c06c8d7452e10aa91678efc149009937dc8b80aeef4aa0f2e3a97daf",
@@ -36,7 +37,7 @@
     "eulen/workspace/card_generation.py": "ab6f6afa6ceb69ffa88dcdd79dcf535958f44c1a2ed6696ff5986f532f9e55bc",
     "eulen/workspace/drafting.py": "441ecac4c82e10358976e636c6be6224412cb0c1510faa8c6f3d3fde5f5f0625"
   },
-  "reason": "The founder retired the previous inference provider on 2026-11-07: the chat model is now `deepseek-flash` on DeepSeek, every other model is served by the model gateway, and the reasoning levels are the ones the served model offers (none, low, high, max). This record was measured on the previous provider and is kept as history, so its holds describe a product that is no longer served, and the model-visible modules listed here moved with the change. No record is measured for the served model, so its turns are held from this record through the declared proxy in eulen/accounts/pricing/holds.py (CALIBRATION_PROXIES, architecture §32.106), since at hard bounds a default turn would hold more than any tier's five-hour window. The 2026-11-05 deferral (the doubled output caps) is subsumed by this one. Re-measurement costs provider spend and is on hold by the same decision, so the record stays as measured and visibly stale rather than being re-derived or edited to look current.",
+  "reason": "The founder retired the previous inference provider on 2026-11-07: the chat model is now `deepseek-flash` on DeepSeek, every other model is served by the model gateway, and the reasoning levels are the ones the served model offers (none, low, high, max). This record was measured on the previous provider and is kept as history, so its holds describe a product that is no longer served, and the model-visible modules listed here moved with the change. No record is measured for the served model, so its turns are held at their hard bounds. The 2026-11-05 deferral (the doubled output caps) is subsumed by this one. Re-measurement costs provider spend and is on hold by the same decision, so the record stays as measured and visibly stale rather than being re-derived or edited to look current.",
   "authorized_by": "Founder, 2026-11-07: hold calibration re-measurement is on hold; skip it in all CI workflows; no paid calibration runs until explicitly authorized.",
   "voided_by": "any change to the record this file names (or to the record it is replaced with), to the configuration it records, or to the set of modules whose digests differ — after which the check is performed again and fails until the record is re-measured or this deferral is rewritten for the new state."
 }

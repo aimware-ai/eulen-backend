@@ -31,7 +31,9 @@ ECONOMICS = Path(__file__).resolve().parents[2] / "economics"
 
 # `eval/economics/REPORT.md` §13, and `EULEN_UNIT_ECONOMICS.md` §5.1. Deliberately a
 # literal: the point of this file is that these do not move when the sizing constant does.
-MONTHLY_BUDGET_CEILING_USD = {"idle": 1.00, "plus": 2.50, "pro": 6.00}
+MONTHLY_BUDGET_CEILING_USD = {"plus": 6.449, "pro": 19.649}
+"""What each paid plan's ceiling leaves for a student's own usage (§32.107,
+`tools.cost_ceiling`). Idle is one-time, so it has no monthly figure to average."""
 
 
 @pytest.fixture(scope="module")
@@ -64,10 +66,12 @@ def test_the_sizing_constant_is_not_the_budget(economics: Any) -> None:
             f"ceiling ({budget:.2f}) -- see this module's docstring."
         )
         caps = economics["tiers"].derive_bucket_capacities(config, name)
-        worst = 31 / 5 * (caps.bucket_5d_credits + caps.web_search_5d_credits) * config.credit_usd
-        assert worst > budget, (
-            f"{name}: a student exhausting every window costs ${worst:.2f}/month, inside the "
-            f"${budget:.2f} average budget -- the windows would bind nobody."
+        absorbed = caps.bucket_5d_credits * 0.05
+        worst = 7.2 * (caps.bucket_5d_credits + caps.web_search_5d_credits + absorbed)
+        worst *= config.credit_usd
+        assert worst <= budget, (
+            f"{name}: a student exhausting every window costs ${worst:.2f} over 31 days, past "
+            f"the ${budget:.2f} its ceiling leaves for usage."
         )
 
 

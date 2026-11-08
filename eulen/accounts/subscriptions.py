@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from config.base import AppSettings
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
@@ -88,6 +89,17 @@ class BillingInterval(StrEnum):
 
     MONTH = "month"
     YEAR = "year"
+
+
+def plan_price_usd(settings: AppSettings, tier: Tier, interval: BillingInterval) -> Decimal:
+    """What `tier` costs per billing `interval`, in dollars."""
+    prices = {
+        (Tier.PLUS, BillingInterval.MONTH): settings.plan_price_plus_month_usd,
+        (Tier.PLUS, BillingInterval.YEAR): settings.plan_price_plus_year_usd,
+        (Tier.PRO, BillingInterval.MONTH): settings.plan_price_pro_month_usd,
+        (Tier.PRO, BillingInterval.YEAR): settings.plan_price_pro_year_usd,
+    }
+    return Decimal(str(prices[(tier, interval)]))
 
 
 class SubscriptionStatus(StrEnum):

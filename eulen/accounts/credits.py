@@ -45,8 +45,8 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import Environment
 from config.base import AppSettings
+from config.production import ProductionSettings
 from eulen.accounts import errors, ledger
 from eulen.accounts.buckets import (
     BucketEngine,
@@ -119,6 +119,10 @@ logger = logging.getLogger(__name__)
 ABSORBED_WINDOW: timedelta = timedelta(days=5)
 """The trailing window the absorbed budget is measured over — the general pool's 5-day
 window, so the budget and the capacity it is a fraction of refresh at the same pace."""
+
+
+_EVER: Final = datetime(2000, 1, 1, tzinfo=UTC)
+"""Before any account existed: Idle's allowance is whole-life."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,7 +317,7 @@ class CreditService:
         require_priced(settings, resolved, datetime.now(UTC))
         self._meter = meter_for(settings, resolved)
         self._holds = HoldPolicy(settings)
-        if settings.environment is Environment.PRODUCTION and settings.inference_model is not None:
+        if isinstance(settings, ProductionSettings) and settings.inference_model is not None:
             require_within_ceiling(settings, self.model_price(datetime.now(UTC)))
         if settings.inference_model is not None:
             served = self._meter.key(settings.inference_model)
@@ -736,12 +740,36 @@ class CreditService:
                 other_credits=used.other_credits,
                 chat_price=price,
             )
-            return Refusal.FREE_ALLOWANCE_EXHAUSTED if exhausted else None
+            if exhausted:
+                return Refusal.FREE_ALLOWANCE_EXHAUSTED
+            return await self._beyond_idle_bound(session, subscription.user_id, hold, price)
         more = hold
         if action is Action.REASONING_MESSAGE:
             more = max(hold, self._unfinished_bounds(price)[0])
         beyond = await self._beyond_ceiling(session, subscription.user_id, tier, more, now)
         return Refusal.COST_CEILING if beyond else None
+
+    async def _beyond_idle_bound(
+        self, session: AsyncSession, user_id: uuid.UUID, hold: Decimal, price: ModelPrice
+    ) -> Refusal | None:
+        """Hold Idle's lifetime cost to its allowance plus one action's worst case.
+
+        The token thresholds are read when an action starts, so what is already running can
+        carry an account past them. This is what bounds that, whatever is in flight (§32.107).
+        """
+        message, retention = self._unfinished_bounds(price)
+        allowance = charge_credits(
+            price.cost_usd(
+                input_tokens=self._settings.idle_lifetime_input_tokens,
+                output_tokens=self._settings.idle_lifetime_output_tokens,
+            )
+        )
+        spent = await ledger.cost_since(session, user_id, since=_EVER)
+        running = await ledger.running_bound(
+            session, user_id, message_bound=message, retention_bound=retention
+        )
+        beyond = spent + running + max(hold, message) > allowance + message
+        return Refusal.FREE_ALLOWANCE_EXHAUSTED if beyond else None
 
     async def _top_up_breaks_ceiling(
         self, session: AsyncSession, subscription: Subscription, amount: Decimal, now: datetime

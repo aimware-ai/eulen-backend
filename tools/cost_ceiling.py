@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -27,10 +28,9 @@ from eulen.accounts.cost_ceiling import (
     allowance_usd,
     ceiling_breakdown,
     maximum_seat_discount,
-    plan_price_usd,
 )
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
-from eulen.accounts.subscriptions import BillingInterval, Tier
+from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
 
 
 def _chat_price(settings: AppSettings) -> ModelPrice:
@@ -94,16 +94,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--shared-bill", type=Decimal, default=Decimal(0), help="USD a month")
     args = parser.parse_args(argv)
     settings = load_settings(Environment.LOCAL)
-    print(
-        json.dumps(
-            report(
-                settings,
-                counts={Tier.PLUS: args.plus, Tier.PRO: args.pro},
-                shared_bill=args.shared_bill,
-            ),
-            indent=2,
-        )
+    outcome = report(
+        settings,
+        counts={Tier.PLUS: args.plus, Tier.PRO: args.pro},
+        shared_bill=args.shared_bill,
     )
+    sys.stdout.write(json.dumps(outcome, indent=2) + "\n")
     return 0
 
 

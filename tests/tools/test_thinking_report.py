@@ -24,8 +24,8 @@ RECORDED_UNDER = report.CreditModel(
     credit_usd=0.001,
     windows={
         "idle": (123.0, 400.0),
-        "plus": (203.0, 660.0),
-        "pro": (627.0, 2040.0),
+        "mach": (203.0, 660.0),
+        "escape": (627.0, 2040.0),
     },
 )
 """§18's model the committed statistics state: the fixed $0.001 credit and the six decided
@@ -51,7 +51,7 @@ def test_the_projection_follows_the_model_it_is_given() -> None:
     cheaper = report.analyse("holdout", credit_model=doubled)["subscription_projection"]
 
     assert today.credit_usd == RECORDED_UNDER.credit_usd
-    assert today.windows["idle"] == (69.0, 225.0)  # §32.104; the record states 123 / 400
+    assert today.windows["plus"] == (225.0, 734.0)  # §32.107; the record states Mach's
     arm, figures = next(iter(payload["by_arm"].items()))
     assert figures["credits_per_turn"] == round(figures["usd_per_turn"] / today.credit_usd, 3)
     assert cheaper["by_arm"][arm]["credits_per_turn"] == pytest.approx(

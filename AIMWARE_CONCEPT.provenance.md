@@ -26,7 +26,9 @@ removes. `CLAUDE.md` §1 and `EULEN_BACKEND_ARCHITECTURE.md`'s companion table c
 file.
 
 **Where it has already been superseded — recorded here because the copy is not this
-repository's to edit.** §4.4.3 ("Data layer: Supabase and Tinybird are retained as the
+repository's to edit.** §4.9.1's plan names and prices (Mach $10, Escape $30) were superseded on
+2026-11-08 by Plus $20 and Pro $60, with Idle a one-time allowance (`EULEN_BACKEND_ARCHITECTURE.md`
+§32.107). §4.4.3 ("Data layer: Supabase and Tinybird are retained as the
 backing infrastructure") and §4.5.3 ("built directly on the already-committed Supabase
 Postgres instance") name Supabase as the data layer. **That was superseded on 2026-10-06:**
 the primary store is Railway Postgres (the pgvector template, over its private network),

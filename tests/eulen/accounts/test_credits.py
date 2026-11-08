@@ -393,8 +393,8 @@ async def test_an_exhausted_window_says_which_one_when_and_what_was_needed(
     instant, what the action needed, and whether overage is on offer."""
     subscription = plan(student, Tier.IDLE)
     now = datetime.now(UTC)
-    hold = Decimal("34.5")
-    for _ in range(2):  # Idle's 5-hour window is 69 credits.
+    hold = Decimal(str(metering.settings.credits_idle_5h)) / 2
+    for _ in range(2):
         admitted = await metering.reserve(
             subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=hold
         )
@@ -409,7 +409,7 @@ async def test_an_exhausted_window_says_which_one_when_and_what_was_needed(
     assert blocked.overage_available is True
     error = refusal_error(blocked)
     assert error.details is not None
-    assert error.details["needed_credits"] == "34.5"
+    assert error.details["needed_credits"] == str(hold)
 
 
 async def test_an_action_larger_than_the_window_is_not_reported_as_exhaustion(

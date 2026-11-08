@@ -921,14 +921,12 @@ application no longer reads them.
 
 | | Idle | Plus | Pro |
 |---|---|---|---|
-| General 5h / 5d | 69 / 225 | 203 / 660 | 627 / 2,040 |
-| Web search 5h / 5d | 13 / 45 | 34 / 112 | 83 / 270 |
-| Absorbed budget / 5d | 11.25 | 33 | 102 |
-| Worst month, exact | $1.74 | **$4.99 of $10** | **$14.95 of $30** |
+| General 5h / 5d | one-time allowance | 225 / 734 | 710 / 2,308 |
+| Web search 5h / 5d | one-time allowance | 37 / 124 | 93 / 305 |
+| Absorbed budget / 5d | n/a | 36.7 | 115.4 |
+| Worst 31 days | $2.58 once per account | **$8.16 of $16.67** (48.96%) | **$24.50 of $50** (48.99%) |
 
-Idle's general windows were 123 / 400 until 2026-11-07, when the provider change made a message
-about six times dearer; they are now the largest that keep the average Idle student's
-plan-covered cost inside its $1.00 budget (§32.104 of the architecture).
+Idle is 1M input or 1M output tokens, once per account, then the paywall. The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Set Stripe's prices to exactly $20/$200 and $60/$600**: a plan whose Stripe price differs is withheld and logged.
 
 **Three things to know operationally.**
 

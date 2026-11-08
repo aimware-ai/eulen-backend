@@ -151,7 +151,7 @@ assistant at all, not a premium add-on. Idle gets:
   build a real habit, per `AIMWARE_CONCEPT.md` §4.8.1's own calibration principle,
   not a crippled trial.
 
-### 3.3 What Plus ($10) adds
+### 3.3 What Plus ($20) adds
 
 Elevated usage multiplier, priority queue, higher attachment/web-search caps,
 limited deep-research escalation, document/spreadsheet/slide working support in the
@@ -159,7 +159,7 @@ Writer surface, agent-created skills, Low/Medium/High reasoning, a basic Dashboa
 The step from Idle to Plus is "the same Eulen, with more room" — not new
 capabilities gated for their own sake.
 
-### 3.4 What Pro ($30) adds
+### 3.4 What Pro ($60) adds
 
 Highest usage multiplier and priority, full deep-research access, agent
 multi-tasking and scheduled tasks (§7.4), user-created skills, the full Dashboard,
@@ -927,7 +927,7 @@ tier-comparison view described above.
 
 ### 10.2 Entitlement matrix (refined)
 
-| Axis | Idle | Plus ($10) | Pro ($30) |
+| Axis | Idle | Plus ($20) | Pro ($60) |
 |---|---|---|---|
 | Usage window multiplier | Baseline | Elevated | Highest |
 | Queue priority | Standard | Priority | Highest priority |

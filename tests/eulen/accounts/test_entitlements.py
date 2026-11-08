@@ -46,14 +46,9 @@ def subscription(tier: Tier, status: SubscriptionStatus) -> Subscription:
 
 
 def test_tiers_are_compared_by_rank_not_alphabetically() -> None:
-    """`Tier` is a `StrEnum`, so `<` compares strings — and alphabetically Pro sorts
-    below Idle. `rank` is the only correct comparison, and this asserts the ladder it
-    encodes is the one §19.2 describes."""
+    """`rank` is the only correct comparison: that the names sort into the ladder today is an
+    accident a fourth plan would break. This asserts the ladder §19.2 describes."""
     assert Tier.IDLE.rank < Tier.PLUS.rank < Tier.PRO.rank
-
-    # The trap this exists to avoid, stated as an assertion: the inherited string
-    # comparison disagrees with the ladder, so nothing may use it.
-    assert Tier.PRO < Tier.IDLE
 
 
 # -------------------------------------------------------------- the tier matrix ---
@@ -230,11 +225,12 @@ def test_capacities_match_the_decided_values() -> None:
     # Re-decided 2026-09-27 with the fixed-dollar credit (1 credit = $0.001): the general
     # windows are sized to a paid tier's worst month costing half its price, and the
     # web-search windows keep the calls each tier bought (`tests/config/test_worst_case.py`).
-    # Idle's general windows were re-decided 2026-11-07 against its $1.00 average budget.
+    # Re-decided 2026-11-08 (§32.107): the paid windows are the largest inside the 49% ceiling
+    # at the annual price, and Idle's are set where they can never be its limit.
     expected = {
-        Tier.IDLE: ((69, 225), (13, 45)),
-        Tier.PLUS: ((203, 660), (34, 112)),
-        Tier.PRO: ((627, 2040), (83, 270)),
+        Tier.IDLE: ((1500, 1500), (300, 300)),
+        Tier.PLUS: ((225, 734), (37, 124)),
+        Tier.PRO: ((710, 2308), (93, 305)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():
         general = capacities_for(settings, tier, Pool.GENERAL)

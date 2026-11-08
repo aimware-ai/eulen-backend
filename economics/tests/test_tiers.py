@@ -45,7 +45,7 @@ def test_5day_to_5hour_ratio_stays_in_the_benchmark_range():
     # the 3.0-3.5x range to absorb a realistic multi-day exam-period pattern. The decided
     # windows keep the chosen 3.25x to within a credit.
     config = default_config()
-    for tier_name in ("idle", "plus", "pro"):
+    for tier_name in ("plus", "pro"):
         caps = derive_bucket_capacities(config, tier_name)
         ratio = caps.bucket_5d_credits / caps.bucket_5h_credits
         assert 3.0 <= ratio <= 3.5
@@ -144,10 +144,8 @@ def test_a_full_web_search_allowance_costs_exactly_its_budget():
 def test_the_web_search_caps_climb_with_the_tier():
     # EULEN_UX_BLUEPRINT.md Sec 10.2: "Included, capped / Higher cap / Highest cap".
     config = default_config()
-    idle = derive_bucket_capacities(config, "idle")
     plus = derive_bucket_capacities(config, "plus")
     pro = derive_bucket_capacities(config, "pro")
-    assert idle.web_search_calls_per_month < plus.web_search_calls_per_month
     assert plus.web_search_calls_per_month < pro.web_search_calls_per_month
 
 

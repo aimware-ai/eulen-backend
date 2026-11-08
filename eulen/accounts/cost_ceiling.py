@@ -47,7 +47,7 @@ from eulen.accounts.metering import Pool
 from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
 from eulen.accounts.pricing.catalog import ModelPrice
 from eulen.accounts.pricing.units import CREDIT_USD
-from eulen.accounts.subscriptions import BillingInterval, Tier
+from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
 
 CEILING_PERIOD: Final = timedelta(days=31)
 """The longest calendar month, measured as a rolling span so no month boundary resets it."""
@@ -63,17 +63,6 @@ RECAP_INPUT_TOKENS: Final = 16_000
 """A ceiling on what a recap reads: one week's activity facts and its instructions."""
 
 PAID_TIERS: Final = (Tier.PLUS, Tier.PRO)
-
-
-def plan_price_usd(settings: AppSettings, tier: Tier, interval: BillingInterval) -> Decimal:
-    """What `tier` costs per billing `interval`, in dollars."""
-    prices = {
-        (Tier.PLUS, BillingInterval.MONTH): settings.plan_price_plus_month_usd,
-        (Tier.PLUS, BillingInterval.YEAR): settings.plan_price_plus_year_usd,
-        (Tier.PRO, BillingInterval.MONTH): settings.plan_price_pro_month_usd,
-        (Tier.PRO, BillingInterval.YEAR): settings.plan_price_pro_year_usd,
-    }
-    return Decimal(str(prices[(tier, interval)]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +215,6 @@ __all__ = [
     "free_usage_exhausted",
     "input_equivalent_tokens",
     "maximum_seat_discount",
-    "plan_price_usd",
     "recap_bound_usd",
     "require_within_ceiling",
 ]

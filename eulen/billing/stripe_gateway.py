@@ -120,7 +120,7 @@ class SettledCharge:
 SETUP_CURRENCY: Final = "usd"
 """The currency a card is saved against in Checkout's setup mode, which requires one.
 
-Eulen's plans are priced in US dollars (§19.2's $10 and $30), and the fallback charges the
+Eulen's plans are priced in US dollars (§19.2), and the fallback charges the
 seat's tier at one of them, so a card saved for it is saved for dollars."""
 
 
