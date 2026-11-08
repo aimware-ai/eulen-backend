@@ -863,7 +863,11 @@ def test_the_measurement_includes_the_embedding_of_the_fact_a_turn_remembered(
     from tests.tools.product_path import Provider, harness_settings, recorded_route
 
     settings = harness_settings(api_settings).model_copy(
-        update={"embedding_model": "Qwen/Qwen3-Embedding-0.6B"}
+        update={
+            "embedding_model": "qwen/qwen3-embedding-4b",
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": "recorded-gateway-key",
+        }
     )
     monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
     provider = Provider(needs_retrieval=False, remembered="Studies biology")

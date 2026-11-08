@@ -436,7 +436,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
                     chunks = [chunk for document in gold.documents for chunk in document.chunks]
                     for offset in range(0, len(chunks), 32):
                         batch = chunks[offset : offset + 32]
-                        embedded = await client.embed(
+                        embedded = await inference.gateway.embed(
                             [chunk.text for chunk in batch], model=EMBEDDING
                         )
                         await metering.record_platform_call(

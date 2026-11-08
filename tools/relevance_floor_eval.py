@@ -65,7 +65,7 @@ from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.data.engine import Database
-from eulen.inference.runtime import build_inference_client
+from eulen.inference.runtime import build_gateway_client
 from eulen.knowledge import ranking
 from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.models import DocumentKind
@@ -154,7 +154,7 @@ async def record(destination: Path, evidence: Path, budget: Decimal, priors: lis
     ] + [(f"query:{pair.id}", pair.query) for pair in gold.pairs]
     reserved = prior_spend(priors)
     meter = meter_for(settings, default_catalog())
-    client = build_inference_client(settings.model_copy(update={"inference_max_retries": 0}))
+    client = build_gateway_client(settings.model_copy(update={"inference_max_retries": 0}))
     embed = build_embedder(client, model)
     assert embed is not None
     evidence.parent.mkdir(parents=True, exist_ok=True)

@@ -77,6 +77,7 @@ def recorded_route(
         )
 
     monkeypatch.setattr(inference_runtime, "build_inference_client", build)
+    monkeypatch.setattr(inference_runtime, "build_gateway_client", build)
 
 
 ANSWER = "Photosynthesis converts light energy into chemical energy [1]."

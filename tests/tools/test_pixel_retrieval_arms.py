@@ -501,6 +501,8 @@ async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks
             "inference_base_url": "https://inference.recorded/v1",
             "inference_model": "recorded-chat",
             "inference_api_key": "recorded-embedding-key",
+            "model_gateway_base_url": "https://inference.recorded/v1",
+            "model_gateway_api_key": "recorded-gateway-key",
             "embedding_model": "recorded-embedder",
             "retrieval_reranker_model": None,
         }
