@@ -52,7 +52,7 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.client import InferenceRequest
-from eulen.inference.metered import MeteredInference, request_bound
+from eulen.inference.metered import MeteredInference, request_prediction
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
@@ -74,7 +74,7 @@ logger = logging.getLogger(__name__)
 MAX_SOURCE_CHARACTERS: Final = 40_000
 """The most source text one generation is given.
 
-Bounded because the prompt's cost is held before the call (`request_bound`), and because a
+Bounded because the prompt's cost is held before the call (`request_prediction`), and because a
 source longer than this is a whole book, which is a summarisation problem rather than a
 flashcard one."""
 
@@ -233,7 +233,9 @@ async def generate(
         subscription,
         action=Action.WRITER_DRAFT,
         now=now,
-        hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
+        hold=hold_credits(
+            usd_of(request_prediction(metered.credits, metered.client, request, now))
+        ),
     )
     if admission.reservation is None:
         raise refusal_error(admission)

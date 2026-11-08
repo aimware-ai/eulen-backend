@@ -90,7 +90,7 @@ from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.context import Moment, clock_message
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import ceiling_bound, request_bound
+from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
@@ -1112,7 +1112,7 @@ async def _run_monitoring(
             reservation=scrape,
             amount=hold_credits(
                 usd_of(
-                    request_bound(
+                    request_prediction(
                         collaborators.credits, collaborators.client, request, datetime.now(UTC)
                     )
                 )
@@ -1244,9 +1244,10 @@ async def _run_deadline_prep(
     admission = await _hold(
         collaborators,
         subscription,
-        ceiling_bound(
+        predicted_cost(
             collaborators.credits,
             collaborators.client,
+            purpose=Purpose.AGENT_TASK,
             input_tokens=input_bound(
                 count_messages(
                     serialise(

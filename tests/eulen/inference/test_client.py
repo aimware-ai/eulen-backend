@@ -35,9 +35,11 @@ from eulen.inference.client import (
     InferenceRequest,
     ModelNotServedError,
     ProviderBusyError,
+    ProviderConnectionLostError,
     ProviderError,
     ProviderRefusal,
     ProviderRejectedRequestError,
+    ProviderServerError,
     ProviderTimeoutError,
     ReasoningDelta,
     TruncatedCompletionError,
@@ -1285,6 +1287,53 @@ async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> N
 
     assert len(seen) == 3
     assert isinstance(raised.value, ProviderError), "still a transient failure to its caller"
+
+
+async def test_a_connection_that_never_opened_is_retried() -> None:
+    """Nothing reached the provider, so a second attempt cannot be a second bill."""
+    outcomes = iter([httpx.ConnectError("refused"), None])
+
+    async def flaky(_request: httpx.Request) -> httpx.Response:
+        failure = next(outcomes)
+        if failure is not None:
+            raise failure
+        return httpx.Response(200, json=completion_payload())
+
+    client, seen = _counted(flaky, timeout=5.0, retries=2)
+
+    await client.complete(chat())
+
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    "lost", [httpx.ReadError("reset"), httpx.RemoteProtocolError("closed mid-response")]
+)
+async def test_a_connection_lost_after_sending_is_never_sent_again(lost: Exception) -> None:
+    """The provider may have generated and billed it. A second copy would be a bill the ledger
+    could never name (§32.108)."""
+
+    async def dropped(_request: httpx.Request) -> httpx.Response:
+        raise lost
+
+    client, seen = _counted(dropped, timeout=5.0, retries=2)
+
+    with pytest.raises(ProviderConnectionLostError):
+        await client.complete(chat())
+
+    assert len(seen) == 1
+
+
+async def test_a_server_error_is_retried_and_then_reported() -> None:
+    async def failing(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": "down"}, headers={"retry-after-ms": "1"})
+
+    client, seen = _counted(failing, timeout=5.0, retries=2)
+
+    with pytest.raises(ProviderServerError):
+        await client.complete(chat())
+
+    assert len(seen) == 3
 
 
 def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:

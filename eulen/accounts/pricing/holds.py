@@ -57,6 +57,9 @@ from eulen.accounts.pricing.units import charge_credits, hold_credits
 from eulen.accounts.reasoning import reasoning_levels
 
 CALIBRATION_DIRECTORY: Final = Path(__file__).with_name("calibration")
+CALL_SHAPES_DIRECTORY: Final = Path(__file__).with_name("call_shapes")
+"""What each kind of call measured, for the predictions that have no whole-turn record to read
+(§32.108): one file per model, written by `tools.reservation_evidence derive`."""
 
 CALIBRATION_SCHEMA: Final = 1
 """The record's format.
@@ -103,6 +106,9 @@ of the comparison.
 
 HOLD_QUANTILE: Final = Decimal("0.95")
 """The share of measured turns a hold covers without an overrun."""
+
+CHAT_PURPOSE: Final = "chat"
+"""The purpose whose measurements stand in for one no record measured (§32.108)."""
 
 TURN_AUXILIARY_CALLS: Final = 3
 """The internal-level calls one turn can make besides its answer when no calibration says
@@ -322,6 +328,102 @@ def calibration_for(key: ModelKey) -> Calibration | None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class CallShapes:
+    """One model's measured calls, by purpose and reasoning level (§32.108).
+
+    Tokens, never dollars, for `Calibration`'s reason. `*` under a purpose is every level
+    pooled: a purpose whose calls were not recorded with their level, or that is only ever
+    sent at one.
+    """
+
+    key: ModelKey
+    measured_on: str
+    evidence: tuple[str, ...]
+    output_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
+    input_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
+
+
+def _token_table(raw: object, where: str) -> dict[str, dict[str, tuple[int, ...]]]:
+    if not isinstance(raw, dict):
+        raise CalibrationError(f"{where} must map a purpose to its levels.")
+    table: dict[str, dict[str, tuple[int, ...]]] = {}
+    for purpose, levels in raw.items():
+        if not isinstance(levels, dict):
+            raise CalibrationError(f"{where}.{purpose} must map a level to its token counts.")
+        table[str(purpose)] = {}
+        for level, counts in levels.items():
+            if (
+                not isinstance(counts, list)
+                or not counts
+                or not all(isinstance(count, int) and count >= 0 for count in counts)
+            ):
+                raise CalibrationError(f"{where}.{purpose}.{level} must be non-empty counts.")
+            table[str(purpose)][str(level)] = tuple(counts)
+    return table
+
+
+def parse_call_shapes(document: Mapping[str, object]) -> CallShapes:
+    if document.get("schema") != CALIBRATION_SCHEMA:
+        raise CalibrationError(f"Call shapes schema {document.get('schema')!r} is not supported.")
+    evidence = document.get("evidence")
+    measured_on = document.get("measured_on")
+    if not isinstance(measured_on, str) or not isinstance(evidence, list):
+        raise CalibrationError("A call-shape record states when and from what it was measured.")
+    return CallShapes(
+        key=ModelKey(
+            provider=str(document.get("provider")),
+            model=str(document.get("model")),
+            service_tier=str(document.get("service_tier")),
+        ),
+        measured_on=measured_on,
+        evidence=tuple(str(item) for item in evidence),
+        output_tokens=_token_table(document.get("output_tokens"), "output_tokens"),
+        input_tokens=_token_table(document.get("input_tokens"), "input_tokens"),
+    )
+
+
+def call_shapes_path(key: ModelKey) -> Path:
+    """Where `key`'s measured calls live, named as its calibration record is."""
+    return (
+        CALL_SHAPES_DIRECTORY
+        / key.provider
+        / key.service_tier
+        / f"{key.model.replace('/', '--')}.json"
+    )
+
+
+def _read_call_shapes(key: ModelKey) -> CallShapes | None:
+    path = call_shapes_path(key)
+    if not path.exists():
+        return None
+    shapes = parse_call_shapes(json.loads(path.read_text(encoding="utf-8")))
+    if shapes.key != key:
+        raise CalibrationError(f"{path} describes {shapes.key}, not {key}.")
+    return shapes
+
+
+@cache
+def call_shapes_for(key: ModelKey) -> CallShapes | None:
+    """`key`'s measured calls — its own, else those of the model its calibration proxies."""
+    own = _read_call_shapes(key)
+    if own is not None:
+        return own
+    proxy = CALIBRATION_PROXIES.get(key)
+    return None if proxy is None else _read_call_shapes(proxy.measured)
+
+
+def _shape(
+    table: Mapping[str, Mapping[str, tuple[int, ...]]], purpose: str, level: str
+) -> tuple[int, ...] | None:
+    levels = table.get(purpose)
+    return None if levels is None else levels.get(level, levels.get("*"))
+
+
+def _token_quantile(counts: Sequence[int]) -> int:
+    return int(quantile([Decimal(count) for count in counts], HOLD_QUANTILE))
+
+
 def serving_configuration(settings: AppSettings) -> dict[str, Any]:
     """Everything besides the model's own behaviour that decides a turn's tokens.
 
@@ -442,6 +544,29 @@ class HoldPolicy:
         """A turn's post-turn retention in whole credits."""
         return hold_credits(self.retention_usd(price, calibration_for(price.key)))
 
+    def predicted_output(self, price: ModelPrice, purpose: str, level: str, *, cap: int) -> int:
+        """The output a `purpose` call at `level` is predicted to write: the 95th percentile of
+        those measured, never above the `cap` it is sent with (§32.108).
+
+        A purpose no record measured is predicted from a chat answer at the same level, the
+        nearest thing that was. A model with no record at all holds its `cap`: larger, and
+        refunded all the same, as a turn with no calibration is held at its hard bounds.
+        """
+        shapes = call_shapes_for(price.key)
+        if shapes is None:
+            return cap
+        counts = _shape(shapes.output_tokens, purpose, level)
+        if counts is None:
+            counts = _shape(shapes.output_tokens, CHAT_PURPOSE, level)
+        return cap if counts is None else min(cap, _token_quantile(counts))
+
+    def predicted_input(self, price: ModelPrice, purpose: str, level: str) -> int | None:
+        """The prompt a `purpose` call is predicted to send, for a call whose prompt does not
+        exist yet — a report's synthesis, at the moment its run opens — or `None`."""
+        shapes = call_shapes_for(price.key)
+        counts = None if shapes is None else _shape(shapes.input_tokens, purpose, level)
+        return None if counts is None else _token_quantile(counts)
+
     def typical_turn(self, price: ModelPrice, level: str) -> Decimal | None:
         """The median measured turn at `level`, in credits — what a student is told a turn
         usually costs (§18.8) — or `None` where no calibration measured that level."""
@@ -456,18 +581,23 @@ class HoldPolicy:
 __all__ = [
     "CALIBRATION_DIRECTORY",
     "CALIBRATION_PROXIES",
+    "CALL_SHAPES_DIRECTORY",
     "COST_SETTINGS",
     "HOLD_QUANTILE",
     "Calibration",
     "CalibrationError",
     "CalibrationProxy",
+    "CallShapes",
     "HoldPolicy",
     "TokenShape",
     "calibration_for",
     "calibration_path",
+    "call_shapes_for",
+    "call_shapes_path",
     "committed_records",
     "divergences",
     "parse_calibration",
+    "parse_call_shapes",
     "quantile",
     "serving_configuration",
 ]

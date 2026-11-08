@@ -40,8 +40,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -49,6 +50,7 @@ from typing import Any, Final
 
 import httpx
 import openai
+from instructor.core.exceptions import InstructorRetryException
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.completion_usage import CompletionUsage
@@ -362,6 +364,16 @@ class ProviderTimeoutError(ProviderError):
     """The provider did not answer inside the configured timeout."""
 
 
+class ProviderConnectionLostError(ProviderError):
+    """The connection ended after the request had left (§32.108).
+
+    **The provider may have generated and billed this call**, exactly as with a timeout: the
+    request was delivered and nobody saw how it ended. So it is never retried, and it is
+    recorded at its bound rather than at nothing. A connection that could not be opened at
+    all is the plain `ProviderError`: that request was never sent.
+    """
+
+
 class ProviderServerError(ProviderError):
     """The provider answered `5xx`, or the SDK failed the call with no status to read.
 
@@ -418,6 +430,19 @@ def _declared_levels(model: Any) -> tuple[str, ...] | None:
     if not isinstance(levels, list) or not all(isinstance(level, str) for level in levels):
         return None
     return tuple(levels)
+
+
+class HoldExhaustedError(InferenceError):
+    """A stepped action's next step could not be held: the source it draws cannot afford
+    that step's bound (§18.5). The action ends its steps there — never mid-call."""
+
+
+class CostCeilingReachedError(HoldExhaustedError):
+    """A call was not made: its worst case does not fit the student's 31-day ceiling (§32.108).
+
+    A `HoldExhaustedError` so that a stepped action ends its steps the way it does when a
+    window runs out, and writes its report from what it has.
+    """
 
 
 class ReasoningLevelsNotServedError(InferenceError):
@@ -859,6 +884,51 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+_NEVER_SENT: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+"""The transport failures that happen before a request exists on the wire."""
+
+_RETRY_BASE_SECONDS: Final = 0.5
+_RETRY_CEILING_SECONDS: Final = 8.0
+_RETRY_AFTER_CEILING_SECONDS: Final = 60.0
+"""The SDK's own schedule (`openai._constants`): the retries that used to be left to it."""
+
+
+def _root_failure(error: BaseException) -> BaseException:
+    """The provider error beneath `instructor`'s wrapper, or `error` itself."""
+    cause = error.__cause__
+    return cause if isinstance(error, InstructorRetryException) and cause is not None else error
+
+
+def may_retry(error: BaseException) -> bool:
+    """Whether a failed attempt can be sent again without having been paid for (§32.108).
+
+    **A retry is only free when the first attempt certainly cost nothing.** A `429`, a `5xx`,
+    or a connection that could not be opened ended without a completion. A connection lost
+    after the request left did not: the provider may have generated the answer and billed it,
+    and a second copy would be a second bill the ledger could never name. The SDK's own retry
+    could not tell the two apart, which is why this replaced it.
+    """
+    root = _root_failure(error)
+    if isinstance(root, openai.APITimeoutError):
+        return False
+    if isinstance(root, openai.APIConnectionError):
+        return isinstance(root.__cause__, _NEVER_SENT)
+    if isinstance(root, openai.APIStatusError):
+        return root.status_code in (408, 409, 429) or root.status_code >= 500
+    return False
+
+
+def _retry_delay(attempt: int, error: BaseException) -> float:
+    root = _root_failure(error)
+    if isinstance(root, openai.APIStatusError):
+        after = _retry_after_seconds(root)
+        if after is not None and 0 < after <= _RETRY_AFTER_CEILING_SECONDS:
+            return float(after)
+    # `random` is right here: this spreads retries out, and decides nothing about security.
+    jitter = 1 - 0.25 * random.random()
+    return float(min(_RETRY_BASE_SECONDS * 2**attempt, _RETRY_CEILING_SECONDS) * jitter)
+
+
 def translate(
     error: Exception,
     *,
@@ -897,7 +967,9 @@ def translate(
     if isinstance(error, openai.APITimeoutError):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
     if isinstance(error, openai.APIConnectionError):
-        return ProviderError("The provider endpoint could not be reached.")
+        if isinstance(error.__cause__, _NEVER_SENT):
+            return ProviderError("The provider endpoint could not be reached.")
+        return ProviderConnectionLostError("The connection ended before the provider answered.")
     if isinstance(error, openai.APIStatusError):
         status = error.status_code
         request_id = _request_id_of(error)
@@ -936,7 +1008,9 @@ def translate(
     if isinstance(error, httpx.TimeoutException):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
     if isinstance(error, httpx.HTTPError):
-        return ProviderError("The provider connection failed before the response was complete.")
+        return ProviderConnectionLostError(
+            "The provider connection failed before the response was complete."
+        )
     return ProviderServerError("The provider call failed.")
 
 
@@ -967,6 +1041,7 @@ def failure_of(failure: InferenceError) -> tuple[ErrorCode, FailureCause]:
         (InferenceNotConfiguredError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.NOT_CONFIGURED),
         (CredentialError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CREDENTIAL),
         (EmptyResponseError, ErrorCode.EMPTY_RESPONSE, FailureCause.EMPTY_RESPONSE),
+        (CostCeilingReachedError, ErrorCode.COST_CEILING_REACHED, FailureCause.COST_CEILING),
         (ProviderTimeoutError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.TIMEOUT),
         (ProviderBusyError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.BUSY),
         (ProviderRejectedRequestError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.REJECTED),
@@ -1058,6 +1133,7 @@ class InferenceClient:
         client — passes none.
         """
         self._base_url = base_url
+        self._max_retries = max_retries
         self._model = model
         self._credential = credential
         self._timeout = timeout_seconds
@@ -1086,7 +1162,9 @@ class InferenceClient:
                 # holds.
                 api_key=self._resolve_async,
                 timeout=timeout_seconds,
-                max_retries=max_retries,
+                # Retried by `attempts`, which can tell a call that cost nothing from one
+                # that may have been billed.
+                max_retries=0,
                 http_client=http_client,
             )
 
@@ -1222,6 +1300,18 @@ class InferenceClient:
         self._credential.resolve()
         return self.payload(request)
 
+    async def attempts[T](self, send: Callable[[], Awaitable[T]]) -> T:
+        """Make one provider call, sending it again only where `may_retry` says that is free."""
+        attempt = 0
+        while True:
+            try:
+                return await send()
+            except (openai.OpenAIError, InstructorRetryException) as error:
+                if attempt >= self._max_retries or not may_retry(error):
+                    raise
+                await asyncio.sleep(_retry_delay(attempt, error))
+                attempt += 1
+
     async def complete(self, request: InferenceRequest) -> Completion:
         """One non-streamed call.
 
@@ -1232,8 +1322,10 @@ class InferenceClient:
         body = self.prepare(request)
         try:
             async with asyncio.timeout(self._timeout):
-                response: ChatCompletion = await self.sdk.chat.completions.create(
-                    stream=False, timeout=self.transport_timeout, **body
+                response: ChatCompletion = await self.attempts(
+                    lambda: self.sdk.chat.completions.create(
+                        stream=False, timeout=self.transport_timeout, **body
+                    )
                 )
         except TimeoutError as expired:
             raise ProviderTimeoutError(
@@ -1320,9 +1412,12 @@ class InferenceClient:
             # that never ends fails as a timeout rather than never failing at all.
             try:
                 async with asyncio.timeout_at(deadline):
-                    chunks = await self.sdk.chat.completions.create(
-                        stream=True, stream_options={"include_usage": True}, **body
+                    opened: AsyncStream[ChatCompletionChunk] = await self.attempts(
+                        lambda: self.sdk.chat.completions.create(
+                            stream=True, stream_options={"include_usage": True}, **body
+                        )
                     )
+                chunks = opened
             except TimeoutError as expired:
                 raise ProviderTimeoutError(
                     "The provider did not answer within the configured deadline."
@@ -1469,10 +1564,14 @@ class InferenceClient:
         self._credential.resolve()
         try:
             if dimensions is None:
-                response = await self.sdk.embeddings.create(model=model, input=list(texts))
+                response = await self.attempts(
+                    lambda: self.sdk.embeddings.create(model=model, input=list(texts))
+                )
             else:
-                response = await self.sdk.embeddings.create(
-                    model=model, input=list(texts), dimensions=dimensions
+                response = await self.attempts(
+                    lambda: self.sdk.embeddings.create(
+                        model=model, input=list(texts), dimensions=dimensions
+                    )
                 )
         except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(error) from error

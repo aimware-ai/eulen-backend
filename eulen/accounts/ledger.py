@@ -32,16 +32,17 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from eulen.accounts.metering import (
     ACTION_POOL,
@@ -49,6 +50,7 @@ from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
     Attribution,
+    CallExposure,
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
@@ -536,6 +538,7 @@ async def settle(
     reservation: Reservation,
     retained_credits: Decimal,
     at: datetime,
+    unresolved: Collection[uuid.UUID] = (),
 ) -> Settlement | None:
     """Charge an action exactly what its student lines cost (§18.6).
 
@@ -543,6 +546,9 @@ async def settle(
     out of the hold like the charge is; every other action passes zero. The bucket movement
     is the difference between what was held and what is now spoken for, in either
     direction, and is returned for the caller to apply.
+
+    `unresolved` names the action's calls that left and never reported at all — the cost
+    nobody can see — so what they could have cost stays on the record (`take_exposures`).
 
     Returns `None` when the action is not open — a settlement delivered twice, or after a
     release. Idempotent rather than an error, because §24.3 assumes at-least-once execution.
@@ -565,6 +571,10 @@ async def settle(
     returned = max(Decimal(0), held - committed)
     debited = max(Decimal(0), committed - held)
     overrun = max(Decimal(0), charged - held)
+
+    lost = _unresolved_of(await take_exposures(session, reservation.id), unresolved)
+    if lost > 0:
+        entry.unaccounted_credits = lost
 
     entry.status = LedgerStatus.SETTLED
     entry.charged_credits = charged
@@ -609,6 +619,7 @@ async def release(
     reservation: Reservation,
     at: datetime,
     unaccounted: bool = False,
+    unresolved: Collection[uuid.UUID] = (),
 ) -> Decimal:
     """Return the whole hold of an action that did not complete for a reason not the
     student's (§18.5, §20.5), and record what Eulen absorbed for it.
@@ -651,10 +662,18 @@ async def release(
     entry.overrun_credits = Decimal(0)
     entry.real_cost_usd = Decimal(0)
     entry.absorbed_usd = platform.usd
+    exposures = await take_exposures(session, reservation.id)
+    lost = _unresolved_of(exposures, unresolved)
+    # A swept hold may have had a call in flight bigger than anything it held: a hold is a
+    # prediction, and what a call can cost is its exposure.
     entry.unaccounted_credits = (
-        max(Decimal(0), entry.held_credits - platform.credits.quantize(_CREDIT_QUANTUM))
+        max(
+            Decimal(0),
+            entry.held_credits - platform.credits.quantize(_CREDIT_QUANTUM),
+            sum(exposures.values(), Decimal(0)),
+        )
         if unaccounted
-        else None
+        else (lost if lost > 0 else None)
     )
     entry.settled_at = at
     entry.retention_closed_at = at
@@ -815,21 +834,38 @@ async def cost_since(session: AsyncSession, user_id: uuid.UUID, *, since: dateti
     """Credits' worth of real cost this student caused since `since`, whoever bore it (§32.107).
 
     Student and Eulen lines alike, because a failed call Eulen absorbed was paid for all the
-    same. Lines funded by purchased credits are left out: the student paid for those.
+    same. What the student's own purchased credits paid for is left out — and only that: an
+    Eulen line on a purchased-credit action is still Eulen's money.
+
+    Two costs have no line and count all the same: `unaccounted_credits`, the bound on calls
+    nobody saw the end of, and an overrun on a purchased-credit action, which a balance that
+    was already too small cannot have paid for.
     """
-    total = await session.scalar(
+    lines = await session.scalar(
         select(func.coalesce(func.sum(LedgerLine.credits), 0))
         .join(
             CreditLedgerEntry,
             CreditLedgerEntry.reservation_id == LedgerLine.reservation_id,
         )
-        .where(
-            LedgerLine.user_id == user_id,
-            LedgerLine.occurred_at >= since,
-            CreditLedgerEntry.from_overage.is_not(True),
-        )
+        .where(LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since, _borne_by_eulen())
     )
-    return Decimal(total or 0)
+    row = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(CreditLedgerEntry.unaccounted_credits), 0),
+                func.coalesce(
+                    func.sum(CreditLedgerEntry.overrun_credits).filter(
+                        CreditLedgerEntry.from_overage.is_(True)
+                    ),
+                    0,
+                ),
+            ).where(
+                CreditLedgerEntry.user_id == user_id,
+                CreditLedgerEntry.settled_at >= since,
+            )
+        )
+    ).one()
+    return Decimal(lines or 0) + Decimal(row[0]) + Decimal(row[1])
 
 
 async def oldest_cost_at(
@@ -838,11 +874,169 @@ async def oldest_cost_at(
     """When the oldest line still inside the ceiling's period happened: the earliest instant
     the rolling total can fall (§18.8's obligation to say when)."""
     found: datetime | None = await session.scalar(
-        select(func.min(LedgerLine.occurred_at)).where(
-            LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since
+        select(func.min(LedgerLine.occurred_at))
+        .join(
+            CreditLedgerEntry,
+            CreditLedgerEntry.reservation_id == LedgerLine.reservation_id,
         )
+        .where(LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since, _borne_by_eulen())
     )
     return found
+
+
+def _borne_by_eulen() -> ColumnElement[bool]:
+    """A ledger line the student's purchased credits did not pay for."""
+    return or_(
+        CreditLedgerEntry.from_overage.is_not(True),
+        LedgerLine.attribution == Attribution.PLATFORM,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OpenCost:
+    """What one unfinished action can still cost (§32.108)."""
+
+    held: Decimal = Decimal(0)
+    recorded: Decimal = Decimal(0)
+    exposed: Decimal = Decimal(0)
+    from_overage: bool = False
+
+    @property
+    def committed(self) -> Decimal:
+        """The larger of what it still holds and what its calls in flight can cost.
+
+        **The larger, not the sum**, because a hold pays for the action's calls: adding the two
+        would count the same call twice. An action that holds at its bound (an upload's pages)
+        is covered by its hold, and one that holds a prediction (a turn) by its calls in
+        flight. What purchased credits hold is the student's own money, so it counts for
+        nothing; a call Eulen pays for on such an action still counts, as an exposure.
+        """
+        unspent = Decimal(0) if self.from_overage else max(Decimal(0), self.held - self.recorded)
+        return max(unspent, self.exposed)
+
+
+async def open_costs(session: AsyncSession, user_id: uuid.UUID) -> dict[uuid.UUID, OpenCost]:
+    """Every action of this student's that can still cost something, by reservation.
+
+    An action already settled appears only while a call of its own is in flight — a turn's
+    memory judge — and a dead process's rows count until the sweep closes them: unaccounted
+    money is not less owed for being unwatched, so nothing here filters by age.
+    """
+    rows = (
+        await session.execute(
+            select(
+                CreditLedgerEntry.reservation_id,
+                CreditLedgerEntry.held_credits,
+                CreditLedgerEntry.from_overage,
+            ).where(
+                CreditLedgerEntry.user_id == user_id,
+                CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
+            )
+        )
+    ).all()
+    exposed = {
+        reservation: Decimal(total)
+        for reservation, total in await session.execute(
+            select(CallExposure.reservation_id, func.sum(CallExposure.credits))
+            .where(CallExposure.user_id == user_id)
+            .group_by(CallExposure.reservation_id)
+        )
+    }
+    recorded: dict[uuid.UUID, Decimal] = {}
+    if rows:
+        recorded = {
+            reservation: Decimal(total)
+            for reservation, total in await session.execute(
+                select(LedgerLine.reservation_id, func.sum(LedgerLine.credits))
+                .where(LedgerLine.reservation_id.in_([row[0] for row in rows]))
+                .group_by(LedgerLine.reservation_id)
+            )
+        }
+    costs = {
+        reservation: OpenCost(
+            held=held,
+            recorded=recorded.get(reservation, Decimal(0)),
+            exposed=exposed.get(reservation, Decimal(0)),
+            from_overage=from_overage,
+        )
+        for reservation, held, from_overage in rows
+    }
+    for reservation, total in exposed.items():
+        costs.setdefault(reservation, OpenCost(exposed=total))
+    return costs
+
+
+async def open_exposure(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    reservation_id: uuid.UUID,
+    credits_bound: Decimal,
+) -> uuid.UUID:
+    """Record what a call about to leave can cost at most. Does not commit (§32.108)."""
+    exposure = CallExposure(
+        user_id=user_id,
+        reservation_id=reservation_id,
+        credits=credits_bound.quantize(_CREDIT_QUANTUM),
+    )
+    session.add(exposure)
+    await session.flush()
+    return exposure.id
+
+
+async def close_exposures(session: AsyncSession, identifiers: Collection[uuid.UUID]) -> None:
+    """Forget calls whose real cost is on the ledger, or that are known to have cost nothing."""
+    if identifiers:
+        await session.execute(delete(CallExposure).where(CallExposure.id.in_(identifiers)))
+
+
+async def take_exposures(
+    session: AsyncSession, reservation_id: uuid.UUID
+) -> dict[uuid.UUID, Decimal]:
+    """Remove an action's remaining exposures as it closes, and say what they were."""
+    taken = await session.execute(
+        delete(CallExposure)
+        .where(CallExposure.reservation_id == reservation_id)
+        .returning(CallExposure.id, CallExposure.credits)
+    )
+    return {identifier: Decimal(amount) for identifier, amount in taken}
+
+
+def _unresolved_of(
+    exposures: Mapping[uuid.UUID, Decimal], unresolved: Collection[uuid.UUID]
+) -> Decimal:
+    return sum((exposures[item] for item in unresolved if item in exposures), Decimal(0))
+
+
+async def expire_exposures(session: AsyncSession, *, opened_before: datetime) -> int:
+    """Turn exposures a dead process left on closed actions into recorded unknowns (§32.108).
+
+    A call running against an action that has already closed — post-turn work, whose turn has
+    settled — has no hold for the stranded-hold sweep to find. What it could have cost moves to
+    the action's `unaccounted_credits`, and only on a closed action: an open one is still
+    somebody's, and is the sweep's to close.
+    """
+    rows = (
+        await session.execute(
+            select(CallExposure.id, CallExposure.reservation_id, CallExposure.credits)
+            .join(
+                CreditLedgerEntry,
+                CreditLedgerEntry.reservation_id == CallExposure.reservation_id,
+            )
+            .where(
+                CallExposure.created_at < opened_before,
+                CreditLedgerEntry.status.not_in((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
+            )
+            .with_for_update(of=CallExposure, skip_locked=True)
+        )
+    ).all()
+    for identifier, reservation_id, amount in rows:
+        entry = await entry_for(session, reservation_id, lock=True)
+        if entry is not None:
+            entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + amount
+        await session.execute(delete(CallExposure).where(CallExposure.id == identifier))
+    await session.flush()
+    return len(rows)
 
 
 async def running_bound(
@@ -872,7 +1066,7 @@ async def running_bound(
                 and_(
                     CreditLedgerEntry.status == LedgerStatus.SETTLED,
                     CreditLedgerEntry.retained_credits.is_not(None),
-                    CreditLedgerEntry.retention_charged_credits.is_(None),
+                    CreditLedgerEntry.retention_closed_at.is_(None),
                 ),
             ),
         )
@@ -965,6 +1159,7 @@ __all__ = [
     "ComputePurpose",
     "Line",
     "ModelCall",
+    "OpenCost",
     "Purpose",
     "Reservation",
     "RetentionCharge",
@@ -973,11 +1168,15 @@ __all__ = [
     "absorbed_since",
     "admit",
     "charge_retention",
+    "close_exposures",
     "close_retention",
     "entry_for",
+    "expire_exposures",
     "extend_hold",
     "in_flight",
     "lock_account",
+    "open_costs",
+    "open_exposure",
     "open_reservation",
     "release",
     "reservation_for",
@@ -985,6 +1184,7 @@ __all__ = [
     "retentions_due",
     "settle",
     "stranded",
+    "take_exposures",
     "void_reservation",
     "write_lines",
 ]

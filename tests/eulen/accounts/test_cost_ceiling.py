@@ -126,42 +126,6 @@ async def test_a_failure_eulen_absorbed_counts_against_the_ceiling(
     assert (await reserve(metering, plan(student), now, "1")).refusal is Refusal.COST_CEILING
 
 
-async def test_what_is_still_running_counts_at_its_worst_case(
-    metering: CreditService, database: Database, student: uuid.UUID
-) -> None:
-    now = datetime.now(UTC)
-    message_at_worst = metering._unfinished_bounds(metering.model_price(now))[0]
-    await spent(database, student, cap(metering, Tier.PLUS, now) - message_at_worst, at=now)
-    async with database.session() as session:
-        session.add(
-            CreditLedgerEntry(
-                user_id=student,
-                reservation_id=uuid.uuid4(),
-                action=Action.REASONING_MESSAGE,
-                pool=Pool.GENERAL,
-                status=LedgerStatus.RESERVED,
-                held_credits=Decimal(10),
-                from_overage=False,
-            )
-        )
-
-    assert (await reserve(metering, plan(student), now, "1")).refusal is Refusal.COST_CEILING
-
-
-async def test_a_message_is_checked_at_its_worst_case_not_its_hold(
-    metering: CreditService, database: Database, student: uuid.UUID
-) -> None:
-    now = datetime.now(UTC)
-    worst = metering._unfinished_bounds(metering.model_price(now))[0]
-    await spent(database, student, cap(metering, Tier.PLUS, now) - worst + Decimal(1), at=now)
-
-    refused = await metering.reserve(
-        plan(student), action=Action.REASONING_MESSAGE, now=now, reasoning_level="high"
-    )
-
-    assert refused.refusal is Refusal.COST_CEILING
-
-
 async def test_the_ceiling_rolls_with_31_days(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:

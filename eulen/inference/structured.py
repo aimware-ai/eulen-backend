@@ -205,11 +205,13 @@ class StructuredOutput:
             # Bounded from outside, as `InferenceClient.complete` is, so a timed-out request
             # is never re-sent while the provider may still be generating it.
             async with asyncio.timeout(self._client.request_timeout):
-                value, completion = await self._patched().chat.completions.create_with_completion(
-                    response_model=response_model,
-                    max_retries=0,
-                    timeout=self._client.transport_timeout,
-                    **body,
+                value, completion = await self._client.attempts(
+                    lambda: self._patched().chat.completions.create_with_completion(
+                        response_model=response_model,
+                        max_retries=0,
+                        timeout=self._client.transport_timeout,
+                        **body,
+                    )
                 )
         except TimeoutError as expired:
             raise ProviderTimeoutError(
@@ -226,6 +228,11 @@ class StructuredOutput:
                 request, response_model, discarded=(), on_discarded=on_discarded
             )
         except InstructorRetryException as invalid:
+            # `instructor` wraps a provider failure in the same exception as an answer that
+            # did not validate. A provider failure is not an attempt that was thrown away:
+            # nothing came back to discard, and the caller degrades on what it really is.
+            if isinstance(invalid.__cause__, openai.OpenAIError):
+                raise translate(invalid.__cause__) from invalid
             # The route accepted the mode and the answer did not validate. That attempt's
             # tokens were spent and thrown away — platform cost, not the student's.
             discarded = _discarded_usage(invalid)

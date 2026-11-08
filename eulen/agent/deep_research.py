@@ -132,8 +132,8 @@ from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import (
     HoldExhaustedError,
-    ceiling_bound,
-    request_bound,
+    predicted_cost,
+    request_prediction,
 )
 from eulen.inference.metered import (
     Turn as MeteredTurn,
@@ -278,16 +278,21 @@ def synthesis_reserve(
 ) -> Decimal:
     """What a run keeps aside for its report from the first step (§12.3).
 
-    The synthesis at its hard bound: its whole input at the context budget and its full
-    output cap. A real synthesis reads the run's transcript and the passages it gathered —
-    at most `deep_research_search_result_budget` of them — so the budget is a ceiling it
-    never approaches, and the difference is refunded when the run settles.
+    The prediction of a report (§32.108): what syntheses have measurably read and written. Its
+    prompt does not exist yet, so its size is the measured one, and only where nothing was
+    measured the context budget — a ceiling a real synthesis never approaches, since it reads
+    at most `deep_research_search_result_budget` passages. Refunded when the run settles.
     """
-    return ceiling_bound(
+    effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels)
+    measured = metering.predicted_input(Purpose.DEEP_RESEARCH_SYNTHESIS.value, effort, at)
+    return predicted_cost(
         metering,
         client,
-        input_tokens=metering.settings.context_budget_tokens,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels),
+        input_tokens=(
+            measured if measured is not None else metering.settings.context_budget_tokens
+        ),
+        purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
+        effort=effort,
         at=at,
     )
 
@@ -310,7 +315,7 @@ def opening_hold(
     thread's conversation, where one travels with the run, is part of what the plan reads and
     so part of what the hold must cover.
     """
-    plan = request_bound(
+    plan = request_prediction(
         metering, client, _planning_request(language, query, dial, client.levels, context), at
     )
     return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
@@ -1325,6 +1330,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
                 message_id = message.id
@@ -1385,6 +1391,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
                 report_back = await _report_origin(session, self.checkpoint.origin, "failed", None)

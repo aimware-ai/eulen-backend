@@ -520,10 +520,10 @@ class AppSettings(BaseSettings):
     """Provider-side retries on a transient failure, before the turn fails (§20.5).
 
     §18.9's Group B classifies the retry as **platform cost**: a student is not charged
-    for Eulen retrying its own provider. A rejected or dropped attempt returns no
-    `usage` block, so there is nothing to record against it — the cost is real on the
-    provider's side and unmeasurable on this one, which is why the register lists it
-    rather than the ledger."""
+    for Eulen retrying its own provider. Only an attempt that certainly cost nothing is
+    retried — a `429`, a `5xx`, a connection that could not be opened (`client.may_retry`).
+    One whose connection was lost after the request left may have been billed, so it ends
+    the call and is recorded at its bound (§32.108)."""
 
     inference_stream_deadline_seconds: float = Field(default=1_800.0, gt=0.0)
     """A total bound on one streamed generation (§20.5), which nothing else provides.

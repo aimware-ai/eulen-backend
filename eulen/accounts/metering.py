@@ -272,6 +272,10 @@ class FailureCause(StrEnum):
     NOT_CONFIGURED = "not_configured"
     """No endpoint or model is configured, so no call was attempted (§32.44)."""
 
+    COST_CEILING = "cost_ceiling"
+    """The call was not made: its worst case did not fit the student's 31-day cost ceiling
+    (§32.108). Nothing reached the provider, so this is a limit rather than an outage."""
+
     UNKNOWN = "unknown"
     """The boundary caught something this taxonomy does not classify. Named rather than
     omitted, so the sum of the other members is never silently short."""
@@ -756,6 +760,39 @@ class CreditLedgerEntry(Base, UserScopedMixin):
 
     retention_closed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the retention's remainder was returned, or null while it is open."""
+
+
+class CallExposure(Base, UserScopedMixin):
+    """`call_exposures`: money a student's action has committed to and the ledger cannot yet
+    name (§32.108).
+
+    **The other half of the 31-day ceiling.** `ledger_lines` says what has been spent; this
+    says what could still be spent by work already under way, at the worst the work can cost.
+    A row is written, under the student's admission lock, before a provider call leaves, and
+    it is gone once the call's real cost is on the ledger — so at every instant the sum of the
+    two is an upper bound on what the student has cost, and a call that would take that sum
+    past the ceiling is never made.
+
+    **A row per call rather than a column on the action**, because one action can have several
+    calls in flight (Council's takes), a call can outlive the action's own settlement (the
+    memory judge runs against a turn already settled), and a call whose process died has to
+    be findable on its own to be turned into a recorded unknown.
+    """
+
+    __tablename__ = "call_exposures"
+    __table_args__ = (
+        Index("ix_call_exposures_reservation_id", "reservation_id"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_call_exposures_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    reservation_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The action this call belongs to. Not a foreign key, for the reason
+    `credit_ledger.reservation_id` is not one."""
+
+    credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
+    """The most this call can cost: its prompt's bound uncached plus its output cap."""
 
 
 class LedgerLine(Base, UserScopedMixin):

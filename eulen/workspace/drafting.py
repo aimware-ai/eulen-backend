@@ -72,7 +72,7 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.client import InferenceRequest
-from eulen.inference.metered import MeteredInference, request_bound
+from eulen.inference.metered import MeteredInference, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
@@ -210,7 +210,9 @@ async def draft_document(
         subscription,
         action=Action.WRITER_DRAFT,
         now=now,
-        hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
+        hold=hold_credits(
+            usd_of(request_prediction(metered.credits, metered.client, request, now))
+        ),
     )
     if admission.reservation is None:
         # Discarded rather than refused, because a credit refusal is not a fact about the

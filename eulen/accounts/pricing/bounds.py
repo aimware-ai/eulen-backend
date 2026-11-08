@@ -38,6 +38,13 @@ INPUT_TOLERANCE: Final = Decimal("1.25")
 overrun. Measured maximum 1.198× (`eval/thinking/runs/`)."""
 
 
+OUTPUT_TOLERANCE: Final = Decimal("1.07")
+"""How far past its `max_tokens` a call is taken to be able to write. Measured maximum 1.063×:
+17,007 output tokens reported against the 16,000 sent, the one such turn in 1,091
+(`eval/thinking/runs/primary.jsonl`, §18.5). Only what guards the cost ceiling uses it; a cap
+sent to the provider is the configured one."""
+
+
 def output_cap(settings: AppSettings, level: str) -> int:
     """The `max_tokens` every call at reasoning `level` carries
     (`config.base.inference_max_output_tokens`, which startup checks covers every level)."""
@@ -53,6 +60,13 @@ def input_bound(estimated_tokens: int) -> int:
         raise ValueError("A token estimate is never negative.")
     return int(
         (Decimal(estimated_tokens) * INPUT_TOLERANCE).to_integral_value(rounding=ROUND_CEILING)
+    )
+
+
+def output_bound(max_output_tokens: int) -> int:
+    """The most output a call sent with `max_tokens` is taken to be able to write."""
+    return int(
+        (Decimal(max_output_tokens) * OUTPUT_TOLERANCE).to_integral_value(rounding=ROUND_CEILING)
     )
 
 
@@ -74,4 +88,12 @@ def billed_minutes(seconds: float) -> int:
     return max(1, math.ceil(seconds / 60))
 
 
-__all__ = ["INPUT_TOLERANCE", "billed_minutes", "call_bound_usd", "input_bound", "output_cap"]
+__all__ = [
+    "INPUT_TOLERANCE",
+    "OUTPUT_TOLERANCE",
+    "billed_minutes",
+    "call_bound_usd",
+    "input_bound",
+    "output_bound",
+    "output_cap",
+]

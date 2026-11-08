@@ -104,7 +104,7 @@ from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceRequest, answer_of
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import ceiling_bound, request_bound
+from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
@@ -201,22 +201,28 @@ def opening_hold(
     at: datetime,
     context: Sequence[WireMessage] = (),
 ) -> Decimal:
-    """What one Council session holds before its first call: all of it, at its bound.
+    """What one Council session holds before its first call: all of it, as predicted (§32.108).
 
     Takes read the shared prefix and one role; each review reads the prefix and every other
-    take, each at most the take's output cap; the synthesis reads the prefix and every take
-    and review. Refunded down to what the session cost. Where the session was grounded in a
-    conversation, its recent messages are part of the shared prefix and so part of the bound.
+    take; the synthesis reads the prefix and every take and review — each take and review at
+    the size such calls have measurably been. Refunded down to what the session cost. Where the
+    session was grounded in a conversation, its recent messages are part of the shared prefix
+    and so part of the prediction. What a call can cost at worst is checked as it leaves.
     """
     panelists = metering.settings.council_panelist_count
     prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
     take_effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial, client.levels)
-    cap = client.max_output_tokens(take_effort)
+    written = metering.predicted_output(
+        Purpose.COUNCIL_TAKE.value,
+        take_effort,
+        cap=client.max_output_tokens(take_effort),
+        at=at,
+    )
 
     total = Decimal(0)
     for index in range(panelists):
-        total += request_bound(
+        total += request_prediction(
             metering,
             client,
             InferenceRequest(
@@ -227,18 +233,20 @@ def opening_hold(
             at,
         )
     review_prompt = (*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others="")))
-    total += panelists * ceiling_bound(
+    total += panelists * predicted_cost(
         metering,
         client,
-        input_tokens=_estimate(review_prompt, metering) + (panelists - 1) * cap,
+        input_tokens=_estimate(review_prompt, metering) + (panelists - 1) * written,
+        purpose=Purpose.COUNCIL_REVIEW,
         effort=take_effort,
         at=at,
     )
     synthesis_prompt = (*prefix, WireMessage.user(SYNTHESIS_INSTRUCTION.format(deliberation="")))
-    total += ceiling_bound(
+    total += predicted_cost(
         metering,
         client,
-        input_tokens=_estimate(synthesis_prompt, metering) + 2 * panelists * cap,
+        input_tokens=_estimate(synthesis_prompt, metering) + 2 * panelists * written,
+        purpose=Purpose.COUNCIL_SYNTHESIS,
         effort=synthesis_effort,
         at=at,
     )
@@ -767,6 +775,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
                 status = "completed"
@@ -819,6 +828,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
         except runs.LeaseLostError:
