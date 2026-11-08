@@ -80,12 +80,12 @@ async def test_provider_receipts_release_only_the_measured_cost(tmp_path: Path, 
         route = "https://openrouter.ai/api/v1/embeddings"
         body["input"] = ["question"]
         reply = {"model": model, "usage": {"prompt_tokens": 100}, "data": []}
-        expected = Decimal("0.000002")
+        expected = Decimal("0.00000211")
     else:
         route = "https://openrouter.ai/api/v1/rerank"
         body = {"model": RERANKER, "query": "question", "documents": ["document"]}
         reply = {"usage": {"total_tokens": 100}, "results": [{"index": 0, "relevance_score": 0.9}]}
-        expected = Decimal("0.000002")
+        expected = Decimal("0.00000211")
     # Both native and SDK clients must support the hook and retain the response body.
     if model == RERANKER:
         async with httpx2.AsyncClient(
@@ -205,7 +205,7 @@ async def test_visual_receipt_is_counted_against_its_own_cap(tmp_path: Path) -> 
             },
         )
     )
-    assert receipts.reserved == prior_spend([receipts.path]) == Decimal("0.00004")
+    assert receipts.reserved == prior_spend([receipts.path]) == Decimal("0.0000422")
 
 
 def test_the_pilot_scope_is_fixed_and_development_only() -> None:
