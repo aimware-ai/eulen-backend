@@ -63,6 +63,13 @@ class Meter:
     own lab, every other model through the gateway — so the provider half of a price key is
     looked up per model: `providers` names the models a provider other than `provider` bills,
     and every other model is billed by `provider`.
+
+    **A model nobody named is billed by whichever of the two accounts the catalog prices it
+    under.** `providers` is built from the configured models, but a model can reach the meter
+    without being one of them — a setting moved after the process wired its meter, or an
+    evaluation pricing a judge. Where `provider` catalogs no rate for such a model and
+    `gateway` does, the gateway bills it; where neither or both do, `provider` does, and an
+    unpriced model still fails as unpriced.
     """
 
     def __init__(
@@ -72,16 +79,33 @@ class Meter:
         provider: str,
         service_tier: str,
         providers: Mapping[str, str] | None = None,
+        gateway: str | None = None,
     ) -> None:
         self._catalog = catalog
         self._provider = provider
         self._service_tier = service_tier
         self._providers = dict(providers or {})
+        self._gateway = gateway
 
     def provider_for(self, model: str) -> str:
         """The account that bills `model`, which is also the spend-fuse account it counts
         against (`credits.CreditService.model_account`)."""
-        return self._providers.get(model, self._provider)
+        named = self._providers.get(model)
+        if named is not None:
+            return named
+        if (
+            self._gateway is not None
+            and not self._catalogs(self._provider, model)
+            and self._catalogs(self._gateway, model)
+        ):
+            return self._gateway
+        return self._provider
+
+    def _catalogs(self, provider: str, model: str) -> bool:
+        key = ModelKey(provider=provider, model=model, service_tier=self._service_tier)
+        return any(
+            isinstance(entry, ModelPrice) and entry.key == key for entry in self._catalog.entries
+        )
 
     def key(self, model: str) -> ModelKey:
         return ModelKey(

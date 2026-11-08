@@ -254,3 +254,22 @@ def test_a_reranker_catalogued_as_another_kind_is_refused() -> None:
     [problem] = configuration_problems(settings, default_catalog(), NOW)
 
     assert "catalogued as embedding, not reranking" in problem
+
+
+def test_a_model_nobody_named_is_billed_where_the_catalog_prices_it() -> None:
+    """A model missing from `providers` goes to the gateway only where the inference provider
+    prices nothing for it and the gateway does; otherwise the inference provider bills it."""
+    unnamed = Meter(
+        default_catalog(), provider="deepseek", service_tier="standard", gateway="openrouter"
+    )
+    assert unnamed.provider_for(EMBEDDER) == "openrouter"
+    assert unnamed.provider_for(CHAT) == "deepseek"
+    assert unnamed.provider_for("a-model-nobody-prices") == "deepseek"
+    assert unnamed.model_price(EMBEDDER, NOW).key.provider == "openrouter"
+    # Without a gateway named, nothing moves: an unnamed model stays the inference provider's.
+    assert (
+        Meter(default_catalog(), provider="deepseek", service_tier="standard").provider_for(
+            EMBEDDER
+        )
+        == "deepseek"
+    )

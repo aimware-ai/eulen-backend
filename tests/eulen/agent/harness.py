@@ -466,7 +466,7 @@ def passage(label: str, *, document: uuid.UUID | None = None, size: int = 300) -
     )
 
 
-EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
 
 
 _EMBEDDING_DIMENSION = 64

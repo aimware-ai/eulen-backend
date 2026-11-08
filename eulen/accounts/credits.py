@@ -445,7 +445,8 @@ class CreditService:
         """Admit or refuse one metered action, holding `hold` credits (§18.5).
 
         A chat message holds its `reasoning_level`'s measured 95th-percentile turn when `hold` is
-        not given (`eulen.accounts.pricing.holds`); every other action states its hold, because only
+        not given (`eulen.accounts.pricing.holds`), the configured default level's where none is
+        stated; every other action states its hold, because only
         the caller knows the work it is about to bound — a web search's exact vendor price,
         Council's nine calls, Deep Research's first step and its report.
 
@@ -477,7 +478,7 @@ class CreditService:
             if action is not Action.REASONING_MESSAGE:
                 raise ValueError(f"{action.value} states its hold; only a message has a default.")
             if reasoning_level is None:
-                raise ValueError("A message's default hold is its reasoning level's turn.")
+                reasoning_level = self._settings.inference_default_reasoning_level
             hold = self.turn_hold(reasoning_level, now)
         if hold <= 0:
             raise ValueError("A hold is positive: an action that costs nothing is not metered.")

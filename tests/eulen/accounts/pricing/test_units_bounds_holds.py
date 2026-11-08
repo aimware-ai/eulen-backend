@@ -148,11 +148,43 @@ def test_the_shipped_calibration_record_still_loads() -> None:
     assert len(calibration.post_turn) == 324
 
 
-def test_the_served_model_has_no_calibration_yet() -> None:
-    """Re-measurement is on hold (founder, 2026-11-07), so the served model is held at its
-    hard bounds — larger, refunded, and correct from the first turn."""
-    assert calibration_for(CHAT) is None
+def test_the_served_model_is_held_from_its_declared_proxy() -> None:
+    """Re-measurement is on hold (founder, 2026-11-07) and the hard bounds exceed every tier's
+    five-hour window at DeepSeek's prices, so the served model is held from the measured record
+    of an earlier checkpoint, each level mapped onto the turn whose wire effort it shares (§32.106).
+    A model with neither a record nor a proxy still has no calibration."""
+    proxied = calibration_for(CHAT)
+    measured = calibration_for(MEASURED)
+    assert proxied is not None and measured is not None
+    assert proxied.key == CHAT
+    assert set(proxied.turns) == set(reasoning_levels(load_settings(Environment.TEST)).levels)
+    assert proxied.turns["high"] == measured.turns["medium"]  # both sent `high` on the wire
+    assert proxied.turns["max"] == measured.turns["high"]  # both sent `max`
+    assert proxied.turns["none"] == proxied.turns["low"] == measured.turns["low"]
+    assert proxied.post_turn == measured.post_turn
+    assert proxied.inputs == measured.inputs
     assert calibration_for(ModelKey("deepseek", "a-later-model", "standard")) is None
+
+
+def test_a_proxied_default_turn_fits_the_smallest_window() -> None:
+    """The point of the proxy: a default turn and its retention fit Idle's five-hour window."""
+    settings = load_settings(Environment.TEST)
+    policy = HoldPolicy(settings)
+    level = settings.inference_default_reasoning_level
+    assert policy.turn(_price(), level) + policy.retention(_price()) <= Decimal(
+        str(settings.credits_idle_5h)
+    )
+
+
+def test_a_proxy_onto_a_level_its_record_lacks_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    broken = holds.CalibrationProxy(measured=MEASURED, levels={"high": "xhigh"}, reason="test")
+    monkeypatch.setattr(holds, "CALIBRATION_PROXIES", {CHAT: broken})
+    holds.calibration_for.cache_clear()
+    try:
+        with pytest.raises(holds.CalibrationError, match="lacks"):
+            calibration_for(CHAT)
+    finally:
+        holds.calibration_for.cache_clear()
 
 
 def test_the_quantile_is_the_nearest_rank() -> None:
@@ -261,7 +293,7 @@ def test_the_typical_turn_is_the_median_and_below_the_hold() -> None:
         assert typical is not None
         assert typical <= policy.turn(price, level)
     assert policy.typical_turn(price, "max") is None, "a level the record never measured"
-    assert policy.typical_turn(_price(), "low") is None, "the served model has no record"
+    assert policy.typical_turn(_price(), "low") is not None, "the served model's proxy measured it"
 
 
 # ------------------------------------------------------ a malformed calibration ---

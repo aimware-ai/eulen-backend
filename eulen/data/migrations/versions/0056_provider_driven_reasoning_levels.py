@@ -117,14 +117,10 @@ def _recreate_credit_action(replacement: postgresql.ENUM, rewrite: str) -> None:
 
 def upgrade() -> None:
     for column in ("reasoning_default", "council_reasoning_default"):
-        op.alter_column("users", column, server_default=None)
-        op.alter_column(
-            "users",
-            column,
-            type_=sa.Text(),
-            nullable=True,
-            postgresql_using="NULL::text",
-        )
+        # Default and NOT NULL go first: the type change writes NULL into every row, which a
+        # NOT NULL column refuses wherever a user row exists.
+        op.alter_column("users", column, server_default=None, nullable=True)
+        op.alter_column("users", column, type_=sa.Text(), postgresql_using="NULL::text")
     _REASONING_TEMPERATURE.drop(op.get_bind(), checkfirst=False)
 
     _recreate_credit_action(_CREDIT_ACTION_AFTER, _TO_ONE_ACTION)

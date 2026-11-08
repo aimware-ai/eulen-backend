@@ -43,6 +43,7 @@ def meter_for(settings: AppSettings, catalog: PriceCatalog) -> Meter:
         provider=settings.inference_provider,
         service_tier=settings.inference_service_tier,
         providers=gateway_models(settings),
+        gateway=settings.model_gateway_provider,
     )
 
 
