@@ -123,7 +123,9 @@ def build_inference_client(
     )
 
 
-def build_gateway_client(settings: AppSettings) -> InferenceClient:
+def build_gateway_client(
+    settings: AppSettings, *, http_client: httpx.AsyncClient | None = None
+) -> InferenceClient:
     """The model gateway's client: every model besides the chat model (§9.1).
 
     The same client type, so every rule §9.3 requires of a provider call — the capability
@@ -145,6 +147,7 @@ def build_gateway_client(settings: AppSettings) -> InferenceClient:
         attachment_byte_budget=settings.inference_attachment_byte_budget,
         max_output_tokens={},
         context_window_tokens=settings.inference_context_window_tokens,
+        http_client=http_client,
     )
 
 
@@ -211,7 +214,7 @@ def build_inference_runtime(
         ),
         admission=admission,
         tools=ToolRegistry(),
-        gateway=build_gateway_client(settings),
+        gateway=build_gateway_client(settings, http_client=http_client),
     )
 
 
