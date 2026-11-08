@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from config.base import AppSettings
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.inference import runtime as inference_runtime
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.knowledge.external.pacing import KNOWN_VENDORS
@@ -72,6 +73,7 @@ def recorded_route(
             ),
             context_window_tokens=settings.inference_context_window_tokens,
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            levels=reasoning_levels(settings),
         )
 
     monkeypatch.setattr(inference_runtime, "build_inference_client", build)

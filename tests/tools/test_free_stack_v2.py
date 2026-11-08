@@ -67,6 +67,7 @@ def keyed(settings: AppSettings) -> AppSettings:
             "semantic_scholar_api_key": "semanticscholar-recorded",
             "crossref_contact_email": "research@eulen.test",
             "inference_api_key": "inference-recorded",
+            "model_gateway_api_key": "gateway-recorded",
         }
     )
 

@@ -258,9 +258,13 @@ class CalibrationProxy:
 
     measured: ModelKey
     levels: Mapping[str, str]
-    reason: str
 
 
+# Why `deepseek-flash` has a proxy: hold calibration is on hold (founder, 2026-11-07), and
+# without a record every turn holds its calls' hard bounds — at DeepSeek's prices more than any
+# tier's five-hour window, so no student could start a turn. The record measured an earlier
+# checkpoint of the served model's family; measuring the served model replaces this
+# (EULEN_BACKEND_ARCHITECTURE.md §32.106).
 CALIBRATION_PROXIES: Final[Mapping[ModelKey, CalibrationProxy]] = {
     ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard"): (
         CalibrationProxy(
@@ -273,13 +277,6 @@ CALIBRATION_PROXIES: Final[Mapping[ModelKey, CalibrationProxy]] = {
             # `low` sent `medium`, `medium` sent `high`, `high` sent `max`. `none` and `low`
             # were never sent for an answer, so they take the least intensive measured turn.
             levels={"none": "low", "low": "low", "high": "medium", "max": "high"},
-            reason=(
-                "Hold calibration is on hold (founder, 2026-11-07), and without a record every "
-                "turn holds its calls' hard bounds — at DeepSeek's prices more than any tier's "
-                "five-hour window, so no student could start a turn. The record measured an "
-                "earlier checkpoint of the served model's family; re-measuring replaces this "
-                "(EULEN_BACKEND_ARCHITECTURE.md §32.106)."
-            ),
         )
     ),
 }

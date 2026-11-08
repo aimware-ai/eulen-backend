@@ -253,7 +253,7 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
     today = datetime.now(UTC).date()
     [row] = await tool.unaccounted(database, today, today)
 
-    assert row["action"] == "high_reasoning_message"
+    assert row["action"] == "reasoning_message"
     assert row["actions"] == 2, "only the two swept actions, not the measured release"
     assert Decimal(str(row["bound_usd"])) == Decimal("13") * CREDIT_USD
 

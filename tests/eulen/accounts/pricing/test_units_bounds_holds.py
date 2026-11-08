@@ -177,7 +177,7 @@ def test_a_proxied_default_turn_fits_the_smallest_window() -> None:
 
 
 def test_a_proxy_onto_a_level_its_record_lacks_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    broken = holds.CalibrationProxy(measured=MEASURED, levels={"high": "xhigh"}, reason="test")
+    broken = holds.CalibrationProxy(measured=MEASURED, levels={"high": "xhigh"})
     monkeypatch.setattr(holds, "CALIBRATION_PROXIES", {CHAT: broken})
     holds.calibration_for.cache_clear()
     try:

@@ -31,10 +31,12 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
+from config import Environment, load_settings
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
-from eulen.accounts.entitlements import MATRIX, capacities_for
+from eulen.accounts.entitlements import MATRIX, capacities_for, permitted_levels
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import (
     BillingInterval,
     SubscriptionStatus,
@@ -101,6 +103,15 @@ async def test_a_new_account_is_told_it_is_on_idle(
     assert body["dormant"] is False
 
 
+def _expected(tier: Tier, name: str) -> Any:
+    """What `MATRIX` says a tier's published field is. `reasoning_levels` is the one field the
+    row does not hold directly: the served model's levels cut at the row's ceiling."""
+    if name == "reasoning_levels":
+        levels = reasoning_levels(load_settings(Environment.TEST))
+        return list(permitted_levels(MATRIX[tier], levels))
+    return getattr(MATRIX[tier], name)
+
+
 async def test_the_callers_own_row_is_their_tiers_row(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
@@ -109,7 +120,7 @@ async def test_the_callers_own_row_is_their_tiers_row(
     body = await _capabilities(api)
 
     for name in CapabilityMatrix.model_fields:
-        assert body["capabilities"][name] == getattr(MATRIX[Tier.IDLE], name), name
+        assert body["capabilities"][name] == _expected(Tier.IDLE, name), name
 
 
 async def test_every_tier_is_published_not_only_the_callers(
@@ -128,7 +139,7 @@ async def test_every_tier_is_published_not_only_the_callers(
     for tier in Tier:
         published = body["tiers"][tier.value]
         for name in CapabilityMatrix.model_fields:
-            assert published[name] == getattr(MATRIX[tier], name), (tier, name)
+            assert published[name] == _expected(tier, name), (tier, name)
 
 
 async def test_an_upgraded_account_is_told_what_it_bought(
@@ -151,7 +162,7 @@ async def test_an_upgraded_account_is_told_what_it_bought(
     assert body["tier"] == Tier.MACH
     assert body["held_tier"] == Tier.MACH
     for name in CapabilityMatrix.model_fields:
-        assert body["capabilities"][name] == getattr(MATRIX[Tier.MACH], name), name
+        assert body["capabilities"][name] == _expected(Tier.MACH, name), name
 
 
 async def test_a_paused_subscriber_is_described_rather_than_emptied(

@@ -1341,9 +1341,10 @@ it produced is committed here.
 (`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,
 **no failed unit** — for provider `deepinfra` (the previous provider), model
 `deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. **It is kept as history and no longer
-prices a turn:** the served model is `deepseek-flash` on DeepSeek, nothing has been measured for
-it, and re-measurement is on hold by founder decision (2026-11-07), so turns are held at their
-hard bounds (`eval/economics/holds/deferred_remeasurement.json`). It derives to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
+prices a turn under its own name:** the served model is `deepseek-flash` on DeepSeek, nothing has
+been measured for it, and re-measurement is on hold by founder decision (2026-11-07), so its turns
+are held from this record through a declared proxy, levels mapped by wire effort (architecture
+§32.106) — at hard bounds a default turn would hold more than any tier's five-hour window. It derives to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
 retention of 1. It supersedes run `40890174387` (2026-10-29 at `052e6d40`, PR #64), whose holds were
 3 / 6 / 7: this branch added `agent/tasks.py`, `workspace/card_generation.py` and
 `workspace/drafting.py` to the fingerprinted modules and corrected a docstring in
