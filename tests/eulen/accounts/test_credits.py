@@ -13,18 +13,18 @@ bucket moves by exactly what the action cost, whatever it held.
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 import httpx2
 import pytest
 from sqlalchemy import select
 
 from config.base import AppSettings
+from eulen.accounts import credits as credits_module
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, Recorded, Refusal, refusal_error
 from eulen.accounts.errors import ErrorCode
@@ -44,7 +44,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import User
 from eulen.accounts.pricing.catalog import CATALOG_PATH, ModelKey, PriceCatalog
 from eulen.accounts.pricing.catalog import parse as parse_catalog
-from eulen.accounts.pricing.holds import calibration_path
+from eulen.accounts.pricing.holds import calibration_for, serving_configuration
 from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -57,43 +57,35 @@ CHAT_MODEL = "deepseek-flash"
 """The catalogued chat model — what a deployment's `INFERENCE_MODEL` names."""
 
 
-def _the_calibrated_deployment(settings: AppSettings) -> AppSettings:
-    """The deployment the shipped record describes, built from the record itself.
+def _the_calibrated_deployment(
+    settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> AppSettings:
+    """A deployment whose served model's calibration was measured under exactly its own
+    configuration.
 
-    The record names every setting that decides a turn's tokens (`serving_configuration`), so
-    applying its own `inputs.configuration` is what makes a settings object the measured one.
-    Building it from `calibration.env` plus this build's defaults instead would describe the
-    record only for as long as those two agreed — which they did until the output caps doubled
-    on 2026-11-05, and which was never the record's statement to make.
-
-    A key that names no setting is dropped, so the three the record renames (`provider`,
-    `model`, `service_tier` become `inference_*`) are mapped first and the derived `ladder` —
-    which no setting holds — falls out of the filter.
+    No committed record is one: the served model is held through a proxy of the previous
+    provider's record (§32.106), whose configuration names that provider, so a real deployment
+    always reports a divergence. The property under test is the comparison, so the served
+    model's calibration is given this deployment's own `serving_configuration`, with the
+    proxy's measured turns.
     """
-    record = json.loads(_shipped_record(settings).read_text(encoding="utf-8"))
-    renamed = {
-        "provider": "inference_provider",
-        "model": "inference_model",
-        "service_tier": "inference_service_tier",
-    }
-    return settings.model_copy(
-        update={
-            renamed.get(name, name): value
-            for name, value in record["inputs"]["configuration"].items()
-            if renamed.get(name, name) in AppSettings.model_fields
-        }
+    configured = settings.model_copy(update={"inference_model": CHAT_MODEL})
+    served = ModelKey(
+        provider=configured.inference_provider,
+        model=CHAT_MODEL,
+        service_tier=configured.inference_service_tier,
     )
-
-
-def _shipped_record(settings: AppSettings) -> Path:
-    """The record filed under the key this deployment bills — the one its holds are read from."""
-    return calibration_path(
-        ModelKey(
-            provider=settings.inference_provider,
-            model=CHAT_MODEL,
-            service_tier=settings.inference_service_tier,
-        )
+    proxied = calibration_for(served)
+    assert proxied is not None
+    measured_here = replace(
+        proxied, inputs={"configuration": serving_configuration(configured), "modules": []}
     )
+    monkeypatch.setattr(
+        credits_module,
+        "calibration_for",
+        lambda key: measured_here if key == served else calibration_for(key),
+    )
+    return configured
 
 
 @pytest.fixture
@@ -277,8 +269,9 @@ def test_a_process_beside_a_calibrated_model_is_silent(
     redis: RedisConnection,
     database: Database,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    settings = _the_calibrated_deployment(api_settings)
+    settings = _the_calibrated_deployment(api_settings, monkeypatch)
 
     with caplog.at_level(logging.DEBUG, logger="eulen.accounts.credits"):
         _service(settings, redis, database)
@@ -291,12 +284,13 @@ def test_a_deployment_configured_away_from_its_calibration_says_so(
     redis: RedisConnection,
     database: Database,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The model is the calibrated one but the turn is not: a setting that decides how many
     tokens it sends has moved, so the holds predict a turn this process does not send. There
     is no inventory of a deployed environment's variables, so the deployment reports the
     difference itself — still serving, and named, rather than assumed correct."""
-    calibrated = _the_calibrated_deployment(api_settings)
+    calibrated = _the_calibrated_deployment(api_settings, monkeypatch)
     settings = calibrated.model_copy(
         update={"context_budget_tokens": calibrated.context_budget_tokens - 1}
     )
@@ -930,7 +924,10 @@ async def test_an_overage_funded_action_returns_its_refund_to_overage(
         )
     async with database.session() as session:
         windows = await metering.reserve(
-            subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(123)
+            subscription,
+            action=Action.ATTACHMENT_PROCESSING,
+            now=now,
+            hold=Decimal(str(metering.settings.credits_idle_5h)),
         )
         overage = await metering.reserve(
             subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(50)

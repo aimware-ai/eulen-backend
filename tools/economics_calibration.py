@@ -1499,9 +1499,12 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
             for position, value in enumerate(triple):
                 total[position] += value
     measured = directory / "measure.json"
-    stated = (
-        json.loads(measured.read_text(encoding="utf-8")).get("dials") if measured.exists() else None
-    )
+    document = json.loads(measured.read_text(encoding="utf-8")) if measured.exists() else {}
+    # Every level the measured deployment offered, which a record must cover: a level left
+    # unmeasured would be held at its hard bounds without anyone deciding so. A measurement
+    # from before the configuration recorded its levels states the dials it ran instead.
+    configured = ((document.get("inputs") or {}).get("configuration") or {}).get("reasoning_levels")
+    stated = configured.get("levels") if isinstance(configured, dict) else document.get("dials")
     levels = (
         [str(level) for level in stated]
         if isinstance(stated, list)

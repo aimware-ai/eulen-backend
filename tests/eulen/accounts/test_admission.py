@@ -290,18 +290,20 @@ async def test_a_refused_top_up_is_asked_again_once_the_window_refills(
     assert admission.reservation is not None
     reservation: Reservation = admission.reservation
 
+    # More than the three credits left, and less than a refilled five-hour window holds.
+    step = Decimal(50)
     refused = await metering.top_up(
-        subscription, reservation=reservation, amount=Decimal(100), step="bound:100", now=now
+        subscription, reservation=reservation, amount=step, step="bound:50", now=now
     )
     assert refused is None
 
     later = now + timedelta(hours=5)
     allowed = await metering.top_up(
-        subscription, reservation=reservation, amount=Decimal(100), step="bound:100", now=later
+        subscription, reservation=reservation, amount=step, step="bound:50", now=later
     )
 
     assert allowed is not None
-    assert allowed.credits == limits.five_hour - 3 + Decimal(100)
+    assert allowed.credits == limits.five_hour - 3 + step
     assert (await _entry(database, reservation.id)).held_credits == allowed.credits
-    movement = await _movement(database, f"top:{reservation.id}:bound:100")
+    movement = await _movement(database, f"top:{reservation.id}:bound:50")
     assert movement.state is MovementState.APPLIED

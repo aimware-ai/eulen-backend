@@ -183,7 +183,7 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         subscription,
         action=Action.ATTACHMENT_PROCESSING,
         now=datetime.now(UTC),
-        hold=Decimal(123),
+        hold=Decimal(str(metering.settings.credits_idle_5h)),  # the whole five-hour window
     )
     chunks = await _chunks(database, student, 1)
 

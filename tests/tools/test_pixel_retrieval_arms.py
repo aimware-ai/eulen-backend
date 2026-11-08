@@ -676,6 +676,8 @@ async def test_a_run_reports_what_it_measured(
     settings = database_settings.model_copy(
         update={
             "inference_api_key": SecretStr("recorded-key"),
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": "recorded-gateway-key",
             "embedding_model": "recorded-embedder",
             "retrieval_reranker_model": None,
         }
