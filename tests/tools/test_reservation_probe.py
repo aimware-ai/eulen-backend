@@ -212,6 +212,18 @@ def test_the_disconnect_rule_finds_off_peak_billing_from_its_control() -> None:
     assert verdict["control_rate"] == "0.5"
 
 
+def test_generations_too_short_to_resolve_settle_nothing() -> None:
+    """A balance read to the cent cannot tell a share of a few cents from rounding."""
+    verdict = probe.disconnect_verdict(
+        control_expected_usd=Decimal("0.20"),
+        control_charged_usd=Decimal("0.20"),
+        disconnected_full_usd=Decimal("0.05"),
+        disconnected_charged_usd=Decimal("0"),
+    )
+
+    assert verdict["verdict"] == "inconclusive"
+
+
 @pytest.mark.parametrize("control", [Decimal("0.02"), Decimal("0.90")])
 def test_an_instrument_that_does_not_track_known_usage_settles_nothing(control: Decimal) -> None:
     verdict = probe.disconnect_verdict(
@@ -270,13 +282,15 @@ async def test_a_run_keeps_every_response_and_no_credential(
 
 
 async def test_a_budget_too_small_stops_the_run_before_it_sends_anything(tmp_path: Path) -> None:
-    """The first request could cost more than the cap: nothing may leave."""
+    """The first request could cost more than the cap: nothing may leave, and the run still
+    says how it ended."""
     provider = Provider()
 
     with pytest.raises(BudgetExceededError):
         await _run(tmp_path, provider, ["council"], budget="0.001")
 
     assert provider.requests == []
+    assert (tmp_path / "report.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -310,9 +324,43 @@ async def test_the_gateway_case_keeps_the_reported_charge_beside_the_catalogs(
     assert [row["reported_cost_usd"] for row in report["gateway"]["embeddings"]] == [0.000002] * 3
 
 
-def test_a_run_without_its_key_does_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("INFERENCE_API_KEY", raising=False)
+async def test_each_paid_call_is_filed_in_the_spend_register(tmp_path: Path) -> None:
+    """§18.9 Group D spend that reaches only a run's own report is not in the register."""
 
+    class Register:
+        def __init__(self) -> None:
+            self.purposes: list[str] = []
+
+        async def record(self, usage: Any, *, purpose: Any, at: Any, model: str) -> bool:
+            assert usage.output_tokens > 0
+            assert model == probe.CHAT_MODEL
+            self.purposes.append(purpose.value)
+            return True
+
+    register = Register()
+    async with client_for(Provider()) as client:
+        await probe.run(
+            client,
+            out=tmp_path,
+            budget=Decimal(5),
+            cases=["council"],
+            deepseek_key=KEY,
+            gateway_key=None,
+            corpus=CORPUS,
+            scenarios=[("a question", Language.EN)],
+            sleep=immediate,
+            register=register,  # type: ignore[arg-type]
+        )
+
+    assert sorted(set(register.purposes)) == [
+        "council_review",
+        "council_synthesis",
+        "council_take",
+    ]
+    assert len(register.purposes) == 9
+
+
+def test_a_run_without_its_key_does_not_start() -> None:
     code = probe.main(
         ["run", "--out", "unused", "--budget-usd", "1", "--cases", "contract"],
     )

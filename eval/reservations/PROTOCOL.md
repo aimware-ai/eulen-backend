@@ -31,12 +31,17 @@ and 06:00–10:00 UTC on weekdays) the invoice is half the catalogued rate.
 | Case | Requests | Expected at peak | Approved cap asked for |
 |---|---|---|---|
 | `contract` (F1–F3) | 16 output-cap calls, 12 input-size calls (1k to 262,144 tokens, EN/AR/mixed), 3 cache calls | about $0.33 | $0.50 |
-| `disconnect` (F4) | 5 control, 15 closed early, 5 abandoned, each `max_tokens` 30,000 | $0.36 to $0.90 | $1.00 |
-| `council` (F5) | 6 sessions, 9 calls each, default level | about $0.50 | $1.00 |
+| `disconnect` (F4) | 5 control, 15 closed early, 5 abandoned, each `max_tokens` 30,000 | $0.36 to $0.90 | $1.10 |
+| `council` (F5) | 6 sessions, 9 calls each, default level | about $0.50 | $1.50 |
 | `gateway` (F6) | 3 small embeddings on OpenRouter | under $0.001 | $0.01 |
 
 The disconnect case needs nothing else spending on the account during the run, because it reads
-the account balance.
+the account balance, and it must not straddle a peak boundary, because its control calibrates one
+rate. Before each balance after an early close it waits 8 minutes: a provider that keeps generating
+would still be billing, and an early read would falsely show it had stopped.
+
+The Council cap is larger than its expected cost because four calls in flight are each held at
+their 96,000-token worst case, and the hold is what stops a run, not the expected spend.
 
 ## Decision rules
 
@@ -51,7 +56,8 @@ the account balance.
   the instrument: charged ÷ expected must land near 1.0 (peak) or 0.5 (off-peak), within the
   margins in the code, or the case is **inconclusive** and settles nothing. Then the closed-early
   arm's charge as a share of a fully billed one is read: **≤ 20%** means billing stops at
-  disconnect, **≥ 80%** means it is billed in full, anything between is inconclusive.
+  disconnect, **≥ 80%** means it is billed in full, anything between is inconclusive. A full bill
+  under $0.10 is also inconclusive, because the balance reads to the cent.
   - *Stops at disconnect:* Eulen's existing accounting of a Stop is correct.
   - *Billed in full:* a stopped stream must be counted at its bound against the ceiling.
   - The abandoned non-streamed arm is read the same way. Eulen already files that case at its bound.

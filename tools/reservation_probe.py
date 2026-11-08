@@ -28,7 +28,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -39,7 +38,10 @@ from pathlib import Path
 from typing import Any, Final
 
 import httpx
+import httpx2
 
+from config import Environment, load_settings
+from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
 from eulen.accounts.pricing.bounds import INPUT_TOLERANCE, OUTPUT_TOLERANCE, input_bound
@@ -52,6 +54,11 @@ from eulen.agent.council import (
 from eulen.inference.prompt import region_a
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message, serialise
+from tools import spend as development_spend
+
+ACTIVITY: Final = Activity.LOAD_TEST
+"""The §18.9 Group D member this spend is filed under: like the load test, it measures how the
+route behaves. Adding a member of its own would be the founder's decision (§32.72)."""
 
 DEEPSEEK: Final = "https://api.deepseek.com"
 OPENROUTER: Final = "https://openrouter.ai/api/v1"
@@ -71,6 +78,15 @@ DISCONNECTED_REQUESTS: Final = 15
 ABANDONED_REQUESTS: Final = 5
 CHUNKS_BEFORE_DISCONNECT: Final = 64
 ABANDON_AFTER_SECONDS: Final = 5.0
+SETTLING_SECONDS: Final = 480.0
+"""How long to wait before reading a balance after closing a request early. If the provider keeps
+generating after the client leaves, a 30,000-token answer takes minutes, and a balance read sooner
+would falsely show that it stopped."""
+
+MINIMUM_RESOLVABLE_USD: Final = Decimal("0.10")
+"""The smallest full bill the balance can tell apart from none: it reads to the cent, so a share
+of anything smaller is mostly rounding."""
+
 BALANCE_POLL_SECONDS: Final = 30.0
 BALANCE_STABLE_POLLS: Final = 3
 BALANCE_MAX_POLLS: Final = 20
@@ -201,7 +217,9 @@ class Probe:
         spend: Spend,
         journal: Journal,
         sleep: Callable[[float], Any] = asyncio.sleep,
+        register: development_spend.DevelopmentSpend | None = None,
     ) -> None:
+        self.register = register
         self.client = client
         self.deepseek_key = deepseek_key
         self.gateway_key = gateway_key
@@ -236,15 +254,28 @@ class Probe:
             headers=self._headers(self.deepseek_key),
             json=body,
         )
-        return self._closed(case, worst, response)
+        return await self._closed(case, worst, response)
 
-    def _closed(self, case: str, worst: Decimal, response: httpx.Response) -> Observed:
+    async def _file(self, case: str, usage: Mapping[str, Any]) -> None:
+        """Put this call's spend in §18.9's register, under its own purpose where it has one."""
+        if self.register is None:
+            return
+        purposes = {purpose.value: purpose for purpose in COUNCIL_PURPOSES}
+        await self.register.record(
+            development_spend.usage_from(usage),
+            purpose=purposes.get(case, Purpose.CHAT),
+            at=datetime.now(UTC),
+            model=CHAT_MODEL,
+        )
+
+    async def _closed(self, case: str, worst: Decimal, response: httpx.Response) -> Observed:
         payload = response.json()
         self.journal.write("response", case=case, status=response.status_code, body=payload)
         usage = payload.get("usage") if isinstance(payload, dict) else None
         if usage is None:
             return Observed(None, None, 0, response.status_code)
         self.spend.settle(worst, provider_cost(self.price, usage))
+        await self._file(case, usage)
         choice = (payload.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         return Observed(
@@ -302,6 +333,7 @@ class Probe:
         )
         if usage is not None:
             self.spend.settle(worst, provider_cost(self.price, usage))
+            await self._file(case, usage)
         return Observed(usage, finish, delivered, response.status_code)
 
     async def abandon(self, case: str, body: dict[str, Any], *, after: float) -> None:
@@ -491,7 +523,13 @@ def disconnect_verdict(
             "control_rate": str(rate),
         }
     expected_if_full = disconnected_full_usd * rate
-    share = disconnected_charged_usd / expected_if_full if expected_if_full > 0 else Decimal(0)
+    if expected_if_full < MINIMUM_RESOLVABLE_USD:
+        return {
+            "verdict": "inconclusive",
+            "reason": "the generations were too short for the balance to resolve them",
+            "control_rate": str(rate),
+        }
+    share = disconnected_charged_usd / expected_if_full
     if share <= Decimal("0.20"):
         verdict = "billing_stops_at_disconnect"
     elif share >= Decimal("0.80"):
@@ -518,6 +556,7 @@ async def disconnect(probe: Probe) -> dict[str, Any]:
             for _ in range(DISCONNECTED_REQUESTS)
         )
     )
+    await probe.sleep(SETTLING_SECONDS)
     after_cut = await probe.stable_balance()
     plain = wire_body([_user(LONG_ANSWER)], level="none", max_tokens=FULL_OUTPUT)
     await asyncio.gather(
@@ -526,6 +565,7 @@ async def disconnect(probe: Probe) -> dict[str, Any]:
             for _ in range(ABANDONED_REQUESTS)
         )
     )
+    await probe.sleep(SETTLING_SECONDS)
     after_abandon = await probe.stable_balance()
     return {
         "balances": [str(item) for item in (start, after_control, after_cut, after_abandon)],
@@ -665,6 +705,7 @@ async def run(
     corpus: Path,
     scenarios: Sequence[tuple[str, Language]],
     sleep: Callable[[float], Any] = asyncio.sleep,
+    register: development_spend.DevelopmentSpend | None = None,
 ) -> dict[str, Any]:
     spend = Spend(budget)
     journal = Journal(out)
@@ -675,23 +716,27 @@ async def run(
         spend=spend,
         journal=journal,
         sleep=sleep,
+        register=register,
     )
     report: dict[str, Any] = {"budget_usd": str(budget), "cases": list(cases)}
-    for case in cases:
-        if case == "contract":
-            report["contract"] = await contract(probe, corpus)
-        elif case == "disconnect":
-            report["disconnect"] = await disconnect(probe)
-        elif case == "council":
-            report["council"] = await council(probe, scenarios)
-        elif case == "gateway":
-            report["gateway"] = await gateway(probe)
-    report["held_at_end_usd"] = str(spend.held)
-    (out / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    # A run that stops still leaves its report: what was measured was paid for.
+    try:
+        for case in cases:
+            if case == "contract":
+                report["contract"] = await contract(probe, corpus)
+            elif case == "disconnect":
+                report["disconnect"] = await disconnect(probe)
+            elif case == "council":
+                report["council"] = await council(probe, scenarios)
+            elif case == "gateway":
+                report["gateway"] = await gateway(probe)
+    finally:
+        report["held_at_end_usd"] = str(spend.held)
+        (out / "report.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     return report
 
 
@@ -716,22 +761,27 @@ def main(argv: list[str] | None = None) -> int:
     cases = [case.strip() for case in args.cases.split(",")]
     if not set(cases) <= set(CASES):
         parser.error(f"Unknown case in {cases}")
-    deepseek_key = os.environ.get("INFERENCE_API_KEY")
+    settings = load_settings(Environment.LOCAL)
+    deepseek_key = settings.inference_api_key
     if not deepseek_key:
         sys.stderr.write("INFERENCE_API_KEY is required.\n")
         return 2
 
     async def launch() -> None:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(1800.0, connect=30.0)) as client:
+        async with (
+            httpx.AsyncClient(timeout=httpx.Timeout(1800.0, connect=30.0)) as client,
+            httpx2.AsyncClient() as register_http,
+        ):
             await run(
                 client,
                 out=args.out,
                 budget=args.budget_usd,
                 cases=cases,
                 deepseek_key=deepseek_key,
-                gateway_key=os.environ.get("MODEL_GATEWAY_API_KEY"),
+                gateway_key=settings.model_gateway_api_key,
                 corpus=Path("eval/gold/v2/corpus.jsonl"),
                 scenarios=_scenarios(Path("eval/thinking/corpus.json")),
+                register=development_spend.recorder(settings, register_http, ACTIVITY),
             )
 
     asyncio.run(launch())

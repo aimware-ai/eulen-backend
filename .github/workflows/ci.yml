@@ -1232,7 +1232,8 @@ jobs:
           CASES: ${{ inputs.reservation_probe }}
           BUDGET: ${{ inputs.reservation_budget_usd }}
         run: |
-          uv run --frozen python -m tools.reservation_probe run \
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.reservation_probe run \
             --out "eval/reservations/probe/${GITHUB_RUN_ID}" \
             --budget-usd "$BUDGET" --cases "$CASES"
 
