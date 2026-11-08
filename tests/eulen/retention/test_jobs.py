@@ -18,13 +18,16 @@ import asyncio
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from eulen.accounts.models import User
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -639,6 +642,8 @@ class PhrasingInference:
         self.summary = summary
         self.finish_reason = finish_reason
         self.requests: list[Any] = []
+        # The recap's request reads the served model's levels from the metered client.
+        self.client = SimpleNamespace(levels=reasoning_levels(load_settings(Environment.TEST)))
 
     def saturated_for(self, _call: int) -> bool:
         """Whether call number `_call` waits for admission for ever. Never, here."""
