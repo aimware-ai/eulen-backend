@@ -235,8 +235,7 @@ async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
     for row in messages:
         level = row["reasoning_level"]
         assert Decimal(row["hold_credits"]) == metering.turn_hold(level, now), level
-        # Held through the proxy of the measured record (§32.106), so a typical turn is stated
-        # from those measured turns, and it never exceeds the hold.
+        # A typical turn is stated from the measured turns, and it never exceeds the hold.
         typical = metering.typical_turn(level, now)
         assert typical is not None
         assert Decimal(row["typical_credits"]) == typical

@@ -70,7 +70,7 @@ def test_a_malformed_record_is_refused(broken: dict[str, Any]) -> None:
         parse_call_shapes(document(**broken))
 
 
-def test_a_committed_record_exists_for_the_served_models_proxy() -> None:
+def test_a_committed_record_exists_for_the_served_model() -> None:
     assert any(CALL_SHAPES_DIRECTORY.rglob("*.json"))
     assert call_shapes_for(SERVED) is not None
 
@@ -87,6 +87,9 @@ def test_a_committed_record_exists_for_the_served_models_proxy() -> None:
         ("title", "low"),
         ("deep_research_plan", "high"),
         ("deep_research_synthesis", "high"),
+        ("council_take", "high"),
+        ("council_review", "high"),
+        ("council_synthesis", "high"),
     ],
 )
 def test_what_was_measured_is_predicted_far_below_its_cap(purpose: str, level: str) -> None:
@@ -100,9 +103,9 @@ def test_a_prediction_never_exceeds_what_the_call_may_write() -> None:
 
 
 def test_an_unmeasured_purpose_is_predicted_from_a_chat_answer_at_its_level() -> None:
-    answer = policy().predicted_output(price(), "chat", "high", cap=96_000)
+    answer = policy().predicted_output(price(), "chat", "max", cap=96_000)
 
-    assert policy().predicted_output(price(), "council_take", "high", cap=96_000) == answer
+    assert policy().predicted_output(price(), "council_take", "max", cap=96_000) == answer
 
 
 def test_a_model_with_no_record_is_predicted_at_its_cap() -> None:

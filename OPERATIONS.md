@@ -1313,53 +1313,53 @@ a browser session a crashed process left open. Below it, usually a free allowanc
 
 **Re-measuring** — in CI, where the provider credential is, and never by hand: dispatch the
 workflow with `calibrate` on, on a branch of its own (a second dispatch on the same ref cancels
-the first, and this one runs for hours):
+the first). It spends provider credit, so it needs the founder's approval of the run, and
+`calibrate_ceilings` is required: the job refuses to start without its own spend stop. Dispatch it
+into an off-peak window, so that its real cost is half what the catalogue counts:
 
 ```
-gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing"
+gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing" \
+  -f 'calibrate_ceilings={"deepseek": 3.0, "openrouter": 0.02}' -f calibrate_scenarios="<ids>"
 git fetch origin 'refs/heads/calibration-evidence/*:refs/remotes/origin/calibration-evidence/*'
 ```
 
-The `calibrate` job runs `measure` into `eval/economics/holds/`, `derive` into
-`eulen/accounts/pricing/calibration/`, and `derive --check` over every record. It needs the
-repository secrets `INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; **every other setting it runs with
+The `calibrate` job runs `measure` into `eval/economics/holds_deepseek/`, `derive` into
+`eulen/accounts/pricing/calibration/`, and `derive --check` over every record, and reads the
+account's balance before and after so the run can be reconciled against what was charged. It needs
+the repository secrets `INFERENCE_API_KEY` and `MODEL_GATEWAY_API_KEY`; the web-search key is
+deliberately not passed, so a run spends nothing there. **Every other setting it runs with
 is `eval/economics/calibration.env`**, the committed statement of what a record is measured under,
 passed to `uv run --env-file`. The same file is what the suite builds its settings from and what
 the record carries, so the configuration a measurement used is not the machine's.
 
 **The evidence leaves the runner as a commit, not an artifact.** The job commits
-`eval/economics/holds/` and the record to `calibration-evidence/<run id>`, whether the measurement,
+`eval/economics/holds_deepseek/` and the record to `calibration-evidence/<run id>`, whether the measurement,
 the derivation or the check failed — a failed run is evidence of why. A long measurement cannot be
 lost to the organisation's Actions storage quota, which is what an artifact upload is subject to.
 The commit that records a re-measurement carries those bytes; `git show <that branch>:<path>`
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
 it produced is committed here.
 
-**The measurement in force** is run `41823358126` — measured 2026-11-04 at `66231864`
+**The measurement in force** is run `42558779244`: measured 2026-11-09 at `9aa36cf3`, 72 units and
+216 turns, 1,199 model calls, **no failed unit**, for provider `deepseek`, model `deepseek-flash`,
+tier `standard`. It derives to holds of **7 / 15 / 20 / 48** credits at None / Low / High / Max at
+DeepSeek's peak price, with a post-turn retention of 3. Its tree reads as `dirty` only because the
+balance file the same job writes sits in the evidence directory. The ledger's total, $1.094 at the
+off-peak rate, matched the account's balance change of $1.09. Results and costs:
+`eval/reservations/RESULTS.md`.
+
+**The previous measurement** is run `41823358126`, measured 2026-11-04 at `66231864`
 (`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,
-**no failed unit** — for provider `deepinfra` (the previous provider), model
-`deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. **It is kept as history and no longer
-prices a turn under its own name:** the served model is `deepseek-flash` on DeepSeek, nothing has
-been measured for it, and re-measurement is on hold by founder decision (2026-11-07), so its turns
-are held from this record through a declared proxy, levels mapped by wire effort (architecture
-§32.106) — at hard bounds a default turn would hold more than any tier's five-hour window. It derives to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
-retention of 1. It supersedes run `40890174387` (2026-10-29 at `052e6d40`, PR #64), whose holds were
+**no failed unit**, for provider `deepinfra` (the previous provider), model
+`deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. **It is kept as history and prices nothing.**
+It derived to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
+retention of 1. It superseded run `40890174387` (2026-10-29 at `052e6d40`, PR #64), whose holds were
 3 / 6 / 7: this branch added `agent/tasks.py`, `workspace/card_generation.py` and
 `workspace/drafting.py` to the fingerprinted modules and corrected a docstring in
 `inference/prompt.py`, which the staleness gate refuses to hold against an older record. 108 real
 turns per dial put the 95th percentile between two of them, so a hold moves by up to a credit from
 one run to the next on either count. The committed record is the number in force rather than any
 figure quoted here.
-
-**That measurement is stale against the configuration the product now ships.** On 2026-11-05 the
-founder doubled the output caps — wire `medium` 32,000 → 64,000, `high` 48,000 → 96,000 and `max`
-64,000 → 128,000; wire `low` stayed 16,000 — and raised the request timeout to 1,200 s. Two
-model-visible modules moved with the change: `workspace/card_generation.py` raises the claim lease
-above the longer call bound, and `workspace/drafting.py` changes a docstring only. The paid
-re-measurement is **deferred until the founder authorizes it explicitly**, and the deferral is
-recorded in `eval/economics/holds/deferred_remeasurement.json`, read by
-`tools.economics_calibration.deferred_remeasurement()`. Until it runs, the holds of 4 / 6 / 6 are
-those of the configuration the record was measured under, not the one the product now runs.
 
 **A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
@@ -1393,7 +1393,7 @@ with its evidence, cannot be the whole gate:
   still shows up as turns charged beyond their hold.
 
 **A third exit exists, and only while a decision stands behind it.** The same test also reads
-`eval/economics/holds/deferred_remeasurement.json` through
+a `deferred_remeasurement.json` beside the evidence, absent while nothing is deferred, through
 `tools.economics_calibration.deferred_remeasurement()`, and skips the comparison only while that
 file names the same record path and `sha256`, the configuration the record itself holds, and exactly
 the drifted module set. Any further change voids it and the gate fails again. **A deferral is not

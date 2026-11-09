@@ -2,57 +2,57 @@
  "concurrent_actions": 3,
  "generic_worst_case_message_credits": 1074.43,
  "lost_call_share": 0.02,
- "note": "A student who never stops. Measured turns from an earlier checkpoint of the served model, at today's catalogued peak price; windows are left out on purpose.",
+ "note": "A student who never stops. Turns measured on the served model on 2026-11-09, at today's catalogued peak price; windows are left out on purpose.",
  "plans": {
   "At $179/yr": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
     "one_message_at_a_time": 0.8165,
-    "three_at_once": 0.4437
+    "three_at_once": 0.443
    },
-   "per_call_gate_largest_share_reached": 0.9966,
+   "per_call_gate_largest_share_reached": 0.9957,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9652,
-    "min": 0.9224
+    "mean": 0.9681,
+    "min": 0.9427
    },
    "usage_cap_credits": 5756.0
   },
   "At $359/yr": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.9097,
-    "three_at_once": 0.7259
+    "one_message_at_a_time": 0.9095,
+    "three_at_once": 0.726
    },
-   "per_call_gate_largest_share_reached": 0.9978,
+   "per_call_gate_largest_share_reached": 0.9996,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9816,
-    "min": 0.968
+    "mean": 0.9834,
+    "min": 0.9711
    },
    "usage_cap_credits": 11696.0
   },
   "At $89/yr": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.6227,
+    "one_message_at_a_time": 0.6202,
     "three_at_once": 0.0
    },
-   "per_call_gate_largest_share_reached": 0.9905,
+   "per_call_gate_largest_share_reached": 0.9923,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9252,
-    "min": 0.864
+    "mean": 0.9311,
+    "min": 0.8603
    },
    "usage_cap_credits": 2786.0
   },
   "Plus, today ($200/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.8365,
-    "three_at_once": 0.5032
+    "one_message_at_a_time": 0.8363,
+    "three_at_once": 0.5029
    },
-   "per_call_gate_largest_share_reached": 0.9938,
+   "per_call_gate_largest_share_reached": 0.9954,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9676,
-    "min": 0.9348
+    "mean": 0.9698,
+    "min": 0.9346
    },
    "usage_cap_credits": 6449.0
   },
@@ -62,15 +62,15 @@
     "one_message_at_a_time": 0.9461,
     "three_at_once": 0.8369
    },
-   "per_call_gate_largest_share_reached": 0.9989,
+   "per_call_gate_largest_share_reached": 0.9984,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9893,
-    "min": 0.9803
+    "mean": 0.9905,
+    "min": 0.9826
    },
    "usage_cap_credits": 19649.0
   }
  },
  "seed": 20261108,
  "trials_per_plan": 200,
- "turns_replayed": 324
+ "turns_replayed": 216
 }

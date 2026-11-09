@@ -40,6 +40,13 @@ SHIPPED = calibration_path(
 )
 
 
+SERVED = calibration_path(
+    ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
+)
+"""The record the product holds from. `SHIPPED`, and `eval/economics/holds/`, are kept as history
+and are what the derivation's mechanics are exercised on."""
+
+
 def _copy_evidence(target: Path, *, transform: Any = None) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for name in ("turns.jsonl", "calls.jsonl", "measure.json"):
@@ -549,7 +556,7 @@ def _modules_that_drifted(record: dict[str, Any]) -> list[str]:
 
 def _record_digest() -> str:
     """The shipped record's digest, over LF-normalised bytes as `calibration._modules()` is."""
-    return hashlib.sha256(SHIPPED.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(SERVED.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _defer_or_skip(record: dict[str, Any], drifted: list[str]) -> None:
@@ -565,7 +572,7 @@ def _defer_or_skip(record: dict[str, Any], drifted: list[str]) -> None:
     deferral = calibration.deferred_remeasurement()
     if deferral is None:
         return
-    shipped = SHIPPED.relative_to(calibration.REPOSITORY_ROOT).as_posix()
+    shipped = SERVED.relative_to(calibration.REPOSITORY_ROOT).as_posix()
     assert deferral["record"] == shipped, (
         f"the deferred re-measurement names {deferral['record']} and this tree ships {shipped}: "
         f"delete {calibration.DEFERRED_REMEASUREMENT.name} and defer against the record that is "
@@ -610,7 +617,7 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     `deferred_remeasurement.json` declares that a measurement was deferred by decision — see
     `_defer_or_skip`. That file excuses only this staleness, only in the state it writes down.
     """
-    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    record = json.loads(SERVED.read_text(encoding="utf-8"))
     declared = calibration.declared_configuration()
     settings = load_settings(Environment.LOCAL).model_copy(update=declared)
     configuration = holds.serving_configuration(settings)

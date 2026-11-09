@@ -54,6 +54,10 @@ THINKING_RUNS: Final = (
 )
 HOLD_CALLS: Final = Path("eval/economics/holds/calls.jsonl")
 HOLD_TURNS: Final = Path("eval/economics/holds/turns.jsonl")
+SERVED_CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
+COUNCIL_MEASUREMENT: Final = Path("eval/reservations/probe/42548144907/report.json")
+COUNCIL_LEVEL: Final = "high"
+"""The level the Council measurement sent: the product's default. Others predict from chat."""
 DEEP_RESEARCH_RUNS: Final = Path("eval/stop/validation/evidence/workload-38659510195-1.jsonl")
 LOAD_TEST: Final = Path("eval/launch/load_test_256k/observations.jsonl")
 REPORT: Final = Path("eval/reservations/recorded/report.json")
@@ -138,7 +142,52 @@ def _research_rows() -> list[dict[str, Any]]:
 
 
 def call_shapes() -> dict[str, Any]:
-    """The record predictions read: what each kind of call measurably read and wrote."""
+    """The record predictions read: what each kind of call measurably read and wrote.
+
+    The served model's own measurements. Deep Research is the exception: its only runs are on an
+    earlier checkpoint of the same model, so the record keeps those and says so in `evidence`.
+    """
+    outputs: dict[str, dict[str, list[int]]] = {"chat": {level: [] for level in CHAT_LEVELS}}
+    pooled: dict[str, list[int]] = defaultdict(list)
+    for call in _lines(SERVED_CALLS):
+        written = int(call["output_tokens"])
+        if call["purpose"] == "chat":
+            outputs["chat"][call["reasoning_level"]].append(written)
+        elif call["purpose"] in POOLED_PURPOSES:
+            pooled[call["purpose"]].append(written)
+    for purpose, counts in sorted(pooled.items()):
+        outputs[purpose] = {"*": counts}
+    council = json.loads(COUNCIL_MEASUREMENT.read_text(encoding="utf-8"))["council"]
+    for purpose, counts in council["output_tokens"].items():
+        outputs[purpose] = {COUNCIL_LEVEL: counts}
+    inputs: dict[str, dict[str, list[int]]] = {}
+    for purpose in RESEARCH_PURPOSES:
+        rows = [row for row in _research_rows() if row["purpose"] == purpose]
+        outputs[purpose] = {"*": [int(row["output_tokens"]) for row in rows]}
+        inputs[purpose] = {
+            "*": sorted(int(row["input_tokens"]) + int(row["cached_input_tokens"]) for row in rows)
+        }
+    for levels in outputs.values():
+        for level in levels:
+            levels[level] = sorted(levels[level])
+    return {
+        "schema": CALIBRATION_SCHEMA,
+        "provider": SERVED.provider,
+        "model": SERVED.model,
+        "service_tier": SERVED.service_tier,
+        "measured_on": "2026-11-09",
+        "evidence": [
+            SERVED_CALLS.as_posix(),
+            COUNCIL_MEASUREMENT.as_posix(),
+            DEEP_RESEARCH_RUNS.as_posix(),
+        ],
+        "output_tokens": outputs,
+        "input_tokens": inputs,
+    }
+
+
+def _recorded_shapes() -> dict[str, Any]:
+    """What the investigation first read: the earlier checkpoint's calls, kept for its report."""
     outputs: dict[str, dict[str, list[int]]] = {"chat": {level: [] for level in CHAT_LEVELS}}
     for row in _thinking_turns():
         if row.get("status") == "complete" and row["wire_effort"] in outputs["chat"]:
@@ -335,7 +384,7 @@ def report() -> dict[str, Any]:
     """Every statistic the investigation cites, from the recorded evidence alone."""
     settings = load_settings(Environment.TEST)
     price = default_catalog().model_price(SERVED, datetime(2026, 11, 8, tzinfo=UTC))
-    shapes = call_shapes()
+    shapes = _recorded_shapes()
     policy = HoldPolicy(settings)
     return {
         "note": (
@@ -359,7 +408,7 @@ def serialise(document: Mapping[str, Any]) -> str:
 
 
 def _targets() -> Iterable[tuple[Path, str]]:
-    yield call_shapes_path(MEASURED), serialise(call_shapes())
+    yield call_shapes_path(SERVED), serialise(call_shapes())
     yield REPORT, serialise(report())
 
 

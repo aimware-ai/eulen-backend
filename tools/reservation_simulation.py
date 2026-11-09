@@ -5,9 +5,10 @@ uv run --frozen python -m tools.reservation_simulation run
 uv run --frozen python -m tools.reservation_simulation run --check
 ```
 
-Spends nothing and calls nothing. It replays turns measured in `eval/economics/holds/`, at today's
-prices, against a student who keeps sending until refused, with up to three actions running and a
-share of calls failing in the way that costs Eulen most. Two gates are compared:
+Spends nothing and calls nothing. It replays turns measured in
+`eval/economics/holds_deepseek/`, at today's prices, against a student who keeps sending until
+refused, with up to three actions running and a share of calls failing in the way that costs Eulen
+most. Two gates are compared:
 
 - **per action**, as first built: every running message counted at a generic worst case;
 - **per call**, as now: each call counted at the bound of its real prompt.
@@ -38,8 +39,8 @@ from eulen.accounts.pricing.holds import HoldPolicy
 from eulen.accounts.subscriptions import Tier
 
 REPORT: Final = Path("eval/reservations/simulation/report.json")
-CALLS: Final = Path("eval/economics/holds/calls.jsonl")
-TURNS: Final = Path("eval/economics/holds/turns.jsonl")
+CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
+TURNS: Final = Path("eval/economics/holds_deepseek/turns.jsonl")
 SERVED: Final = ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
 
 SEED: Final = 20261108
@@ -54,8 +55,8 @@ START_SHARE: Final = 0.7
 
 ROUTER_CAP: Final = 4_096
 AUXILIARY_CAP: Final = 16_000
-ANSWER_CAPS: Final = {"low": 16_000, "medium": 96_000, "high": 128_000}
-"""The cap a turn's answer carries today, by the dial the evidence measured it under."""
+ANSWER_CAPS: Final = {"none": 16_000, "low": 16_000, "high": 96_000, "max": 128_000}
+"""The cap a turn's answer carries today, by the level the evidence measured it at."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,8 +193,8 @@ def report() -> dict[str, Any]:
         }
     return {
         "note": (
-            "A student who never stops. Measured turns from an earlier checkpoint of the served "
-            "model, at today's catalogued peak price; windows are left out on purpose."
+            "A student who never stops. Turns measured on the served model on 2026-11-09, at "
+            "today's catalogued peak price; windows are left out on purpose."
         ),
         "seed": SEED,
         "trials_per_plan": TRIALS,

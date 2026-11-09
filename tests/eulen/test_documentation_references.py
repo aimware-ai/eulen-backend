@@ -46,6 +46,7 @@ LADDER: Final = "EULEN_PROVIDER_LADDER_ARCHITECTURE.md"
 DECLARED_ABSENT: Final[dict[tuple[str, str], str]] = {
     ("EULEN_BACKEND_ARCHITECTURE.md", "eulen/knowledge/external/providers/elicit.py"): REMOVED,
     ("OPERATIONS.md", "tools/aux_calibration.py"): REMOVED,
+    ("EULEN_MODULAR_MONOLITH.md", "eval/economics/holds/deferred_remeasurement.json"): REMOVED,
     ("eval/economics/REPORT.md", "tools/aux_calibration.py"): REMOVED,
     ("MERGE_RECONCILIATION.md", "tests/tools/test_aux_calibration.py"): REMOVED,
     (

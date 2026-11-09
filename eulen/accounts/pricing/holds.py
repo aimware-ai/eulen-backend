@@ -257,47 +257,6 @@ def parse_calibration(document: Mapping[str, object]) -> Calibration:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class CalibrationProxy:
-    """A served model whose holds are read from another model's measured record.
-
-    `levels` maps each of the served model's reasoning levels onto the level the record
-    measured whose wire effort is the same or, where the record measured no such level, the
-    least intensive one above it — so a proxied hold is never smaller than its own measurement
-    would be expected to be.
-    """
-
-    measured: ModelKey
-    levels: Mapping[str, str]
-
-
-# Why `deepseek-flash` has a proxy: hold calibration is on hold (founder, 2026-11-07), and
-# without a record every turn holds its calls' hard bounds — at DeepSeek's prices more than any
-# tier's five-hour window, so no student could start a turn. The record measured an earlier
-# checkpoint of the served model's family; measuring the served model replaces this
-# (EULEN_BACKEND_ARCHITECTURE.md §32.106).
-CALIBRATION_PROXIES: Final[Mapping[ModelKey, CalibrationProxy]] = {
-    ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard"): (
-        CalibrationProxy(
-            measured=ModelKey(
-                provider="deepinfra",
-                model="deepseek-ai/DeepSeek-V4-Flash-0731",
-                service_tier="standard",
-            ),
-            # The record's dials sent one effort above their name (the 2026-08-25 ladder):
-            # `low` sent `medium`, `medium` sent `high`, `high` sent `max`. `none` and `low`
-            # were never sent for an answer, so they take the least intensive measured turn.
-            levels={"none": "low", "low": "low", "high": "medium", "max": "high"},
-        )
-    ),
-}
-"""Served models held from another model's record until their own is measured.
-
-A record of the served model's own, once committed, takes precedence: the proxy is read only
-where `calibration_path(key)` holds nothing. `divergences` reports the record's configuration
-against the deployment's at startup, as for any record measured elsewhere."""
-
-
 def _read_record(key: ModelKey) -> Calibration | None:
     path = calibration_path(key)
     if not path.exists():
@@ -310,27 +269,8 @@ def _read_record(key: ModelKey) -> Calibration | None:
 
 @cache
 def calibration_for(key: ModelKey) -> Calibration | None:
-    """`key`'s shipped calibration — its own record, else its declared proxy's — or `None`."""
-    own = _read_record(key)
-    if own is not None:
-        return own
-    proxy = CALIBRATION_PROXIES.get(key)
-    if proxy is None:
-        return None
-    measured = _read_record(proxy.measured)
-    if measured is None:
-        raise CalibrationError(f"{key}'s proxy names {proxy.measured}, which has no record.")
-    missing = sorted(set(proxy.levels.values()) - set(measured.turns))
-    if missing:
-        raise CalibrationError(f"{key}'s proxy maps onto levels its record lacks: {missing}")
-    return Calibration(
-        key=key,
-        measured_on=measured.measured_on,
-        evidence=measured.evidence,
-        inputs=measured.inputs,
-        turns={level: measured.turns[dial] for level, dial in proxy.levels.items()},
-        post_turn=measured.post_turn,
-    )
+    """`key`'s shipped calibration, or `None`."""
+    return _read_record(key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,12 +350,8 @@ def _read_call_shapes(key: ModelKey) -> CallShapes | None:
 
 @cache
 def call_shapes_for(key: ModelKey) -> CallShapes | None:
-    """`key`'s measured calls — its own, else those of the model its calibration proxies."""
-    own = _read_call_shapes(key)
-    if own is not None:
-        return own
-    proxy = CALIBRATION_PROXIES.get(key)
-    return None if proxy is None else _read_call_shapes(proxy.measured)
+    """`key`'s measured calls, or `None`."""
+    return _read_call_shapes(key)
 
 
 def _shape(
@@ -585,13 +521,11 @@ class HoldPolicy:
 
 __all__ = [
     "CALIBRATION_DIRECTORY",
-    "CALIBRATION_PROXIES",
     "CALL_SHAPES_DIRECTORY",
     "COST_SETTINGS",
     "HOLD_QUANTILE",
     "Calibration",
     "CalibrationError",
-    "CalibrationProxy",
     "CallShapes",
     "HoldPolicy",
     "TokenShape",
