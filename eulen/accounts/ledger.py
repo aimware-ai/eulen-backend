@@ -861,7 +861,8 @@ async def cost_since(session: AsyncSession, user_id: uuid.UUID, *, since: dateti
                 ),
             ).where(
                 CreditLedgerEntry.user_id == user_id,
-                CreditLedgerEntry.settled_at >= since,
+                # An open action can already carry an unknown: a vendor call that never answered.
+                or_(CreditLedgerEntry.settled_at >= since, CreditLedgerEntry.settled_at.is_(None)),
             )
         )
     ).one()

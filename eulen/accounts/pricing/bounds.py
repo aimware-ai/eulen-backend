@@ -38,6 +38,12 @@ INPUT_TOLERANCE: Final = Decimal("1.25")
 overrun. Measured maximum 1.198× (`eval/thinking/runs/`)."""
 
 
+EMBEDDING_INPUT_LIMIT: Final = 32_768
+"""The longest text a student's words are embedded at, in estimated tokens. Beyond it ranking runs
+without the vector arm (§11.6). A paste that long is not a query, and the limit is what gives an
+embedding a known worst case, because no check precedes one (`CreditService._ceiling_credits`)."""
+
+
 OUTPUT_TOLERANCE: Final = Decimal("1.07")
 """How far past its `max_tokens` a call is taken to be able to write. Measured maximum 1.063×:
 17,007 output tokens reported against the 16,000 sent, the one such turn in 1,091

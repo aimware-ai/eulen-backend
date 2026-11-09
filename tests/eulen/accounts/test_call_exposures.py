@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 
 from eulen.accounts import ledger
 from eulen.accounts.cost_ceiling import CEILING_PERIOD
-from eulen.accounts.credits import CreditService, Recorded
+from eulen.accounts.credits import CreditService, Recorded, VendorUse
 from eulen.accounts.ledger import ModelCall, OpenCost, Purpose, Reservation
 from eulen.accounts.metering import (
     AbsorbedCause,
@@ -28,6 +28,7 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerStatus,
 )
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.data.engine import Database
 from tests.eulen.accounts.test_cost_ceiling import cap, spent
@@ -86,6 +87,114 @@ def output_call(tokens: int, at: datetime) -> ModelCall:
     return ModelCall(
         purpose=Purpose.CHAT, model_requested=CHAT_MODEL, occurred_at=at, output_tokens=tokens
     )
+
+
+# ------------------------------------------------------------ a vendor call in an action ---
+
+
+async def test_a_vendor_call_past_the_ceiling_is_refused_and_one_that_fits_is_counted(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now)
+    await spent(database, student, cap(metering, subscription.tier, now) - Decimal(1), at=now)
+    before = await committed(database, student, now)
+
+    fits = await metering.open_vendor_call(
+        user_id=student,
+        reservation_id=reservation.id,
+        vendor=Vendor.OPENALEX,
+        units=1,
+        now=now,
+    )
+    assert fits.allowed
+    assert fits.exposure is not None
+    assert await committed(database, student, now) >= before
+
+    past = await metering.open_vendor_call(
+        user_id=student,
+        reservation_id=reservation.id,
+        vendor=Vendor.OPENALEX,
+        units=500,
+        now=now,
+    )
+    assert not past.allowed
+    assert await exposures(database, student) == 1
+
+
+@pytest.mark.parametrize("billed", [True, False])
+async def test_a_vendor_call_that_reported_nothing_counts_only_if_it_may_have_been_billed(
+    metering: CreditService, database: Database, student: uuid.UUID, *, billed: bool
+) -> None:
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now)
+    clearance = await metering.open_vendor_call(
+        user_id=student,
+        reservation_id=reservation.id,
+        vendor=Vendor.OPENALEX,
+        units=1,
+        now=now,
+    )
+    assert clearance.exposure is not None
+
+    await metering.conclude_vendor_call(
+        reservation_id=reservation.id, exposure=clearance.exposure, billed=billed
+    )
+
+    assert await exposures(database, student) == 0
+    async with database.session() as session:
+        cost = await ledger.cost_since(session, student, since=now - CEILING_PERIOD)
+    assert cost == (metering.vendor_credits(Vendor.OPENALEX, 1, now) if billed else Decimal(0))
+
+
+async def test_a_charged_vendor_call_replaces_its_clearance(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now)
+    clearance = await metering.open_vendor_call(
+        user_id=student,
+        reservation_id=reservation.id,
+        vendor=Vendor.OPENALEX,
+        units=1,
+        now=now,
+    )
+    assert clearance.exposure is not None
+
+    await metering.record_use(
+        reservation_id=reservation.id,
+        vendor=VendorUse(
+            vendor=Vendor.OPENALEX,
+            units=1,
+            purpose=Purpose.CHAT,
+            occurred_at=now,
+            step_key=uuid.uuid4().hex,
+        ),
+        resolved=(clearance.exposure,),
+    )
+
+    assert await exposures(database, student) == 0
+
+
+async def test_room_is_kept_under_the_ceiling_for_what_no_check_precedes(
+    metering: CreditService, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    bare = cap(metering, subscription.tier, now)
+    settings = metering.settings.model_copy(update={"embedding_model": "qwen/qwen3-embedding-4b"})
+    keeping = object.__new__(CreditService)
+    keeping._settings = settings
+    keeping._meter = metering.meter
+
+    kept = bare - keeping._ceiling_credits(subscription, now)
+
+    # Three actions, three embeddings each, of 32,768 tokens at the 1.25 tolerance, at most 2.2e-8
+    # dollars a token: under eight credits, and over nothing.
+    assert Decimal(0) < kept < Decimal(8)
 
 
 # --------------------------------------------------------------- what a commitment is ---

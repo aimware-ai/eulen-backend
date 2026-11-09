@@ -104,11 +104,12 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.movements import Movements
+from eulen.accounts.pricing.bounds import EMBEDDING_INPUT_LIMIT, input_bound
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
 from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergences
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for, require_priced
-from eulen.accounts.pricing.units import charge_credits, hold_credits
+from eulen.accounts.pricing.units import CREDIT_USD, charge_credits, hold_credits
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import Subscription, Tier
@@ -166,6 +167,11 @@ class Refusal(StrEnum):
 
     The bound that keeps an overrun — an action that cost more than it held — from being
     multiplied across a flood of parallel actions. Waiting for one to finish helps."""
+
+
+UNCHECKED_EMBEDDINGS_PER_ACTION: Final = 3
+"""The most message-length embeddings an action can make after its last checked call: a turn's
+query, its library search and the memory judge's. Every other text embedded is far shorter."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -736,9 +742,24 @@ class CreditService:
         )
 
     def _ceiling_credits(self, subscription: Subscription, now: datetime) -> Decimal:
-        return ceiling_breakdown(
+        """What the student may cost, less the room kept for what no check precedes.
+
+        Every provider, vendor and action is cleared before it spends, except an embedding: a
+        fraction of a credit, made at seven call sites, none of which could usefully be refused.
+        So its worst case is kept out of reach instead. It is what the actions allowed to run at
+        once could embed after their last check, each at the longest text that is embedded.
+        """
+        ceiling = ceiling_breakdown(
             self._settings, effective_tier(subscription), self.model_price(now)
         ).usage_cap_credits
+        model = self._settings.embedding_model
+        if model is None:
+            return ceiling
+        one = self._meter.model_price(model, now).cost_usd(
+            input_tokens=input_bound(EMBEDDING_INPUT_LIMIT)
+        )
+        actions = self._settings.metering_max_concurrent_actions
+        return ceiling - actions * UNCHECKED_EMBEDDINGS_PER_ACTION * one / CREDIT_USD
 
     async def open_call(
         self,
@@ -788,6 +809,46 @@ class CreditService:
                     credits_bound=bound,
                 ),
             )
+
+    async def open_vendor_call(
+        self,
+        *,
+        user_id: uuid.UUID,
+        reservation_id: uuid.UUID,
+        vendor: Vendor,
+        units: int,
+        now: datetime,
+    ) -> CallClearance:
+        """Clear one billed vendor call that a rung makes inside an action (§32.108).
+
+        For code that holds only the action's id, as `record_use` is. A vendor's price is exact
+        and known beforehand, so the bound is the price.
+        """
+        async with self._database.session() as session:
+            subscription = await resolve_subscription(session, user_id)
+        return await self.open_call(
+            subscription,
+            reservation_id=reservation_id,
+            bound=self.vendor_credits(vendor, units, now),
+            absorbed=False,
+            now=now,
+        )
+
+    async def conclude_vendor_call(
+        self, *, reservation_id: uuid.UUID, exposure: uuid.UUID, billed: bool
+    ) -> None:
+        """Close a cleared vendor call that reported no charge (§32.108).
+
+        `billed` says the vendor may have charged for it all the same, so what it could have cost
+        stays on the action's record, as for a model call nobody saw the end of. Otherwise it is
+        known to have cost nothing: it never left, or the vendor refused it.
+        """
+        async with self._database.session() as session:
+            entry = await ledger.entry_for(session, reservation_id, lock=True)
+            if entry is not None:
+                await self._conclude_exposures(
+                    session, entry, () if billed else (exposure,), (exposure,) if billed else ()
+                )
 
     def _unfinished_bounds(self, price: ModelPrice) -> tuple[Decimal, Decimal]:
         """The most a message and a retention can cost, at their hard bounds (§32.107)."""
@@ -1387,6 +1448,7 @@ class CreditService:
         reservation_id: uuid.UUID,
         vendor: VendorUse | None = None,
         call: ModelCall | None = None,
+        resolved: Collection[uuid.UUID] = (),
     ) -> None:
         """Charge one call made on an action's behalf by code that holds only its id.
 
@@ -1395,7 +1457,8 @@ class CreditService:
         it reports what it spent here, written at once so the settlement cannot miss it. How
         it is charged follows the action's state: an open action is charged for it when it
         settles; a settled one is charged now, against a turn's retention first; a released
-        one failed on Eulen's side, so the call is Eulen's (§18.9).
+        one failed on Eulen's side, so the call is Eulen's (§18.9). `resolved` is the clearance
+        this call was given (`open_vendor_call`), closed with the cost that replaces it.
         """
         if (vendor is None) == (call is None):
             raise ValueError("Record one use: a vendor call or a model call.")
@@ -1413,6 +1476,7 @@ class CreditService:
             )
             at = lines[0].occurred_at
             written = await self._write_late(session, entry, lines, at)
+            await ledger.close_exposures(session, resolved)
         await self._stream_lines(written, entry.action, None)
 
     async def record_calls(

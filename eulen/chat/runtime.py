@@ -28,6 +28,7 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.ledger import ComputePurpose
+from eulen.accounts.pricing.bounds import EMBEDDING_INPUT_LIMIT
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import (
     GenerationStream,
@@ -42,6 +43,7 @@ from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
+from eulen.inference.tokens import count_text
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS
@@ -270,6 +272,9 @@ def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedF
         return None
 
     async def embed(text: str) -> Embedded:
+        if count_text(text) > EMBEDDING_INPUT_LIMIT:
+            logger.info("The text is too long to embed; ranking without the vector arm")
+            return Embedded(vectors=None, calls=())
         started = datetime.now(UTC)
         try:
             answered = await inference.gateway.embed(

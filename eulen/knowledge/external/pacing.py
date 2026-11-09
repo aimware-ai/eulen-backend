@@ -415,6 +415,9 @@ class PacingRefusal(StrEnum):
     CONCURRENCY = "concurrency"
     """Every slot of the vendor's concurrent-request allowance (`max_in_flight`) is held."""
 
+    COST_CEILING = "cost_ceiling"
+    """This student has reached what their plan's ceiling leaves for usage (§32.108)."""
+
     MONTHLY_BUDGET = "monthly_budget"
     """The credits this call would hold do not fit in what is left of the UTC month's allowance
     (`monthly_credits`). Like `DAILY_BUDGET`, it will not clear within the hour."""
