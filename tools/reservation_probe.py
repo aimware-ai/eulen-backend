@@ -78,10 +78,11 @@ DISCONNECTED_REQUESTS: Final = 15
 ABANDONED_REQUESTS: Final = 5
 CHUNKS_BEFORE_DISCONNECT: Final = 64
 ABANDON_AFTER_SECONDS: Final = 5.0
-SETTLING_SECONDS: Final = 480.0
-"""How long to wait before reading a balance after closing a request early. If the provider keeps
-generating after the client leaves, a 30,000-token answer takes minutes, and a balance read sooner
-would falsely show that it stopped."""
+SETTLING_SECONDS: Final = 720.0
+"""How long to wait before reading a balance after any arm. Run 42537274896 measured the lag: five
+completed requests had not been billed 92 seconds after they ended, and had been within 9.5
+minutes. A 30,000-token answer takes about 90 seconds to generate if the provider keeps going after
+the client leaves, so anything shorter than this could read a charge that has not landed yet."""
 
 MINIMUM_RESOLVABLE_USD: Final = Decimal("0.10")
 """The smallest full bill the balance can tell apart from none: it reads to the cent, so a share
@@ -577,6 +578,7 @@ async def disconnect(probe: Probe) -> dict[str, Any]:
     control = await asyncio.gather(
         *(probe.stream("disconnect_control", dict(body)) for _ in range(CONTROL_REQUESTS))
     )
+    await probe.sleep(SETTLING_SECONDS)
     after_control = await probe.stable_balance()
     completed = [seen for seen in control if seen.usage is not None]
     expected = sum((provider_cost(probe.price, seen.usage or {}) for seen in completed), Decimal(0))

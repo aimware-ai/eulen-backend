@@ -37,8 +37,14 @@ and 06:00–10:00 UTC on weekdays) the invoice is half the catalogued rate.
 
 The disconnect case needs nothing else spending on the account during the run, because it reads
 the account balance, and it must not straddle a peak boundary, because its control calibrates one
-rate. Before each balance after an early close it waits 8 minutes: a provider that keeps generating
-would still be billing, and an early read would falsely show it had stopped.
+rate. Before each balance it waits 12 minutes: a provider that keeps generating would still be
+billing, and an early read would falsely show it had stopped.
+
+**Amendment after run 42537274896, written before its repeat.** That run waited only 90 seconds
+after the control arm and 8 minutes after the others. The control's charge had not landed when it
+was read, so the control rate came out 0, and under the rule above the run settled nothing, which
+is what it reported. The wait is now 12 minutes after every arm, longer than the 9.5 minutes that
+run showed billing can take. Nothing else about the method changed.
 
 The Council cap is larger than its expected cost because four calls in flight are each held at
 their 96,000-token worst case, and the hold is what stops a run, not the expected spend.
@@ -70,3 +76,40 @@ their 96,000-token worst case, and the hold is what stops a run, not the expecte
 Eight or twelve requests per cell test a contract. They do not estimate a tail. The distribution
 of whole-turn cost on the served model comes from the separate hold calibration
 (`tools.economics_calibration`), disclosed and approved on its own.
+
+## Hold calibration on the served model
+
+Written before either run below. Approved by the founder on 2026-11-09 at about $2.40.
+
+**What it measures.** Whole turns through the product's own path, on `deepseek-flash`, at every
+reasoning level the product offers, with the code as it now stands.
+
+**Selection.** Nine of the eighteen corpus scenarios, drawn in proportion to the two splits with
+`random.Random(20261108)`: `bio-crispr-offtarget edu-assessment-validity epi-covid-periodicity
+ling-arabic-morphology lit-comparative-elegy math-linalg-normal math-uniform-convergence
+med-nafld-mafld method-rct-design`. Nine scenarios, two languages, four levels and three turns give
+216 turns.
+
+**Pilot first.** One scenario (`ling-arabic-morphology`), one language (`en`), four levels: 12 turns,
+about $0.13 at catalogued rates. Nothing else exercises the harness end to end on the current code,
+so a defect here would otherwise be found by paying for all 216 turns. Its cost counts against the
+approval. Its measured cost per turn sets the full run's spend stop, and if the full run would not
+fit the approval, the scenario count is reduced before it is dispatched.
+
+**When.** The full run is dispatched into an off-peak window and may not outlast it, so its real
+cost is half its catalogued cost.
+
+**Spend stop.** `SPEND_CEILINGS_USD` is passed explicitly and the job refuses to run without it. The
+fuse counts catalogued dollars after each call and is checked before each call, so it can be
+overrun by what is in flight when it trips: at most ten calls, each bounded by a 128,000-token
+output cap and by a prompt this corpus keeps under 30,000 tokens, which is at most $0.82 at
+off-peak rates. The full run's stop is set so that the pilot, half the stop and that overrun total
+no more than $2.40. Web search receives no key, so it spends nothing.
+
+**Passes when** `measure` reports no failed unit and no refused cost row, `derive` succeeds, and the
+account's balance change agrees with the ledger's total at the off-peak rate to within 5% or one
+cent, whichever is larger. A disagreement is a finding about the ledger and is reported as such,
+and the record is not adopted until it is explained.
+
+**Evidence.** `eval/economics/holds_deepseek/`, on a `calibration-evidence/<run>` branch, written
+whether or not the run passes.
