@@ -66,6 +66,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any, Final
 
 import httpx2
@@ -1053,17 +1054,14 @@ def _council_sends(module: Any) -> dict[str, Any]:
     is stored. What a session holds is not here, because no model ever reads it.
     """
 
-    class Turn:
-        def __init__(self) -> None:
-            self.requests: list[Any] = []
+    requests: list[Any] = []
 
-        async def complete(self, request: Any) -> None:
-            self.requests.append(request)
-            raise _Composed
+    async def complete(request: Any) -> None:
+        requests.append(request)
+        raise _Composed
 
-    class Guard:
-        async def check(self) -> None:
-            return None
+    async def check() -> None:
+        return None
 
     panelists = len(module.PANELIST_ROLES)
     takes = [f"take {position}" for position in range(panelists)]
@@ -1071,8 +1069,8 @@ def _council_sends(module: Any) -> dict[str, Any]:
     sent: dict[str, Any] = {}
     for language in (Language.EN, Language.AR):
         execution = object.__new__(module._Execution)
-        execution.turn = Turn()
-        execution.guard = Guard()
+        execution.turn = SimpleNamespace(complete=complete)
+        execution.guard = SimpleNamespace(check=check)
         execution.prefix = (module.region_a(language), wire.Message.user("the question"))
         for call in (
             *(execution._take(index, "high") for index in range(panelists)),
@@ -1089,8 +1087,9 @@ def _council_sends(module: Any) -> dict[str, Any]:
                 "purpose": request.purpose.value,
                 "effort": request.effort,
             }
-            for request in execution.turn.requests
+            for request in requests
         ]
+        requests.clear()
     return sent
 
 
