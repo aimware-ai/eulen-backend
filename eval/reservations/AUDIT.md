@@ -69,3 +69,22 @@ completion and no usage block, so nothing is recorded for it. If an invoice ever
 samples are small and the two splits differ in content. It affects only how often an action is
 debited a little after the fact, never the ceiling, but it is a reason for the next calibration to
 measure more turns.
+
+## Found after the first report, 2026-11-09
+
+The first audit followed model calls. Tracing every other way a student's action can spend found
+two more, neither of which the model-call gate could see.
+
+- **R13. OpenAlex searches were charged after the call.** About one credit each, unchecked, inside a
+  turn or a research round. Near the ceiling a run could pass it by up to a round's searches. Fixed:
+  each clears at its exact price first (`CreditService.open_vendor_call`). A search that fails stays
+  on the record unless the vendor refused it (`tests/eulen/knowledge/external/test_academic_ceiling.py`).
+- **R14. Embeddings had no check and no known worst case.** A student's message was embedded in
+  full, at any length. Fixed: text past 32,768 estimated tokens is ranked without the vector arm,
+  and the worst case of what actions in flight can embed after their last check, under eight
+  credits, is kept below the ceiling.
+
+Checked and already covered: web search (its own hold at the exact price), page reads (a top-up at
+the scrape's bound), OCR and transcription (a top-up to the file's bound), and library indexing.
+Not served today, and needing the same treatment before they are enabled: a reranker and a page
+embedder.

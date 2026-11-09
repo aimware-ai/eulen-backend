@@ -47,6 +47,13 @@ async def opened(
     return admission.reservation
 
 
+async def stored_plan(database: Database, user: uuid.UUID) -> Subscription:
+    """The student's plan as a retrieval rung finds it: stored, because it looks it up by id."""
+    async with database.session() as session:
+        session.add(plan(user))
+    return plan(user)
+
+
 async def committed(database: Database, user: uuid.UUID, now: datetime) -> Decimal:
     """What the gate reads: real cost so far plus everything unfinished is committed to."""
     async with database.session() as session:
@@ -96,7 +103,7 @@ async def test_a_vendor_call_past_the_ceiling_is_refused_and_one_that_fits_is_co
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    subscription = plan(student)
+    subscription = await stored_plan(database, student)
     reservation = await opened(metering, subscription, now)
     await spent(database, student, cap(metering, subscription.tier, now) - Decimal(1), at=now)
     before = await committed(database, student, now)
@@ -128,7 +135,7 @@ async def test_a_vendor_call_that_reported_nothing_counts_only_if_it_may_have_be
     metering: CreditService, database: Database, student: uuid.UUID, *, billed: bool
 ) -> None:
     now = datetime.now(UTC)
-    subscription = plan(student)
+    subscription = await stored_plan(database, student)
     reservation = await opened(metering, subscription, now)
     clearance = await metering.open_vendor_call(
         user_id=student,
@@ -153,7 +160,7 @@ async def test_a_charged_vendor_call_replaces_its_clearance(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    subscription = plan(student)
+    subscription = await stored_plan(database, student)
     reservation = await opened(metering, subscription, now)
     clearance = await metering.open_vendor_call(
         user_id=student,
@@ -545,22 +552,62 @@ async def test_a_settled_turn_with_an_open_retention_is_still_counted_for_idle(
 async def test_no_sequence_of_calls_can_cross_the_ceiling(
     metering: CreditService, database: Database, student: uuid.UUID, seed: int
 ) -> None:
-    """Random starts, finishes, failures and abandonments; the sum is checked after each one.
+    """Random starts, finishes, failures and abandonments, of model calls and billed searches
+    alike; the sum is checked after each one.
 
     Every call costs at most its bound, as the bound's definition promises (`request_bound`),
     and some cost exactly that. Eulen-absorbed outcomes count the same as charged ones.
     """
     now = datetime.now(UTC)
     generator = random.Random(seed)
-    subscription = plan(student)
+    subscription = await stored_plan(database, student)
     limit = cap(metering, Tier.PLUS, now)
     await spent(database, student, limit - Decimal(1500), at=now)
     actions = [await opened(metering, subscription, now) for _ in range(3)]
     flying: list[tuple[Reservation, uuid.UUID, Decimal]] = []
+    searches: list[tuple[Reservation, uuid.UUID, int]] = []
     refused = 0
+    cleared_searches = 0
 
-    for _ in range(200):
-        if flying and generator.random() < 0.5:
+    for _ in range(300):
+        roll = generator.random()
+        if searches and roll < 0.15:
+            reservation, exposure, units = searches.pop(generator.randrange(len(searches)))
+            outcome = generator.choice(("charged", "may have been billed", "refused"))
+            if outcome == "charged":
+                await metering.record_use(
+                    reservation_id=reservation.id,
+                    vendor=VendorUse(
+                        vendor=Vendor.OPENALEX,
+                        units=units,
+                        purpose=Purpose.CHAT,
+                        occurred_at=now,
+                        step_key=uuid.uuid4().hex,
+                    ),
+                    resolved=(exposure,),
+                )
+            else:
+                await metering.conclude_vendor_call(
+                    reservation_id=reservation.id,
+                    exposure=exposure,
+                    billed=outcome == "may have been billed",
+                )
+        elif roll < 0.3:
+            reservation = generator.choice(actions)
+            units = generator.randint(1, 40)
+            clearance = await metering.open_vendor_call(
+                user_id=student,
+                reservation_id=reservation.id,
+                vendor=Vendor.OPENALEX,
+                units=units,
+                now=now,
+            )
+            if clearance.exposure is None:
+                refused += 1
+            else:
+                searches.append((reservation, clearance.exposure, units))
+                cleared_searches += 1
+        elif flying and roll < 0.65:
             reservation, exposure, bound = flying.pop(generator.randrange(len(flying)))
             tokens = int(bound / Decimal("0.0012") * Decimal(str(generator.choice([0, 0.3, 1]))))
             await metering.record_calls(
@@ -587,6 +634,7 @@ async def test_no_sequence_of_calls_can_cross_the_ceiling(
         assert await committed(database, student, now) <= limit
 
     assert refused > 0, "the sequence never reached the ceiling, so it proved nothing"
+    assert cleared_searches > 0, "no search was ever cleared, so it proved nothing about them"
 
 
 def _row(
