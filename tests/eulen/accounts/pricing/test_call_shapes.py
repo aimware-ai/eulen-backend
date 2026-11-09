@@ -98,6 +98,38 @@ def test_what_was_measured_is_predicted_far_below_its_cap(purpose: str, level: s
     assert 0 < predicted < 96_000 / 2
 
 
+def test_a_whole_measured_session_is_predicted_at_its_own_percentile() -> None:
+    """Six Council sessions were measured, so the 95th percentile is the costliest of them, and
+    it is well below what adding each call's own 95th percentile comes to."""
+    session = policy().predicted_session(price(), "council:4", "high")
+
+    assert session is not None
+    assert Decimal("0.2") < session < Decimal("0.26")
+
+
+@pytest.mark.parametrize(("action", "level"), [("council:4", "max"), ("council:5", "high")])
+def test_a_session_measured_at_nothing_like_this_is_not_predicted(action: str, level: str) -> None:
+    assert policy().predicted_session(price(), action, level) is None
+
+
+def test_a_record_with_no_sessions_still_loads() -> None:
+    assert parse_call_shapes(document()).sessions == {}
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"sessions": []},
+        {"sessions": {"council:4": []}},
+        {"sessions": {"council:4": {"high": []}}},
+        {"sessions": {"council:4": {"high": [[1, 2]]}}},
+    ],
+)
+def test_a_malformed_session_is_refused(broken: dict[str, Any]) -> None:
+    with pytest.raises(CalibrationError):
+        parse_call_shapes(document(**broken))
+
+
 def test_a_prediction_never_exceeds_what_the_call_may_write() -> None:
     assert policy().predicted_output(price(), "chat", "high", cap=500) == 500
 
@@ -119,7 +151,7 @@ def test_a_reports_size_is_predicted_from_measured_syntheses() -> None:
 
     assert predicted is not None
     assert predicted < 262_144 / 4
-    assert policy().predicted_input(price(), "council_review", "high") is None
+    assert policy().predicted_input(price(), "chat", "high") is None
 
 
 def test_the_ceiling_allows_for_a_route_writing_past_its_cap() -> None:

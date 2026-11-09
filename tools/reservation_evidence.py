@@ -56,6 +56,13 @@ HOLD_CALLS: Final = Path("eval/economics/holds/calls.jsonl")
 HOLD_TURNS: Final = Path("eval/economics/holds/turns.jsonl")
 SERVED_CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
 COUNCIL_MEASUREMENT: Final = Path("eval/reservations/probe/42548144907/report.json")
+COUNCIL_JOURNAL: Final = Path("eval/reservations/probe/42548144907/journal.jsonl")
+COUNCIL_CALLS: Final = (
+    *(["council_take"] * 4),
+    *(["council_review"] * 4),
+    "council_synthesis",
+)
+"""One session's calls, in the order the journal holds them: the sessions ran one at a time."""
 COUNCIL_LEVEL: Final = "high"
 """The level the Council measurement sent: the product's default. Others predict from chat."""
 DEEP_RESEARCH_RUNS: Final = Path("eval/stop/validation/evidence/workload-38659510195-1.jsonl")
@@ -160,7 +167,10 @@ def call_shapes() -> dict[str, Any]:
     council = json.loads(COUNCIL_MEASUREMENT.read_text(encoding="utf-8"))["council"]
     for purpose, counts in council["output_tokens"].items():
         outputs[purpose] = {COUNCIL_LEVEL: counts}
-    inputs: dict[str, dict[str, list[int]]] = {}
+    inputs: dict[str, dict[str, list[int]]] = {
+        purpose: {COUNCIL_LEVEL: sorted(counts)}
+        for purpose, counts in council["input_tokens"].items()
+    }
     for purpose in RESEARCH_PURPOSES:
         rows = [row for row in _research_rows() if row["purpose"] == purpose]
         outputs[purpose] = {"*": [int(row["output_tokens"]) for row in rows]}
@@ -179,11 +189,33 @@ def call_shapes() -> dict[str, Any]:
         "evidence": [
             SERVED_CALLS.as_posix(),
             COUNCIL_MEASUREMENT.as_posix(),
+            COUNCIL_JOURNAL.as_posix(),
             DEEP_RESEARCH_RUNS.as_posix(),
         ],
         "output_tokens": outputs,
         "input_tokens": inputs,
+        "sessions": {"council:4": {COUNCIL_LEVEL: _council_sessions()}},
     }
+
+
+def _council_sessions() -> list[list[int]]:
+    """Each measured Council session, its calls summed: uncached input, cached input, output."""
+    answers = [row for row in _lines(COUNCIL_JOURNAL) if row["event"] == "response"]
+    size = len(COUNCIL_CALLS)
+    sessions: list[list[int]] = []
+    for start in range(0, len(answers), size):
+        calls = answers[start : start + size]
+        if [row["case"] for row in calls] != list(COUNCIL_CALLS):
+            raise ValueError(f"The Council journal is not whole sessions at response {start}.")
+        usages = [row["body"]["usage"] for row in calls]
+        sessions.append(
+            [
+                sum(int(usage["prompt_cache_miss_tokens"]) for usage in usages),
+                sum(int(usage["prompt_cache_hit_tokens"]) for usage in usages),
+                sum(int(usage["completion_tokens"]) for usage in usages),
+            ]
+        )
+    return sessions
 
 
 def _recorded_shapes() -> dict[str, Any]:

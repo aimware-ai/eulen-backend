@@ -2,9 +2,76 @@
  "evidence": [
   "eval/economics/holds_deepseek/calls.jsonl",
   "eval/reservations/probe/42548144907/report.json",
+  "eval/reservations/probe/42548144907/journal.jsonl",
   "eval/stop/validation/evidence/workload-38659510195-1.jsonl"
  ],
  "input_tokens": {
+  "council_review": {
+   "high": [
+    3268,
+    3491,
+    3557,
+    3586,
+    4157,
+    4157,
+    4327,
+    4513,
+    5632,
+    5712,
+    5748,
+    5879,
+    6560,
+    6815,
+    7377,
+    7768,
+    8128,
+    8343,
+    8453,
+    8544,
+    8642,
+    8752,
+    8911,
+    9293
+   ]
+  },
+  "council_synthesis": {
+   "high": [
+    7789,
+    9173,
+    11196,
+    16079,
+    16304,
+    17122
+   ]
+  },
+  "council_take": {
+   "high": [
+    703,
+    707,
+    707,
+    708,
+    710,
+    711,
+    712,
+    714,
+    739,
+    743,
+    744,
+    746,
+    758,
+    762,
+    763,
+    765,
+    774,
+    778,
+    779,
+    781,
+    827,
+    831,
+    832,
+    834
+   ]
+  },
   "deep_research_plan": {
    "*": [
     730,
@@ -1087,5 +1154,41 @@
  },
  "provider": "deepseek",
  "schema": 1,
- "service_tier": "standard"
+ "service_tier": "standard",
+ "sessions": {
+  "council:4": {
+   "high": [
+    [
+     20003,
+     4736,
+     66472
+    ],
+    [
+     24275,
+     5376,
+     69442
+    ],
+    [
+     32275,
+     4736,
+     30970
+    ],
+    [
+     49386,
+     4096,
+     50495
+    ],
+    [
+     42691,
+     4736,
+     178798
+    ],
+    [
+     50358,
+     4736,
+     153595
+    ]
+   ]
+  }
+ }
 }

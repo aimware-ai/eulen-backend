@@ -287,6 +287,24 @@ class CallShapes:
     evidence: tuple[str, ...]
     output_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
     input_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
+    sessions: Mapping[str, Mapping[str, tuple[TokenShape, ...]]]
+    """Whole runs of a multi-call action, by action and level: what its calls read and wrote
+    together. One 95th percentile of the whole is a prediction; a sum of each call's own 95th
+    percentile is what no session has ever cost, since its calls do not all run long at once."""
+
+
+def _session_table(raw: object, where: str) -> dict[str, dict[str, tuple[TokenShape, ...]]]:
+    if not isinstance(raw, dict):
+        raise CalibrationError(f"{where} must map an action to its levels.")
+    table: dict[str, dict[str, tuple[TokenShape, ...]]] = {}
+    for action, levels in raw.items():
+        if not isinstance(levels, dict) or not levels:
+            raise CalibrationError(f"{where}.{action} must map a level to its sessions.")
+        table[str(action)] = {
+            str(level): _shapes(sessions, f"{where}.{action}.{level}")
+            for level, sessions in levels.items()
+        }
+    return table
 
 
 def _token_table(raw: object, where: str) -> dict[str, dict[str, tuple[int, ...]]]:
@@ -325,6 +343,7 @@ def parse_call_shapes(document: Mapping[str, object]) -> CallShapes:
         evidence=tuple(str(item) for item in evidence),
         output_tokens=_token_table(document.get("output_tokens"), "output_tokens"),
         input_tokens=_token_table(document.get("input_tokens"), "input_tokens"),
+        sessions=_session_table(document.get("sessions", {}), "sessions"),
     )
 
 
@@ -507,6 +526,15 @@ class HoldPolicy:
         shapes = call_shapes_for(price.key)
         counts = None if shapes is None else _shape(shapes.input_tokens, purpose, level)
         return None if counts is None else _token_quantile(counts)
+
+    def predicted_session(self, price: ModelPrice, action: str, level: str) -> Decimal | None:
+        """What a whole `action` session at `level` is predicted to cost, in dollars: the 95th
+        percentile of those measured, or `None` where none was measured at that level."""
+        shapes = call_shapes_for(price.key)
+        sessions = None if shapes is None else shapes.sessions.get(action, {}).get(level)
+        if sessions is None:
+            return None
+        return quantile([shape.cost_usd(price) for shape in sessions], HOLD_QUANTILE)
 
     def typical_turn(self, price: ModelPrice, level: str) -> Decimal | None:
         """The median measured turn at `level`, in credits — what a student is told a turn

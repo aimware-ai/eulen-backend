@@ -33,7 +33,8 @@ Measured over 216 turns, at DeepSeek's peak price, in credits ($0.001).
 | Max | 13.8 | 48 | 55.8 |
 
 A turn's post-turn work retains 3 more. A Council session at High cost 47 to 227 credits, 121 on
-average over six, and now holds about 424 instead of 1,616. The largest output of any call was
+average over six, and now holds 228 instead of 1,616: the costliest of the six, since whole
+sessions are what it is sized from. Adding each call's own 95th percentile would come to about 424. The largest output of any call was
 44,344 tokens against a cap of 128,000, and the largest prompt 9,060.
 
 Predictions are drawn from samples of 54 turns per level, so they are noisy. Held out, 7 of 72

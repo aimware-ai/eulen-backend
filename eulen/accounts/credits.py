@@ -447,6 +447,10 @@ class CreditService:
         """The prompt a call of `purpose` is predicted to send, or `None` if unmeasured."""
         return self._holds.predicted_input(self.model_price(at), purpose, level)
 
+    def predicted_session(self, action: str, level: str, at: datetime) -> Decimal | None:
+        """What a whole session of `action` is predicted to cost in dollars, if one was measured."""
+        return self._holds.predicted_session(self.model_price(at), action, level)
+
     def seat_discount_limit(self, tier: Tier, at: datetime) -> Decimal:
         """The largest institutional discount `tier` can be sold at inside the ceiling."""
         return maximum_seat_discount(self._settings, tier, self.model_price(at))

@@ -203,16 +203,28 @@ def opening_hold(
 ) -> Decimal:
     """What one Council session holds before its first call: all of it, as predicted (§32.108).
 
-    Takes read the shared prefix and one role; each review reads the prefix and every other
-    take; the synthesis reads the prefix and every take and review — each take and review at
-    the size such calls have measurably been. Refunded down to what the session cost. Where the
-    session was grounded in a conversation, its recent messages are part of the shared prefix
-    and so part of the prediction. What a call can cost at worst is checked as it leaves.
+    **From whole sessions where they were measured**, the 95th percentile of what they cost. A
+    question or a grounding conversation longer than the measured ones adds what every call
+    rereads. Refunded down to what the session cost, and what a call can cost at worst is checked
+    as it leaves.
+
+    A level no session was measured at is built call by call: takes read the shared prefix and
+    one role, each review the prefix and every other take, the synthesis the prefix and every
+    take and review, each at the size such calls have measurably been.
     """
     panelists = metering.settings.council_panelist_count
     prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
     take_effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial, client.levels)
+    measured = metering.predicted_session(f"council:{panelists}", take_effort, at)
+    if measured is not None:
+        usual = metering.predicted_input(Purpose.COUNCIL_TAKE.value, take_effort, at) or 0
+        take_prompt = (*prefix, WireMessage.user(_panelist_role(0)))
+        longer = max(0, _estimate(take_prompt, metering) - usual)
+        calls = 2 * panelists + 1
+        return hold_credits(
+            measured + metering.model_price(at).cost_usd(input_tokens=longer * calls)
+        )
     written = metering.predicted_output(
         Purpose.COUNCIL_TAKE.value,
         take_effort,
