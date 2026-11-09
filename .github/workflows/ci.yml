@@ -98,12 +98,24 @@ on:
       calibrate:
         description: >-
           Also re-measure §18.5's hold calibration against the live provider and upload the
-          evidence and the record it derives. Spends provider credit (about a dollar) and
-          runs for hours, so it is never implied by a push or by a named test selection.
-          ON HOLD (founder decision, 2026-11-07): the job does not run, whatever this says.
+          evidence and the record it derives. Spends provider credit and runs for an hour or
+          more, so it is never implied by a push or by a named test selection. Dispatched only
+          with the founder's approval of the run, whose spend it stops at calibrate_ceilings.
         required: false
         default: false
         type: boolean
+      calibrate_scenarios:
+        description: Space-separated corpus scenario ids to measure, instead of all of them.
+        required: false
+        default: ""
+        type: string
+      calibrate_ceilings:
+        description: >-
+          The run's spend stop, as JSON of account to catalogued dollars. Required: a run with
+          no stop of its own is refused.
+        required: false
+        default: ""
+        type: string
       memory_eval:
         description: >-
           Measure §10.13's memory arm against the live provider (B6, eval/memory/). `tune`
@@ -1114,13 +1126,13 @@ jobs:
   # it is authorized again. Removing `false &&` is that authorization, and nothing else is.
   calibrate:
     name: Hold calibration
-    if: ${{ false && github.event_name == 'workflow_dispatch' && inputs.calibrate }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
     needs: type-check
     runs-on: namespace-profile-eulen
     # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
     # does not declare it sees them expand to the empty string.
     environment: ci
-    timeout-minutes: 360
+    timeout-minutes: 110 # a run is dispatched into an off-peak window, and must not outlast it
     permissions:
       contents: write # commit the measurement and its derived record to calibration-evidence/<run>
 
@@ -1173,20 +1185,47 @@ jobs:
       # settings from — rather than a copy here that could drift from it. Only credentials
       # arrive as secrets: they decide who may call the provider, not how many tokens a turn
       # sends, so the record does not carry them.
+      # What the account held before the run, so what the provider charged can be compared with
+      # what the ledger recorded: a run's own reconciliation against an invoice-grade number.
+      - name: Balance before
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.reservation_probe balance \
+              --record eval/economics/holds_deepseek/balances.jsonl --label before
+
+      # The web-search key is deliberately not passed: a run is approved for the chat provider
+      # and the gateway, and with no key the web rung reports itself absent and spends nothing.
       - name: Measure
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
-          WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
+          SPEND_CEILINGS_USD: ${{ inputs.calibrate_ceilings }}
+          SCENARIOS: ${{ inputs.calibrate_scenarios }}
         run: |
+          test -n "$SPEND_CEILINGS_USD"
+          selected=()
+          for scenario in $SCENARIOS; do selected+=(--scenario "$scenario"); done
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.economics_calibration measure --split all --concurrency 10 \
-              --run "$GITHUB_RUN_ID"
+              --run "$GITHUB_RUN_ID" --directory eval/economics/holds_deepseek "${selected[@]}"
 
       - name: Derive
         run: |
           uv run --frozen --env-file eval/economics/calibration.env \
-            python -m tools.economics_calibration derive
+            python -m tools.economics_calibration derive --directory eval/economics/holds_deepseek
+
+      # Billing lands some minutes after a call ends.
+      - name: Balance after
+        if: ${{ always() }}
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          sleep 300
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.reservation_probe balance \
+              --record eval/economics/holds_deepseek/balances.jsonl --label after
 
       - name: Check every record against its evidence
         run: uv run --frozen python -m tools.economics_calibration derive --check
@@ -1198,7 +1237,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="calibration-evidence/${GITHUB_RUN_ID}"
           git checkout -b "$branch"
-          git add --force eval/economics/holds eulen/accounts/pricing/calibration
+          git add --force eval/economics/holds_deepseek eulen/accounts/pricing/calibration
           git commit --message "Hold calibration run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, derive, check"
           git push origin "$branch"
 

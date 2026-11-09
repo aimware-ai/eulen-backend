@@ -357,8 +357,7 @@ class Probe:
         )
         payload = response.json()
         self.journal.write("balance", body=payload)
-        usd = next(info for info in payload["balance_infos"] if info["currency"] == "USD")
-        return Decimal(str(usd["total_balance"]))
+        return usd_balance(payload)
 
     async def stable_balance(self) -> Decimal:
         """The balance once it has stopped moving: billing lands some time after a call ends."""
@@ -403,6 +402,28 @@ class Probe:
         if tokens is not None:
             self.spend.settle(worst, price.cost_usd(input_tokens=int(tokens)))
         return dict(payload)
+
+
+def usd_balance(payload: Mapping[str, Any]) -> Decimal:
+    """The account's USD balance from `GET /user/balance`."""
+    usd = next(info for info in payload["balance_infos"] if info["currency"] == "USD")
+    return Decimal(str(usd["total_balance"]))
+
+
+async def record_balance(key: str, record: Path, label: str) -> None:
+    """Append the balance to `record`, for reconciling a run against what it was charged."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
+        response = await client.get(
+            f"{DEEPSEEK}/user/balance", headers={"Authorization": f"Bearer {key}"}
+        )
+    record.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "label": label,
+        "at": datetime.now(UTC).isoformat(),
+        "usd": str(usd_balance(response.json())),
+    }
+    with record.open("a", encoding="utf-8") as output:
+        output.write(json.dumps(entry) + "\n")
 
 
 def _user(text: str) -> Message:
@@ -767,15 +788,23 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("--out", type=Path, required=True)
     runner.add_argument("--budget-usd", type=Decimal, required=True)
     runner.add_argument("--cases", required=True, help=f"Comma-separated, from {', '.join(CASES)}")
+    balance_reader = commands.add_parser(
+        "balance", help="Append the account's USD balance to a file. Reads only; costs nothing."
+    )
+    balance_reader.add_argument("--record", type=Path, required=True)
+    balance_reader.add_argument("--label", required=True)
     args = parser.parse_args(argv)
-    cases = [case.strip() for case in args.cases.split(",")]
-    if not set(cases) <= set(CASES):
-        parser.error(f"Unknown case in {cases}")
     settings = load_settings(Environment.LOCAL)
     deepseek_key = settings.inference_api_key
     if not deepseek_key:
         sys.stderr.write("INFERENCE_API_KEY is required.\n")
         return 2
+    if args.command == "balance":
+        asyncio.run(record_balance(deepseek_key, args.record, args.label))
+        return 0
+    cases = [case.strip() for case in args.cases.split(",")]
+    if not set(cases) <= set(CASES):
+        parser.error(f"Unknown case in {cases}")
 
     async def launch() -> None:
         async with (
