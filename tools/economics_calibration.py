@@ -1041,7 +1041,61 @@ def _source_sends(module: Any) -> dict[str, Any]:
     }
 
 
+class _Composed(Exception):  # noqa: N818 - a signal, not a failure
+    """A request has been composed, and no provider is called in a surface."""
+
+
+def _council_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/agent/council.py` puts in front of a model (§13.2, §13.3).
+
+    Every request of one session, in both languages, as the session's own methods compose them
+    from literal takes and reviews. Each method stops at its call, so nothing is sent and nothing
+    is stored. What a session holds is not here, because no model ever reads it.
+    """
+
+    class Turn:
+        def __init__(self) -> None:
+            self.requests: list[Any] = []
+
+        async def complete(self, request: Any) -> None:
+            self.requests.append(request)
+            raise _Composed
+
+    class Guard:
+        async def check(self) -> None:
+            return None
+
+    panelists = len(module.PANELIST_ROLES)
+    takes = [f"take {position}" for position in range(panelists)]
+    reviews = [f"review {position}" for position in range(panelists)]
+    sent: dict[str, Any] = {}
+    for language in (Language.EN, Language.AR):
+        execution = object.__new__(module._Execution)
+        execution.turn = Turn()
+        execution.guard = Guard()
+        execution.prefix = (module.region_a(language), wire.Message.user("the question"))
+        for call in (
+            *(execution._take(index, "high") for index in range(panelists)),
+            *(execution._review(index, "high", takes) for index in range(panelists)),
+            execution._synthesise("high", takes, reviews),
+        ):
+            try:
+                call.send(None)
+            except _Composed:
+                continue
+        sent[language.value] = [
+            {
+                "messages": wire.serialise(request.messages, attachment_byte_budget=0),
+                "purpose": request.purpose.value,
+                "effort": request.effort,
+            }
+            for request in execution.turn.requests
+        ]
+    return sent
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
+    "eulen/agent/council.py": _council_sends,
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
     "eulen/knowledge/citations.py": _citations_sends,

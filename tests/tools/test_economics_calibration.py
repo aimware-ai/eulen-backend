@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import json
 import re
 import uuid
@@ -663,7 +664,7 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
     gate. An entry with no surface to recompute is a promise rather than a proof and fails here,
     which is what keeps the file from becoming a way to silence the staleness gate.
     """
-    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    record = json.loads(SERVED.read_text(encoding="utf-8"))
     recorded = {module["path"]: module["sha256"] for module in record["inputs"]["modules"]}
     current = {module["path"]: module["sha256"] for module in calibration._modules()}
 
@@ -701,6 +702,20 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
             f"{path} no longer sends what it sent when the record was measured, so the "
             f"reconciliation is void: re-measure and commit the record"
         )
+
+
+def test_councils_surface_is_every_request_of_a_session() -> None:
+    """Composed by the session's own methods, so a prompt that changes moves the digest."""
+    sent = calibration._council_sends(importlib.import_module("eulen.agent.council"))
+
+    for requests in sent.values():
+        assert [request["purpose"] for request in requests] == (
+            ["council_take"] * 4 + ["council_review"] * 4 + ["council_synthesis"]
+        )
+        assert "Take 2: take 1" in requests[4]["messages"][-1]["content"]
+        assert "Review: review 3" in requests[8]["messages"][-1]["content"]
+    assert set(sent) == {"en", "ar"}
+    assert calibration._model_facing_surface("eulen/agent/council.py") is not None
 
 
 def test_a_revision_this_checkout_does_not_hold_is_refused_by_name() -> None:
