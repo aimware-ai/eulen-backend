@@ -1,0 +1,269 @@
+{
+ "schema": 1,
+ "provider": "deepseek",
+ "model": "deepseek-flash",
+ "service_tier": "standard",
+ "measured_on": "2026-11-09",
+ "evidence": "eval/economics/holds_deepseek/calls.jsonl, eval/economics/holds_deepseek/turns.jsonl",
+ "inputs": {
+  "configuration": {
+   "provider": "deepseek",
+   "model": "deepseek-flash",
+   "service_tier": "standard",
+   "reasoning_levels": {
+    "levels": [
+     "none",
+     "low",
+     "high",
+     "max"
+    ],
+    "internal": "low"
+   },
+   "context_budget_tokens": 262144,
+   "inference_max_output_tokens": {
+    "none": 16000,
+    "low": 16000,
+    "high": 96000,
+    "max": 128000
+   },
+   "inference_max_output_tokens_router": 4096,
+   "inference_attachment_byte_budget": 262144,
+   "retrieval_top_k": 8,
+   "ingestion_chunk_characters": 1400,
+   "ingestion_chunk_overlap_characters": 150,
+   "embedding_model": "qwen/qwen3-embedding-4b",
+   "visual_embedding_model": null,
+   "retrieval_reranker_model": null
+  },
+  "modules": [
+   {
+    "path": "eulen/agent/council.py",
+    "sha256": "7039a924635d5379ddb5273873ba25603dd6e398589d00dd7b8953247cac3ed3"
+   },
+   {
+    "path": "eulen/agent/deep_research.py",
+    "sha256": "f0a6f0d1777814568f5d726dedd401eaf6b62f6757c2072b1c0fdd64f4e81e42"
+   },
+   {
+    "path": "eulen/agent/research_tools.py",
+    "sha256": "df62ab985a45cb79536572c73f12f54cd5ad2e6fb1da81ef7d7fa77538e2c851"
+   },
+   {
+    "path": "eulen/agent/skills.py",
+    "sha256": "bf52c17a7e63ce05878e7e4312861e6e8326fd88adfb56f30eabf046b2814433"
+   },
+   {
+    "path": "eulen/agent/tasks.py",
+    "sha256": "7e466ab8fe13f08fed4b6de72bdb00337ce76fce5f23c240a1fc3bcf5aaab833"
+   },
+   {
+    "path": "eulen/agent/toolloop.py",
+    "sha256": "3248dea48f3759ec39fd43efcdb01891f5e4c0814732babad69bab464c8d3cab"
+   },
+   {
+    "path": "eulen/chat/attachment_context.py",
+    "sha256": "23862d8dff010cf23c068bb16b7e0a4f7d43a0bed4be4c47fd2717834aca0c9d"
+   },
+   {
+    "path": "eulen/chat/compaction.py",
+    "sha256": "14197f1a206a433b059bcd401cbd025ff6a290fe389854ad013635f80ca9f9a7"
+   },
+   {
+    "path": "eulen/chat/titles.py",
+    "sha256": "dd31a3d13d89bff5ce3080021876e23e785d77f2b96bae538b17be10f3936a4d"
+   },
+   {
+    "path": "eulen/inference/context.py",
+    "sha256": "76c887e360922f125cc1bff37f132af316f47dab013996d27d030d072698f758"
+   },
+   {
+    "path": "eulen/inference/prompt.py",
+    "sha256": "db53360ef29436bb58d95957b4bd60addf5128fac734b82ae467dec0a7c9d255"
+   },
+   {
+    "path": "eulen/inference/structured.py",
+    "sha256": "d8b7eeebe7bd12bc15cb00d371e25eeb7639b62c1a13d38208bfc5c881683e16"
+   },
+   {
+    "path": "eulen/inference/tools.py",
+    "sha256": "f1d935e68e83697e2d23bd412339b5b32a9d56d736c07f5121aa09d8beab21ef"
+   },
+   {
+    "path": "eulen/inference/wire.py",
+    "sha256": "67d884806efaf0520f433311539f463dd6bc119cf178cb99d16d02aae3fa359a"
+   },
+   {
+    "path": "eulen/knowledge/citations.py",
+    "sha256": "554d978f78a375b646711cf1fddce9d42a9e2a77c7160ef28d2f113ce37240d4"
+   },
+   {
+    "path": "eulen/knowledge/external/boundary.py",
+    "sha256": "31e6f61418158841e13eb61f6d603a483618a28f463b958800ba09ef89b59f8e"
+   },
+   {
+    "path": "eulen/knowledge/ingestion/chunking.py",
+    "sha256": "1aad49b8002603045f74dac443ad8fedc3284a62b9cbd073cb833a547cf99fd1"
+   },
+   {
+    "path": "eulen/knowledge/ingestion/source.py",
+    "sha256": "7f9d7a8aa91e7ca0ef112c966d25cd034a42fb19c65322d0f77e327db8ed6c64"
+   },
+   {
+    "path": "eulen/knowledge/passages.py",
+    "sha256": "375566cf167c337e94090495fa57016db15389f4102ebe21e71294f43f3951f7"
+   },
+   {
+    "path": "eulen/knowledge/routing.py",
+    "sha256": "0a9a7f3762917f3782efa9b75741b9fd9ede5714e91d05265c8dec7739bfafa2"
+   },
+   {
+    "path": "eulen/memory/lifecycle.py",
+    "sha256": "fe1dd18c744624f453025376c3e1723ffb687a3b33801059a0ece1d15ba7120e"
+   },
+   {
+    "path": "eulen/retention/recap.py",
+    "sha256": "f3b598b05108fdc757d8483fa2f8753123e205bbfc48c6ee91ba5a6097ad921f"
+   },
+   {
+    "path": "eulen/workspace/card_generation.py",
+    "sha256": "2cb9bf7d27a22efd7561ef272a8b8f4aae9bd0c8b8cb1ccdf465fe5e106406be"
+   },
+   {
+    "path": "eulen/workspace/drafting.py",
+    "sha256": "64e0d2e30e140cfaf114258d467c305bcbebf883cd3cdd8328233a787c99463d"
+   }
+  ]
+ },
+ "turns": {
+  "none": [
+   [
+    7218,
+    0,
+    1731
+   ],
+   [
+    8983,
+    896,
+    1374
+   ],
+   [
+    7489,
+    4864,
+    1398
+   ]
+  ],
+  "low": [
+   [
+    5648,
+    1664,
+    4229
+   ],
+   [
+    9215,
+    896,
+    7263
+   ],
+   [
+    8948,
+    4992,
+    5197
+   ]
+  ],
+  "high": [
+   [
+    4448,
+    1280,
+    9700
+   ],
+   [
+    9152,
+    896,
+    11422
+   ],
+   [
+    10067,
+    4992,
+    7297
+   ]
+  ],
+  "max": [
+   [
+    4199,
+    1280,
+    10742
+   ],
+   [
+    8405,
+    896,
+    7246
+   ],
+   [
+    8171,
+    4224,
+    7189
+   ]
+  ]
+ },
+ "post_turn": [
+  [
+   3015,
+   0,
+   109
+  ],
+  [
+   2897,
+   0,
+   35
+  ],
+  [
+   2650,
+   1280,
+   54
+  ],
+  [
+   1804,
+   1280,
+   126
+  ],
+  [
+   2966,
+   0,
+   40
+  ],
+  [
+   3104,
+   1280,
+   184
+  ],
+  [
+   1534,
+   1280,
+   327
+  ],
+  [
+   2696,
+   0,
+   34
+  ],
+  [
+   2845,
+   1024,
+   42
+  ],
+  [
+   1783,
+   1280,
+   249
+  ],
+  [
+   2945,
+   0,
+   3367
+  ],
+  [
+   3477,
+   1280,
+   107
+  ]
+ ]
+}
