@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import Any, Final
 
 from config import Environment, load_settings
-from config.base import AppSettings
 from eulen.accounts.cost_ceiling import ceiling_breakdown
 from eulen.accounts.pricing.bounds import input_bound, output_bound
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
@@ -145,12 +144,6 @@ def per_action_trial(
     return spent
 
 
-def _settings_at(settings: AppSettings, annual: int, monthly: int) -> AppSettings:
-    return settings.model_copy(
-        update={"plan_price_max_year_usd": annual, "plan_price_max_month_usd": monthly}
-    )
-
-
 def report() -> dict[str, Any]:
     settings = load_settings(Environment.TEST)
     price = default_catalog().model_price(SERVED, datetime(2026, 11, 8, tzinfo=UTC))
@@ -160,11 +153,9 @@ def report() -> dict[str, Any]:
         (policy.turn_usd(price, "max", None) + policy.retention_usd(price, None)) * 1000
     )
     plans = {
-        "Plus, today ($200/yr)": (settings, Tier.PLUS),
-        "Pro, today ($600/yr)": (settings, Tier.MAX),
-        "At $89/yr": (_settings_at(settings, 89, 9), Tier.MAX),
-        "At $179/yr": (_settings_at(settings, 179, 19), Tier.MAX),
-        "At $359/yr": (_settings_at(settings, 359, 39), Tier.MAX),
+        "Plus ($89/yr)": (settings, Tier.PLUS),
+        "Pro ($179/yr)": (settings, Tier.PRO),
+        "Max ($359/yr)": (settings, Tier.MAX),
     }
     results: dict[str, Any] = {}
     for name, (configured, tier) in plans.items():

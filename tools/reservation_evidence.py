@@ -55,8 +55,9 @@ THINKING_RUNS: Final = (
 HOLD_CALLS: Final = Path("eval/economics/holds/calls.jsonl")
 HOLD_TURNS: Final = Path("eval/economics/holds/turns.jsonl")
 SERVED_CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
-COUNCIL_MEASUREMENT: Final = Path("eval/reservations/probe/42548144907/report.json")
-COUNCIL_JOURNAL: Final = Path("eval/reservations/probe/42548144907/journal.jsonl")
+PROBES: Final = Path("eval/reservations/probe")
+COUNCIL_RUNS: Final = ("42548144907",)
+"""The probe runs that measured whole Council sessions, oldest first."""
 COUNCIL_CALLS: Final = (
     *(["council_take"] * 4),
     *(["council_review"] * 4),
@@ -164,12 +165,16 @@ def call_shapes() -> dict[str, Any]:
             pooled[call["purpose"]].append(written)
     for purpose, counts in sorted(pooled.items()):
         outputs[purpose] = {"*": counts}
-    council = json.loads(COUNCIL_MEASUREMENT.read_text(encoding="utf-8"))["council"]
-    for purpose, counts in council["output_tokens"].items():
-        outputs[purpose] = {COUNCIL_LEVEL: counts}
-    inputs: dict[str, dict[str, list[int]]] = {
-        purpose: {COUNCIL_LEVEL: sorted(counts)}
-        for purpose, counts in council["input_tokens"].items()
+    inputs: dict[str, dict[str, list[int]]] = {}
+    for run in COUNCIL_RUNS:
+        for level, measured in _council_report(run).items():
+            for purpose, counts in measured["output_tokens"].items():
+                outputs.setdefault(purpose, {}).setdefault(level, []).extend(counts)
+            for purpose, counts in measured["input_tokens"].items():
+                inputs.setdefault(purpose, {}).setdefault(level, []).extend(counts)
+    inputs = {
+        purpose: {level: sorted(counts) for level, counts in levels.items()}
+        for purpose, levels in inputs.items()
     }
     for purpose in RESEARCH_PURPOSES:
         rows = [row for row in _research_rows() if row["purpose"] == purpose]
@@ -188,34 +193,48 @@ def call_shapes() -> dict[str, Any]:
         "measured_on": "2026-11-09",
         "evidence": [
             SERVED_CALLS.as_posix(),
-            COUNCIL_MEASUREMENT.as_posix(),
-            COUNCIL_JOURNAL.as_posix(),
+            *((PROBES / run / "report.json").as_posix() for run in COUNCIL_RUNS),
+            *((PROBES / run / "journal.jsonl").as_posix() for run in COUNCIL_RUNS),
             DEEP_RESEARCH_RUNS.as_posix(),
         ],
         "output_tokens": outputs,
         "input_tokens": inputs,
-        "sessions": {"council:4": {COUNCIL_LEVEL: _council_sessions()}},
+        "sessions": {"council:4": _council_sessions()},
     }
 
 
-def _council_sessions() -> list[list[int]]:
-    """Each measured Council session, its calls summed: uncached input, cached input, output."""
-    answers = [row for row in _lines(COUNCIL_JOURNAL) if row["event"] == "response"]
+def _council_report(run: str) -> dict[str, Any]:
+    """A probe run's Council measurements by level. The first run measured one and named none."""
+    measured = json.loads((PROBES / run / "report.json").read_text(encoding="utf-8"))["council"]
+    return {COUNCIL_LEVEL: measured} if "output_tokens" in measured else measured
+
+
+def _council_sessions() -> dict[str, list[list[int]]]:
+    """Each measured Council session by level, its calls summed: uncached, cached, output."""
+    sessions: dict[str, list[list[int]]] = defaultdict(list)
     size = len(COUNCIL_CALLS)
-    sessions: list[list[int]] = []
-    for start in range(0, len(answers), size):
-        calls = answers[start : start + size]
-        if [row["case"] for row in calls] != list(COUNCIL_CALLS):
-            raise ValueError(f"The Council journal is not whole sessions at response {start}.")
-        usages = [row["body"]["usage"] for row in calls]
-        sessions.append(
-            [
-                sum(int(usage["prompt_cache_miss_tokens"]) for usage in usages),
-                sum(int(usage["prompt_cache_hit_tokens"]) for usage in usages),
-                sum(int(usage["completion_tokens"]) for usage in usages),
-            ]
-        )
-    return sessions
+    for run in COUNCIL_RUNS:
+        level = COUNCIL_LEVEL
+        calls: list[dict[str, Any]] = []
+        for row in _lines(PROBES / run / "journal.jsonl"):
+            if row["event"] == "council_session":
+                level = row["level"]
+            elif row["event"] == "response" and row["case"] in COUNCIL_CALLS:
+                calls.append(row)
+            if len(calls) < size:
+                continue
+            if [call["case"] for call in calls] != list(COUNCIL_CALLS):
+                raise ValueError(f"The Council journal of {run} is not whole sessions.")
+            usages = [call["body"]["usage"] for call in calls]
+            sessions[level].append(
+                [
+                    sum(int(usage["prompt_cache_miss_tokens"]) for usage in usages),
+                    sum(int(usage["prompt_cache_hit_tokens"]) for usage in usages),
+                    sum(int(usage["completion_tokens"]) for usage in usages),
+                ]
+            )
+            calls = []
+    return dict(sessions)
 
 
 def _recorded_shapes() -> dict[str, Any]:

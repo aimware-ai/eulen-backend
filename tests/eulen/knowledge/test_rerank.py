@@ -24,11 +24,13 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import httpx2
 import pytest
 
+from eulen.accounts.credits import CallClearance
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
 from eulen.knowledge import rerank
@@ -933,3 +935,86 @@ async def test_when_both_requests_fail_the_stage_keeps_the_produced_order() -> N
     assert await hosted(always_fails, timeout=5.0, hedge=0.05).rerank("q", candidates) == tuple(
         candidates
     )
+
+
+# ------------------------------------------------------------- the student's ceiling ---
+
+
+class Clearing:
+    """A charge bound to a student's ceiling: says yes or no, and remembers what it was told."""
+
+    def __init__(self, *, allowed: bool = True) -> None:
+        self.allowed = allowed
+        self.cleared: list[int] = []
+        self.concluded: list[bool] = []
+        self.charged: list[ModelCall] = []
+
+    async def __call__(self, call: ModelCall) -> None:
+        self.charged.append(call)
+
+    async def clear(
+        self, *, model: str, estimated_input_tokens: int, at: datetime
+    ) -> CallClearance:
+        self.cleared.append(estimated_input_tokens)
+        return CallClearance(allowed=self.allowed, exposure=uuid.uuid4() if self.allowed else None)
+
+    async def conclude(self, clearance: CallClearance, *, billed: bool) -> None:
+        self.concluded.append(billed)
+
+
+async def _platform(_: ModelCall) -> None:
+    return None
+
+
+async def test_a_rerank_clears_the_ceiling_and_closes_with_its_receipt() -> None:
+    clearing = Clearing()
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.1, 0.9], 40)))
+    stage.record = _platform
+
+    await stage.rerank("query", [passage("a"), passage("b")], charge=clearing)
+
+    assert len(clearing.cleared) == 1
+    assert clearing.cleared[0] > 0
+    assert [call.input_tokens for call in clearing.charged] == [40]
+    assert clearing.concluded == [False]
+
+
+async def test_a_rerank_the_ceiling_refuses_never_leaves_and_keeps_the_order() -> None:
+    sent: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(200, json=_answer([0.1, 0.9], 40))
+
+    stage = hosted(respond)
+    stage.record = _platform
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await stage.rerank("query", candidates, charge=Clearing(allowed=False))
+
+    assert sent == []
+    assert ordered == tuple(candidates)
+
+
+async def test_an_answer_that_hid_its_bill_stays_on_the_record() -> None:
+    clearing = Clearing()
+    stage = hosted(lambda _: httpx2.Response(200, json=_answer([0.1, 0.9])))
+    stage.record = _platform
+
+    await stage.rerank("query", [passage("a"), passage("b")], charge=clearing)
+
+    assert clearing.concluded == [True]
+
+
+async def test_a_rerank_that_never_answered_stays_on_the_record() -> None:
+    clearing = Clearing()
+
+    def unreachable(_: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no route")
+
+    stage = hosted(unreachable, retries=0)
+    stage.record = _platform
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("q", candidates, charge=clearing) == tuple(candidates)
+    assert clearing.concluded == [True]

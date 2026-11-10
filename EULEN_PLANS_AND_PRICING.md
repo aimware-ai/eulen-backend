@@ -1,187 +1,143 @@
 # Eulen plans, prices and the 49% cost ceiling
 
-Founder brief of 2026-11-08. The decision record is `EULEN_BACKEND_ARCHITECTURE.md` §32.107; the
-arithmetic is `eulen/accounts/cost_ceiling.py`; `uv run --frozen python -m tools.cost_ceiling`
-prints every figure below from the live configuration and price catalog. Each statement is marked
-**[verified]** (read from this repository or computed by it), **[reported]** (a published or
-secondary source, linked at the end) or **[assumption]** (a judgment, stated as one).
+Founder brief of 2026-11-08, and the closure brief of 2026-11-10. The decision record is
+`EULEN_BACKEND_ARCHITECTURE.md` §32.107 and §32.109; the arithmetic is
+`eulen/accounts/cost_ceiling.py`; `uv run --frozen python -m tools.cost_ceiling` prints every figure
+below from the live configuration and price catalog. Taxes are outside these figures entirely, by
+founder decision: revenue here is the price before any tax.
 
 ## 1. The plans
 
-| | Idle | Plus | Pro |
-|---|---|---|---|
-| Monthly | Free | **$20** | **$60** |
-| Annual | n/a | **$200** ($16.67 a month) | **$600** ($50 a month) |
-| General credits, 5h / 5d | see below | 225 / 734 | 710 / 2,308 |
-| Web-search credits, 5h / 5d | see below | 37 / 124 | 93 / 305 |
-| Absorbed-failure budget per 5 days | n/a | 36.7 | 115.4 |
-| Default-level messages, 5h / 5d (estimate) | about 145 in total | about 26 / 86 | about 83 / 271 |
-
-**Idle** is a one-time allowance per account: 1,000,000 input tokens or 1,000,000 output tokens,
-whichever is reached first, then the paywall. Its rolling windows still exist in configuration
-because every action holds against one, but they are set where they can never be the limit.
-
-### How Pro's price was reached
-
-The brief required a price above $30, proportional to Plus at $20, from research.
-
-- **Proportionality.** Mach and Escape were priced 1:3. Holding that against Plus at $20 gives **$60**.
-- **International consumer AI.** A roughly $20 standard tier is universal (ChatGPT Plus, Claude Pro,
-  Google AI Pro, Perplexity Pro), and the next tier is about $100 (ChatGPT Pro, Claude Max) to
-  $200 **[reported: 1, 2]**. $60 sits below the international next step.
-- **Direct competitors, academic research tools.** Reported Pro-level prices are about $40 (Scite)
-  and $75 (Elicit) **[reported: 3]**, against entry prices of $10 to $20. $60 sits between them,
-  and its 3× ratio is the low end of what those vendors charge (about 3.3× to 3.9×).
-- **Affordability.** The table below is why I did not go higher.
-
-| | Minimum wage, monthly | Plus $20 | Pro $60 | GDP per head, PPP (2024) |
+| | Idle | Plus | Pro | Max |
 |---|---|---|---|---|
-| Jordan | JOD 290, about $409 **[reported: 4]** | 4.9% | 14.7% | about $13,400 **[reported: 7]** |
-| Iraq | IQD 350,000, about $240 to $267 **[reported: 5]** | 7.5% to 8.3% | 22% to 25% | about $12,000 to $13,000 **[reported: 7]** |
-| West Bank | NIS 1,880, about $510 **[assumption on the exchange rate; wage reported: 6]** | about 3.9% | about 11.8% | about $4,400 for West Bank and Gaza **[reported: 8]** |
+| Monthly | Free | **$9** | **$19** | **$39** |
+| Annual | n/a | **$89** ($7.42 a month) | **$179** ($14.92 a month) | **$359** ($29.92 a month) |
+| General credits, 5h / 5d | see §3 | 88 / 289 | 200 / 653 | 422 / 1,374 |
+| Web-search credits, 5h / 5d | see §3 | 14 / 48 | 28 / 97 | 54 / 181 |
+| Absorbed-failure budget per 5 days | see §3 | 48 | 48 | 68.7 |
+| Deep Research | none | 1 run per 5 days | 2 runs per 5 days | full |
+| Council, agent and scheduled tasks, creating study groups, user-created skills | no | no | no | yes |
+| Queue priority | standard | priority | priority | highest |
 
-**What I could not find.** No study of what students in Jordan, Palestine or Iraq will pay for an
-AI subscription, and no national figure for student allowances. The evidence is income-based and
-indirect. At these incomes $60 is a price for a small group of heavy users and for institutions,
-and Plus at $20 is itself steep. **Regional pricing is the obvious lever**, reportedly used by
-ChatGPT Go at about $5 in Jordan and Iraq **[reported: 9]**, but a lower price lowers the ceiling
-and the windows with it, so it would need its own sizing.
+The prices are founder decisions and are not derived here. The windows are derived from the
+prices. A credit is $0.001 of cost at DeepSeek's peak rate.
 
-### Annual billing
+**Pro is the new middle plan.** Today's Pro is Max, unchanged in what it can do. Pro has Plus's
+capabilities with about twice the usage and twice the Deep Research. Which capabilities each plan has
+beyond the prices was not specified; this split keeps every capability that needed a higher price
+on Max, and the entitlement table (`eulen/accounts/entitlements.py`) is the one place to change it.
 
-Two months free (16.7% off): Plus $200, Pro $600. That is what Claude Pro and Perplexity Pro charge
-at the $20 tier **[reported: 1]**, and it falls in the 15% to 20% range usually cited for annual
-discounts **[reported: 10]**. Annual is already the default toggle, and Stripe annual price ids
-already exist (`STRIPE_PRICE_PLUS_YEAR`, `STRIPE_PRICE_PRO_YEAR`).
+### The annual discount schedule
 
-Because annual is the plan's lowest revenue, **the windows are sized for it**, so a monthly payer
-has more margin rather than a larger allowance: one set of windows, and the ceiling holds on both.
+Each annual price against twelve monthly payments, cumulative up the ladder:
 
-A plan whose Stripe price differs from the configured price is withheld and logged, because its
-ceiling would have been computed from a price nobody is charging.
+| Plan | 12 monthly | Annual | Saved | Discount | Step from the plan below |
+|---|---|---|---|---|---|
+| Plus | $108 | $89 | $19 | **17.59%** | base |
+| Pro | $228 | $179 | $49 | **21.49%** | +3.90 points |
+| Max | $468 | $359 | $109 | **23.29%** | +1.80 points |
+
+The discount rises at each step, as the brief asks. **One thing the fixed prices do not do:** the
+steps are not equal, 3.90 points and then 1.80. Equal steps from Plus to Max would be 2.85 points
+each, which would put Pro at about $181.40 a year. The prices were left as given.
+
+`eulen.accounts.subscriptions.annual_discount` computes these from the configured prices, so the
+schedule cannot drift from them.
+
+Because annual is each plan's lowest revenue, **the windows are sized for it**. A monthly payer leaves
+more margin rather than getting a larger allowance. A plan whose Stripe price differs from the
+configured price is withheld and logged, because its ceiling would have been computed from a price
+nobody is charging.
 
 ## 2. The ceiling
 
-Over any 31 days, one paying student costs at most 49% of the lowest monthly revenue of their
-plan. Worst case, with windows full on day one, at DeepSeek's peak price **[verified]**:
+Over any 31 days, one paying student costs at most 49% of the lowest monthly revenue of their plan.
+Worst case, with windows full on day one, at DeepSeek's peak price:
 
-| USD per 31 days | Plus | Pro |
-|---|---|---|
-| Lowest monthly revenue (annual price / 12) | 16.6667 | 50.0000 |
-| **49% ceiling** | **8.1667** | **24.5000** |
-| Card processing (4.4% + $0.30 on the annual charge, over 12) | 0.7583 | 2.2250 |
-| Shared-cost contribution, 5% of revenue | 0.8333 | 2.5000 |
-| Weekly recaps, 5 at their hard bound | 0.1260 | 0.1260 |
-| Left for the student's usage | 6.4490 | 19.6490 |
-| Windows fully emptied: 7.2 × (general + web search + absorbed) | 6.4418 | 19.6445 |
-| **Total worst case** | **8.1595** | **24.4955** |
-| **Share of revenue** | **48.96%** | **48.99%** |
-| The same on the monthly plan | 43.7% | 42.9% |
+| USD per 31 days | Plus | Pro | Max |
+|---|---|---|---|
+| Lowest monthly revenue (annual price / 12) | 7.4167 | 14.9167 | 29.9167 |
+| **49% ceiling** | **3.6342** | **7.3092** | **14.6592** |
+| Card processing (4.4% + $0.30 on the annual charge, over 12) | 0.3513 | 0.6813 | 1.3413 |
+| Shared-cost contribution, 5% of revenue | 0.3708 | 0.7458 | 1.4958 |
+| Weekly recaps, 5 at their hard bound | 0.1260 | 0.1260 | 0.1260 |
+| Left for the student's usage | 2.7860 | 5.7560 | 11.6960 |
+| Windows fully emptied: 7.2 × (general + web search + absorbed) | 2.7720 | 5.7456 | 11.6906 |
+| **Total worst case** | **3.6202** | **7.2988** | **14.6538** |
+| **Share of revenue** | **48.81%** | **48.93%** | **48.98%** |
 
 ### Why the windows are not the guarantee
 
-"Under any circumstances" cannot rest on windows: a failed call is free to the student, so it
-never touches one, and a turn that costs more than its hold is debited afterwards. The guarantee
-is a gate at admission (`CreditService.reserve`, `top_up`), under the student's admission lock:
+A failed call is free to the student, so it never touches a window, and a turn that costs more than
+its hold is debited afterwards. The guarantee is a check made before every billed call leaves, under
+the student's admission lock, written in one transaction with the check:
 
 > real cost over the trailing 31 days, charged and absorbed alike
-> + the worst case of everything still running
-> + this action's worst case
-> must fit what the ceiling leaves for usage, or the action is refused.
+> + what everything unfinished is committed to
+> + this call's worst case
+> must fit what the ceiling leaves for usage, or the call is not made.
 
 | Circumstance | How it is covered |
 |---|---|
 | 31-day month, windows full on day one | 7.2 windows in the sizing; a rolling 31 days in the gate |
-| Concurrent requests | The admission lock, and every running action counted at its worst case |
+| Concurrent requests | The admission lock, and every call in flight counted at its worst case |
 | Failures | Absorbed lines are counted as real cost |
 | Peak pricing | The catalog is at peak; off-peak only lowers real cost |
-| Abandoned streams | Filed at their bound by the existing ledger, then counted |
-| Overruns past a hold | Counted in the running worst case before they can occur |
+| Abandoned or lost calls | Kept on the record at their bound, then counted |
+| Embeddings, reranks, searches, page reads | Each clears the same gate before it leaves |
 
-**The price of the guarantee.** Near the very end of a maxed-out 31 days, the gate can refuse a
-message because its worst case (about $1.08) no longer fits, even though the windows have room.
-Only a student emptying every window from day one reaches this. Purchased credits still work, and
-the refusal says when it lifts.
+**The price of the guarantee.** Near the very end of a maxed-out 31 days, a call can be refused because
+its worst case no longer fits, even though the windows have room. Only a student emptying every window
+from day one reaches this. Purchased credits still work, and the refusal says when it lifts.
 
-**What the ceiling does not cover.** A chargeback ($15, §Stripe in `OPERATIONS.md`) is a reversal
-of revenue, not consumption, so it is outside. So is one-time and collectively shared investment,
-by founder decision: book-library OCR, corpus embeddings, general evaluation. Purchased overage
-credits are outside because the student pays for them, at 1.4× cost.
+**What the ceiling does not cover.** A chargeback is a reversal of revenue, not consumption. One-time
+and collectively shared investment is outside by founder decision: book-library OCR, corpus embeddings,
+general evaluation. Purchased overage credits are outside because the student pays for them, at 1.4×
+cost.
 
-## 3. Idle's separate hard cap
+### Citation corrections and the absorbed budget
 
-Idle earns nothing, so 49% of its revenue would be nothing. Its cap is its allowance:
+A citation correction is Eulen's own error, so Eulen pays for it, from a budget of 5% of the plan's
+5-day window, and never less than 48 credits. Five percent of Plus's window would be about 14 credits,
+less than one correction at the default level is predicted to cost, so every correction would have
+been refused. 48 credits is one correction at the most expensive level, or about three at the default
+one. The floor counts inside the windows' sizing, so it is paid for inside the ceiling. When the
+budget is spent, a correction is skipped and the student gets the honest uncited answer (§10.12).
 
-- Both thresholds stopped just short: 1M input at $0.30 plus 1M output at $1.20 = **$1.50** at peak.
-- A web search, an OCR page or a gateway model counts as the input tokens the same money would
-  buy, so the bound holds whatever the allowance is spent on. Cached input counts in full.
-- One action can start just under a threshold and run past it. The gate therefore also holds
-  lifetime cost, including what is running, to the allowance plus one action's worst case: **at
-  most about $2.58 once per account**. In practice the overshoot is about one message, under a cent.
-- A failure Eulen absorbed still counts against the allowance: it is a bound on cost, and the
-  provider billed those tokens.
+## 3. Idle
 
-It is a one-time acquisition cost. The earlier $1.00-a-month budget and the 69 / 225 windows
-(§32.104) are superseded.
+Idle earns nothing, so 49% of its revenue would be nothing. Its ceiling is its one-time allowance per
+account: **1,000,000 input tokens or 1,000,000 output tokens, whichever comes first**, then the paywall.
+Both thresholds together cost at most **$1.50** at peak.
+
+Idle clears the same per-call gate as every paid plan, with that $1.50 as its ceiling and the whole
+life of the account as its period. No call, whatever is in flight, can take an account past it. A web
+search, an OCR page or a gateway model counts as the input tokens the same money would buy. A failure
+Eulen absorbed still counts: the provider billed those tokens.
 
 ## 4. Allocation method
 
 | Cost | Method | Where |
 |---|---|---|
 | The student's own usage: AI, embeddings, rerank, OCR, transcription, web search, page fetching, memory | Charged exactly at catalogued cost | Credits |
-| OpenRouter's 5.5% credit-purchase fee **[reported: 11]** | Inside every gateway model's catalogued rate (× 1.055), so each call draws it from the student's credits | `catalog.toml` |
-| Card processing **[reported: 12]** | Exact formula per plan and interval | Deducted from the cap |
+| OpenRouter's 5.5% credit-purchase fee | Inside every gateway model's catalogued rate (× 1.055) | `catalog.toml` |
+| Card processing | Exact formula per plan and interval | Deducted from the cap |
 | Weekly recaps | Hard bound × 5 | Deducted from the cap |
 | Firecrawl, hosted browser, Tinybird, Railway, Postgres, Redis, storage, email, error tracking | **5% of revenue** | Deducted from the cap |
 | Book-library OCR, corpus embeddings, general evaluation | None: Eulen's investment | Outside |
 
-**Why a percentage, per your instruction.** A shared bill per student depends on how many students
-pay. A fixed share of revenue does not, so the ceiling holds at any headcount. It is a
-contribution: Eulen absorbs whatever the 5% does not cover.
-
-**Why 5%.** Published hosting benchmarks run from 8% to 35% of revenue by stage **[reported: 13]**.
-5% is deliberately below all of them, so students contribute without carrying the bill
-**[assumption]**. It is one setting (`SHARED_COST_CONTRIBUTION_FRACTION`).
-
-**The shared monthly bill, first estimate [assumption unless marked]:** Firecrawl Standard about
-$83 **[reported: 14]**; hosted browser $0 (dormant, **[verified]**); Railway compute, Postgres,
-Redis and identity about $250 at the rates in `OPERATIONS.md`; Resend $20 **[reported: 14]**;
-Sentry $0 to $26; storage a few dollars. About **$400 a month, before Tinybird**, whose current
-price I could not confirm.
-
-**The rule that students never carry the whole bill** is watched, not automatic. At 300 Plus and 40
-Pro annual students the 5% brings in $350, about 88% of that bill; somewhere past that it would
-exceed it. `tools.cost_ceiling --plus N --pro N --shared-bill X` reports the recovered share, and
-the fraction should be lowered before it reaches 100%. Lowering it only raises what students may use.
+A fixed share of revenue holds the ceiling at any headcount, where a shared bill per student would
+depend on how many students pay. It is a contribution: Eulen absorbs whatever the 5% does not cover.
+`tools.cost_ceiling --plus N --pro N --max N --shared-bill X` reports the share of the bill recovered,
+and the fraction should be lowered before it reaches 100%.
 
 ## 5. Consequences to weigh
 
-- **Doubling the price does not double the allowance.** Mach at $10 had 660 credits per 5 days; Plus
-  at $20 has 734. The difference went to the annual discount, the full-start month (7.2 windows, not
-  6.2), the 49% line, card fees and the 5% contribution. Each is something the brief asked for.
-- **Plus and Pro are 3.1× apart**, not exactly 3×, because the processor's fixed fee weighs less on
-  a larger charge.
-- **Institutional seats** are limited to about 10% off (Plus 10.4%, Pro 10.1%), down from a schedule
-  reaching 35%, because a seat keeps its plan's windows whatever it sold for. A deeper discount is
-  refused at provisioning, and `quote` now takes the tier and reports when the ceiling limited it.
-- **Deep Research and Council** still reserve more than Plus's and Pro's 5-hour windows at their
-  worst case. That is the open decision on `feat/retire-deepinfra`, and this work does not change it.
-- **Token shapes are from an earlier checkpoint** of the served model. The message counts above are
-  estimates; the dollar bounds are not, because credits are dollars.
-
-## Sources
-
-1. [Sentisight, AI subscription prices 2026](https://www.sentisight.ai/ai-price-comparison-gemini-chatgpt-claude-grok/), [Izzedo](https://www.izzedo.chat/blog/best-ai-subscription) (secondary; vendors change these often)
-2. [AI Pricing Guide 2026](https://aibusinessweekly.net/p/ai-pricing-guide-2026)
-3. [Costbench, Elicit vs Scite](https://www.costbench.com/compare/elicit-vs-scite/), [Costbench, Scite](https://costbench.com/software/ai-research-tools/scite) (aggregator; sources conflict)
-4. [WageIndicator, Jordan minimum wage](https://wageindicator.org/salary/minimum-wage/minimum-wages-news/2025/minimum-wage-updated-in-jordan-from-01-january-2025-january-15-2025)
-5. [Playroll, Iraq](https://www.playroll.com/global-hiring-guides/iraq), [Shafaq News](https://shafaq.com/en/Economy/Iraq-s-567-monthly-wage-trails-living-costs-nearly-threefold)
-6. [PCBS labour release](https://www.pcbs.gov.ps/media/q5gbwjif/interworkday2025e.pdf)
-7. [IMF WEO datamapper](https://www.imf.org/external/datamapper/PPPPC@WEO/SAU/QAT/KWT/ARE/BHR), [Economy of Jordan](https://en.wikipedia.org/wiki/Economy_of_Jordan)
-8. [Trading Economics, World Bank series](https://tradingeconomics.com/west-bank-and-gaza/gdp-per-capita-ppp-current-international-$-wb-data.html)
-9. [GetCheapAI, ChatGPT Go by region](https://www.getcheapai.com/subscription/chatgpt-go) (one aggregator, unconfirmed)
-10. [Monetizely on annual discounts](https://www.getmonetizely.com/articles/how-to-structure-the-perfect-annual-discount-a-guide-for-saas-leaders) (consultancy)
-11. [OpenRouter support](https://openrouter.ai/support), [Amnic](https://amnic.com/blogs/openrouter-pricing)
-12. [NerdWallet, Stripe fees](https://www.nerdwallet.com/business/software/learn/stripe-fees) (secondary; a Stripe account outside the US has different rates)
-13. [Wring, cloud costs for SaaS](https://wring.co/blog/cloud-costs-for-saas-companies) (vendor blog)
-14. [Orb, Firecrawl](https://www.withorb.com/pricing-atlas/firecrawl), [Resend pricing](https://www.resend.com/pricing.md)
+- **Windows are small at these prices.** A default-level message typically costs about 9 credits, so
+  Plus allows about 9 such messages per 5 hours and about 31 per 5 days. Lower levels go further.
+- **Plans are not exactly proportional to price.** Plus, Pro and Max windows are about 1 : 2.3 : 4.8
+  against annual prices of 1 : 2.0 : 4.0. The processor's fixed fee, the recap bound and the absorbed
+  floor are the same dollar amounts on every plan, so they weigh most on the cheapest.
+- **Institutional seats** are limited to about 10% to 11% off (Plus 11.2%, Pro 10.5%, Max 10.2%),
+  because a seat keeps its plan's windows whatever it sold for. A deeper discount is refused at
+  provisioning.

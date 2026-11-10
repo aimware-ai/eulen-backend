@@ -1,0 +1,51 @@
+"""A hold is judged on whole scenarios it was not derived from (§18.5)."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from tools import hold_validation
+from tools.hold_validation import Turn
+
+
+def turns(scenario: str, dial: str, *costs: int) -> list[Turn]:
+    return [Turn(scenario=scenario, dial=dial, credits=Decimal(cost)) for cost in costs]
+
+
+def test_a_scenario_is_never_judged_by_a_hold_that_contains_it() -> None:
+    corpus = [
+        *turns("cheap-a", "high", 1, 2, 3),
+        *turns("cheap-b", "high", 2, 3, 4),
+        *turns("proofs", "high", 90, 95, 99),
+    ]
+
+    result = hold_validation.leave_one_scenario_out(corpus)
+
+    # Left in, 99 would hold the proof turns; left out, the rest cannot predict them.
+    assert result["high"]["over_their_hold"] == 3
+    assert result["high"]["turns"] == 9
+
+
+def test_the_forward_test_counts_only_scenarios_the_holds_never_saw() -> None:
+    earlier = turns("seen", "low", 10, 20)
+    later = [*turns("seen", "low", 500), *turns("new", "low", 15, 25)]
+
+    result = hold_validation.forward(earlier, later)
+
+    assert result["low"]["hold_credits"] == 20
+    assert result["low"]["turns"] == 2
+    assert result["low"]["over_their_hold"] == 1
+
+
+def test_the_smallest_share_is_judged_at_every_level_not_their_pool() -> None:
+    calm = [turns(f"s{index}", "low", 5, 5, 5) for index in range(20)]
+    wild = [turns(f"s{index}", "max", 5, 5, 5 + 100 * (index == 0)) for index in range(20)]
+    corpus = [turn for group in (*calm, *wild) for turn in group]
+
+    assert hold_validation.smallest_share_meeting_target(corpus) >= Decimal("0.95")
+
+
+def test_the_interval_covers_the_rate() -> None:
+    low, high = hold_validation.wilson(5, 100)
+
+    assert low < 0.05 < high
