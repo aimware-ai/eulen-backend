@@ -1865,14 +1865,13 @@ jobs:
           bucket: ${{ secrets.R2_CI_BUCKET }}
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
-      - name: Preserve receipts on the authorized branch
+      - name: Preserve receipts on a branch of their own
         if: always()
         run: |
-          test "$GITHUB_REF" = 'refs/heads/fix/reservations'
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          branch="workload-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
           git add eval/stop/validation/evidence
-          if ! git diff --cached --quiet; then
-            git commit -m "evidence(research): paired workload ${GITHUB_RUN_ID} [skip ci]"
-            git push origin HEAD:refs/heads/fix/reservations
-          fi
+          git commit --allow-empty -m "evidence(research): paired workload ${GITHUB_RUN_ID} [skip ci]"
+          git push origin "$branch"
