@@ -123,9 +123,10 @@ def _ctx(runtime: ChatRuntime) -> dict[str, Any]:
 
 
 async def _sign_in(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> None:
-    # A subject of the test's own: §6.4's limiter counts one persona across the whole module
-    # in a fixed minute, so a shared one is refused partway through the run.
-    identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
+    # A subject of the test's own, and only one: §6.4's limiter counts a persona across the whole
+    # module in a fixed minute, and a test that signs in twice is still one student.
+    if TOKEN not in identity.identities:
+        identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
     assert response.status_code == status.HTTP_200_OK
 
