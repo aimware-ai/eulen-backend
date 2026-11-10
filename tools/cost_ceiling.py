@@ -30,7 +30,7 @@ from eulen.accounts.cost_ceiling import (
     maximum_seat_discount,
 )
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
-from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
+from eulen.accounts.subscriptions import BillingInterval, Tier, annual_discount, plan_price_usd
 
 
 def _chat_price(settings: AppSettings) -> ModelPrice:
@@ -74,6 +74,7 @@ def report(
             "windows_fully_emptied_usd": str(round(allowance, 4)),
             "total_worst_case_usd": str(round(total, 4)),
             "share_of_revenue": str(round(total / binding.monthly_revenue_usd, 4)),
+            "annual_discount": str(annual_discount(settings, tier).quantize(Decimal("0.0001"))),
             "maximum_seat_discount": str(round(maximum_seat_discount(settings, tier, price), 4)),
         }
     result: dict[str, Any] = {"plans": plans}
