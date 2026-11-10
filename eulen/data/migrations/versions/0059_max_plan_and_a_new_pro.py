@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0059"
@@ -42,24 +41,24 @@ _COLUMNS = (
 _RETIRED = "retired_middle_plan"
 
 
-def _label_exists(label: str) -> bool:
-    return bool(
-        op.get_bind().scalar(
-            sa.text(
-                "SELECT EXISTS (SELECT 1 FROM pg_enum e JOIN pg_type t ON e.enumtypid = t.oid "
-                "WHERE t.typname = 'subscription_tier' AND e.enumlabel = :label)"
-            ),
-            {"label": label},
-        )
-    )
-
-
 def upgrade() -> None:
     op.execute("ALTER TYPE subscription_tier RENAME VALUE 'pro' TO 'max'")
-    if _label_exists(_RETIRED):
-        op.execute(f"ALTER TYPE subscription_tier RENAME VALUE '{_RETIRED}' TO 'pro'")
-    else:
-        op.execute("ALTER TYPE subscription_tier ADD VALUE 'pro' BEFORE 'max'")
+    # In SQL rather than Python, so an offline migration script makes the same decision.
+    op.execute(
+        f"""
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM pg_enum e JOIN pg_type t ON e.enumtypid = t.oid
+                WHERE t.typname = 'subscription_tier' AND e.enumlabel = '{_RETIRED}'
+            ) THEN
+                ALTER TYPE subscription_tier RENAME VALUE '{_RETIRED}' TO 'pro';
+            ELSE
+                ALTER TYPE subscription_tier ADD VALUE 'pro' BEFORE 'max';
+            END IF;
+        END $$;
+        """
+    )
 
 
 def downgrade() -> None:
