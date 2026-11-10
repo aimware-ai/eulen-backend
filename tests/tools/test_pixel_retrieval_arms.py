@@ -682,6 +682,9 @@ async def test_a_run_reports_what_it_measured(
             "model_gateway_api_key": "recorded-gateway-key",
             "embedding_model": "recorded-embedder",
             "retrieval_reranker_model": None,
+            # One short page against itself: the floor is sized for real passages, and a text
+            # arm that returned nothing would now, rightly, stop the run.
+            "retrieval_relevance_floor": 0.0,
         }
     )
     inference = _Inference()

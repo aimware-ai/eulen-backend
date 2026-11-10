@@ -917,8 +917,13 @@ async def test_a_discarded_attempt_is_recorded_before_a_retry_that_fails(
                 raise
 
     platform = [entry for entry in recorded if entry.attribution is Attribution.PLATFORM]
-    assert [entry.call.input_tokens for entry in platform] == [500]
-    assert {entry.cause for entry in platform} == {AbsorbedCause.STRUCTURED_RETRY}
+    assert [entry.cause for entry in platform] == [
+        AbsorbedCause.STRUCTURED_RETRY,
+        AbsorbedCause.FAILED_ACTION,
+    ]
+    assert platform[0].call.input_tokens == 500, "the attempt the provider answered and billed"
+    assert platform[1].call.estimated, "the retry a 5xx ended, filed at its input (§32.109)"
+    assert platform[1].call.output_tokens == 0
     assert (await ledger_row(database, reservation.id)).status is LedgerStatus.RELEASED
 
 
@@ -1252,7 +1257,6 @@ async def test_an_embedding_past_the_ceiling_is_refused_and_leaves_nothing_open(
 
         assert not allowed
         assert not turn.unresolved
-        await turn.complete(chat())
 
 
 async def test_idle_past_its_allowance_is_told_so_rather_than_about_a_monthly_ceiling(
@@ -1260,7 +1264,8 @@ async def test_idle_past_its_allowance_is_told_so_rather_than_about_a_monthly_ce
 ) -> None:
     now = datetime.now(UTC)
     plan = subscription(student, Tier.IDLE)
-    await spent(database, student, metering._ceiling_credits(plan, now) - Decimal(10), at=now)
+    # Room for the hold, so the turn opens, and not for what the call could cost at worst.
+    await spent(database, student, metering._ceiling_credits(plan, now) - Decimal(30), at=now)
     service = metered(database, redis, metering, _answered())
 
     with pytest.raises(FreeAllowanceSpentError):

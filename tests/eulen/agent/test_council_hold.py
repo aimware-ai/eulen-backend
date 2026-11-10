@@ -70,8 +70,9 @@ def test_a_long_question_adds_what_every_call_rereads() -> None:
     assert extra >= Decimal(50)
 
 
-def test_a_level_no_session_was_measured_at_is_built_call_by_call() -> None:
-    assert held(dial="max") > held()
+def test_a_panel_no_session_was_measured_with_is_built_call_by_call() -> None:
+    assert held(council_panelist_count=5) > Decimal(0)
+    assert Metering(council_panelist_count=5).predicted_session("council:5", "high", AT) is None
 
 
 def test_a_panel_of_another_size_is_built_call_by_call() -> None:

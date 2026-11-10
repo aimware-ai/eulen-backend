@@ -85,3 +85,16 @@ def test_a_council_session_is_judged_against_the_hold_the_others_derive() -> Non
     assert report["levels"]["high"]["over_their_hold"] == 1, "only the costliest"
     assert report["levels"]["high"]["expected_rate"] == 0.2
     assert report["overall"]["turns"] == 4
+
+
+def test_the_committed_report_is_what_its_evidence_derives(tmp_path: Path) -> None:
+    written = tmp_path / "report.json"
+
+    assert hold_validation.main(["--out", str(written)]) == 0
+
+    derived = json.loads(written.read_text(encoding="utf-8"))
+    committed = json.loads(Path("eval/reservations/hold_validation.json").read_text("utf-8"))
+    assert derived == committed
+    assert Decimal(str(derived["at_the_configured_share"]["overall"]["rate"])) <= (
+        hold_validation.TARGET
+    )
