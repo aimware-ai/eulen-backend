@@ -42,6 +42,7 @@ from eulen.chat.runtime import build_embedder
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_runtime
+from eulen.inference.visual_embedding import served_by
 from eulen.knowledge import corpus
 from eulen.knowledge.models import CorpusChunk
 from eulen.knowledge.runtime import build_knowledge_runtime
@@ -251,7 +252,7 @@ class Receipts:
                 prompt = usage.get("total_tokens") if isinstance(usage, dict) else None
                 cached, output = 0, 0
             else:
-                if body.get("model") != held.model:
+                if not served_by(held.model, body.get("model")):
                     raise ValueError("The returned model differs from the registration.")
                 usage = body.get("usage")
                 if not isinstance(usage, dict):

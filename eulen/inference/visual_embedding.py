@@ -19,6 +19,7 @@ import base64
 import io
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
@@ -98,6 +99,23 @@ def _document_message(
     if text:
         content.append({"type": "text", "text": text[:page_text_characters]})
     return {"role": EmbedRole.DOCUMENT.value, "content": content}
+
+
+SERVED_AS: Final[Mapping[str, frozenset[str]]] = {
+    "cohere/embed-5-fast": frozenset({"embed-v5.0-fast"}),
+    "qwen/qwen3-embedding-4b": frozenset({"Qwen/Qwen3-Embedding-4B"}),
+}
+"""What the gateway answers a request for each embedder with: the upstream's own name for it
+(`eval/stop/validation/evidence/visual-42772203815-1.jsonl`), not the slug that was asked for."""
+
+
+def served_by(requested: str, answered: object) -> bool:
+    """Whether the model named in an answer is the one asked for, under either of its names.
+
+    Vectors from another model live in another space, and ranking against them would be noise
+    that looks like a ranking, so an answer from any other model is refused.
+    """
+    return answered == requested or answered in SERVED_AS.get(requested, frozenset())
 
 
 def provider_input_type(role: str) -> str:
@@ -242,7 +260,7 @@ class VisualEmbeddingClient:
                     raise WireContractViolationError("The visual embedding response is invalid.")
                 data = body.get("data")
                 if (
-                    body.get("model") != self.model
+                    not served_by(self.model, body.get("model"))
                     or not isinstance(data, list)
                     or len(data) != 1
                     or not isinstance(data[0], dict)

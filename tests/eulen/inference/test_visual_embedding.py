@@ -32,6 +32,7 @@ from eulen.inference.client import (
 from eulen.inference.visual_embedding import (
     VisualEmbeddingClient,
     VisualEmbeddingNotConfiguredError,
+    served_by,
 )
 from tests.eulen.knowledge.ingestion.conftest import png
 
@@ -280,3 +281,10 @@ async def test_an_answer_outside_the_gateway_contract_is_refused(answer: object)
     client = _client(route)
     with pytest.raises(WireContractViolationError, match="response is invalid"):
         await client.embed_query("q")
+
+
+def test_the_gateways_name_for_a_model_is_the_same_model_and_another_is_not() -> None:
+    assert served_by("cohere/embed-5-fast", "cohere/embed-5-fast")
+    assert served_by("cohere/embed-5-fast", "embed-v5.0-fast")
+    assert not served_by("cohere/embed-5-fast", "embed-v4.0")
+    assert not served_by("cohere/embed-5-fast", None)

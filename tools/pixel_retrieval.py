@@ -74,7 +74,7 @@ import numpy as np
 from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.inference.visual_embedding import provider_input_type
+from eulen.inference.visual_embedding import provider_input_type, served_by
 from eulen.knowledge.corpus import Embedded, EmbedManyFn, build_embedder
 from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
 
@@ -809,7 +809,11 @@ class VisualClient:
                     self.latencies.append(time.monotonic() - started)
                     usage = body.get("usage")
                     tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-                    if type(tokens) is not int or tokens < 0 or body.get("model") != VISUAL_MODEL:
+                    if (
+                        type(tokens) is not int
+                        or tokens < 0
+                        or not served_by(VISUAL_MODEL, body.get("model"))
+                    ):
                         raise ValueError(
                             "Visual evaluation requires exact model and usage receipts."
                         )
