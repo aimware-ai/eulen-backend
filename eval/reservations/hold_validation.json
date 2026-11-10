@@ -183,5 +183,67 @@
     ]
    }
   }
+ },
+ "council": {
+  "unit_held_out": "a whole session",
+  "levels": {
+   "high": {
+    "hold_credits": 227.4,
+    "mean_credits": 91.7,
+    "expected_rate": 0.04,
+    "turns": 24,
+    "over_their_hold": 1,
+    "rate": 0.0417,
+    "interval": [
+     0.0074,
+     0.2024
+    ]
+   },
+   "low": {
+    "hold_credits": 86.6,
+    "mean_credits": 62.9,
+    "expected_rate": 0.0588,
+    "turns": 16,
+    "over_their_hold": 1,
+    "rate": 0.0625,
+    "interval": [
+     0.0111,
+     0.2833
+    ]
+   },
+   "max": {
+    "hold_credits": 175.6,
+    "mean_credits": 123.0,
+    "expected_rate": 0.0588,
+    "turns": 16,
+    "over_their_hold": 1,
+    "rate": 0.0625,
+    "interval": [
+     0.0111,
+     0.2833
+    ]
+   },
+   "none": {
+    "hold_credits": 37.6,
+    "mean_credits": 23.5,
+    "expected_rate": 0.0588,
+    "turns": 16,
+    "over_their_hold": 1,
+    "rate": 0.0625,
+    "interval": [
+     0.0111,
+     0.2833
+    ]
+   }
+  },
+  "overall": {
+   "turns": 72,
+   "over_their_hold": 4,
+   "rate": 0.0556,
+   "interval": [
+    0.0218,
+    0.1343
+   ]
+  }
  }
 }

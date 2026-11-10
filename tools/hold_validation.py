@@ -19,6 +19,10 @@ Two tests, both offline and free:
 Deep Research is judged the same way on what its steps are predicted from, the output each kind of
 step writes: the predictions from the earlier checkpoint against fresh runs on the served one, and
 each fresh run against the prediction the others derive. The unit held out is a whole run.
+
+Council holds whole sessions, so each session is judged against the hold the others derive, per
+level. Until a level has 66 sessions its hold is the costliest one measured, so exactly
+one session is over by construction. The share to read is `expected_rate`, 1 / (sessions + 1).
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from eulen.accounts.pricing.holds import HOLD_QUANTILE, held_quantile
+from tools import reservation_evidence
 
 CURRENT: Final = Path("eval/economics/holds_deepseek")
 EARLIER: Final = Path("eval/reservations/calibration_nine_scenarios")
@@ -230,6 +235,44 @@ def report(earlier_directory: Path, current_directory: Path) -> dict[str, Any]:
             "leave_one_scenario_out": leave_one_scenario_out(current, chosen),
         },
         "deep_research": _research_report(),
+        "council": council_report(_measured_council_sessions()),
+    }
+
+
+def _measured_council_sessions() -> dict[str, list[Decimal]]:
+    return {
+        level: [
+            (uncached * PEAK_INPUT + cached * PEAK_CACHED + output * PEAK_OUTPUT) / Decimal(1000)
+            for uncached, cached, output in sessions
+        ]
+        for level, sessions in reservation_evidence.council_sessions().items()
+    }
+
+
+def council_report(
+    sessions: Mapping[str, Sequence[Decimal]], share: Decimal = HOLD_QUANTILE
+) -> dict[str, Any]:
+    """Each Council session against the hold the others derive, by level."""
+    levels: dict[str, Any] = {}
+    misses = total = 0
+    for level, costs in sorted(sessions.items()):
+        over = sum(
+            1
+            for index, cost in enumerate(costs)
+            if cost > held_quantile([*costs[:index], *costs[index + 1 :]], share)
+        )
+        misses += over
+        total += len(costs)
+        levels[level] = {
+            "hold_credits": round(float(held_quantile(list(costs), share)), 1),
+            "mean_credits": round(float(sum(costs, Decimal(0)) / len(costs)), 1),
+            "expected_rate": round(1 / (len(costs) + 1), 4),
+            **_summary(over, len(costs)),
+        }
+    return {
+        "unit_held_out": "a whole session",
+        "levels": levels,
+        "overall": _summary(misses, total),
     }
 
 

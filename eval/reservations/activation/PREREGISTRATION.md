@@ -32,3 +32,7 @@ that directory's `PREREGISTRATION.md`.
 A reranker that fails rule 1 or 2 is worse than none on this data. A page embedder that fails its
 rule, or a corpus that cannot be rebuilt, leaves the book library on its measured hybrid ranking
 rather than a ranking nobody has measured, and is reported as such.
+
+## Outcome
+
+Recorded in `README.md` beside this file, including the rule English did not meet.

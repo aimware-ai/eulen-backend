@@ -56,7 +56,7 @@ HOLD_CALLS: Final = Path("eval/economics/holds/calls.jsonl")
 HOLD_TURNS: Final = Path("eval/economics/holds/turns.jsonl")
 SERVED_CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
 PROBES: Final = Path("eval/reservations/probe")
-COUNCIL_RUNS: Final = ("42548144907", "42795630635")
+COUNCIL_RUNS: Final = ("42548144907", "42795630635", "42816853084")
 """The probe runs that measured whole Council sessions, oldest first."""
 COUNCIL_CALLS: Final = (
     *(["council_take"] * 4),
@@ -199,7 +199,7 @@ def call_shapes() -> dict[str, Any]:
         ],
         "output_tokens": outputs,
         "input_tokens": inputs,
-        "sessions": {"council:4": _council_sessions()},
+        "sessions": {"council:4": council_sessions()},
     }
 
 
@@ -209,7 +209,7 @@ def _council_report(run: str) -> dict[str, Any]:
     return {COUNCIL_LEVEL: measured} if "output_tokens" in measured else measured
 
 
-def _council_sessions() -> dict[str, list[list[int]]]:
+def council_sessions() -> dict[str, list[list[int]]]:
     """Each measured Council session by level, its calls summed: uncached, cached, output.
 
     A session one of whose calls the provider failed is left out: what it reports is not what a

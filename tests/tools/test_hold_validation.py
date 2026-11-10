@@ -75,3 +75,13 @@ def test_a_turn_costs_what_the_shipped_record_says_it_cost() -> None:
             for input_tokens, cached, output in shapes
         )
         assert sorted(turn.credits for turn in measured if turn.dial == dial) == expected
+
+
+def test_a_council_session_is_judged_against_the_hold_the_others_derive() -> None:
+    costs = [Decimal(value) for value in (10, 20, 30, 40)]
+
+    report = hold_validation.council_report({"high": costs})
+
+    assert report["levels"]["high"]["over_their_hold"] == 1, "only the costliest"
+    assert report["levels"]["high"]["expected_rate"] == 0.2
+    assert report["overall"]["turns"] == 4

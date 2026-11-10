@@ -67,8 +67,34 @@ this against a real ledger with random starts, finishes, failures and concurrenc
 
 That reasoning needs each bound to really be an upper bound, and each row above is what tests it.
 
-**What was not and cannot be measured here.** Whether DeepSeek bills a `5xx` response cannot be
-provoked on demand. Only comparing the ledger with the monthly invoice can show it.
+## Closure measurements, 2026-11-10
 
-Deep Research's predictions come from eight runs on an earlier checkpoint. That affects how often a
-run needs another step, not the ceiling.
+Run under the founder's brief of that day, within the same limits. Reproduce the first four rows with
+`python -m tools.hold_validation --out eval/reservations/hold_validation.json`, which calls nothing.
+
+| Fact | Result | Target | Evidence |
+|---|---|---|---|
+| Chat turns over their hold, each scenario held out | 12 of 432 (2.78%, 95% interval 1.6% to 4.8%), 2.78% at every level | 5% | `hold_validation.json`, `../economics/holds_deepseek/` |
+| Council sessions over their hold, each session held out | 4 of 72, one per level by construction (expected 4% at High, 5.9% elsewhere) | Defensible | `hold_validation.json`, `probe/42548144907`, `42795630635`, `42816853084` |
+| Earlier Deep Research predictions, on 22 fresh runs | 0 of 48 steps over | 5% | `hold_validation.json`, `../stop/validation/evidence/workload-42811009575-1.jsonl` |
+| Deep Research, each fresh run held out | 1 of 22 plans, 1 of 26 syntheses | 5% | as above |
+| The ledger against the balance, with three `5xx` in the window | $2.8903 priced, $2.89 charged | One cent | `../economics/holds_deepseek/balances.jsonl`, the calls and journals of the runs named below |
+| A `5xx` response's cost | At most about one cent across three. Not separable further | Invoice | as above |
+| Reranker and page embedder | Results and limits in `activation/README.md` | Registered rules | `activation/` |
+| Each gateway route honours a no-retention request | Yes, on all four | n/a | `probe/42825727336` |
+
+**5xx, the one limit that remains.** Across the journals that record each attempt there are 3 `5xx` in 1,069 answered
+DeepSeek calls. DeepSeek's documents give the usage it returns as the billing basis and say nothing about
+failed calls. A run of the size above cannot separate a cent, and a `5xx` cannot be provoked, so only
+the invoice can settle it. Comparing it with the ledger is `tools.reconcile_invoice`: the filed
+inputs are flagged `estimated`.
+
+Priced at DeepSeek's off-peak rates, the window from 10:15 to 11:37 UTC holds the first calibration
+($1.6693), the Council run ($0.8657) and the completion run ($0.3553), which sum to $2.8903.
+
+## Spend through 2026-11-10
+
+| Provider | Real cost | Cap | Evidence |
+|---|---|---|---|
+| DeepSeek, all runs | **$7.01** (balance $8.55 to $1.54) | $5 to $8 | Balances above |
+| OpenRouter, the account's whole usage | **$2.29** | $5 to $8 | The account's `/credits` total |

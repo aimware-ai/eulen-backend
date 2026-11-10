@@ -107,9 +107,14 @@ def test_a_whole_measured_session_is_predicted_at_its_own_percentile() -> None:
     assert Decimal("0.2") < session < Decimal("0.26")
 
 
-@pytest.mark.parametrize(("action", "level"), [("council:4", "max"), ("council:5", "high")])
-def test_a_session_measured_at_nothing_like_this_is_not_predicted(action: str, level: str) -> None:
-    assert policy().predicted_session(price(), action, level) is None
+def test_a_session_measured_at_nothing_like_this_is_not_predicted() -> None:
+    assert policy().predicted_session(price(), "council:5", "high") is None
+
+
+def test_every_level_a_student_can_choose_has_measured_council_sessions() -> None:
+    """The level is the student's own default, so no level may fall back to a sum of calls."""
+    for level in ("none", "low", "high", "max"):
+        assert policy().predicted_session(price(), "council:4", level) is not None
 
 
 def test_a_record_with_no_sessions_still_loads() -> None:
@@ -137,7 +142,9 @@ def test_a_prediction_never_exceeds_what_the_call_may_write() -> None:
 def test_an_unmeasured_purpose_is_predicted_from_a_chat_answer_at_its_level() -> None:
     answer = policy().predicted_output(price(), "chat", "max", cap=96_000)
 
-    assert policy().predicted_output(price(), "council_take", "max", cap=96_000) == answer
+    assert (
+        policy().predicted_output(price(), "a_purpose_never_measured", "max", cap=96_000) == answer
+    )
 
 
 def test_a_model_with_no_record_is_predicted_at_its_cap() -> None:

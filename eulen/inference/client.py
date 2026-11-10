@@ -909,7 +909,7 @@ GATEWAY_DATA_POLICY: Final[Mapping[str, str]] = MappingProxyType({"data_collecti
 """Sent as `provider` on every model-gateway call that carries a student's content (§32.109).
 
 The gateway's default admits providers that store inputs or train on them. Measured on each route
-(`eval/reservations/probe/42817983471/`): the field is validated, and all three embedding and
+(`eval/reservations/probe/42825727336/`): the field is validated, and all three embedding and
 reranking models still answer with it set. If one stops qualifying its calls are refused, which
 every caller already degrades on, rather than the content going somewhere it should not."""
 

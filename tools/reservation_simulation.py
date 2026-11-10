@@ -184,7 +184,7 @@ def report() -> dict[str, Any]:
         }
     return {
         "note": (
-            "A student who never stops. Turns measured on the served model on 2026-11-09, at "
+            "A student who never stops. Turns measured on the served model on 2026-11-10, at "
             "today's catalogued peak price; windows are left out on purpose."
         ),
         "seed": SEED,

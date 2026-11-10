@@ -2,49 +2,49 @@
  "concurrent_actions": 3,
  "generic_worst_case_message_credits": 1074.43,
  "lost_call_share": 0.02,
- "note": "A student who never stops. Turns measured on the served model on 2026-11-09, at today's catalogued peak price; windows are left out on purpose.",
+ "note": "A student who never stops. Turns measured on the served model on 2026-11-10, at today's catalogued peak price; windows are left out on purpose.",
  "plans": {
   "Max ($359/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.9095,
-    "three_at_once": 0.726
+    "one_message_at_a_time": 0.9094,
+    "three_at_once": 0.7256
    },
-   "per_call_gate_largest_share_reached": 0.9996,
+   "per_call_gate_largest_share_reached": 0.9975,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9834,
-    "min": 0.9711
+    "mean": 0.9828,
+    "min": 0.9703
    },
    "usage_cap_credits": 11696.0
   },
   "Plus ($89/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.6202,
+    "one_message_at_a_time": 0.6203,
     "three_at_once": 0.0
    },
-   "per_call_gate_largest_share_reached": 0.9923,
+   "per_call_gate_largest_share_reached": 0.9893,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9311,
-    "min": 0.8603
+    "mean": 0.9299,
+    "min": 0.8604
    },
    "usage_cap_credits": 2786.0
   },
   "Pro ($179/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.8165,
-    "three_at_once": 0.443
+    "one_message_at_a_time": 0.8167,
+    "three_at_once": 0.4427
    },
-   "per_call_gate_largest_share_reached": 0.9957,
+   "per_call_gate_largest_share_reached": 0.9947,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9681,
-    "min": 0.9427
+    "mean": 0.9655,
+    "min": 0.9411
    },
    "usage_cap_credits": 5756.0
   }
  },
  "seed": 20261108,
  "trials_per_plan": 200,
- "turns_replayed": 216
+ "turns_replayed": 432
 }

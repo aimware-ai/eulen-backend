@@ -1341,13 +1341,17 @@ The commit that records a re-measurement carries those bytes; `git show <that br
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
 it produced is committed here.
 
-**The measurement in force** is run `42558779244`: measured 2026-11-09 at `9aa36cf3`, 72 units and
-216 turns, 1,199 model calls, **no failed unit**, for provider `deepseek`, model `deepseek-flash`,
-tier `standard`. It derives to holds of **7 / 15 / 20 / 48** credits at None / Low / High / Max at
-DeepSeek's peak price, with a post-turn retention of 3. Its tree reads as `dirty` only because the
-balance file the same job writes sits in the evidence directory. The ledger's total, $1.094 at the
-off-peak rate, matched the account's balance change of $1.09. Results and costs:
-`eval/reservations/RESULTS.md`.
+**The measurement in force** is runs `42795630635` and `42803595322`, measured 2026-11-10 at
+`6512872f` and `32d46498`, whose tracked modules and configuration are identical: 144 units and 432
+turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
+windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
+`deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
+High / Max at DeepSeek's peak price, with a post-turn retention of 3. Holding out each scenario in
+turn, 2.78% of 432 turns went over their hold, at every level
+(`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
+
+**The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
+216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.
 
 **The previous measurement** is run `41823358126`, measured 2026-11-04 at `66231864`
 (`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,
@@ -1779,6 +1783,8 @@ The cross-encoder rerank is **off until an endpoint is configured** — the hone
 is measured: a multilingual cross-encoder on the request host's own CPU costs **~2.4 s per candidate**
 (`eval/launch/free_stack_rerank.json`), so the stage is served where GPU inference is warm and cheap
 rather than run in the API process. It is a route on the model gateway, beside the embedders.
+**Every gateway call that carries a student's content sends `provider.data_collection = deny`** (`GATEWAY_DATA_POLICY`, §32.109), so a provider that stores inputs or trains on them is not routed to. A model that stops qualifying answers 404, and its caller degrades. Set the same restriction on the OpenRouter account too, under Settings, Privacy, so that nothing depends on one code path.
+
 **`cohere/rerank-5-fast` is the reranker and `cohere/embed-5-fast` the page embedder (`VISUAL_EMBEDDING_MODEL`), both required in production, activated on 2026-11-10** after measuring them on the gold sets
 and on production-sized requests (architecture §32.109, `eval/reservations/activation/`).
 
