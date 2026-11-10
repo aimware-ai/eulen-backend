@@ -1,0 +1,141 @@
+{
+ "target": "0.05",
+ "unit_held_out": "a whole scenario",
+ "scenarios": {
+  "earlier": 9,
+  "current": 18
+ },
+ "at_the_configured_share": {
+  "share": "0.96",
+  "leave_one_scenario_out": {
+   "high": {
+    "turns": 108,
+    "over_their_hold": 4,
+    "rate": 0.037,
+    "interval": [
+     0.0145,
+     0.0914
+    ]
+   },
+   "low": {
+    "turns": 108,
+    "over_their_hold": 4,
+    "rate": 0.037,
+    "interval": [
+     0.0145,
+     0.0914
+    ]
+   },
+   "max": {
+    "turns": 108,
+    "over_their_hold": 5,
+    "rate": 0.0463,
+    "interval": [
+     0.0199,
+     0.1038
+    ]
+   },
+   "none": {
+    "turns": 108,
+    "over_their_hold": 4,
+    "rate": 0.037,
+    "interval": [
+     0.0145,
+     0.0914
+    ]
+   }
+  },
+  "overall": {
+   "turns": 432,
+   "over_their_hold": 17,
+   "rate": 0.0394,
+   "interval": [
+    0.0247,
+    0.0621
+   ]
+  },
+  "forward": {
+   "high": {
+    "hold_credits": 27.13,
+    "turns": 54,
+    "over_their_hold": 0,
+    "rate": 0.0,
+    "interval": [
+     0.0,
+     0.0664
+    ]
+   },
+   "low": {
+    "hold_credits": 14.43,
+    "turns": 54,
+    "over_their_hold": 3,
+    "rate": 0.0556,
+    "interval": [
+     0.0191,
+     0.1511
+    ]
+   },
+   "max": {
+    "hold_credits": 48.24,
+    "turns": 54,
+    "over_their_hold": 1,
+    "rate": 0.0185,
+    "interval": [
+     0.0033,
+     0.0977
+    ]
+   },
+   "none": {
+    "hold_credits": 5.46,
+    "turns": 54,
+    "over_their_hold": 0,
+    "rate": 0.0,
+    "interval": [
+     0.0,
+     0.0664
+    ]
+   }
+  }
+ },
+ "smallest_share_meeting_the_target_at_every_level": {
+  "share": "0.96",
+  "leave_one_scenario_out": {
+   "high": {
+    "turns": 108,
+    "over_their_hold": 4,
+    "rate": 0.037,
+    "interval": [
+     0.0145,
+     0.0914
+    ]
+   },
+   "low": {
+    "turns": 108,
+    "over_their_hold": 4,
+    "rate": 0.037,
+    "interval": [
+     0.0145,
+     0.0914
+    ]
+   },
+   "max": {
+    "turns": 108,
+    "over_their_hold": 5,
+    "rate": 0.0463,
+    "interval": [
+     0.0199,
+     0.1038
+    ]
+   },
+   "none": {
+    "turns": 108,
+    "over_their_hold": 4,
+    "rate": 0.037,
+    "interval": [
+     0.0145,
+     0.0914
+    ]
+   }
+  }
+ }
+}

@@ -56,7 +56,7 @@ HOLD_CALLS: Final = Path("eval/economics/holds/calls.jsonl")
 HOLD_TURNS: Final = Path("eval/economics/holds/turns.jsonl")
 SERVED_CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
 PROBES: Final = Path("eval/reservations/probe")
-COUNCIL_RUNS: Final = ("42548144907",)
+COUNCIL_RUNS: Final = ("42548144907", "42795630635")
 """The probe runs that measured whole Council sessions, oldest first."""
 COUNCIL_CALLS: Final = (
     *(["council_take"] * 4),
@@ -65,6 +65,7 @@ COUNCIL_CALLS: Final = (
 )
 """One session's calls, in the order the journal holds them: the sessions ran one at a time."""
 COUNCIL_LEVEL: Final = "high"
+HTTP_OK: Final = 200
 """The level the Council measurement sent: the product's default. Others predict from chat."""
 DEEP_RESEARCH_RUNS: Final = Path("eval/stop/validation/evidence/workload-38659510195-1.jsonl")
 LOAD_TEST: Final = Path("eval/launch/load_test_256k/observations.jsonl")
@@ -210,21 +211,16 @@ def _council_report(run: str) -> dict[str, Any]:
 
 
 def _council_sessions() -> dict[str, list[list[int]]]:
-    """Each measured Council session by level, its calls summed: uncached, cached, output."""
+    """Each measured Council session by level, its calls summed: uncached, cached, output.
+
+    A session one of whose calls the provider failed is left out: what it reports is not what a
+    whole session costs, because the calls after the failure read less than they would have.
+    """
     sessions: dict[str, list[list[int]]] = defaultdict(list)
-    size = len(COUNCIL_CALLS)
     for run in COUNCIL_RUNS:
-        level = COUNCIL_LEVEL
-        calls: list[dict[str, Any]] = []
-        for row in _lines(PROBES / run / "journal.jsonl"):
-            if row["event"] == "council_session":
-                level = row["level"]
-            elif row["event"] == "response" and row["case"] in COUNCIL_CALLS:
-                calls.append(row)
-            if len(calls) < size:
+        for level, calls in _whole_sessions(_lines(PROBES / run / "journal.jsonl")):
+            if any(call["status"] != HTTP_OK for call in calls):
                 continue
-            if [call["case"] for call in calls] != list(COUNCIL_CALLS):
-                raise ValueError(f"The Council journal of {run} is not whole sessions.")
             usages = [call["body"]["usage"] for call in calls]
             sessions[level].append(
                 [
@@ -233,8 +229,28 @@ def _council_sessions() -> dict[str, list[list[int]]]:
                     sum(int(usage["completion_tokens"]) for usage in usages),
                 ]
             )
-            calls = []
     return dict(sessions)
+
+
+def _whole_sessions(
+    rows: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, list[Mapping[str, Any]]]]:
+    """A journal's Council responses grouped into sessions, each with the level it ran at."""
+    size = len(COUNCIL_CALLS)
+    found: list[tuple[str, list[Mapping[str, Any]]]] = []
+    level = COUNCIL_LEVEL
+    calls: list[Mapping[str, Any]] = []
+    for row in rows:
+        if row["event"] == "council_session":
+            level = row["level"]
+        elif row["event"] == "response" and row["case"] in COUNCIL_CALLS:
+            calls.append(row)
+            if len(calls) == size:
+                if sorted(call["case"] for call in calls) != sorted(COUNCIL_CALLS):
+                    raise ValueError("A Council journal is not whole sessions.")
+                found.append((level, calls))
+                calls = []
+    return found
 
 
 def _recorded_shapes() -> dict[str, Any]:
