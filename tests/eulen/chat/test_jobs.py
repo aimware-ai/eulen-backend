@@ -31,6 +31,7 @@ from arq import ArqRedis
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
+from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.events.tinybird import CostEvent
 from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import (
@@ -1091,6 +1092,32 @@ async def test_the_embedding_a_judged_turn_needs_carries_its_dimensions(
     [event] = [event for event in recorded if event.purpose == ComputePurpose.EMBEDDING.value]
     assert event.thread_depth == 1, "the thread's first turn"
     assert event.language == Language.EN.value
+
+
+async def test_a_judged_turn_the_ceiling_refuses_is_judged_without_a_vector(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the ceiling the embedding is not made; the judge still has its keyword arms (§11.6)."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    _, message_id = await _turn(api, identity, "I'm studying biology at JU")
+    embedded: list[str] = []
+
+    async def embed(text: str) -> Embedded:
+        embedded.append(text)
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+    async def refused(*_: object, **__: object) -> CallClearance:
+        return CallClearance(allowed=False)
+
+    monkeypatch.setattr(CreditService, "open_compute_call", refused)
+
+    outcome = await jobs.extract_memory(_ctx(_with_embedder(runtime, embed)), str(message_id))
+
+    assert outcome == MemoryAction.ADD.value
+    assert embedded == []
 
 
 async def test_a_remembered_facts_vector_carries_its_turn_s_dimensions(

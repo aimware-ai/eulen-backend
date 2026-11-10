@@ -35,7 +35,7 @@ from eulen.accounts.entitlements import QueuePriority, capacities_for
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream
-from eulen.accounts.ledger import Purpose, Reservation
+from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose, Reservation
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -66,6 +66,7 @@ from eulen.inference.client import (
 )
 from eulen.inference.metered import (
     CostCeilingReachedError,
+    FreeAllowanceSpentError,
     HoldExhaustedError,
     MeteredInference,
     request_bound,
@@ -1030,6 +1031,8 @@ async def test_what_is_kept_for_the_report_is_not_spent_by_the_steps_before_it(
 
 # --------------------------------------------------- the per-call ceiling (§32.108) ---
 
+EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
+
 
 async def _at_the_ceiling(
     database: Database, metering: CreditService, student: uuid.UUID, room: Decimal
@@ -1060,6 +1063,71 @@ async def test_a_call_the_ceiling_cannot_hold_never_reaches_the_provider(
     assert recorder.requests == []
     assert reservation_id is not None
     assert (await ledger_row(database, reservation_id)).status is LedgerStatus.RELEASED
+
+
+async def test_an_embedding_clears_the_ceiling_and_closes_when_it_reports(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    service = metered(database, redis, metering, _answered())
+    now = datetime.now(UTC)
+    async with service.turn(
+        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="none"
+    ) as turn:
+        assert await turn.clear_compute(
+            ComputePurpose.EMBEDDING,
+            model=EMBEDDING_MODEL,
+            estimated_input_tokens=100,
+            at=now,
+        )
+        assert len(turn.unresolved) == 1
+
+        turn.record_call(
+            ModelCall(
+                purpose=ComputePurpose.EMBEDDING,
+                model_requested=EMBEDDING_MODEL,
+                occurred_at=now,
+                input_tokens=100,
+            )
+        )
+
+        assert turn.unresolved == ()
+        await turn.complete(chat())
+
+
+async def test_an_embedding_past_the_ceiling_is_refused_and_leaves_nothing_open(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    await _at_the_ceiling(database, metering, student, Decimal(10))
+    service = metered(database, redis, metering, _answered())
+    now = datetime.now(UTC)
+    async with service.turn(
+        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="none"
+    ) as turn:
+        allowed = await turn.clear_compute(
+            ComputePurpose.EMBEDDING,
+            model=EMBEDDING_MODEL,
+            estimated_input_tokens=50_000_000,
+            at=now,
+        )
+
+        assert not allowed
+        assert turn.unresolved == ()
+        await turn.complete(chat())
+
+
+async def test_idle_past_its_allowance_is_told_so_rather_than_about_a_monthly_ceiling(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    plan = subscription(student, Tier.IDLE)
+    await spent(database, student, metering._ceiling_credits(plan, now) - Decimal(10), at=now)
+    service = metered(database, redis, metering, _answered())
+
+    with pytest.raises(FreeAllowanceSpentError):
+        async with service.turn(
+            plan, action=Action.REASONING_MESSAGE, reasoning_level="high"
+        ) as turn:
+            await turn.complete(chat())
 
 
 async def test_a_cheaper_level_still_fits_where_a_dearer_one_does_not(
