@@ -1054,6 +1054,7 @@ async def run(
         pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
         if skip_needing_ocr and not settings.ingestion_ocr_endpoint:
             pipeline._ocr = NoReadingOcr()
+            pipeline._resumable = None  # the streaming path reads through the engine above
         extractions = await asyncio.to_thread(
             extract, documents, directory, pipeline, skip_needing_ocr=skip_needing_ocr
         )

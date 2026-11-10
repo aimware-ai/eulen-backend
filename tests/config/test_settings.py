@@ -264,6 +264,25 @@ def test_production_boots_once_every_required_variable_is_present(
     assert settings.firecrawl_api_key is None, "an optional source stays optional"
 
 
+@pytest.mark.parametrize(
+    ("variable", "named"),
+    [
+        ("RETRIEVAL_RERANKER_MODEL", "VISUAL_EMBEDDING_MODEL"),
+        ("VISUAL_EMBEDDING_MODEL", "RETRIEVAL_RERANKER_MODEL"),
+    ],
+)
+def test_a_gateway_in_production_must_name_both_retrieval_stages(
+    monkeypatch: pytest.MonkeyPatch, variable: str, named: str
+) -> None:
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("MODEL_GATEWAY_BASE_URL", "https://gateway.example/api/v1")
+    monkeypatch.setenv("MODEL_GATEWAY_API_KEY", "gateway-key")
+    monkeypatch.setenv(named, "a/model")
+
+    with pytest.raises(ValidationError, match=variable):
+        load_settings(Environment.PRODUCTION)
+
+
 def test_required_list_and_narrowed_fields_cannot_drift_apart() -> None:
     narrowed = {
         name for name, field in ProductionSettings.model_fields.items() if field.is_required()

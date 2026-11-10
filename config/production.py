@@ -99,6 +99,28 @@ class ProductionSettings(AppSettings):
             raise ValueError("MODEL_GATEWAY_API_KEY is required when MODEL_GATEWAY_BASE_URL is set")
         return self
 
+    @model_validator(mode="after")
+    def _a_gateway_serves_the_retrieval_stages(self) -> Self:
+        """A production deployment on the model gateway must name the reranker and page embedder.
+
+        Each degrades silently when absent: retrieval would rank as it did before they were
+        measured (§32.109), and nothing would say so. Refused at boot, for a deployment that has a
+        gateway to serve them.
+        """
+        if self.model_gateway_base_url is None:
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("RETRIEVAL_RERANKER_MODEL", self.retrieval_reranker_model),
+                ("VISUAL_EMBEDDING_MODEL", self.visual_embedding_model),
+            )
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} is required beside a model gateway (§32.109)")
+        return self
+
 
 REQUIRED_IN_PRODUCTION: tuple[str, ...] = (
     "database_url",

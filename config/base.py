@@ -827,10 +827,10 @@ class AppSettings(BaseSettings):
     embeds text, images and interleaved page image and text in one space, is built for PDF
     pages, covers 100+ languages with Arabic among them, and returns the 2,048 dimensions the
     page-vector column already holds (`knowledge.models.VISUAL_EMBEDDING_DIMENSIONS`). The model
-    the feature was confirmed with is served on the gateway only as a free variant, with a free
-    tier's rate limits and no production terms. **The confirmation does not transfer to a new
-    model**: `eval/pixel/confirmatory-v1/` has to be re-run with this one before it is switched
-    on. §28's licensing register carries the model's terms."""
+    the feature was first confirmed with is served on the gateway only as a free variant, with a
+    free tier's rate limits and no production terms. **Activated 2026-11-10 (§32.109)** after
+    `eval/pixel/confirmatory-v1/` was re-run on this model (`eval/reservations/activation/`).
+    §28's licensing register carries the model's terms."""
 
     visual_embedding_image_long_side: int = Field(default=1536, gt=0)
     """The largest side a rendered page is sent at, in pixels — unchanged from the

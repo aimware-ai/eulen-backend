@@ -1779,7 +1779,7 @@ The cross-encoder rerank is **off until an endpoint is configured** — the hone
 is measured: a multilingual cross-encoder on the request host's own CPU costs **~2.4 s per candidate**
 (`eval/launch/free_stack_rerank.json`), so the stage is served where GPU inference is warm and cheap
 rather than run in the API process. It is a route on the model gateway, beside the embedders.
-**`cohere/rerank-5-fast` is the reranker, activated on 2026-11-10** after measuring it on the gold set
+**`cohere/rerank-5-fast` is the reranker and `cohere/embed-5-fast` the page embedder (`VISUAL_EMBEDDING_MODEL`), both required in production, activated on 2026-11-10** after measuring them on the gold sets
 and on production-sized requests (architecture §32.109, `eval/reservations/activation/`).
 
 | Variable | Production value | What it does |
