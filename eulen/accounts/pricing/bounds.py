@@ -38,6 +38,11 @@ INPUT_TOLERANCE: Final = Decimal("1.25")
 overrun. Measured maximum 1.198× (`eval/thinking/runs/`)."""
 
 
+EMBEDDING_SEGMENT_CHARACTERS: Final = 120_000
+"""The most characters sent to the text embedder as one input. It refuses 131,072 or more whatever
+their tokens come to (`eval/reservations/probe/42761682558/`), and text that tokenizes sparsely can
+reach that long before it reaches the token limit below."""
+
 EMBEDDING_SEGMENT_TOKENS: Final = 26_214
 """The most estimated tokens sent to the text embedder as one input: its 32,768-token context over
 `INPUT_TOLERANCE`, so a text the estimate undercounts by the full tolerance still fits. A longer

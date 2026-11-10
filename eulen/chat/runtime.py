@@ -30,7 +30,7 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.pricing.bounds import EMBEDDING_SEGMENT_TOKENS
+from eulen.accounts.pricing.bounds import EMBEDDING_SEGMENT_CHARACTERS, EMBEDDING_SEGMENT_TOKENS
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import (
     GenerationStream,
@@ -262,7 +262,7 @@ def embedding_segments(text: str) -> tuple[str, ...]:
 
     Halved at a word boundary in the middle of the text, and again if a half is still too long.
     """
-    if count_text(text) <= EMBEDDING_SEGMENT_TOKENS:
+    if len(text) <= EMBEDDING_SEGMENT_CHARACTERS and count_text(text) <= EMBEDDING_SEGMENT_TOKENS:
         return (text,)
     middle = len(text) // 2
     boundary = max(text.rfind(" ", middle // 2, middle), text.rfind("\n", middle // 2, middle))

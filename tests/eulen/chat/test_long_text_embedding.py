@@ -9,7 +9,11 @@ from typing import Any, cast
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.pricing.bounds import EMBEDDING_SEGMENT_TOKENS, INPUT_TOLERANCE
+from eulen.accounts.pricing.bounds import (
+    EMBEDDING_SEGMENT_CHARACTERS,
+    EMBEDDING_SEGMENT_TOKENS,
+    INPUT_TOLERANCE,
+)
 from eulen.chat.runtime import build_embedder, embedding_segments, pooled_vector
 from eulen.inference.client import InferenceError
 from eulen.inference.runtime import InferenceRuntime
@@ -67,7 +71,17 @@ def test_a_long_text_is_cut_into_pieces_that_fit_and_lose_nothing(text: str) -> 
 
     assert len(segments) > 1
     assert all(count_text(segment) <= EMBEDDING_SEGMENT_TOKENS for segment in segments)
+    assert all(len(segment) <= EMBEDDING_SEGMENT_CHARACTERS for segment in segments)
     assert "".join(segments) == text
+
+
+def test_text_that_tokenizes_sparsely_is_cut_at_the_character_limit_the_gateway_enforces() -> None:
+    sparse = " " * 300_000
+
+    assert count_text(sparse) <= EMBEDDING_SEGMENT_TOKENS
+    assert all(
+        len(segment) <= EMBEDDING_SEGMENT_CHARACTERS for segment in embedding_segments(sparse)
+    )
 
 
 async def test_a_long_text_is_read_whole_and_every_call_reported() -> None:
