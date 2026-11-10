@@ -445,9 +445,9 @@ async def test_the_data_policy_case_asks_every_route_under_every_policy(tmp_path
         )
 
     assert len(sent) == len(probe.POLICY_ROUTES) * len(probe.DATA_POLICIES)
-    assert len(forms) == len(probe.DATA_POLICIES)
+    assert len(forms) == 2 * len(probe.DATA_POLICIES)
     assert b"provider[data_collection]" in forms[0]
-    for route in (*probe.POLICY_ROUTES, "transcription"):
+    for route in (*probe.POLICY_ROUTES, "transcription", "transcription_json_field"):
         outcome = report["data_policy"][route]
         assert outcome["no_retention_or_training"]["status"] == 200
         assert outcome["invalid_control"]["status"] == 400

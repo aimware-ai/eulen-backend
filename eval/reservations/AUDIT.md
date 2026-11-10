@@ -88,3 +88,22 @@ two more, neither of which the model-call gate could see.
 Checked and already covered: web search (its own hold at the exact price), page reads (a top-up at
 the scrape's bound), OCR and transcription (a top-up to the file's bound), and library indexing.
 The reranker and the page embedder, activated on 2026-11-10, clear the same way.
+
+Found while closing the work on 2026-11-10:
+
+- **R15. A `5xx` was assumed to be free on every path but a stream.** The ledger had no line for a
+  failed `complete` or `parse`, nor for an attempt that was retried and then succeeded. Whether
+  DeepSeek bills one could not be shown either way (`RESULTS.md`). Fixed: every attempt a `5xx` ends
+  files its input as Eulen's own, flagged `estimated`, so the ceiling holds whichever way the
+  invoice falls and the student is not charged.
+- **R16. The gateway was free to route student content to providers that keep it.** Its default
+  admits them, and no request said otherwise. Fixed: every embedding and rerank says
+  `provider.data_collection = deny`.
+- **R17. `tools.hold_validation` priced turns differently from the record it judged.** It subtracted
+  cached tokens from a count that already excluded them, and dropped calls the record includes. The
+  first results it gave were wrong, and said 96% coverage was enough. Priced as the record is, 97%
+  is the smallest coverage that meets the target. `test_a_turn_costs_what_the_shipped_record_says_it_cost`
+  keeps the two from diverging again.
+- **R18. Refused requests kept their bound in the Deep Research workload's budget.** DeepSeek rejects
+  `json_schema` at request time, and `structured.py` falls back to `json_object` as designed. The
+  harness held the refused call's 96,000-token bound for good and stopped itself. Fixed in the harness.

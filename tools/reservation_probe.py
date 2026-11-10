@@ -938,8 +938,24 @@ async def data_policy(probe: Probe) -> dict[str, Any]:
             )
             probe.spend.settle(POLICY_CALL_BOUND_USD, POLICY_CALL_BOUND_USD)
             found[route_name][policy_name] = {"status": response.status_code, "error": error}
-    found["transcription"] = await _transcription_data_policy(probe, probe.gateway_key)
+    found["transcription"] = await _transcription_data_policy(probe, probe.gateway_key, _bracketed)
+    found["transcription_json_field"] = await _transcription_data_policy(
+        probe, probe.gateway_key, _json_field
+    )
     return found
+
+
+def _bracketed(policy: Mapping[str, Any]) -> dict[str, str]:
+    """How the SDK encodes a nested `extra_body` in a form."""
+    return {
+        f"provider[{name}]": str(value).lower() if isinstance(value, bool) else str(value)
+        for name, value in policy.items()
+    }
+
+
+def _json_field(policy: Mapping[str, Any]) -> dict[str, str]:
+    """The same policy as one form field holding JSON."""
+    return {"provider": json.dumps(dict(policy))}
 
 
 def _silence(seconds: int = 2, rate: int = 16_000) -> bytes:
@@ -953,26 +969,28 @@ def _silence(seconds: int = 2, rate: int = 16_000) -> bytes:
     return buffer.getvalue()
 
 
-async def _transcription_data_policy(probe: Probe, key: str) -> dict[str, Any]:
-    """The audio route takes a form, so the policy goes the way the SDK encodes `extra_body`."""
+async def _transcription_data_policy(
+    probe: Probe, key: str, encode: Callable[[Mapping[str, Any]], dict[str, str]]
+) -> dict[str, Any]:
+    """The audio route takes a form, so the policy has to be encoded as form fields."""
     found: dict[str, Any] = {}
     for policy_name, policy in DATA_POLICIES.items():
         probe.spend.hold(POLICY_CALL_BOUND_USD)
-        fields = {
-            f"provider[{name}]": str(value).lower() if isinstance(value, bool) else str(value)
-            for name, value in policy.items()
-        }
         response = await probe.client.post(
             probe._url(OPENROUTER, "/audio/transcriptions"),
             headers=probe._headers(key),
-            data={"model": TRANSCRIPTION_MODEL, "response_format": "verbose_json", **fields},
+            data={
+                "model": TRANSCRIPTION_MODEL,
+                "response_format": "verbose_json",
+                **encode(policy),
+            },
             files={"file": ("silence.wav", _silence(), "audio/wav")},
         )
         payload = response.json()
         error = payload.get("error") if isinstance(payload, dict) else None
         probe.journal.write(
             "response",
-            case=f"data_policy:transcription:{policy_name}",
+            case=f"data_policy:transcription:{encode.__name__}:{policy_name}",
             status=response.status_code,
             error=error,
         )
