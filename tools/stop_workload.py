@@ -44,7 +44,7 @@ from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_runtime
 from eulen.inference.visual_embedding import served_by
 from eulen.knowledge import corpus
-from eulen.knowledge.models import CorpusChunk
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS, CorpusChunk
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import spend as development_spend
 from tools import stop_calibration
@@ -450,7 +450,9 @@ async def run(
                     for offset in range(0, len(chunks), 32):
                         batch = chunks[offset : offset + 32]
                         embedded = await inference.gateway.embed(
-                            [chunk.text for chunk in batch], model=EMBEDDING
+                            [chunk.text for chunk in batch],
+                            model=EMBEDDING,
+                            dimensions=EMBEDDING_DIMENSIONS,
                         )
                         await metering.record_platform_call(
                             purpose=ComputePurpose.EMBEDDING,
