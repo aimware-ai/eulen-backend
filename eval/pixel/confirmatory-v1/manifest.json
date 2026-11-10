@@ -1,7 +1,7 @@
 {
  "name": "confirmatory-v1",
- "built": "2026-09-16T23:34:20+00:00",
- "fingerprint": "b197906155818fd4",
+ "built": "2026-11-10T06:17:33+00:00",
+ "fingerprint": "283034a1dd119233",
  "provenance": {
   "vidore-industrial": {
    "dataset": "vidore/vidore_v3_industrial",
@@ -44,7 +44,15 @@
    "revision": "da78f23f9119363459acbaf46bf89426ff26c259",
    "dropped": {
     "duplicate_question": 3,
-    "minimal_answer_not_on_located_pages": 10
+    "minimal_answer_not_on_located_pages": 3
+   }
+  },
+  "tydi-en": {
+   "dataset": "google-research-datasets/tydiqa",
+   "revision": "da78f23f9119363459acbaf46bf89426ff26c259",
+   "dropped": {
+    "revision_unavailable": 1,
+    "passage_not_located": 13
    }
   }
  },
@@ -246,9 +254,9 @@
    "language": "ar",
    "title": "الحرب العالمية الثانية",
    "kind": "encyclopedia",
-   "pages": 10,
+   "pages": 21,
    "pdf": "pdfs/wiki-ar-31944888.pdf",
-   "sha256": "dfebc41a9acdff112f7028ccf9ffdef2ad065c72e12769122ee8b5420a569c29",
+   "sha256": "c3446ff3fdc8ddd7f86e93ccd3a980ee2069745f7e74745d7c19046dd345ec8d",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -258,7 +266,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AD%D8%B1%D8%A8%20%D8%A7%D9%84%D8%B9%D8%A7%D9%84%D9%85%D9%8A%D8%A9%20%D8%A7%D9%84%D8%AB%D8%A7%D9%86%D9%8A%D8%A9",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -266,9 +274,9 @@
    "language": "ar",
    "title": "البتراء",
    "kind": "encyclopedia",
-   "pages": 7,
+   "pages": 8,
    "pdf": "pdfs/wiki-ar-32258870.pdf",
-   "sha256": "75a1b61a37d1ddc6049ea878d09f167dd9bd9241597985b2e95059c157c55d94",
+   "sha256": "338bd27a60dd29c12fd6adf0fe5017cad2f95cfdbde5830adc14e543457299e6",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -278,7 +286,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%A8%D8%AA%D8%B1%D8%A7%D8%A1",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -286,9 +294,9 @@
    "language": "ar",
    "title": "مهاتما غاندي",
    "kind": "encyclopedia",
-   "pages": 7,
+   "pages": 8,
    "pdf": "pdfs/wiki-ar-32424718.pdf",
-   "sha256": "ce9b303cfce17e9e748ede023d9a502589950727a39371903e24e997aef36231",
+   "sha256": "39912561dc3a67b430753b19a23e2abf3ed336764d481abc84c8d000ecc2d1af",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -298,7 +306,7 @@
      "match": 0.9652
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D9%85%D9%87%D8%A7%D8%AA%D9%85%D8%A7%20%D8%BA%D8%A7%D9%86%D8%AF%D9%8A",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -306,9 +314,9 @@
    "language": "ar",
    "title": "إسرائيل",
    "kind": "encyclopedia",
-   "pages": 6,
+   "pages": 13,
    "pdf": "pdfs/wiki-ar-31588891.pdf",
-   "sha256": "532b15a70d05c6096b20bad52e5814766f5c8e8ef4a16f05b43ebffde5c4498d",
+   "sha256": "a411a3361d5728ec91f3c75fff3a5771cc40f78e33282dbb26d07d60d2a43915",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -318,7 +326,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A5%D8%B3%D8%B1%D8%A7%D8%A6%D9%8A%D9%84",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -326,9 +334,9 @@
    "language": "ar",
    "title": "باكستان",
    "kind": "encyclopedia",
-   "pages": 12,
+   "pages": 14,
    "pdf": "pdfs/wiki-ar-31692942.pdf",
-   "sha256": "036bc0947bc4339f997604331484dbcd4d4f72130c6a90872a5e733caab1804c",
+   "sha256": "101530fffc6c1f785cce4adec723bdc8c722f711b4a1f9a33946c628c1bb08ec",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -338,7 +346,7 @@
      "match": 0.9852
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A8%D8%A7%D9%83%D8%B3%D8%AA%D8%A7%D9%86",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -346,9 +354,9 @@
    "language": "ar",
    "title": "فرنسيس (بابا الفاتيكان)",
    "kind": "encyclopedia",
-   "pages": 6,
+   "pages": 12,
    "pdf": "pdfs/wiki-ar-31832991.pdf",
-   "sha256": "880ba5fc8acdaff0bbc1d54acd7e71df172b20fac9eda397ac2e5ca3636e34dc",
+   "sha256": "a2ef8ee8692bc8415f54ebdbd5fe8f7d568bfb9bb79085dad582b4deecb1949e",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -358,7 +366,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%A8%D8%A7%D8%A8%D8%A7%20%D9%81%D8%B1%D9%86%D8%B3%D9%8A%D8%B3",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -366,9 +374,9 @@
    "language": "ar",
    "title": "الكونغرس الأمريكي",
    "kind": "encyclopedia",
-   "pages": 11,
+   "pages": 12,
    "pdf": "pdfs/wiki-ar-31730274.pdf",
-   "sha256": "af82b7b6b13edeb1eb213d2460d52c64138aef30e89aaa5fce047680e8abf693",
+   "sha256": "cef0c6c1983875330a40780f46a6ac40838ffe31524437aa910ab177bee261c1",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -378,7 +386,7 @@
      "match": 0.9902
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%83%D9%88%D9%86%D8%BA%D8%B1%D8%B3%20%D8%A7%D9%84%D8%A3%D9%85%D8%B1%D9%8A%D9%83%D9%8A",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -386,9 +394,9 @@
    "language": "ar",
    "title": "غلاف الأرض الجوي",
    "kind": "encyclopedia",
-   "pages": 8,
+   "pages": 9,
    "pdf": "pdfs/wiki-ar-32046767.pdf",
-   "sha256": "43dd57b05c3ad1ef313b5e70587400fd184a2caa1944318fa0802a64c7611ba7",
+   "sha256": "109202c510dc6b6e987060c2773ce9316c3e620470a2d491831aed2828eb9190",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -398,7 +406,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%BA%D9%84%D8%A7%D9%81%20%D8%A7%D9%84%D8%A3%D8%B1%D8%B6%20%D8%A7%D9%84%D8%AC%D9%88%D9%8A",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -406,9 +414,9 @@
    "language": "ar",
    "title": "قناة السويس",
    "kind": "encyclopedia",
-   "pages": 12,
+   "pages": 27,
    "pdf": "pdfs/wiki-ar-31623254.pdf",
-   "sha256": "4dacd07e888e8328f32742c670fc289be7ecaa3585bfa352afe1b8dfdb406a84",
+   "sha256": "9fbb334029041d6eb5af5443e19257b0ab4a90d5669e9dc06381e12d25f0802a",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -418,7 +426,7 @@
      "match": 0.9941
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D9%82%D9%86%D8%A7%D8%A9%20%D8%A7%D9%84%D8%B3%D9%88%D9%8A%D8%B3",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -426,9 +434,9 @@
    "language": "ar",
    "title": "مصطفى كمال أتاتورك",
    "kind": "encyclopedia",
-   "pages": 11,
+   "pages": 12,
    "pdf": "pdfs/wiki-ar-33401671.pdf",
-   "sha256": "d9bf5cdd867c53b59cc7ef1e0af6a7a900791e82dc5cfe25ed7d554a366b1605",
+   "sha256": "4fe3cd53f50c449e100aab925369398eaff68d4322a17a83631cee20b863bd55",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -438,7 +446,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D9%85%D8%B5%D8%B7%D9%81%D9%89%20%D9%83%D9%85%D8%A7%D9%84%20%D8%A3%D8%AA%D8%A7%D8%AA%D9%88%D8%B1%D9%83",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -446,9 +454,9 @@
    "language": "ar",
    "title": "الحسين بن علي",
    "kind": "encyclopedia",
-   "pages": 7,
+   "pages": 10,
    "pdf": "pdfs/wiki-ar-32300136.pdf",
-   "sha256": "4ac4760ef409874798288c2f5cc70f978cd148f5f3fb70ae296ad0bacc795096",
+   "sha256": "294795ac664a6a8e6f8e238ca21484f7bf2b73cc6b03f3f48ddaa5ecc738d5f3",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -458,7 +466,7 @@
      "match": 0.9861
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AD%D8%B3%D9%8A%D9%86%20%D8%A8%D9%86%20%D8%B9%D9%84%D9%8A",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -466,9 +474,9 @@
    "language": "ar",
    "title": "حسني مبارك",
    "kind": "encyclopedia",
-   "pages": 6,
+   "pages": 11,
    "pdf": "pdfs/wiki-ar-31334868.pdf",
-   "sha256": "bb81f525fb6696a25cc7aa18d67bedf34e95c60be7061d79fd9970aacd07b39e",
+   "sha256": "fe230e2af4237b02112903ccabeff3a777c42a5c5e5def4dcf7494c641f432d1",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -478,7 +486,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%AD%D8%B3%D9%86%D9%8A%20%D9%85%D8%A8%D8%A7%D8%B1%D9%83",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -486,9 +494,9 @@
    "language": "ar",
    "title": "أنغيلا ميركل",
    "kind": "encyclopedia",
-   "pages": 7,
+   "pages": 13,
    "pdf": "pdfs/wiki-ar-31956784.pdf",
-   "sha256": "31bf76326f933e1adcfdcdf0d20921c7b86e2d0b147fb7ede79fd2f7eef09795",
+   "sha256": "892991dd92f4e8c3990e552494e82ac322406672494811122c1ff2d890f471bf",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -498,7 +506,7 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A3%D9%86%D8%BA%D9%8A%D9%84%D8%A7%20%D9%85%D9%8A%D8%B1%D9%83%D9%84",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
    }
   },
   {
@@ -506,9 +514,9 @@
    "language": "ar",
    "title": "آر إم إس تيتانيك",
    "kind": "encyclopedia",
-   "pages": 17,
+   "pages": 19,
    "pdf": "pdfs/wiki-ar-32011740.pdf",
-   "sha256": "49c8989dcb231a8927dc1fdb57a180522685c11aa88bfdaaae2092f85348bf9e",
+   "sha256": "755c9553d924406d5717150e9ce1e0fc5edb93e71a77daf7089e331397791e98",
    "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
    "source": {
     "wikipedia": {
@@ -518,7 +526,707 @@
      "match": 1.0
     },
     "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A2%D8%B1%20%D8%A5%D9%85%20%D8%A5%D8%B3%20%D8%AA%D9%8A%D8%AA%D8%A7%D9%86%D9%8A%D9%83",
-    "browser": "152.0.7977.83"
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32219847",
+   "language": "ar",
+   "title": "ابن خلدون",
+   "kind": "encyclopedia",
+   "pages": 9,
+   "pdf": "pdfs/wiki-ar-32219847.pdf",
+   "sha256": "bdd41aa98c5922af082300c375b732f486f885b234dc18d457f614b3c254d4f1",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "ابن خلدون",
+     "revid": 32219847,
+     "timestamp": "2018-12-20T09:52:48Z",
+     "match": 0.9931
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D8%A8%D9%86%20%D8%AE%D9%84%D8%AF%D9%88%D9%86",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32219484",
+   "language": "ar",
+   "title": "ألبانيا",
+   "kind": "encyclopedia",
+   "pages": 16,
+   "pdf": "pdfs/wiki-ar-32219484.pdf",
+   "sha256": "762f49afb740447c9e8f571ff3a028002c7baf58ce1774bca642c97c60b90e32",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "ألبانيا",
+     "revid": 32219484,
+     "timestamp": "2018-12-20T09:40:36Z",
+     "match": 0.9936
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A3%D9%84%D8%A8%D8%A7%D9%86%D9%8A%D8%A7",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32443501",
+   "language": "ar",
+   "title": "الدولة الأموية",
+   "kind": "encyclopedia",
+   "pages": 18,
+   "pdf": "pdfs/wiki-ar-32443501.pdf",
+   "sha256": "23ffacf314381d2e978cd03e73e346d15402610fd17aad8777c9d314dbbdc9ab",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "الدولة الأموية",
+     "revid": 32443501,
+     "timestamp": "2018-12-31T15:41:41Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%AF%D9%88%D9%84%D8%A9%20%D8%A7%D9%84%D8%A3%D9%85%D9%88%D9%8A%D8%A9",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-31874206",
+   "language": "ar",
+   "title": "حرب الخليج الأولى",
+   "kind": "encyclopedia",
+   "pages": 16,
+   "pdf": "pdfs/wiki-ar-31874206.pdf",
+   "sha256": "eeb4932062af6038f0a300fde6b25a53960a9f1d3054838c0582e70d7573a64f",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "حرب الخليج الأولى",
+     "revid": 31874206,
+     "timestamp": "2018-12-03T16:21:51Z",
+     "match": 0.999
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%AD%D8%B1%D8%A8%20%D8%A7%D9%84%D8%AE%D9%84%D9%8A%D8%AC%20%D8%A7%D9%84%D8%A3%D9%88%D9%84%D9%89",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32045365",
+   "language": "ar",
+   "title": "سقوط بغداد (1258)",
+   "kind": "encyclopedia",
+   "pages": 16,
+   "pdf": "pdfs/wiki-ar-32045365.pdf",
+   "sha256": "f769037624e5a97c0ac397d36160306c6c54d832f6ee11ab15ed776f5fe93939",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "سقوط بغداد (1258)",
+     "revid": 32045365,
+     "timestamp": "2018-12-15T10:52:19Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%B3%D9%82%D9%88%D8%B7%20%D8%A8%D8%BA%D8%AF%D8%A7%D8%AF%20%281258%29",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32047612",
+   "language": "ar",
+   "title": "نيجيريا",
+   "kind": "encyclopedia",
+   "pages": 11,
+   "pdf": "pdfs/wiki-ar-32047612.pdf",
+   "sha256": "257815eab4d2df01baf16f845c2214f973dbc2bc968193e0769d5153853e6a0e",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "نيجيريا",
+     "revid": 32047612,
+     "timestamp": "2018-12-15T17:07:39Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D9%86%D9%8A%D8%AC%D9%8A%D8%B1%D9%8A%D8%A7",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32029355",
+   "language": "ar",
+   "title": "حلف شمال الأطلسي",
+   "kind": "encyclopedia",
+   "pages": 16,
+   "pdf": "pdfs/wiki-ar-32029355.pdf",
+   "sha256": "b28aa69db4214e53d77e8f9c8d4846b00f96d6b0635fbcbd25f5de0c804d0407",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "حلف شمال الأطلسي",
+     "revid": 32029355,
+     "timestamp": "2018-12-13T03:21:44Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%AD%D9%84%D9%81%20%D8%B4%D9%85%D8%A7%D9%84%20%D8%A7%D9%84%D8%A3%D8%B7%D9%84%D8%B3%D9%8A",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32287656",
+   "language": "ar",
+   "title": "الفتح الإسلامي للأندلس",
+   "kind": "encyclopedia",
+   "pages": 22,
+   "pdf": "pdfs/wiki-ar-32287656.pdf",
+   "sha256": "1d9a651f532d0a3acd48d4ed8a4d79408332fad96fdd1521ce2f6d16f109c480",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "الفتح الإسلامي للأندلس",
+     "revid": 32287656,
+     "timestamp": "2018-12-24T23:17:21Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D9%81%D8%AA%D8%AD%20%D8%A7%D9%84%D8%A5%D8%B3%D9%84%D8%A7%D9%85%D9%8A%20%D9%84%D9%84%D8%A3%D9%86%D8%AF%D9%84%D8%B3",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-31267044",
+   "language": "ar",
+   "title": "الإمبراطورية البيزنطية",
+   "kind": "encyclopedia",
+   "pages": 21,
+   "pdf": "pdfs/wiki-ar-31267044.pdf",
+   "sha256": "a799dffbae24a3f0013c0bde2d1b449b2df027c69656eeff9d2ef92479911bb3",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "الإمبراطورية البيزنطية",
+     "revid": 31267044,
+     "timestamp": "2018-10-28T12:57:16Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A7%D9%84%D8%A5%D9%85%D8%A8%D8%B1%D8%A7%D8%B7%D9%88%D8%B1%D9%8A%D8%A9%20%D8%A7%D9%84%D8%A8%D9%8A%D8%B2%D9%86%D8%B7%D9%8A%D8%A9",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32090711",
+   "language": "ar",
+   "title": "زواج المثليين",
+   "kind": "encyclopedia",
+   "pages": 15,
+   "pdf": "pdfs/wiki-ar-32090711.pdf",
+   "sha256": "5a46a4837cc344bb7c9c8fc9c9dba1ceccef78bad638d132d56245ee3cf8d25c",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "زواج المثليين",
+     "revid": 32090711,
+     "timestamp": "2018-12-17T06:36:17Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%B2%D9%88%D8%A7%D8%AC%20%D8%A7%D9%84%D9%85%D8%AB%D9%84%D9%8A%D9%8A%D9%86",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-ar-32413249",
+   "language": "ar",
+   "title": "أبراهام لينكون",
+   "kind": "encyclopedia",
+   "pages": 23,
+   "pdf": "pdfs/wiki-ar-32413249.pdf",
+   "sha256": "df58d1cc2291a778761bec95801f369034391cf813a8c22a277c7f5427df0b5a",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "أبراهام لينكون",
+     "revid": 32413249,
+     "timestamp": "2018-12-30T17:34:55Z",
+     "match": 0.9889
+    },
+    "tydi_url": "https://ar.wikipedia.org/wiki/%D8%A3%D8%A8%D8%B1%D8%A7%D9%87%D8%A7%D9%85%20%D9%84%D9%8A%D9%86%D9%83%D9%88%D9%86",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-890228429",
+   "language": "en",
+   "title": "Commonwealth of Nations",
+   "kind": "encyclopedia",
+   "pages": 26,
+   "pdf": "pdfs/wiki-en-890228429.pdf",
+   "sha256": "d6df508af7f96497b0b7f1f6b39ba1e0592ad3a92c4d8f50c320b526827f1aa6",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Commonwealth of Nations",
+     "revid": 890228429,
+     "timestamp": "2019-03-31T00:36:19Z",
+     "match": 0.9581
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Commonwealth%20of%20Nations",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-847331469",
+   "language": "en",
+   "title": "William O'Brien",
+   "kind": "encyclopedia",
+   "pages": 2,
+   "pdf": "pdfs/wiki-en-847331469.pdf",
+   "sha256": "87c4ac89d405b8d6cc03046c1c78229ba27a84d52a11734590399572753eceaf",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "William O'Brien",
+     "revid": 847331469,
+     "timestamp": "2018-06-24T15:24:52Z",
+     "match": 0.3415
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/William%20O%27Brien",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-875667286",
+   "language": "en",
+   "title": "Richard Lindzen",
+   "kind": "encyclopedia",
+   "pages": 14,
+   "pdf": "pdfs/wiki-en-875667286.pdf",
+   "sha256": "b570a0b84deb2e282cc5bb590391554cf824b77bfa656b1278de107c10078b8e",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Richard Lindzen",
+     "revid": 875667286,
+     "timestamp": "2018-12-28T05:12:15Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Richard%20Lindzen",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-874496556",
+   "language": "en",
+   "title": "Coco Chanel",
+   "kind": "encyclopedia",
+   "pages": 17,
+   "pdf": "pdfs/wiki-en-874496556.pdf",
+   "sha256": "24c2c428edbe1d3d1771a18deb5a790443ff59168c0b76d913194be47ff99680",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Coco Chanel",
+     "revid": 874496556,
+     "timestamp": "2018-12-19T16:54:07Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Coco%20Chanel",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-868982734",
+   "language": "en",
+   "title": "Georgetown Hoyas",
+   "kind": "encyclopedia",
+   "pages": 13,
+   "pdf": "pdfs/wiki-en-868982734.pdf",
+   "sha256": "b3c094e5e8b927426ae055a72ca3e8725c2eca2aa59f995cb65a7bcf98e08808",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Georgetown Hoyas",
+     "revid": 868982734,
+     "timestamp": "2018-11-15T17:34:17Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Georgetown%20Hoyas",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-876071410",
+   "language": "en",
+   "title": "Immanuel Kant",
+   "kind": "encyclopedia",
+   "pages": 31,
+   "pdf": "pdfs/wiki-en-876071410.pdf",
+   "sha256": "4cf3983b471387d35cf9b62ccd76b87de8313b6592e991eb74e86349a313db24",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Immanuel Kant",
+     "revid": 876071410,
+     "timestamp": "2018-12-31T00:12:56Z",
+     "match": 0.9865
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Immanuel%20Kant",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-876026307",
+   "language": "en",
+   "title": "IP address",
+   "kind": "encyclopedia",
+   "pages": 9,
+   "pdf": "pdfs/wiki-en-876026307.pdf",
+   "sha256": "9606a582154a2d985efc9c845700020f31ab7ecf0e0d6c67cfb377b3edddc637",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "IP address",
+     "revid": 876026307,
+     "timestamp": "2018-12-30T17:49:20Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/IP%20address",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-873415492",
+   "language": "en",
+   "title": "Colette Justine",
+   "kind": "encyclopedia",
+   "pages": 10,
+   "pdf": "pdfs/wiki-en-873415492.pdf",
+   "sha256": "422eb9bc0eaee57d1333e03c0efefc3b60783a6ad2af6423a4c86f8a57956f80",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Colette Justine",
+     "revid": 873415492,
+     "timestamp": "2018-12-13T01:53:49Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Colette%20Justine",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-875391392",
+   "language": "en",
+   "title": "Charlemagne",
+   "kind": "encyclopedia",
+   "pages": 35,
+   "pdf": "pdfs/wiki-en-875391392.pdf",
+   "sha256": "cc46e0094da3f779bc25111f7c4ba6f68c77266a3c982714eed6880486f4dd6f",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Charlemagne",
+     "revid": 875391392,
+     "timestamp": "2018-12-26T06:00:46Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Charlemagne",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-876057824",
+   "language": "en",
+   "title": "Wright brothers",
+   "kind": "encyclopedia",
+   "pages": 31,
+   "pdf": "pdfs/wiki-en-876057824.pdf",
+   "sha256": "7274223e86b34df6e4d362991655e6fd0962a82d32f6c155f25613ce4280407f",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Wright brothers",
+     "revid": 876057824,
+     "timestamp": "2018-12-30T22:10:22Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Wright%20brothers",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-875120977",
+   "language": "en",
+   "title": "Dialectic",
+   "kind": "encyclopedia",
+   "pages": 11,
+   "pdf": "pdfs/wiki-en-875120977.pdf",
+   "sha256": "18a2b486c9a5a86701dea69df78595a8b4f0df187c41c37fb4480f4a5af4434a",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Dialectic",
+     "revid": 875120977,
+     "timestamp": "2018-12-23T23:35:27Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Dialectic",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-875980765",
+   "language": "en",
+   "title": "Assassin's Creed",
+   "kind": "encyclopedia",
+   "pages": 35,
+   "pdf": "pdfs/wiki-en-875980765.pdf",
+   "sha256": "05796880ef47249255d7b2cb99d368238751df160de8a2ec018ff64d4da4bb55",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Assassin's Creed",
+     "revid": 875980765,
+     "timestamp": "2018-12-30T10:14:03Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Assassin%27s%20Creed",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-872493327",
+   "language": "en",
+   "title": "Marxism",
+   "kind": "encyclopedia",
+   "pages": 16,
+   "pdf": "pdfs/wiki-en-872493327.pdf",
+   "sha256": "8c12b29fdfbf9835798bfb974921ca81ce92314bb88f99ef1d2c177dca342bbc",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Marxism",
+     "revid": 872493327,
+     "timestamp": "2018-12-07T13:17:12Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Marxism",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-873655465",
+   "language": "en",
+   "title": "Polycyclic aromatic hydrocarbon",
+   "kind": "encyclopedia",
+   "pages": 18,
+   "pdf": "pdfs/wiki-en-873655465.pdf",
+   "sha256": "aa6fd23da5847f5463c5cb6c52e74f707c8076f2324d5ab11d3e5fb2a1df9f22",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Polycyclic aromatic hydrocarbon",
+     "revid": 873655465,
+     "timestamp": "2018-12-14T08:28:02Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Polycyclic%20aromatic%20hydrocarbon",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-876180758",
+   "language": "en",
+   "title": "Universal Declaration of Human Rights",
+   "kind": "encyclopedia",
+   "pages": 14,
+   "pdf": "pdfs/wiki-en-876180758.pdf",
+   "sha256": "ac9cdcb2d3afac11b250c08869d0802a4a14a7c5d363d5b48c041141576510c9",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Universal Declaration of Human Rights",
+     "revid": 876180758,
+     "timestamp": "2018-12-31T17:56:07Z",
+     "match": 0.9855
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Universal%20Declaration%20of%20Human%20Rights",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-876128900",
+   "language": "en",
+   "title": "Tornado climatology",
+   "kind": "encyclopedia",
+   "pages": 10,
+   "pdf": "pdfs/wiki-en-876128900.pdf",
+   "sha256": "b185813a2c814fca67566729f8dbc7d3c6851ea0696ead102f07881b171b5482",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Tornado climatology",
+     "revid": 876128900,
+     "timestamp": "2018-12-31T10:11:25Z",
+     "match": 0.9932
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Tornado%20climatology",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-872789195",
+   "language": "en",
+   "title": "Royal Observer Corps",
+   "kind": "encyclopedia",
+   "pages": 31,
+   "pdf": "pdfs/wiki-en-872789195.pdf",
+   "sha256": "4c611fb6947434c145b30ebdd93ad86240cabf90be3549f76ce3b9219895e1f1",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Royal Observer Corps",
+     "revid": 872789195,
+     "timestamp": "2018-12-09T06:09:59Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Royal%20Observer%20Corps",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-874942588",
+   "language": "en",
+   "title": "Caraga",
+   "kind": "encyclopedia",
+   "pages": 12,
+   "pdf": "pdfs/wiki-en-874942588.pdf",
+   "sha256": "600fa4c85926138abdcf6cfb4f38aa3cff1da49755351f1771a0b0a8209ed234",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Caraga",
+     "revid": 874942588,
+     "timestamp": "2018-12-22T17:26:26Z",
+     "match": 0.9938
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Caraga",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-859019345",
+   "language": "en",
+   "title": "Christian von Ehrenfels",
+   "kind": "encyclopedia",
+   "pages": 11,
+   "pdf": "pdfs/wiki-en-859019345.pdf",
+   "sha256": "826097cc377dd1cd1f8c1ce4e83f7eaaee23f47d5f536069b1910cc388063c4b",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Christian von Ehrenfels",
+     "revid": 859019345,
+     "timestamp": "2018-09-11T05:26:48Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Christian%20von%20Ehrenfels",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-875226912",
+   "language": "en",
+   "title": "Sacramento River",
+   "kind": "encyclopedia",
+   "pages": 24,
+   "pdf": "pdfs/wiki-en-875226912.pdf",
+   "sha256": "9103163c10ed6c2e20665fd02f3231e825f3034117dc048c477ccb085c024928",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Sacramento River",
+     "revid": 875226912,
+     "timestamp": "2018-12-24T19:01:33Z",
+     "match": 0.9877
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Sacramento%20River",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-875262299",
+   "language": "en",
+   "title": "Augustus",
+   "kind": "encyclopedia",
+   "pages": 28,
+   "pdf": "pdfs/wiki-en-875262299.pdf",
+   "sha256": "f1e12ccdc02449397db7e8f93eece2c5c13558fed8adc5d85c64caaab3f3a38a",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Augustus",
+     "revid": 875262299,
+     "timestamp": "2018-12-25T01:43:18Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Augustus",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-865937955",
+   "language": "en",
+   "title": "West Memphis Three",
+   "kind": "encyclopedia",
+   "pages": 19,
+   "pdf": "pdfs/wiki-en-865937955.pdf",
+   "sha256": "1c8abfc6bc7050801145e3afcfcc1ec6f52c02c712a59f85773f8e85fe1c145a",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "West Memphis Three",
+     "revid": 865937955,
+     "timestamp": "2018-10-27T04:59:51Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/West%20Memphis%20Three",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-876184616",
+   "language": "en",
+   "title": "Avicenna",
+   "kind": "encyclopedia",
+   "pages": 23,
+   "pdf": "pdfs/wiki-en-876184616.pdf",
+   "sha256": "ed0e09cdfd46a5cfa7ab49062cc1c1df74c291495e3f846a97a8288280a8be18",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Avicenna",
+     "revid": 876184616,
+     "timestamp": "2018-12-31T18:25:30Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Avicenna",
+    "browser": "156.0.8078.4"
+   }
+  },
+  {
+   "id": "wiki-en-871950095",
+   "language": "en",
+   "title": "Thermostat",
+   "kind": "encyclopedia",
+   "pages": 11,
+   "pdf": "pdfs/wiki-en-871950095.pdf",
+   "sha256": "b82829ab524035c5899be52071248661e967b84c173fa9ed2b8cafcdcb53b4df",
+   "licence": "CC BY-SA 4.0 (Wikipedia text); questions Apache-2.0 (TyDi QA)",
+   "source": {
+    "wikipedia": {
+     "title": "Thermostat",
+     "revid": 871950095,
+     "timestamp": "2018-12-04T10:40:12Z",
+     "match": 1.0
+    },
+    "tydi_url": "https://en.wikipedia.org/wiki/Thermostat",
+    "browser": "156.0.8078.4"
    }
   }
  ],
@@ -2660,8 +3368,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2683,8 +3391,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2706,8 +3414,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2729,8 +3437,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2752,8 +3460,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2775,8 +3483,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2798,8 +3506,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.96,
-     "tail": 0.76
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -2813,7 +3521,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31944888",
-     "page": 9,
+     "page": 19,
      "grade": 1
     }
    ],
@@ -2821,8 +3529,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.64,
-     "tail": 0.56
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2844,8 +3552,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.96,
-     "tail": 0.76
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -2867,8 +3575,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2890,8 +3598,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2905,7 +3613,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31944888",
-     "page": 4,
+     "page": 10,
      "grade": 1
     }
    ],
@@ -2913,8 +3621,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.88
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2928,7 +3636,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31944888",
-     "page": 1,
+     "page": 2,
      "grade": 1
     }
    ],
@@ -2936,8 +3644,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.92
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -2982,8 +3690,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.72
+     "head": 0.72,
+     "tail": 0.56
     }
    }
   },
@@ -3005,8 +3713,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.72,
-     "tail": 0.6
+     "head": 0.6,
+     "tail": 0.76
     }
    }
   },
@@ -3028,8 +3736,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.72,
-     "tail": 0.72
+     "head": 0.68,
+     "tail": 0.8
     }
    }
   },
@@ -3051,8 +3759,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.72
+     "head": 0.72,
+     "tail": 0.56
     }
    }
   },
@@ -3074,8 +3782,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.72
+     "head": 0.72,
+     "tail": 0.56
     }
    }
   },
@@ -3097,8 +3805,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.84
+     "head": 0.8,
+     "tail": 0.72
     }
    }
   },
@@ -3120,8 +3828,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.72,
-     "tail": 0.72
+     "head": 0.68,
+     "tail": 0.8
     }
    }
   },
@@ -3166,8 +3874,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.72,
-     "tail": 0.6
+     "head": 0.6,
+     "tail": 0.76
     }
    }
   },
@@ -3189,8 +3897,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.72,
-     "tail": 0.72
+     "head": 0.68,
+     "tail": 0.8
     }
    }
   },
@@ -3212,8 +3920,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.72
+     "head": 0.72,
+     "tail": 0.56
     }
    }
   },
@@ -3235,8 +3943,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.72
+     "head": 0.72,
+     "tail": 0.56
     }
    }
   },
@@ -3342,7 +4050,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32424718",
-     "page": 6,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -3350,7 +4058,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3365,7 +4073,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32424718",
-     "page": 6,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -3373,7 +4081,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3480,7 +4188,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32424718",
-     "page": 7,
+     "page": 8,
      "grade": 1
     }
    ],
@@ -3488,7 +4196,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.96,
      "tail": 1.0
     }
    }
@@ -3526,7 +4234,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32424718",
-     "page": 6,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -3534,7 +4242,30 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a97eae60a490",
+   "language": "ar",
+   "text": "متى تؤسسة دولة إسرائيل الصهيونية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3557,8 +4288,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.72
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -3580,8 +4311,31 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.72
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3d62bb639ff9",
+   "language": "ar",
+   "text": "متى قامت إسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -3603,61 +4357,15 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
   {
-   "id": "tydi-ar-ffa84d8e681a",
+   "id": "tydi-ar-0b2a10573b81",
    "language": "ar",
-   "text": "هل إسرائيل هي دولة دينية ؟",
-   "evidence": [
-    "text"
-   ],
-   "relevant": [
-    {
-     "document": "wiki-ar-31588891",
-     "page": 2,
-     "grade": 1
-    }
-   ],
-   "source": {
-    "dataset": "google-research-datasets/tydiqa",
-    "split": "train",
-    "located": {
-     "head": 0.8,
-     "tail": 0.76
-    }
-   }
-  },
-  {
-   "id": "tydi-ar-c1517421a184",
-   "language": "ar",
-   "text": "ما هي عاصمة إسرائيل ؟",
-   "evidence": [
-    "text"
-   ],
-   "relevant": [
-    {
-     "document": "wiki-ar-31588891",
-     "page": 2,
-     "grade": 1
-    }
-   ],
-   "source": {
-    "dataset": "google-research-datasets/tydiqa",
-    "split": "train",
-    "located": {
-     "head": 0.68,
-     "tail": 0.64
-    }
-   }
-  },
-  {
-   "id": "tydi-ar-cc234141ebc1",
-   "language": "ar",
-   "text": "متى انشئت دولة أسرائيل ؟",
+   "text": "متي نشأت دولة إسرائيل؟",
    "evidence": [
     "text"
    ],
@@ -3672,8 +4380,100 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.88
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ffa84d8e681a",
+   "language": "ar",
+   "text": "هل إسرائيل هي دولة دينية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c1517421a184",
+   "language": "ar",
+   "text": "ما هي عاصمة إسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-cc234141ebc1",
+   "language": "ar",
+   "text": "متى انشئت دولة أسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-32a5728fd8fc",
+   "language": "ar",
+   "text": "متى تأسست دولة إسرائيل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -3695,8 +4495,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.72
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -3718,8 +4518,31 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.72
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-470996a5d154",
+   "language": "ar",
+   "text": "متى تأسست دولة إسرائيل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31588891",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -3733,12 +4556,12 @@
    "relevant": [
     {
      "document": "wiki-ar-31692942",
-     "page": 3,
+     "page": 4,
      "grade": 1
     },
     {
      "document": "wiki-ar-31692942",
-     "page": 4,
+     "page": 5,
      "grade": 1
     }
    ],
@@ -3747,7 +4570,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 0.96
+     "tail": 1.0
     }
    }
   },
@@ -3762,6 +4585,11 @@
     {
      "document": "wiki-ar-31692942",
      "page": 3,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-31692942",
+     "page": 4,
      "grade": 1
     }
    ],
@@ -3792,7 +4620,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3815,7 +4643,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3830,7 +4658,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31692942",
-     "page": 1,
+     "page": 2,
      "grade": 1
     }
    ],
@@ -3853,12 +4681,12 @@
    "relevant": [
     {
      "document": "wiki-ar-31692942",
-     "page": 3,
+     "page": 4,
      "grade": 1
     },
     {
      "document": "wiki-ar-31692942",
-     "page": 4,
+     "page": 5,
      "grade": 1
     }
    ],
@@ -3867,7 +4695,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 0.96
+     "tail": 1.0
     }
    }
   },
@@ -3889,7 +4717,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3912,7 +4740,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3935,7 +4763,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3958,7 +4786,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -3996,12 +4824,12 @@
    "relevant": [
     {
      "document": "wiki-ar-31692942",
-     "page": 3,
+     "page": 4,
      "grade": 1
     },
     {
      "document": "wiki-ar-31692942",
-     "page": 4,
+     "page": 5,
      "grade": 1
     }
    ],
@@ -4010,7 +4838,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 0.96
+     "tail": 1.0
     }
    }
   },
@@ -4032,7 +4860,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.92,
      "tail": 1.0
     }
    }
@@ -4055,8 +4883,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4078,8 +4906,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.72,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4101,8 +4929,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4124,8 +4952,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4147,8 +4975,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4170,8 +4998,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4193,8 +5021,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4216,8 +5044,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4239,8 +5067,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4262,8 +5090,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4285,8 +5113,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -4300,7 +5128,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31730274",
-     "page": 2,
+     "page": 3,
      "grade": 1
     }
    ],
@@ -4377,8 +5205,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
-     "tail": 1.0
+     "head": 0.92,
+     "tail": 0.96
     }
    }
   },
@@ -4400,8 +5228,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
-     "tail": 1.0
+     "head": 0.92,
+     "tail": 0.96
     }
    }
   },
@@ -4446,8 +5274,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
-     "tail": 1.0
+     "head": 0.92,
+     "tail": 0.96
     }
    }
   },
@@ -4470,7 +5298,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.96
     }
    }
   },
@@ -4492,8 +5320,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
-     "tail": 1.0
+     "head": 0.92,
+     "tail": 0.96
     }
    }
   },
@@ -4783,12 +5611,12 @@
    "relevant": [
     {
      "document": "wiki-ar-32046767",
-     "page": 5,
+     "page": 6,
      "grade": 1
     },
     {
      "document": "wiki-ar-32046767",
-     "page": 6,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -4842,8 +5670,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 0.96
     }
    }
   },
@@ -4857,7 +5685,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31623254",
-     "page": 2,
+     "page": 4,
      "grade": 1
     }
    ],
@@ -4865,8 +5693,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.64
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -4888,8 +5716,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -4911,8 +5739,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -4926,7 +5754,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31623254",
-     "page": 3,
+     "page": 6,
      "grade": 1
     }
    ],
@@ -4934,8 +5762,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.76
+     "head": 0.88,
+     "tail": 1.0
     }
    }
   },
@@ -4949,7 +5777,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31623254",
-     "page": 3,
+     "page": 6,
      "grade": 1
     }
    ],
@@ -4957,8 +5785,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.76
+     "head": 0.88,
+     "tail": 1.0
     }
    }
   },
@@ -4972,7 +5800,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31623254",
-     "page": 3,
+     "page": 6,
      "grade": 1
     }
    ],
@@ -4980,8 +5808,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.76
+     "head": 0.88,
+     "tail": 1.0
     }
    }
   },
@@ -4995,7 +5823,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31623254",
-     "page": 1,
+     "page": 2,
      "grade": 1
     }
    ],
@@ -5003,8 +5831,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.76
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -5026,8 +5854,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5049,8 +5877,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 0.96
     }
    }
   },
@@ -5073,7 +5901,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5096,7 +5924,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5110,7 +5938,7 @@
    "relevant": [
     {
      "document": "wiki-ar-33401671",
-     "page": 8,
+     "page": 9,
      "grade": 1
     }
    ],
@@ -5142,7 +5970,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5156,7 +5984,7 @@
    "relevant": [
     {
      "document": "wiki-ar-33401671",
-     "page": 9,
+     "page": 10,
      "grade": 1
     }
    ],
@@ -5164,7 +5992,7 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 1.0,
+     "head": 0.96,
      "tail": 1.0
     }
    }
@@ -5188,7 +6016,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5234,7 +6062,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5257,7 +6085,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5280,7 +6108,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5303,7 +6131,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 1.0
+     "tail": 0.92
     }
    }
   },
@@ -5348,8 +6176,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.76
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5363,7 +6191,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32300136",
-     "page": 4,
+     "page": 6,
      "grade": 1
     }
    ],
@@ -5394,8 +6222,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5417,8 +6245,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5440,8 +6268,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5463,8 +6291,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5486,8 +6314,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.76
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -5509,8 +6337,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.76
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -5532,8 +6360,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5555,8 +6383,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.76
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -5578,8 +6406,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.88
+     "head": 0.96,
+     "tail": 1.0
     }
    }
   },
@@ -5601,8 +6429,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5616,7 +6444,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31334868",
-     "page": 3,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -5624,8 +6452,36 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.8
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-620312373ada",
+   "language": "ar",
+   "text": "ماهي أعلى شهادة أكاديمية حصل عليها الرئيس السابق حسني مبارك؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31334868",
+     "page": 1,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-31334868",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5647,8 +6503,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.8
+     "head": 1.0,
+     "tail": 0.96
     }
    }
   },
@@ -5670,8 +6526,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5685,7 +6541,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31334868",
-     "page": 3,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -5693,8 +6549,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.8
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5716,8 +6572,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5731,7 +6587,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31334868",
-     "page": 3,
+     "page": 7,
      "grade": 1
     }
    ],
@@ -5739,8 +6595,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.84,
-     "tail": 0.8
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5762,8 +6618,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5785,8 +6641,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5808,8 +6664,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.88,
-     "tail": 0.72
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5823,7 +6679,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31956784",
-     "page": 2,
+     "page": 4,
      "grade": 1
     }
    ],
@@ -5832,7 +6688,7 @@
     "split": "train",
     "located": {
      "head": 1.0,
-     "tail": 0.76
+     "tail": 1.0
     }
    }
   },
@@ -5854,8 +6710,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.84
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -5863,29 +6719,6 @@
    "id": "tydi-ar-8ed786a7e8de",
    "language": "ar",
    "text": "أين ولدة أنغيلا دوروتيا ميركل ؟",
-   "evidence": [
-    "text"
-   ],
-   "relevant": [
-    {
-     "document": "wiki-ar-31956784",
-     "page": 1,
-     "grade": 1
-    }
-   ],
-   "source": {
-    "dataset": "google-research-datasets/tydiqa",
-    "split": "train",
-    "located": {
-     "head": 0.92,
-     "tail": 0.8
-    }
-   }
-  },
-  {
-   "id": "tydi-ar-d44a08fb1e67",
-   "language": "ar",
-   "text": "متى استلمت أنغيلا ميركل رئاسة الحكومة الألمانية؟",
    "evidence": [
     "text"
    ],
@@ -5900,8 +6733,31 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.96,
-     "tail": 0.84
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d44a08fb1e67",
+   "language": "ar",
+   "text": "متى استلمت أنغيلا ميركل رئاسة الحكومة الألمانية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5923,8 +6779,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.84
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -5938,7 +6794,7 @@
    "relevant": [
     {
      "document": "wiki-ar-31956784",
-     "page": 1,
+     "page": 2,
      "grade": 1
     }
    ],
@@ -5946,8 +6802,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.92,
-     "tail": 0.8
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -5969,8 +6825,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.84
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -5992,8 +6848,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.84
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -6015,8 +6871,36 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.8,
-     "tail": 0.88
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d99cb9bbaa8d",
+   "language": "ar",
+   "text": "من هو زوج أنغيلا دوروتيا ميركل ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31956784",
+     "page": 7,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-31956784",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
     }
    }
   },
@@ -6038,8 +6922,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.84
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -6061,8 +6945,8 @@
     "dataset": "google-research-datasets/tydiqa",
     "split": "train",
     "located": {
-     "head": 0.76,
-     "tail": 0.84
+     "head": 0.92,
+     "tail": 1.0
     }
    }
   },
@@ -6191,7 +7075,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32011740",
-     "page": 9,
+     "page": 10,
      "grade": 1
     }
    ],
@@ -6214,7 +7098,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32011740",
-     "page": 9,
+     "page": 10,
      "grade": 1
     }
    ],
@@ -6260,7 +7144,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32011740",
-     "page": 16,
+     "page": 18,
      "grade": 1
     }
    ],
@@ -6306,7 +7190,7 @@
    "relevant": [
     {
      "document": "wiki-ar-32011740",
-     "page": 16,
+     "page": 18,
      "grade": 1
     }
    ],
@@ -6330,6 +7214,4452 @@
     {
      "document": "wiki-ar-32011740",
      "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d208374cbab5",
+   "language": "ar",
+   "text": "أين توفي المؤرخ ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-19a80e16481a",
+   "language": "ar",
+   "text": "من هو ابن خلدون ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7b6b73934c1d",
+   "language": "ar",
+   "text": "هل إبن خلدون كان عالم إجتماع؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b87409ea4113",
+   "language": "ar",
+   "text": "متى توفى ابن خلدون ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2413158cc8e9",
+   "language": "ar",
+   "text": "أين ولد ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-5bddda109a73",
+   "language": "ar",
+   "text": "من هو ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ce7312245a67",
+   "language": "ar",
+   "text": "أين ولد المؤرخ ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-32219847",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-33cc5f8ed65b",
+   "language": "ar",
+   "text": "متى توفي إبن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3b3c393f4f1a",
+   "language": "ar",
+   "text": "اين ولد ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-32219847",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2900f3f63a7e",
+   "language": "ar",
+   "text": "متى توفي (ابن خلدون)؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f1089d584784",
+   "language": "ar",
+   "text": "متى عاش عالم الإجتماع ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2210e436e904",
+   "language": "ar",
+   "text": "متى ولد ابن خلدون؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219847",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c5f9ca8a31c3",
+   "language": "ar",
+   "text": "ما هي عاصمة البانيا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2fc40e7c9f5e",
+   "language": "ar",
+   "text": "ما هي عاصمة ألبانيا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4c1786b18598",
+   "language": "ar",
+   "text": "ما هو تعداد سكان جمهورية ألبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 11,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-32219484",
+     "page": 12,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-87bebb5e33e8",
+   "language": "ar",
+   "text": "متى تأسست البانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 4,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-32219484",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a656b1e8a52a",
+   "language": "ar",
+   "text": "ما النظام السياسي في ألبانيا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0f8822e0271e",
+   "language": "ar",
+   "text": "أين تقع ألبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8d71276551c2",
+   "language": "ar",
+   "text": "هل تطل البانيا على بحر؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-75cf89e88f34",
+   "language": "ar",
+   "text": "ما هي عاصمة ألبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-718057027ccc",
+   "language": "ar",
+   "text": "هل تنتمي ألبانيا للإتحاد الأوروبي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9788c54b1a9d",
+   "language": "ar",
+   "text": "كم تبلغ مساحة جمهورية ألبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3ff38e73a8bd",
+   "language": "ar",
+   "text": "ما هي مساحة ألبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.76
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2761ed859108",
+   "language": "ar",
+   "text": "أين تقع جمهورية ألبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32219484",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-14d345a0da2f",
+   "language": "ar",
+   "text": "أين كنت عاصمت الدولة الأموية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0d966387391b",
+   "language": "ar",
+   "text": "متى أسست الدولة الأموية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d423861fb814",
+   "language": "ar",
+   "text": "متى كانت دمشق أول عاصمة للأمويين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-73a2c5316f31",
+   "language": "ar",
+   "text": "ما هي ثاني خلافة في تاريخ الإسلام؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-396cec9f8525",
+   "language": "ar",
+   "text": "ماهو العصر الأموي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-81bffbb0b551",
+   "language": "ar",
+   "text": "من أنشأ الدولة الأموية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2b0054153e6b",
+   "language": "ar",
+   "text": "متى تاسست الدولة الأموية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f2006ee8da60",
+   "language": "ar",
+   "text": "كم دامت الدولة الأموية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-07c208775b01",
+   "language": "ar",
+   "text": "أين كانت عاصمة الدولة الأموية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-61bb7948c537",
+   "language": "ar",
+   "text": "من هو مؤسس الدولة الأموية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3874fd0e14d7",
+   "language": "ar",
+   "text": "كم عاماً استمرت الخلافة الأموية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32443501",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-31cc788257b6",
+   "language": "ar",
+   "text": "متى بدأت حرب الخليج الأولى ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-293aacb29d9c",
+   "language": "ar",
+   "text": "من الرئيس العراقي القائد لحرب العراق ضد إيران؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8396659c6a11",
+   "language": "ar",
+   "text": "بماذا عرفت حرب الخليج الأولى في إيران؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-986bfe4dfbb0",
+   "language": "ar",
+   "text": "كم استمرت الحرب الايرانية العراقية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d7011b1fbe17",
+   "language": "ar",
+   "text": "في أي عام انتهت الحرب العراقية الإيرانية رسميا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 10,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7030942362e8",
+   "language": "ar",
+   "text": "متى انتهت الحرب العراقية الإيرانية رسميا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f2da2fd52d44",
+   "language": "ar",
+   "text": "في أي عام اندلعت الحرب بين العراق وإيران؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-838afd4f41a0",
+   "language": "ar",
+   "text": "متى انتهت حرب الخليج الأولى؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8c993fbace2e",
+   "language": "ar",
+   "text": "ما هي قادسية صدام؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0888a322c2cd",
+   "language": "ar",
+   "text": "في أي عام وقعت حرب الخليج الأولى؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-76a132edc0d9",
+   "language": "ar",
+   "text": "متى كانت حرب الخليج الأولى حرب العراق ضد إيران؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31874206",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-6d589f42c4d4",
+   "language": "ar",
+   "text": "من هو القائد المغولي الذي غزى بغداد؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-6a1a6eaf68c3",
+   "language": "ar",
+   "text": "في أي عام سقطت بغداد على يد المغول و انتهت الخلافة العباسية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8028d967cbc4",
+   "language": "ar",
+   "text": "من هو الخليفة العباسي التي سقطت على يده بغداد عند غزو المغول؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.8,
+     "tail": 0.84
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d0b9ce82db9b",
+   "language": "ar",
+   "text": "متى سقطت بغداد على يد جيش المغول؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e28745ba0595",
+   "language": "ar",
+   "text": "متى غزى المغول بغداد؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3b10f76ca733",
+   "language": "ar",
+   "text": "متى قام المغول بغزو بغداد؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-dc4d69288c00",
+   "language": "ar",
+   "text": "متى إحتل المغول بغداد؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3778d144788c",
+   "language": "ar",
+   "text": "من كان قائد جيش المغول الذي غزى بغداد؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-71083b1fc162",
+   "language": "ar",
+   "text": "كم كان عدد ضحايا مجزرة بغداد خلال الغزو المغولي لها ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 9,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-52d6ea6ce754",
+   "language": "ar",
+   "text": "متى اجتاح المغول بغداد ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f744b5bfae43",
+   "language": "ar",
+   "text": "من هو القائد المغولي الذي اجتاح بغداد ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32045365",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e4b466a652ad",
+   "language": "ar",
+   "text": "ما هي الديانة السائدة في نيجيريا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ee46a01d9a17",
+   "language": "ar",
+   "text": "كم عدد اللغات في نيجريا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.913,
+     "tail": 0.913
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-563fdcc2e6d7",
+   "language": "ar",
+   "text": "متى نالت نيجيريا استقلالها؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 3,
+     "grade": 1
+    },
+    {
+     "document": "wiki-ar-32047612",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-50a474bcea5e",
+   "language": "ar",
+   "text": "ما هي أكبر مدن نيجيريا وغرب أفريقيا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 7,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a6a583ef09aa",
+   "language": "ar",
+   "text": "ما هي اللغة الرسمية في نيجيريا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-51b7fa080ef8",
+   "language": "ar",
+   "text": "متى إستقلت نيجيريا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-6c4034cd902b",
+   "language": "ar",
+   "text": "كم عدد الديانات المتواجدة في نيجيريا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.952,
+     "tail": 0.952
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-75ff40cce6cc",
+   "language": "ar",
+   "text": "من إستعمر نيجيريا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-25bb4d77d934",
+   "language": "ar",
+   "text": "ما العملة الرسمية في نيجيريا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8c40acd32457",
+   "language": "ar",
+   "text": "ما اللغات الرسمية في نيجيريا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 8,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ff49e29d8ba3",
+   "language": "ar",
+   "text": "متى تأسست دولة نيجيريا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32047612",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-354da7a7e908",
+   "language": "ar",
+   "text": "في أي عام تأسس حلف شمال الأطلسي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-96285c641204",
+   "language": "ar",
+   "text": "في أي عام تأسست منظمة حلف شمال الأطلسي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-705dc7f34aaf",
+   "language": "ar",
+   "text": "متى تأسس حلف الناتو؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b3349c8e686a",
+   "language": "ar",
+   "text": "متى إنظمت تركيا إلى حلف شمال الأطلسي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1e6c3ada24e3",
+   "language": "ar",
+   "text": "متى تأسس حلف شمال الأطلسي؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-0d7a2b715bae",
+   "language": "ar",
+   "text": "هل أوكرانيا عضو في حلف الناتو ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-5e69b2250a6c",
+   "language": "ar",
+   "text": "متى تم تأسيس (حلف الناتو)؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-258b9482c05e",
+   "language": "ar",
+   "text": "في أي عام تم توقيع معاهدة بروكسل؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1c09921f2781",
+   "language": "ar",
+   "text": "أين يقع المقر الرئيسي للناتو؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d98d62a05d04",
+   "language": "ar",
+   "text": "اين يوجد مقر حلف الناتو؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8f7d3cedc025",
+   "language": "ar",
+   "text": "متى تأسست كلية دفاع الناتو؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32029355",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-430b1dd276d4",
+   "language": "ar",
+   "text": "متى بدأة الحملات العربية الإسلامية علي إسبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e622983732a2",
+   "language": "ar",
+   "text": "من قاد جيوش المسلمين لى فتح إسبانيا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9ace88f8d5a1",
+   "language": "ar",
+   "text": "من هو القائد الفاتح للأندلس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-ca5de57b88ef",
+   "language": "ar",
+   "text": "في أي عام كان الفتح الإسلامي للأندلس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-bcece43590d2",
+   "language": "ar",
+   "text": "متى تم فتح الأندلس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8da91e84f0ca",
+   "language": "ar",
+   "text": "متى تم فتح الأندلس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b48c841e6306",
+   "language": "ar",
+   "text": "متى وصل الإسلام إلي الأندلس ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8276a9b44bb4",
+   "language": "ar",
+   "text": "متى فتح العرب إسبانيا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d06adbef08ad",
+   "language": "ar",
+   "text": "متى بدأ طارق بن زياد الغزو الإسلامي لشبة الجزيرة الأيبيرية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1de105bd37dd",
+   "language": "ar",
+   "text": "في أي عام تم فتح إسبانيا من قبل المسلمين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-08a29bd85e99",
+   "language": "ar",
+   "text": "من فتح الأندلس؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32287656",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-2355c7636a1b",
+   "language": "ar",
+   "text": "متى نشأة الإمبراطورية البيزنطينية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9b8636e2f37b",
+   "language": "ar",
+   "text": "كم دامت الإمبراطورية البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3675f485c8b8",
+   "language": "ar",
+   "text": "متى تأسست المملكة البيزانطية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-d43b00eabfff",
+   "language": "ar",
+   "text": "ما عاصمة الإمبراطورية البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3b0e361a0412",
+   "language": "ar",
+   "text": "متى انشئت الدولة البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-208cd06e5fd7",
+   "language": "ar",
+   "text": "متى تسلم هرقل السلطة في الإمبراطورية البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-dd89e360fd3a",
+   "language": "ar",
+   "text": "متى نشأة الحضارة البيزانطية ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-5e5a495a5ac1",
+   "language": "ar",
+   "text": "متى تأسست مدينة بيزنطة؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-3de004b72c43",
+   "language": "ar",
+   "text": "من أسس الإمبراطورية البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b7114624bb51",
+   "language": "ar",
+   "text": "ما هي أول عاصمة للإمبراطورية البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1748825b6d1b",
+   "language": "ar",
+   "text": "متى تكونت الإمبراطورية البيزنطية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-31267044",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-00dd594258d4",
+   "language": "ar",
+   "text": "هل تم إقرار قانون المثلية الجنسية في جنوب أفريقيا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e7a952160172",
+   "language": "ar",
+   "text": "ما هي أول دولة في العالم وفي قارة أوروبا تسمح بزواج المثليين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-43d42f228c0a",
+   "language": "ar",
+   "text": "من هي اول دولة أوروبية سمحت بزواج المثليين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-81aa4df3a922",
+   "language": "ar",
+   "text": "ما هي اول الدول تعترف بزواج المثليين ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-905d671abfe2",
+   "language": "ar",
+   "text": "ما أول دولة أقرت زواج المثليين ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-4a75ed014bf3",
+   "language": "ar",
+   "text": "ما هي أول دولة سمحت بزواج المثليين في العالم ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-9182e0dfc6ed",
+   "language": "ar",
+   "text": "ما هي الدول التي شرعت زواج المثليين ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-1e2878dba739",
+   "language": "ar",
+   "text": "ما معنى زواج المثليين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-f16d28435b33",
+   "language": "ar",
+   "text": "في أي عام تم السماح للأزواج المثليين بالدخول في شراكات مسجلة في النمسا؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-6af28414b22a",
+   "language": "ar",
+   "text": "كم عدد الدول التي تسمح بالزواج المثلي ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b458bc603280",
+   "language": "ar",
+   "text": "متى تم إقرار أول زواج المثليين في العالم؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32090711",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-bdfaf589d9a6",
+   "language": "ar",
+   "text": "متى أنهى أبراهام لينكولن رئاسة الولايات المتحدة لأمريكية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-b0d0ff1965c6",
+   "language": "ar",
+   "text": "في أي عام أصبح أبراهام لينكولن رئيساً ل أمريكا ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-307c9f4d0fb4",
+   "language": "ar",
+   "text": "متى تولى الرئيس الأمريكي أبراهام لينكون رئاسة الولايات المتحدة الأميركية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7bc14f06e9a6",
+   "language": "ar",
+   "text": "هل كان أبراهام لينكون من أتباع الحزب الجمهوري؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 7,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-63a5de291d62",
+   "language": "ar",
+   "text": "متى تولى أبراهام لينكولن رئاسة الولايات المتحدة لأمريكية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-a90beac7774f",
+   "language": "ar",
+   "text": "متى ولد أبراهام لينكولن رئيس الولايات المتحدة؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-c8048086a715",
+   "language": "ar",
+   "text": "متى ولد أبراهام لينكولن ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-e698348caf30",
+   "language": "ar",
+   "text": "أين ولد أبراهام لينكولن ؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-8883becc497d",
+   "language": "ar",
+   "text": "اين ولد ابراهام لينكولين؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-670d1fc55024",
+   "language": "ar",
+   "text": "من كانت زوجة ابراهام لينكولن؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 4,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-ar-7e881f9d7c09",
+   "language": "ar",
+   "text": "هل الرئيس الأمريكي لينكولن أول منم أعلن تحرير العبيد في الولايات المتحدة الأمريكية؟",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-ar-32413249",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-5f2ad2e1a984",
+   "language": "en",
+   "text": "How many countries are part of the Commonwealth?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-890228429",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b4f39ab5e474",
+   "language": "en",
+   "text": "When was the Commonwealth of Nations formed?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-890228429",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-581cbe01e30a",
+   "language": "en",
+   "text": "What is the Commonwealth of Nations?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-890228429",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-5cb6270cff78",
+   "language": "en",
+   "text": "What is the largest member state in the Commonwealth?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-890228429",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.92,
+     "tail": 0.88
+    }
+   }
+  },
+  {
+   "id": "tydi-en-4a164b53fcd1",
+   "language": "en",
+   "text": "Where was Richard Siegmund Lindzen born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875667286",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-c6591160a17d",
+   "language": "en",
+   "text": "Where did Richard Siegmund Lindzen study physics?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875667286",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-7e36a38211a4",
+   "language": "en",
+   "text": "Was Richard Siegmund Lindzen born in the U.S.?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875667286",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-6f55cf4346be",
+   "language": "en",
+   "text": "Is Richard Siegmund Lindzen retired?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875667286",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-097b3016bffe",
+   "language": "en",
+   "text": "Where was Gabrielle Bonheur \"Coco\" Chanel born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874496556",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-26469b9945f1",
+   "language": "en",
+   "text": "When did Gabrielle Bonheur \"Coco\" Chanel take the name \"Coco\"?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874496556",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-96b07f185323",
+   "language": "en",
+   "text": "When did Gabrielle Bonheur \"Coco\" Chanel found the Chanel brand?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874496556",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-bf24ae47c5f2",
+   "language": "en",
+   "text": "When did Gabrielle Bonheur \"Coco\" Chanel die?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874496556",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.92
+    }
+   }
+  },
+  {
+   "id": "tydi-en-4fb901d9ad93",
+   "language": "en",
+   "text": "What is the mascot of the Georgetown Hoyas?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-868982734",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b65103cba4ce",
+   "language": "en",
+   "text": "When was basketball introduced at Georgetown University?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-868982734",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-e271be3d532f",
+   "language": "en",
+   "text": "What is the name of the stadium where the Georgetown Hoyas play?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-868982734",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b5c436380089",
+   "language": "en",
+   "text": "What is the origin of the \"Hoyas\" of Georgetown University?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-868982734",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-a3e580f5669d",
+   "language": "en",
+   "text": "When was Kant born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876071410",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-10559ba1128b",
+   "language": "en",
+   "text": "When was Kantian philosophy developed?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876071410",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-127688987fde",
+   "language": "en",
+   "text": "Who developed Kantian philosophy?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876071410",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.84,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-77671ce38bdb",
+   "language": "en",
+   "text": "How many works did Kant publish?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876071410",
+     "page": 10,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-aa2b8a9a68c3",
+   "language": "en",
+   "text": "Are IP addresses based on location?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876026307",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-990aef98aef9",
+   "language": "en",
+   "text": "What does IP stand for in IP address?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876026307",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-820ffe926dba",
+   "language": "en",
+   "text": "What is the first part of an IP address?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876026307",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-ac1496e952bf",
+   "language": "en",
+   "text": "When was the IP address concept first developed?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876026307",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-842e36312748",
+   "language": "en",
+   "text": "Has Colette Justine appeared in any films?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873415492",
+     "page": 9,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-d79f1d544a30",
+   "language": "en",
+   "text": "When was Colette Justine born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873415492",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-51281655da78",
+   "language": "en",
+   "text": "What was Colette Justine's first art installation?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873415492",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-02c3343a2a24",
+   "language": "en",
+   "text": "Where was Colette Justine born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873415492",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-58f644dfd20f",
+   "language": "en",
+   "text": "Did Charlemagne's son found France?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875391392",
+     "page": 2,
+     "grade": 1
+    },
+    {
+     "document": "wiki-en-875391392",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-3bb5a4e116c2",
+   "language": "en",
+   "text": "How many children did Charlemagne have?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875391392",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-014591aa8c8c",
+   "language": "en",
+   "text": "How long was Charlemagne's reign as Holy Roman Emperor?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875391392",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 0.92,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b3a98257c128",
+   "language": "en",
+   "text": "When was the first airplane invented?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876057824",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-9f8135f215ed",
+   "language": "en",
+   "text": "Where was the first aircraft invented?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876057824",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-f8029572d0f0",
+   "language": "en",
+   "text": "Who invented the first aircraft?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876057824",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-cf1f16d69591",
+   "language": "en",
+   "text": "What was the first aircraft invented?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876057824",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "validation",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-6cb9685e81bf",
+   "language": "en",
+   "text": "When is the dialectical method used?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875120977",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-7f5349d4b03a",
+   "language": "en",
+   "text": "What is the origin of dialectics?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875120977",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-8449809b6d6d",
+   "language": "en",
+   "text": "What is the first step in the dialectical method?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875120977",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-43afe991e9b7",
+   "language": "en",
+   "text": "When was the first Assassin's Creed released?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875980765",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-d7e59dc9bce4",
+   "language": "en",
+   "text": "Which Assassin's Creed is the latest released?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875980765",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-42cf58f91dfe",
+   "language": "en",
+   "text": "How many Assassin Creed games are there?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875980765",
+     "page": 11,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-e1372a898e26",
+   "language": "en",
+   "text": "When did Marxism develop?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-872493327",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-0f6dec55330e",
+   "language": "en",
+   "text": "What does a Marxist believe?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-872493327",
+     "page": 5,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b479aaa50fcb",
+   "language": "en",
+   "text": "When was Marxism established?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-872493327",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-be2d1bcfa317",
+   "language": "en",
+   "text": "Where are polycyclic aromatic hydrocarbons found?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873655465",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-24112e9eaa07",
+   "language": "en",
+   "text": "Do polycyclic aromatic hydrocarbons cause cancer?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873655465",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-2d7f39ab045a",
+   "language": "en",
+   "text": "What is the most common source of polycyclic aromatic hydrocarbons?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-873655465",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-af009e1169e7",
+   "language": "en",
+   "text": "Who led the writing of the Universal Declaration of Human Rights?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876180758",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-1d36c40a788f",
+   "language": "en",
+   "text": "What country has the most tornados?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876128900",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-01f126c3fb5d",
+   "language": "en",
+   "text": "Where are tornadoes most common in the world?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876128900",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-6e2abb580383",
+   "language": "en",
+   "text": "What country has the most tornadoes?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876128900",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 0.96
+    }
+   }
+  },
+  {
+   "id": "tydi-en-917c9de8fe0c",
+   "language": "en",
+   "text": "When was the Royal Observer Corps established?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-872789195",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-af33ffc3278e",
+   "language": "en",
+   "text": "Did the Royal Observer Corps serve in World War II?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-872789195",
+     "page": 6,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-1ca51c5ada51",
+   "language": "en",
+   "text": "Who was first commander of the Royal Observer Corps?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-872789195",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-f74390f5f532",
+   "language": "en",
+   "text": "Where is the Caraga Administrative Region located?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874942588",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b5362e42a939",
+   "language": "en",
+   "text": "When was the Caraga Administrative Region established?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874942588",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-39a8b3332389",
+   "language": "en",
+   "text": "How large is the Caraga Administrative Region?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-874942588",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 0.96,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-6f9689c4d129",
+   "language": "en",
+   "text": "Where was Christian von Ehrenfels born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-859019345",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-b61f23499d0d",
+   "language": "en",
+   "text": "When did Christian von Ehrenfels die?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-859019345",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-f4a9c047c195",
+   "language": "en",
+   "text": "How old was Christian von Ehrenfels when he died?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-859019345",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-9f98ba729d55",
+   "language": "en",
+   "text": "Are there salmon in the Sacramento River?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875226912",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-26e19e760f38",
+   "language": "en",
+   "text": "How did Augustus die?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-875262299",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-be6a672189f2",
+   "language": "en",
+   "text": "How old were the West Memphis Three when they were convicted in 1994?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-865937955",
+     "page": 3,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-a5ffe192ac00",
+   "language": "en",
+   "text": "Did Avicenna write any books?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876184616",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-1a64fb0395f4",
+   "language": "en",
+   "text": "When did Avicenna live?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876184616",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-9d85ee92c30f",
+   "language": "en",
+   "text": "Where was Avicenna born?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-876184616",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-e7ccaa927d6c",
+   "language": "en",
+   "text": "How do thermostats work?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-871950095",
+     "page": 1,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-550f2d7460e5",
+   "language": "en",
+   "text": "When were thermostats invented?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-871950095",
+     "page": 2,
+     "grade": 1
+    }
+   ],
+   "source": {
+    "dataset": "google-research-datasets/tydiqa",
+    "split": "train",
+    "located": {
+     "head": 1.0,
+     "tail": 1.0
+    }
+   }
+  },
+  {
+   "id": "tydi-en-950c3ee28553",
+   "language": "en",
+   "text": "Who invented the thermostat?",
+   "evidence": [
+    "text"
+   ],
+   "relevant": [
+    {
+     "document": "wiki-en-871950095",
+     "page": 2,
      "grade": 1
     }
    ],

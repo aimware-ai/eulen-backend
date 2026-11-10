@@ -1,0 +1,44 @@
+{
+ "model": "cohere/rerank-5-fast",
+ "k": 10,
+ "metric": "nDCG@10",
+ "baseline": {
+  "pooled": 0.7512118439800431
+ },
+ "treated": {
+  "pooled": 0.7989430838237601
+ },
+ "difference": {
+  "pooled": {
+   "mean": 0.04773123984371707,
+   "lower": 0.014342401972669522,
+   "upper": 0.08205050134668598,
+   "pairs": 211
+  },
+  "en": {
+   "mean": -0.003664046401684284,
+   "lower": -0.04469420109476771,
+   "upper": 0.03900538519752604,
+   "pairs": 106
+  },
+  "ar": {
+   "mean": 0.0996160050057413,
+   "lower": 0.04836942797583548,
+   "upper": 0.15021457964741317,
+   "pairs": 105
+  }
+ },
+ "decision": {
+  "adopt": false,
+  "languages_not_shown_non_inferior": [
+   "en"
+  ],
+  "pooled_mean_difference": 0.04773123984371707,
+  "margin": -0.01
+ },
+ "spent": {
+  "usd": "0.0510919831",
+  "calls": "210",
+  "tokens": "2421421"
+ }
+}
