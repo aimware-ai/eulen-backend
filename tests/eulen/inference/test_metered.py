@@ -55,6 +55,7 @@ from eulen.data.redis import RedisConnection
 from eulen.inference.admission import AdmissionController, BreakerState
 from eulen.inference.client import (
     ContentDelta,
+    FreeAllowanceSpentError,
     InferenceClient,
     InferenceRequest,
     ProviderBusyError,
@@ -66,7 +67,6 @@ from eulen.inference.client import (
 )
 from eulen.inference.metered import (
     CostCeilingReachedError,
-    FreeAllowanceSpentError,
     HoldExhaustedError,
     MeteredInference,
     request_bound,
