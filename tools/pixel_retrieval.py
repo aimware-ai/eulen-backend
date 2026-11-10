@@ -1052,7 +1052,7 @@ async def run(
             model=settings.embedding_model,
         )
         pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
-        if skip_needing_ocr and getattr(pipeline, "_ocr", None) is None:
+        if skip_needing_ocr and not pipeline._ocr.available():
             pipeline._ocr = NoReadingOcr()
         extractions = await asyncio.to_thread(
             extract, documents, directory, pipeline, skip_needing_ocr=skip_needing_ocr
