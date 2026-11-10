@@ -57,6 +57,7 @@ from eulen.inference.client import (
     ContentDelta,
     FreeAllowanceSpentError,
     InferenceClient,
+    InferenceError,
     InferenceRequest,
     ProviderBusyError,
     ProviderConnectionLostError,
@@ -64,6 +65,7 @@ from eulen.inference.client import (
     ProviderTimeoutError,
     StreamEvent,
     WireContractViolationError,
+    attempt_failed,
 )
 from eulen.inference.metered import (
     CostCeilingReachedError,
@@ -371,6 +373,144 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
     row = await ledger_row(database, reservation_id)
     assert row.status is LedgerStatus.RELEASED
     assert row.charged_credits == Decimal(0)
+
+
+def _fails_then_answers(failures: int) -> Handler:
+    remaining = [failures]
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        if remaining[0] > 0:
+            remaining[0] -= 1
+            return httpx.Response(503, json={"error": "down"})
+        return httpx.Response(
+            200, json=completion_payload(prompt_tokens=100, cached_tokens=0, completion_tokens=50)
+        )
+
+    return answer
+
+
+def _retrying(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    handler: Handler,
+    monkeypatch: pytest.MonkeyPatch,
+) -> MeteredInference:
+    monkeypatch.setattr("eulen.inference.client._retry_delay", lambda *_: 0.0)
+    client = build_client(handler, max_retries=2)
+    return MeteredInference(
+        database=database,
+        metering=metering,
+        admission=controller(redis, capacity=4),
+        client=client,
+        structured=StructuredOutput(client),
+    )
+
+
+async def test_a_server_error_that_is_retried_files_its_input_as_eulens_own(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.109: whether a `5xx` is billed is unknown, so the ledger cannot have a hole for it."""
+    service = _retrying(database, redis, metering, _fails_then_answers(1), monkeypatch)
+
+    async with service.turn(
+        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
+    ) as turn:
+        reservation_id = turn.reservation.id
+        await turn.complete(chat())
+
+    lines = await ledger_lines(database, reservation_id)
+    filed = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    student_lines = [line for line in lines if line.attribution is Attribution.STUDENT]
+    assert len(filed) == 1
+    assert filed[0].estimated
+    assert (filed[0].input_tokens or 0) > 0
+    assert filed[0].output_tokens == 0
+    assert filed[0].cause is AbsorbedCause.FAILED_ACTION
+    assert len(student_lines) == 1
+    assert student_lines[0].input_tokens == 100
+
+
+async def test_every_attempt_a_server_error_ends_is_filed_and_the_student_pays_for_none(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _retrying(database, redis, metering, _fails_then_answers(9), monkeypatch)
+    reservation_id: uuid.UUID | None = None
+
+    with pytest.raises(ProviderError):
+        async with service.turn(
+            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
+            reservation_id = turn.reservation.id
+            await turn.complete(chat())
+
+    assert reservation_id is not None
+    row = await ledger_row(database, reservation_id)
+    assert row.status is LedgerStatus.RELEASED
+    assert row.charged_credits == Decimal(0)
+    lines = await ledger_lines(database, reservation_id)
+    assert len(lines) == 3, "the first send and both retries"
+    assert all(line.estimated and line.output_tokens == 0 for line in lines)
+
+
+async def test_a_refusal_is_not_filed_because_nothing_ran(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _retrying(
+        database,
+        redis,
+        metering,
+        lambda _: httpx.Response(400, json={"error": {"message": "invalid"}}),
+        monkeypatch,
+    )
+    reservation_id: uuid.UUID | None = None
+
+    with pytest.raises(InferenceError):
+        async with service.turn(
+            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
+            reservation_id = turn.reservation.id
+            await turn.complete(chat())
+
+    assert reservation_id is not None
+    assert await ledger_lines(database, reservation_id) == []
+
+
+async def test_a_stream_files_the_attempts_a_server_error_ended(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _retrying(database, redis, metering, _fails_then_answers(9), monkeypatch)
+    reservation_id: uuid.UUID | None = None
+
+    with pytest.raises(ProviderError):
+        async with service.turn(
+            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
+        ) as turn:
+            reservation_id = turn.reservation.id
+            async for _ in turn.stream(chat()):
+                pass
+
+    assert reservation_id is not None
+    lines = await ledger_lines(database, reservation_id)
+    assert len(lines) == 3
+    assert all(line.estimated and line.output_tokens == 0 for line in lines)
+    assert attempt_failed.get() is None, "the stream leaves nothing behind for the next call"
 
 
 async def ledger_lines(database: Database, reservation_id: uuid.UUID) -> list[LedgerLine]:

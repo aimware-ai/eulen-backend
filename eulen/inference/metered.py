@@ -46,8 +46,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -77,12 +77,14 @@ from eulen.inference.client import (
     ProviderBusyError,
     ProviderConnectionLostError,
     ProviderError,
+    ProviderServerError,
     ProviderTimeoutError,
     ReasoningDelta,
     StreamEvent,
     Usage,
     UsageReported,
     WireContractViolationError,
+    attempt_failed,
 )
 from eulen.inference.reasoning import ReasoningLevels
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
@@ -188,6 +190,16 @@ def _abandoned_call(
         estimated=True,
         reasoning_level=request.effort,
     )
+
+
+@contextmanager
+def _filing_retried_server_errors(file: Callable[[], None]) -> Iterator[None]:
+    """Put every attempt of this call that a `5xx` ends and that is sent again on the ledger."""
+    token = attempt_failed.set(file)
+    try:
+        yield
+    finally:
+        attempt_failed.reset(token)
 
 
 class AbsorbedBudgetExhaustedError(InferenceError):
@@ -577,6 +589,19 @@ class Turn:
         cannot finish, the hold is stranded and the sweep releases it. The student is refunded
         either way, and the estimate is what a hard stop can lose.
         """
+        self._file_unseen(
+            request, started=started, input_tokens=input_tokens, output_tokens=output_tokens
+        )
+        self._resolve(request.purpose)
+
+    def _file_unseen(
+        self,
+        request: InferenceRequest,
+        *,
+        started: datetime,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None:
         self._recorded.append(
             Recorded(
                 call=_abandoned_call(
@@ -593,7 +618,21 @@ class Turn:
                 cause=AbsorbedCause.FAILED_ACTION,
             )
         )
-        self._resolve(request.purpose)
+
+    def _file_server_error(
+        self, request: InferenceRequest, started: datetime
+    ) -> Callable[[], None]:
+        """What a `5xx` can have cost: its input, as Eulen's, never the student's (§32.109).
+
+        **Whether a `5xx` is billed at all cannot be established from anything but the invoice.**
+        The provider says it bills the usage it returns, and a `5xx` returns none; the account's
+        balance agreed with the successful calls to within its cent of resolution across a run
+        with three of them. What neither rules out is a charge for the prompt, so that is filed,
+        flagged `estimated`: the ceiling then holds whichever way the invoice falls, and
+        `tools.reconcile_invoice` can tell the estimate from a report. No output is filed, because
+        none was returned; filing the output cap would let an outage spend a student's ceiling.
+        """
+        return lambda: self._file_unseen(request, started=started, output_tokens=0)
 
     def record_call(self, call: ModelCall) -> None:
         """Charge a call this turn caused but did not make through this object — the
@@ -747,7 +786,8 @@ class Turn:
             ):
                 self.admitted_at = lease.admitted_at
                 dispatched = True
-                completion = await self._client.complete(request)
+                with _filing_retried_server_errors(self._file_server_error(request, started)):
+                    completion = await self._client.complete(request)
         except EmptyResponseError as empty:
             # **The one failure with counts to file, and that is the whole difference from
             # the timeout below.** The provider answered, billed, and reported its usage;
@@ -783,8 +823,11 @@ class Turn:
             # the connection died before the answer or the answer carried no count of itself.
             self._settle_unseen(request, started=started, dispatched=dispatched)
             raise
+        except ProviderServerError:
+            self.record_abandoned(request, started=started, output_tokens=0)
+            raise
         except InferenceError:
-            # Refused or failed with no completion: a `429`, a `5xx`, a rejected request.
+            # Refused with nothing run: a `429`, a rejected request.
             self._resolve(request.purpose)
             raise
         self._record(
@@ -833,6 +876,9 @@ class Turn:
             self.admitted_at = lease.admitted_at
             answered = False
             seen = ""
+            # Set rather than scoped with a token: this is a generator, and a stream that is
+            # stopped can be closed from another task, where a token could not be spent.
+            attempt_failed.set(self._file_server_error(request, started))
             try:
                 async for event in self._client.stream(request):
                     if not answered:
@@ -891,6 +937,8 @@ class Turn:
             except InferenceError:
                 self._resolve(request.purpose)
                 raise
+            finally:
+                attempt_failed.set(None)
 
     async def parse[T: BaseModel](
         self,
@@ -952,6 +1000,9 @@ class Turn:
             raise
         except (ProviderConnectionLostError, WireContractViolationError):
             self._settle_unseen(request, started=started, dispatched=dispatched)
+            raise
+        except ProviderServerError:
+            self.record_abandoned(request, started=started, output_tokens=0)
             raise
         except InferenceError:
             self._resolve(request.purpose)
@@ -1033,7 +1084,10 @@ class PlatformWork:
                     reported(self._admission, self._client, lease, request)
                 )
                 dispatched = True
-                completion = await self._client.complete(request)
+                with _filing_retried_server_errors(
+                    lambda: self._abandoned(request, started=started, output_tokens=0)
+                ):
+                    completion = await self._client.complete(request)
         except EmptyResponseError as empty:
             # The provider answered, billed, and reported its usage. Filed at that count
             # rather than at an estimate of the full output cap, for `Turn.complete`'s reason.
@@ -1050,6 +1104,9 @@ class PlatformWork:
             # billed, so it is filed at the request's own bound.
             if dispatched:
                 self._abandoned(request, started=started)
+            raise
+        except ProviderServerError:
+            self._abandoned(request, started=started, output_tokens=0)
             raise
         self._result(
             request,
@@ -1078,7 +1135,9 @@ class PlatformWork:
             )
         )
 
-    def _abandoned(self, request: InferenceRequest, *, started: datetime) -> None:
+    def _abandoned(
+        self, request: InferenceRequest, *, started: datetime, output_tokens: int | None = None
+    ) -> None:
         """File a call abandoned while the provider may still have been generating it."""
         self._calls.append(
             _abandoned_call(
@@ -1086,6 +1145,7 @@ class PlatformWork:
                 request,
                 started=started,
                 attachment_byte_budget=self._attachment_byte_budget,
+                output_tokens=output_tokens,
             )
         )
 

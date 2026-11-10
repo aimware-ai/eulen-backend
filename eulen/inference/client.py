@@ -43,6 +43,7 @@ import logging
 import random
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -903,14 +904,25 @@ def _root_failure(error: BaseException) -> BaseException:
     return cause if isinstance(error, InstructorRetryException) and cause is not None else error
 
 
-def may_retry(error: BaseException) -> bool:
-    """Whether a failed attempt can be sent again without having been paid for (§32.108).
+attempt_failed: Final[ContextVar[Callable[[], None] | None]] = ContextVar(
+    "attempt_failed", default=None
+)
+"""Told each time a call is sent again after a `5xx`, by whoever keeps that call's ledger (§32.109).
 
-    **A retry is only free when the first attempt certainly cost nothing.** A `429`, a `5xx`,
-    or a connection that could not be opened ended without a completion. A connection lost
-    after the request left did not: the provider may have generated the answer and billed it,
-    and a second copy would be a second bill the ledger could never name. The SDK's own retry
-    could not tell the two apart, which is why this replaced it.
+A context variable because the retry happens below every caller's view of the call, and each of
+them, the structured path included, reaches it through `InferenceClient.attempts`."""
+
+
+def may_retry(error: BaseException) -> bool:
+    """Whether a failed attempt can be sent again without a second bill for a full answer (§32.108).
+
+    **A retry is only safe when the first attempt can have produced nothing to pay for.** A `429`
+    or a connection that could not be opened ran nothing. A `5xx` ended without a completion, and
+    what the provider bills is the usage it returns, so it is free as far as anyone can show; the
+    one thing not ruled out is a charge for its input, which `attempt_failed` puts on the ledger
+    (§32.109). A connection lost after the request left is different: the provider may have
+    generated the answer and billed it, and a second copy would be a second bill the ledger could
+    never name. The SDK's own retry could not tell the two apart, which is why this replaced it.
     """
     root = _root_failure(error)
     if isinstance(root, openai.APITimeoutError):
@@ -920,6 +932,11 @@ def may_retry(error: BaseException) -> bool:
     if isinstance(root, openai.APIStatusError):
         return root.status_code in (408, 409, 429) or root.status_code >= 500
     return False
+
+
+def _answered_server_error(error: BaseException) -> bool:
+    root = _root_failure(error)
+    return isinstance(root, openai.APIStatusError) and root.status_code >= 500
 
 
 def _retry_delay(attempt: int, error: BaseException) -> float:
@@ -1314,6 +1331,8 @@ class InferenceClient:
             except (openai.OpenAIError, InstructorRetryException) as error:
                 if attempt >= self._max_retries or not may_retry(error):
                     raise
+                if _answered_server_error(error) and (file := attempt_failed.get()) is not None:
+                    file()
                 await asyncio.sleep(_retry_delay(attempt, error))
                 attempt += 1
 
