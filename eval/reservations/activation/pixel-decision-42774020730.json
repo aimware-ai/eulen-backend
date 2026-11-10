@@ -1,0 +1,74 @@
+{
+  "rule": "PREREGISTRATION.md §4: adopt fusion+text (H1, primary) if pooled ndcg@10 gain over text is positive with a 95% document-cluster-bootstrap interval excluding zero, and neither language is significantly worse. visual+text (H2, secondary) is evaluated identically, but a non-significant Arabic result for H2 specifically is read as inconclusive (pre-registered as under-powered, §5), not as a failure to replicate, and cannot by itself block adopting fusion+text under H1.",
+  "h1_fusion_plus_text": {
+    "arm": "fusion+text",
+    "metric": "ndcg@10",
+    "pooled_minus_text": {
+      "mean": 0.8833,
+      "ci95": [
+        0.8492,
+        0.9222
+      ],
+      "significant": true
+    },
+    "by_language_minus_text": {
+      "en": {
+        "mean": 0.9604,
+        "ci95": [
+          0.9604,
+          0.9604
+        ],
+        "significant": true
+      },
+      "ar": {
+        "mean": 0.879,
+        "ci95": [
+          0.8435,
+          0.9184
+        ],
+        "significant": true
+      }
+    },
+    "languages_significantly_worse": [],
+    "passes_rule": true
+  },
+  "h2_visual_plus_text": {
+    "arm": "visual+text",
+    "metric": "ndcg@10",
+    "pooled_minus_text": {
+      "mean": 0.8833,
+      "ci95": [
+        0.8492,
+        0.9222
+      ],
+      "significant": true
+    },
+    "by_language_minus_text": {
+      "en": {
+        "mean": 0.9604,
+        "ci95": [
+          0.9604,
+          0.9604
+        ],
+        "significant": true
+      },
+      "ar": {
+        "mean": 0.879,
+        "ci95": [
+          0.8435,
+          0.9184
+        ],
+        "significant": true
+      }
+    },
+    "languages_significantly_worse": [],
+    "passes_rule": true
+  },
+  "h2_arabic_note": {
+    "significant_positive": true,
+    "inconclusive_underpowered": false,
+    "h2_pooled_and_english_hold_regardless": true
+  },
+  "outcome": "adopt",
+  "production_configuration": "fusion+text"
+}

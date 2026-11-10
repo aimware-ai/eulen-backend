@@ -1779,16 +1779,15 @@ The cross-encoder rerank is **off until an endpoint is configured** — the hone
 is measured: a multilingual cross-encoder on the request host's own CPU costs **~2.4 s per candidate**
 (`eval/launch/free_stack_rerank.json`), so the stage is served where GPU inference is warm and cheap
 rather than run in the API process. It is a route on the model gateway, beside the embedders.
-**`cohere/rerank-5-fast` was selected on 2026-11-07 by desk evaluation and is not enabled until it is
-re-evaluated**; the latency and pricing below were measured for the previous reranker
-(`Qwen/Qwen3-Reranker-0.6B` on the previous provider) and do not yet describe it.
+**`cohere/rerank-5-fast` is the reranker, activated on 2026-11-10** after measuring it on the gold set
+and on production-sized requests (architecture §32.109, `eval/reservations/activation/`).
 
 | Variable | Production value | What it does |
 |---|---|---|
 | `MODEL_GATEWAY_BASE_URL` | `https://openrouter.ai/api/v1` | the gateway; the client posts `{model, query, documents, top_n}` to `{base}/rerank` |
 | `MODEL_GATEWAY_API_KEY` | *(secret)* | the gateway's credential, shared with the embedders and transcription |
-| `RETRIEVAL_RERANKER_MODEL` | *(unset until re-evaluated; selected: `cohere/rerank-5-fast`)* | the multilingual reranker; $0.02 / 1M tokens on the gateway (`eval/launch/openrouter_pricing.json`) |
-| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `5.0` (default) | per-call ceiling, measured: forty documents take 1.3 s at the median and up to 4.8 s (`eval/launch/rerank_latency.json`). Each call is also bounded by what its rung has left, so a slower route degrades the ordering, never the rung |
+| `RETRIEVAL_RERANKER_MODEL` | `cohere/rerank-5-fast` (required in production) | the multilingual reranker; $0.02 / 1M tokens on the gateway (`eval/launch/openrouter_pricing.json`) |
+| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `5.0` (default) | per-call ceiling, measured on this model: forty documents take 0.33 s (English) to 0.42 s (Arabic) at the median and 0.56 s at worst (`eval/reservations/probe/42761682558`). Each call is also bounded by what its rung has left, so a slower route degrades the ordering, never the rung |
 | `RETRIEVAL_RERANK_CANDIDATES` | `40` (default) | candidates scored at most, cut from the ranked order |
 | `RETRIEVAL_RERANKER_MAX_RETRIES` | `2` (default) | transient (429/5xx) retries before the produced order is kept |
 

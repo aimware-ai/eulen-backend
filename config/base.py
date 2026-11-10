@@ -741,9 +741,10 @@ class AppSettings(BaseSettings):
     Qwen3 reranker the stage used before is not served on the gateway at its size, and the
     gateway's 8B Qwen3 reranker costs ten times as much. An English-only cross-encoder scoring
     Arabic pairs would score noise, which is worse than the fused order it replaced because it
-    would look like a ranking. The latency figures `retrieval_reranker_timeout_seconds` and
-    `retrieval_reranker_hedge_seconds` rest on were measured on the previous route and have to
-    be re-measured on this one before the stage is relied on.
+    would look like a ranking. **Activated 2026-11-10 (§32.109).** On the 211-pair gold set it
+    raised nDCG@10 by 0.048 pooled and 0.100 in Arabic and left English unchanged (-0.004, interval
+    -0.045 to +0.039), and forty documents answered in 0.56 s at worst, well inside
+    `retrieval_reranker_timeout_seconds` (`eval/reservations/activation/`).
 
     A billed rerank is charged to the action that asked for it, with the `reranking` compute
     purpose; one with no triggering action is Eulen's (§18.9, §32.83)."""

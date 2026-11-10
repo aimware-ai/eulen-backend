@@ -76,7 +76,7 @@ from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.visual_embedding import provider_input_type, served_by
 from eulen.knowledge.corpus import Embedded, EmbedManyFn, build_embedder
-from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS, VISUAL_EMBEDDING_DIMENSIONS
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -384,10 +384,10 @@ def extract(
             extraction = pipeline.extract(
                 document.pdf.read_bytes(), declared_mime=PDF_MIME, language=document.language
             )
-        except DocumentParseError:
+        except DocumentParseError as failure:
             if not skip_needing_ocr:
                 raise
-            sys.stdout.write(f"skipped {document.id}: unreadable without an OCR engine\n")
+            sys.stdout.write(f"skipped {document.id}: {type(failure).__name__}: {failure}\n")
             continue
         path.write_text(
             json.dumps(dump_extraction(extraction), ensure_ascii=False), encoding="utf-8"
@@ -713,10 +713,7 @@ async def text_rankings(
             # hosted rerank route the shipped pipeline may configure (§33.1 item 5's confirmatory
             # pre-registration: "do not silently substitute a materially different retrieval
             # method"), so it builds only the local/absent forms of the stage.
-            reranker=rerank.build(
-                model=settings.retrieval_reranker_model,
-                model_type=settings.retrieval_reranker_type,
-            ),
+            reranker=rerank.build(model=None),
             embedding_model=settings.embedding_model,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
@@ -729,7 +726,13 @@ async def text_rankings(
         full: dict[str, list[PageKey]] = {}
         product: dict[str, list[PageKey]] = {}
         for query in queries:
-            vector = (await client.embed([query.text], model=settings.embedding_model)).vectors[0]
+            vector = (
+                await client.embed(
+                    [query.text],
+                    model=settings.embedding_model,
+                    dimensions=EMBEDDING_DIMENSIONS,
+                )
+            ).vectors[0]
             outcome = await rung.search(
                 SourceRequest(
                     query=query.text,
@@ -742,6 +745,8 @@ async def text_rankings(
             passages = [(by_uuid[p.document_id], p.page) for p in outcome.passages]
             full[query.id] = pages_in_order(passages)
             product[query.id] = pages_in_order(passages[:PRODUCT_PASSAGES])
+        if not any(full.values()):
+            raise RuntimeError("The text arm retrieved nothing for any query; it did not run.")
         return full, product
     finally:
         await database.dispose()
