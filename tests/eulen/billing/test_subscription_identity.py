@@ -190,7 +190,7 @@ async def test_a_second_subscription_supersedes_the_one_on_file(
         await _deliver(two_plan_app, api, database, "customer.subscription.created", replacement)
 
     tier, status, customer, subscription_id, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.PRO, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.MAX, SubscriptionStatus.ACTIVE)
     assert (customer, subscription_id) == ("cus_test_1", "sub_second")
     # The replaced subscription's period no longer describes anything the student is on,
     # and the replacement's does.

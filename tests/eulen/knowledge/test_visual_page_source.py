@@ -371,7 +371,7 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
         session.add(student)
         await session.flush()
         subscription = Subscription(
-            user_id=student.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE
+            user_id=student.id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE
         )
     # A Deep Research run states its own hold, as the pilot's runs did. The admission holds
     # a transaction of its own, so the student it is for is committed first — the same order

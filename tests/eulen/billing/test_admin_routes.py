@@ -239,7 +239,7 @@ async def test_only_the_hash_of_a_key_is_stored(
 ) -> None:
     """§19.6: keys are stored hashed, and the plaintext exists exactly once — in this
     response, in an operator's hands. A database read must not be a key read."""
-    response = await _provision(api, {"name": "X", "tier": Tier.PRO.value, "seats": 3})
+    response = await _provision(api, {"name": "X", "tier": Tier.MAX.value, "seats": 3})
     keys = response.json()["activation_keys"]
 
     async with database.session() as session:
@@ -280,7 +280,7 @@ async def test_a_negotiated_rate_better_than_the_band_is_recorded(
 ) -> None:
     """A closed deal can be better than the schedule, inside what the ceiling allows."""
     response = await _provision(
-        api, {"name": "X", "tier": Tier.PRO.value, "seats": 5, "discount": 0.05}
+        api, {"name": "X", "tier": Tier.MAX.value, "seats": 5, "discount": 0.05}
     )
 
     assert response.status_code == 200
@@ -290,7 +290,7 @@ async def test_a_negotiated_rate_better_than_the_band_is_recorded(
 async def test_a_discount_past_the_cost_ceiling_is_refused(api: httpx2.AsyncClient) -> None:
     """A seat keeps its plan's windows whatever it sold for (§32.107)."""
     response = await _provision(
-        api, {"name": "X", "tier": Tier.PRO.value, "seats": 600, "discount": 0.40}
+        api, {"name": "X", "tier": Tier.MAX.value, "seats": 600, "discount": 0.40}
     )
 
     assert response.status_code == 422

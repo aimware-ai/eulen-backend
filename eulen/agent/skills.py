@@ -217,7 +217,7 @@ async def create(
     body: str,
     settings: AppSettings,
 ) -> Skill:
-    """A student authors a fully custom skill from scratch — Pro only (§15.1)."""
+    """A student authors a fully custom skill from scratch — Max only (§15.1)."""
     if entitlements_for(subscription).skills is not SkillAccess.USER_CREATED:
         raise errors.not_entitled()
     skill = Skill(
@@ -394,8 +394,8 @@ async def adopt(
     nothing here or anywhere else reads the original again once this row exists, which
     is what makes a later edit by the original author invisible to every adopter.
 
-    **Pro only** (founder, 2026-09-24). The copy is user-created, and a user-created
-    skill is dormant below Pro (§15.5) — so adoption on a lower tier would hand the
+    **Max only** (founder, 2026-09-24). The copy is user-created, and a user-created
+    skill is dormant below Max (§15.5) — so adoption on a lower tier would hand the
     student a skill that is unusable on arrival. Refused up front with the entitlement
     error instead, which names what would make it work.
     """

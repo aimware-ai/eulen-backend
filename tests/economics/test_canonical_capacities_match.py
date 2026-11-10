@@ -48,6 +48,7 @@ def test_the_simulator_reproduces_the_decided_general_capacities(capacities: Any
         "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
         "plus": (settings.credits_plus_5h, settings.credits_plus_5d),
         "pro": (settings.credits_pro_5h, settings.credits_pro_5d),
+        "max": (settings.credits_max_5h, settings.credits_max_5d),
     }
     for name, (five_hour, five_day) in decided.items():
         cap = capacities[name]
@@ -60,10 +61,8 @@ def test_the_simulator_reproduces_the_decided_web_search_capacities(capacities: 
     decided = {
         "idle": (settings.web_search_credits_idle_5h, settings.web_search_credits_idle_5d),
         "plus": (settings.web_search_credits_plus_5h, settings.web_search_credits_plus_5d),
-        "pro": (
-            settings.web_search_credits_pro_5h,
-            settings.web_search_credits_pro_5d,
-        ),
+        "pro": (settings.web_search_credits_pro_5h, settings.web_search_credits_pro_5d),
+        "max": (settings.web_search_credits_max_5h, settings.web_search_credits_max_5d),
     }
     for name, (five_hour, five_day) in decided.items():
         cap = capacities[name]

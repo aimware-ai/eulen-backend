@@ -445,6 +445,10 @@ class CostCeilingReachedError(HoldExhaustedError):
     """
 
 
+class FreeAllowanceSpentError(CostCeilingReachedError):
+    """As `CostCeilingReachedError`, for Idle: the ceiling is its one-time allowance (§32.107)."""
+
+
 class ReasoningLevelsNotServedError(InferenceError):
     """The configured reasoning levels name one the served model does not declare (§9.5)."""
 
@@ -1041,6 +1045,7 @@ def failure_of(failure: InferenceError) -> tuple[ErrorCode, FailureCause]:
         (InferenceNotConfiguredError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.NOT_CONFIGURED),
         (CredentialError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CREDENTIAL),
         (EmptyResponseError, ErrorCode.EMPTY_RESPONSE, FailureCause.EMPTY_RESPONSE),
+        (FreeAllowanceSpentError, ErrorCode.FREE_ALLOWANCE_EXHAUSTED, FailureCause.COST_CEILING),
         (CostCeilingReachedError, ErrorCode.COST_CEILING_REACHED, FailureCause.COST_CEILING),
         (ProviderTimeoutError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.TIMEOUT),
         (ProviderBusyError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.BUSY),

@@ -178,7 +178,7 @@ async def test_a_paused_subscriber_is_described_rather_than_emptied(
         await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=now,
@@ -191,7 +191,7 @@ async def test_a_paused_subscriber_is_described_rather_than_emptied(
     body = await _capabilities(api)
 
     assert body["tier"] == Tier.IDLE
-    assert body["held_tier"] == Tier.PRO
+    assert body["held_tier"] == Tier.MAX
     assert body["status"] == SubscriptionStatus.PAUSED
     assert body["dormant"] is True
     assert body["capabilities"]["council"] is MATRIX[Tier.IDLE].council
@@ -383,7 +383,7 @@ async def test_an_upgrade_raises_the_ceiling_without_re_granting_the_balance(
         await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.UPGRADE,
             at=datetime.now(UTC),

@@ -111,7 +111,7 @@ class Scenario:
     phases: tuple[Phase, ...]
     shape: SessionShape = field(default_factory=SessionShape)
     tier_shares: Mapping[str, float] = field(
-        default_factory=lambda: {"idle": 1 / 3, "plus": 1 / 3, "pro": 1 / 3}
+        default_factory=lambda: {"idle": 1 / 3, "plus": 1 / 3, "max": 1 / 3}
     )
     users: int = 0
     """How many students are seeded. Zero means `required_users`, which is enough that no
@@ -125,7 +125,7 @@ class Scenario:
         if not self.phases:
             raise ValueError(f"Scenario {self.name!r} has no phases.")
         total = sum(self.tier_shares.values())
-        if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "plus", "pro"}:
+        if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "plus", "pro", "max"}:
             raise ValueError("Tier shares must be idle/plus/escape and sum to one.")
 
     def required_users(self) -> int:

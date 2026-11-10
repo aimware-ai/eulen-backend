@@ -57,6 +57,7 @@ from eulen.accounts.buckets import (
 )
 from eulen.accounts.cost_ceiling import (
     CEILING_PERIOD,
+    absorbed_budget_credits,
     ceiling_breakdown,
     free_usage_exhausted,
     input_equivalent_tokens,
@@ -104,14 +105,13 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.movements import Movements
-from eulen.accounts.pricing.bounds import EMBEDDING_INPUT_LIMIT, input_bound
+from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
 from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergences
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for, require_priced
-from eulen.accounts.pricing.units import CREDIT_USD, charge_credits, hold_credits
+from eulen.accounts.pricing.units import CREDIT_USD, charge_credits
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database, queue_after_commit
@@ -167,11 +167,6 @@ class Refusal(StrEnum):
 
     The bound that keeps an overrun — an action that cost more than it held — from being
     multiplied across a flood of parallel actions. Waiting for one to finish helps."""
-
-
-UNCHECKED_EMBEDDINGS_PER_ACTION: Final = 3
-"""The most message-length embeddings an action can make after its last checked call: a turn's
-query, its library search and the memory judge's. Every other text embedded is far shorter."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -739,31 +734,30 @@ class CreditService:
     # ------------------------------------------------------------- the 31-day ceiling ---
 
     def _ceiling_applies(self, subscription: Subscription) -> bool:
-        """Whether this student has a cost ceiling to hold: a paid plan, on a served model."""
-        return (
-            effective_tier(subscription) is not Tier.IDLE
-            and self._settings.inference_model is not None
-        )
+        """Whether a student's spending has a ceiling to hold: always, on a served model."""
+        return self._settings.inference_model is not None
 
     def _ceiling_credits(self, subscription: Subscription, now: datetime) -> Decimal:
-        """What the student may cost, less the room kept for what no check precedes.
+        """What this student may cost over `_ceiling_start`, in credits (§32.107, §32.108).
 
-        Every provider, vendor and action is cleared before it spends, except an embedding: a
-        fraction of a credit, made at seven call sites, none of which could usefully be refused.
-        So its worst case is kept out of reach instead. It is what the actions allowed to run at
-        once could embed after their last check, each at the longest text that is embedded.
+        A paying student's is what the plan's 49% leaves for usage. Idle earns nothing, so its
+        ceiling is the dollar value of its one-time allowance. One gate holds both.
         """
-        ceiling = ceiling_breakdown(
-            self._settings, effective_tier(subscription), self.model_price(now)
-        ).usage_cap_credits
-        model = self._settings.embedding_model
-        if model is None:
-            return ceiling
-        one = self._meter.model_price(model, now).cost_usd(
-            input_tokens=input_bound(EMBEDDING_INPUT_LIMIT)
-        )
-        actions = self._settings.metering_max_concurrent_actions
-        return ceiling - actions * UNCHECKED_EMBEDDINGS_PER_ACTION * one / CREDIT_USD
+        tier = effective_tier(subscription)
+        price = self.model_price(now)
+        if tier is Tier.IDLE:
+            return charge_credits(
+                price.cost_usd(
+                    input_tokens=self._settings.idle_lifetime_input_tokens,
+                    output_tokens=self._settings.idle_lifetime_output_tokens,
+                )
+            )
+        return ceiling_breakdown(self._settings, tier, price).usage_cap_credits
+
+    def _ceiling_start(self, subscription: Subscription, now: datetime) -> datetime:
+        """Where the period a student's ceiling is measured over begins: 31 days ago, or for
+        Idle, whose allowance is once per account, the beginning."""
+        return _EVER if effective_tier(subscription) is Tier.IDLE else now - CEILING_PERIOD
 
     async def open_call(
         self,
@@ -798,7 +792,9 @@ class CreditService:
             current = costs.pop(reservation_id, ledger.OpenCost())
             with_this = replace(current, exposed=current.exposed + bound)
             total = (
-                await ledger.cost_since(session, subscription.user_id, since=now - CEILING_PERIOD)
+                await ledger.cost_since(
+                    session, subscription.user_id, since=self._ceiling_start(subscription, now)
+                )
                 + sum((cost.committed for cost in costs.values()), Decimal(0))
                 + with_this.committed
             )
@@ -838,10 +834,37 @@ class CreditService:
             now=now,
         )
 
-    async def conclude_vendor_call(
+    async def open_compute_call(
+        self,
+        *,
+        user_id: uuid.UUID,
+        reservation_id: uuid.UUID,
+        model: str,
+        estimated_input_tokens: int,
+        now: datetime,
+    ) -> CallClearance:
+        """Clear one embedding or rerank a student's action makes (§32.108).
+
+        These are priced per input token, so their worst case is the estimate at its tolerance.
+        Small as each is, none leaves unchecked: the same ceiling holds on every billed call.
+        """
+        async with self._database.session() as session:
+            subscription = await resolve_subscription(session, user_id)
+        usd = self._meter.model_price(model, now).cost_usd(
+            input_tokens=input_bound(estimated_input_tokens)
+        )
+        return await self.open_call(
+            subscription,
+            reservation_id=reservation_id,
+            bound=usd / CREDIT_USD,
+            absorbed=False,
+            now=now,
+        )
+
+    async def conclude_call(
         self, *, reservation_id: uuid.UUID, exposure: uuid.UUID, billed: bool
     ) -> None:
-        """Close a cleared vendor call that reported no charge (§32.108).
+        """Close a cleared call that reported no charge (§32.108).
 
         `billed` says the vendor may have charged for it all the same, so what it could have cost
         stays on the action's record, as for a model call nobody saw the end of. Otherwise it is
@@ -854,21 +877,16 @@ class CreditService:
                     session, entry, () if billed else (exposure,), (exposure,) if billed else ()
                 )
 
-    def _unfinished_bounds(self, price: ModelPrice) -> tuple[Decimal, Decimal]:
-        """The most a message and a retention can cost, at their hard bounds (§32.107)."""
-        policy = self._holds
-        top = reasoning_levels(self._settings).levels[-1]
-        retention = hold_credits(policy.retention_usd(price, None))
-        return hold_credits(policy.turn_usd(price, top, None)) + retention, retention
-
     async def _beyond_ceiling(
         self, session: AsyncSession, subscription: Subscription, more: Decimal, now: datetime
     ) -> bool:
-        """Whether `more` would take this student past their plan's 31-day ceiling (§32.107).
+        """Whether `more` would take this student past their ceiling (§32.107).
 
         What they really cost, plus what everything unfinished is committed to, plus `more`.
         """
-        spent = await ledger.cost_since(session, subscription.user_id, since=now - CEILING_PERIOD)
+        spent = await ledger.cost_since(
+            session, subscription.user_id, since=self._ceiling_start(subscription, now)
+        )
         costs = await ledger.open_costs(session, subscription.user_id)
         committed = sum((cost.committed for cost in costs.values()), Decimal(0))
         return spent + committed + more > self._ceiling_credits(subscription, now)
@@ -885,48 +903,25 @@ class CreditService:
         if self._settings.inference_model is None:
             return None  # Nothing a student does can reach a model here.
         tier = effective_tier(subscription)
-        price = self.model_price(now)
         if tier is Tier.IDLE:
             used = await ledger.free_usage(
                 session, subscription.user_id, provider=self._settings.inference_provider
             )
-            exhausted = free_usage_exhausted(
+            if free_usage_exhausted(
                 self._settings,
                 input_tokens=used.input_tokens,
                 output_tokens=used.output_tokens,
                 other_credits=used.other_credits,
-                chat_price=price,
-            )
-            if exhausted:
+                chat_price=self.model_price(now),
+            ):
                 return Refusal.FREE_ALLOWANCE_EXHAUSTED
-            return await self._beyond_idle_bound(session, subscription.user_id, hold, price)
-        capacities = self._capacities(subscription, ACTION_POOL[action])
-        if hold > min(capacities.five_hour, capacities.five_day):
-            return None  # No window can hold it, which is the refusal the student needs.
-        beyond = await self._beyond_ceiling(session, subscription, hold, now)
-        return Refusal.COST_CEILING if beyond else None
-
-    async def _beyond_idle_bound(
-        self, session: AsyncSession, user_id: uuid.UUID, hold: Decimal, price: ModelPrice
-    ) -> Refusal | None:
-        """Hold Idle's lifetime cost to its allowance plus one action's worst case.
-
-        The token thresholds are read when an action starts, so what is already running can
-        carry an account past them. This is what bounds that, whatever is in flight (§32.107).
-        """
-        message, retention = self._unfinished_bounds(price)
-        allowance = charge_credits(
-            price.cost_usd(
-                input_tokens=self._settings.idle_lifetime_input_tokens,
-                output_tokens=self._settings.idle_lifetime_output_tokens,
-            )
-        )
-        spent = await ledger.cost_since(session, user_id, since=_EVER)
-        running = await ledger.running_bound(
-            session, user_id, message_bound=message, retention_bound=retention
-        )
-        beyond = spent + running + max(hold, message) > allowance + message
-        return Refusal.FREE_ALLOWANCE_EXHAUSTED if beyond else None
+        else:
+            capacities = self._capacities(subscription, ACTION_POOL[action])
+            if hold > min(capacities.five_hour, capacities.five_day):
+                return None  # No window can hold it, which is the refusal the student needs.
+        if not await self._beyond_ceiling(session, subscription, hold, now):
+            return None
+        return Refusal.FREE_ALLOWANCE_EXHAUSTED if tier is Tier.IDLE else Refusal.COST_CEILING
 
     async def _ceiling_lifts_at(
         self, session: AsyncSession, subscription: Subscription, now: datetime, refusal: Refusal
@@ -1532,8 +1527,7 @@ class CreditService:
     ) -> Decimal:
         """How much more company-side failure Eulen will absorb for this student in the
         trailing 5 days (§18.9, `absorbed_budget_fraction`)."""
-        capacity = self._capacities(subscription, Pool.GENERAL).five_day
-        budget = capacity * Decimal(str(self._settings.absorbed_budget_fraction))
+        budget = absorbed_budget_credits(self._settings, effective_tier(subscription))
         spent = await ledger.absorbed_since(
             session, subscription.user_id, since=now - ABSORBED_WINDOW
         )

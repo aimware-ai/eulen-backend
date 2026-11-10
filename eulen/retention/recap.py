@@ -26,8 +26,8 @@ from the same content the student already has.
 runs through `MeteredInference.platform`, reaching §25.2's per-call stream with a
 `purpose` and no student, and moving no bucket.
 
-**Tier-gated to Plus and Pro** (§17.3, §10.2's matrix), and the monitoring half to
-Pro alone — because Plus has no agent tasks to report on, so a "what your tasks found"
+**Tier-gated to Plus, Pro and Max** (§17.3, §10.2's matrix), and the monitoring half to
+Max alone — because Plus has no agent tasks to report on, so a "what your tasks found"
 section for a Plus student would be a heading with nothing honest under it.
 
 ## Model Experience
@@ -87,7 +87,7 @@ and a student with thirty threads in a week does not want the thirty back.
 """
 
 MAX_TASK_RESULTS: Final = 5
-"""Surfaced monitoring results carried into the recap (Pro only)."""
+"""Surfaced monitoring results carried into the recap (Max only)."""
 
 MAX_SUMMARY_CHARACTERS: Final = 1_200
 """Ceiling on the phrased paragraph.
@@ -189,7 +189,7 @@ async def collect(
     describing, and a student who did not has nothing that could be said about it without
     inventing something (§17.3).
 
-    `include_tasks` is §17.3's Pro-only clause, resolved by the caller from the tier
+    `include_tasks` is §17.3's Max-only clause, resolved by the caller from the tier
     rather than re-derived here — entitlement lives in `accounts/entitlements.py` and a
     second copy of a tier rule is a second answer to it.
     """

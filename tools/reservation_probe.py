@@ -28,7 +28,10 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
+import statistics
 import sys
+import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -44,13 +47,19 @@ from config import Environment, load_settings
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
-from eulen.accounts.pricing.bounds import INPUT_TOLERANCE, OUTPUT_TOLERANCE, input_bound
+from eulen.accounts.pricing.bounds import (
+    EMBEDDING_SEGMENT_TOKENS,
+    INPUT_TOLERANCE,
+    OUTPUT_TOLERANCE,
+    input_bound,
+)
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.agent.council import (
     PANELIST_ROLES,
     REVIEW_INSTRUCTION_TEMPLATE,
     SYNTHESIS_INSTRUCTION,
 )
+from eulen.chat.runtime import pooled_vector
 from eulen.inference.prompt import region_a
 from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import Message, serialise
@@ -64,6 +73,7 @@ DEEPSEEK: Final = "https://api.deepseek.com"
 OPENROUTER: Final = "https://openrouter.ai/api/v1"
 CHAT_MODEL: Final = "deepseek-flash"
 EMBEDDING_MODEL: Final = "qwen/qwen3-embedding-4b"
+RERANK_MODEL: Final = "cohere/rerank-5-fast"
 ALLOWED_HOSTS: Final = frozenset({"api.deepseek.com", "openrouter.ai"})
 
 LEVELS: Final = ("none", "low", "high", "max")
@@ -373,6 +383,53 @@ class Probe:
                 break
         return previous
 
+    async def embed_text(self, case: str, text: str) -> dict[str, Any]:
+        """Embed `text` and say what the provider read of it, against what was estimated."""
+        payload = await self.embed(case, text)
+        usage = payload.get("usage") or {}
+        return {
+            "estimated_tokens": count_text(text),
+            "provider_tokens": usage.get("prompt_tokens"),
+            "answered": bool(payload.get("data")),
+            "error": payload.get("error"),
+        }
+
+    async def embed_vector(self, case: str, text: str) -> list[float]:
+        payload = await self.embed(case, text)
+        return list(payload["data"][0]["embedding"])
+
+    async def rerank_call(self, case: str, query: str, documents: Sequence[str]) -> int:
+        """One production-sized rerank; what it billed, in tokens."""
+        if self.gateway_key is None:
+            raise ValueError("The rerank case needs a gateway key.")
+        price = default_catalog().model_price(
+            ModelKey(provider="openrouter", model=RERANK_MODEL, service_tier="standard"),
+            datetime.now(UTC),
+        )
+        estimate = count_text(query) + sum(count_text(document) for document in documents)
+        worst = price.cost_usd(input_tokens=input_bound(estimate))
+        self.spend.hold(worst)
+        response = await self.client.post(
+            self._url(OPENROUTER, "/rerank"),
+            headers=self._headers(self.gateway_key),
+            json={
+                "model": RERANK_MODEL,
+                "query": query,
+                "documents": list(documents),
+                "top_n": len(documents),
+            },
+        )
+        payload = response.json()
+        self.journal.write(
+            "response",
+            case=case,
+            status=response.status_code,
+            body={key: value for key, value in payload.items() if key != "results"},
+        )
+        tokens = int((payload.get("usage") or {}).get("total_tokens") or 0)
+        self.spend.settle(worst, price.cost_usd(input_tokens=tokens))
+        return tokens
+
     async def embed(self, case: str, text: str) -> dict[str, Any]:
         if self.gateway_key is None:
             raise ValueError("The gateway case needs a gateway key.")
@@ -619,8 +676,18 @@ async def disconnect(probe: Probe) -> dict[str, Any]:
     }
 
 
-async def council(probe: Probe, scenarios: Sequence[tuple[str, Language]]) -> dict[str, Any]:
-    """What each stage of a Council session writes and reads, at the default level.
+COUNCIL_LEVEL: Final = "high"
+COUNCIL_CAP: Final = 96_000
+
+
+async def council(
+    probe: Probe,
+    scenarios: Sequence[tuple[str, Language]],
+    *,
+    level: str = COUNCIL_LEVEL,
+    cap: int = COUNCIL_CAP,
+) -> dict[str, Any]:
+    """What each stage of a Council session writes and reads, at one reasoning level.
 
     The session's real structure and real prompts (`eulen.agent.council`), each stage reading
     what the one before it wrote, so what a review or a synthesis reads is measured too.
@@ -633,7 +700,7 @@ async def council(probe: Probe, scenarios: Sequence[tuple[str, Language]]) -> di
             *(
                 probe.complete(
                     purpose.value,
-                    wire_body(prompt, level=COUNCIL_LEVEL, max_tokens=COUNCIL_CAP),
+                    wire_body(prompt, level=level, max_tokens=cap),
                 )
                 for prompt in prompts
             )
@@ -642,6 +709,7 @@ async def council(probe: Probe, scenarios: Sequence[tuple[str, Language]]) -> di
         return [observed.answer for observed in seen]
 
     for question, language in scenarios:
+        probe.journal.write("council_session", level=level, language=language.value)
         prefix = (region_a(language), Message.user(question))
         takes = await stage(
             Purpose.COUNCIL_TAKE,
@@ -677,10 +745,8 @@ async def council(probe: Probe, scenarios: Sequence[tuple[str, Language]]) -> di
     return {"output_tokens": written, "input_tokens": read}
 
 
-COUNCIL_LEVEL: Final = "high"
 """The served model's default level, which a Council session runs at unless its student chose."""
 
-COUNCIL_CAP: Final = 96_000
 """The output cap production sends at that level."""
 
 COUNCIL_PURPOSES: Final = (
@@ -724,7 +790,90 @@ async def gateway(probe: Probe) -> dict[str, Any]:
     return {"embeddings": rows}
 
 
-CASES: Final = ("contract", "disconnect", "council", "gateway")
+EMBEDDING_CONTEXT: Final = 32_768
+"""What the served text embedder reads of one input, from the gateway's own listing."""
+
+
+def _topic_text(subject: str, characters: int) -> str:
+    sentence = f"This passage is about {subject} and nothing else at all. "
+    return (sentence * (characters // len(sentence) + 1))[:characters]
+
+
+async def embedding(probe: Probe, corpus: Path) -> dict[str, Any]:
+    """What the embedder does at the size of one piece, past its context, and with a pooled text.
+
+    A piece the size `build_embedder` sends must be read in full, in both languages. A text past
+    the context shows what cutting it into pieces is protecting against. The last check asks
+    the question pooling exists for: whether a long text's pooled vector still points at a
+    subject that is only one part of it.
+    """
+    report: dict[str, Any] = {"pieces": [], "past_the_context": []}
+    for language in ("en", "ar"):
+        text = _corpus_text(language, EMBEDDING_SEGMENT_TOKENS, corpus)
+        report["pieces"].append(await probe.embed_text(f"piece:{language}", text))
+    long_text = _corpus_text("en", EMBEDDING_CONTEXT * 2, corpus)
+    report["past_the_context"].append(await probe.embed_text("past", long_text))
+    subjects = ("photosynthesis in plants", "the Roman senate", "prime number theory")
+    pieces = [_topic_text(subject, 60_000) for subject in subjects]
+    vectors = [(await probe.embed_vector("topic", piece)) for piece in pieces]
+    pooled = pooled_vector(vectors, [1, 1, 1])
+    answers = {}
+    for subject, expected in zip(subjects, vectors, strict=True):
+        query = await probe.embed_vector("query", f"Tell me about {subject}.")
+        unrelated = await probe.embed_vector("query", "A recipe for lentil soup.")
+        answers[subject] = {
+            "pooled_to_query": _cosine(pooled, query),
+            "pooled_to_unrelated": _cosine(pooled, unrelated),
+            "piece_to_query": _cosine(expected, query),
+        }
+    report["pooled"] = answers
+    return report
+
+
+def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
+    return sum(a * b for a, b in zip(left, right, strict=True)) / math.sqrt(
+        sum(a * a for a in left) * sum(b * b for b in right)
+    )
+
+
+RERANK_CALLS: Final = 30
+RERANK_DOCUMENTS: Final = 40
+RERANK_DOCUMENT_CHARACTERS: Final = 1_800
+
+
+async def rerank(probe: Probe, corpus: Path) -> dict[str, Any]:
+    """The reranker's contract and timing on production-sized requests, in both languages."""
+    latencies: dict[str, list[float]] = {"en": [], "ar": []}
+    ratios: list[float] = []
+    for language in ("en", "ar"):
+        text = _corpus_text(language, 80_000, corpus)
+        documents = [
+            text[start : start + RERANK_DOCUMENT_CHARACTERS]
+            for start in range(
+                0, RERANK_DOCUMENTS * RERANK_DOCUMENT_CHARACTERS, RERANK_DOCUMENT_CHARACTERS
+            )
+        ]
+        query = documents[7][:160]
+        estimate = count_text(query) + sum(count_text(document) for document in documents)
+        for _ in range(RERANK_CALLS):
+            started = time.monotonic()
+            usage = await probe.rerank_call(f"rerank:{language}", query, documents)
+            latencies[language].append(round(time.monotonic() - started, 3))
+            ratios.append(usage / estimate)
+    return {
+        "latency_seconds": {
+            language: {
+                "median": statistics.median(values),
+                "p90": statistics.quantiles(values, n=10)[-1],
+                "largest": max(values),
+            }
+            for language, values in latencies.items()
+        },
+        "billed_over_estimate_largest": max(ratios),
+    }
+
+
+CASES: Final = ("contract", "disconnect", "council", "gateway", "embedding", "rerank")
 
 
 async def run(
@@ -739,6 +888,7 @@ async def run(
     scenarios: Sequence[tuple[str, Language]],
     sleep: Callable[[float], Any] = asyncio.sleep,
     register: development_spend.DevelopmentSpend | None = None,
+    council_levels: Sequence[str] = (COUNCIL_LEVEL,),
 ) -> dict[str, Any]:
     spend = Spend(budget)
     journal = Journal(out)
@@ -760,7 +910,20 @@ async def run(
             elif case == "disconnect":
                 report["disconnect"] = await disconnect(probe)
             elif case == "council":
-                report["council"] = await council(probe, scenarios)
+                settings = load_settings(Environment.TEST)
+                report["council"] = {
+                    level: await council(
+                        probe,
+                        scenarios,
+                        level=level,
+                        cap=settings.inference_max_output_tokens[level],
+                    )
+                    for level in council_levels
+                }
+            elif case == "embedding":
+                report["embedding"] = await embedding(probe, corpus)
+            elif case == "rerank":
+                report["rerank"] = await rerank(probe, corpus)
             elif case == "gateway":
                 report["gateway"] = await gateway(probe)
     finally:
@@ -773,9 +936,9 @@ async def run(
     return report
 
 
-def _scenarios(path: Path) -> list[tuple[str, Language]]:
+def _scenarios(path: Path, first: int = 0, last: int = 3) -> list[tuple[str, Language]]:
     document = json.loads(path.read_text(encoding="utf-8"))
-    chosen = document["scenarios"][:3]
+    chosen = document["scenarios"][first:last]
     return [
         (scenario["turns"][0][language.value], language)
         for scenario in chosen
@@ -790,6 +953,9 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("--out", type=Path, required=True)
     runner.add_argument("--budget-usd", type=Decimal, required=True)
     runner.add_argument("--cases", required=True, help=f"Comma-separated, from {', '.join(CASES)}")
+    runner.add_argument("--council-levels", default="high", help="Comma-separated levels.")
+    runner.add_argument("--council-first", type=int, default=0, help="First corpus scenario.")
+    runner.add_argument("--council-last", type=int, default=3, help="One past the last scenario.")
     balance_reader = commands.add_parser(
         "balance", help="Append the account's USD balance to a file. Reads only; costs nothing."
     )
@@ -821,8 +987,13 @@ def main(argv: list[str] | None = None) -> int:
                 deepseek_key=deepseek_key,
                 gateway_key=settings.model_gateway_api_key,
                 corpus=Path("eval/gold/v2/corpus.jsonl"),
-                scenarios=_scenarios(Path("eval/thinking/corpus.json")),
+                scenarios=_scenarios(
+                    Path("eval/thinking/corpus.json"), args.council_first, args.council_last
+                ),
                 register=development_spend.recorder(settings, register_http, ACTIVITY),
+                council_levels=tuple(
+                    level.strip() for level in args.council_levels.split(",") if level.strip()
+                ),
             )
 
     asyncio.run(launch())

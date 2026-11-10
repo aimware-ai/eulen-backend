@@ -62,7 +62,7 @@ from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import Admission, CreditService, VendorUse, refusal_error
 from eulen.accounts.entitlements import entitlements_for, permits
-from eulen.accounts.ledger import Purpose, Reservation, Settlement
+from eulen.accounts.ledger import ComputePurpose, Purpose, Reservation, Settlement
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
@@ -94,7 +94,7 @@ from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tokens import count_messages
+from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
 from eulen.knowledge import passages, retrieval
@@ -279,7 +279,7 @@ async def create(
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
 
-    Pro-only (§14.1), enforced the same way every other tier gate is: a live
+    Max-only (§14.1), enforced the same way every other tier gate is: a live
     `entitlements_for` check, refused with the typed, honest `not_entitled` response
     rather than a generic one.
     """
@@ -1284,7 +1284,17 @@ async def _run_deadline_prep(
     # increment they were given, never for one that was lost between the model and the thread.
     try:
         vector: tuple[float, ...] | None = None
-        if collaborators.embed is not None:
+        model = collaborators.credits.settings.embedding_model
+        if (
+            collaborators.embed is not None
+            and model is not None
+            and await turn.clear_compute(
+                ComputePurpose.EMBEDDING,
+                model=model,
+                estimated_input_tokens=count_text(instruction),
+                at=datetime.now(UTC),
+            )
+        ):
             # The vector arm a chat turn's retrieval ranks with (§10.5); what it cost is this
             # action's, and no vector is a lexical search, not a failed one (§11.6).
             embedded = await collaborators.embed(instruction)

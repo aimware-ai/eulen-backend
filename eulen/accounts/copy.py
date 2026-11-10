@@ -588,7 +588,7 @@ DEEP_RESEARCH_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
 """Plus's own "limited" allowance (§12.4) — one run per rolling 5 days — refused
 distinctly from `window_exhausted`: the general credit pool may well still afford the run,
 so this is a *different* ceiling with a different remedy (wait for the rolling count to
-clear, or upgrade to Pro) and must not be told to a student as though their ordinary
+clear, or upgrade to Max) and must not be told to a student as though their ordinary
 message budget had run out."""
 
 TOO_MANY_ACTIONS: Final = LocalisedText(

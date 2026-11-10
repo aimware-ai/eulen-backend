@@ -258,14 +258,9 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     # keyword and recency arms (§11.6).
     vector: list[float] | None = None
     if runtime.embed is not None:
-        embedded = await runtime.embed(candidate)
-        await runtime.metered.credits.charge_post_turn(
-            reservation_id=reservation_id,
-            calls=tuple(Recorded(call=call) for call in embedded.calls),
-            at=datetime.now(UTC),
-            dimensions=_dimensions(path, language),
+        vector = await _post_turn_vector(
+            runtime, candidate, user_id, reservation_id, _dimensions(path, language)
         )
-        vector = embedded.vectors[0] if embedded.vectors else None
     async with runtime.database.session() as session:
         existing = await memory_service.comparison_set(
             session,
@@ -351,6 +346,45 @@ def _to_embed(outcome: lifecycle.Outcome, model: str | None) -> uuid.UUID | None
     if memory is None or not memory_service.needs_embedding(memory, model):
         return None
     return memory.id
+
+
+async def _post_turn_vector(
+    runtime: ChatRuntime,
+    text: str,
+    user_id: uuid.UUID,
+    reservation_id: uuid.UUID,
+    dimensions: TurnDimensions | None,
+) -> list[float] | None:
+    """Embed `text` as post-turn work of the turn it came from (§11.3, §32.108).
+
+    Cleared against the student's ceiling first, and charged to the turn's retention. No clearance
+    is no vector: the ranking keeps its keyword and recency arms (§11.6).
+    """
+    assert runtime.embed is not None
+    model = runtime.settings.embedding_model
+    assert model is not None  # `runtime.embed` exists only beside a model
+    credits_service = runtime.metered.credits
+    clearance = await credits_service.open_compute_call(
+        user_id=user_id,
+        reservation_id=reservation_id,
+        model=model,
+        estimated_input_tokens=count_text(text),
+        now=datetime.now(UTC),
+    )
+    if not clearance.allowed:
+        logger.info("The student's ceiling is reached; this text ranks without a vector")
+        return None
+    embedded = await runtime.embed(text)
+    exposure = () if clearance.exposure is None else (clearance.exposure,)
+    await credits_service.charge_post_turn(
+        reservation_id=reservation_id,
+        calls=tuple(Recorded(call=call) for call in embedded.calls),
+        at=datetime.now(UTC),
+        dimensions=dimensions,
+        resolved=exposure if embedded.calls else (),
+        unresolved=() if embedded.calls else exposure,
+    )
+    return embedded.vectors[0] if embedded.vectors else None
 
 
 async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid.UUID | None:
@@ -487,14 +521,7 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
     if reservation_id is None:
         return await _embed_for_the_panel(runtime, identifier, user_id, content)
 
-    embedded = await runtime.embed(content)
-    await runtime.metered.credits.charge_post_turn(
-        reservation_id=reservation_id,
-        calls=tuple(Recorded(call=call) for call in embedded.calls),
-        at=datetime.now(UTC),
-        dimensions=dimensions,
-    )
-    vector = embedded.vectors[0] if embedded.vectors else None
+    vector = await _post_turn_vector(runtime, content, user_id, reservation_id, dimensions)
     if vector is None:
         return "unavailable"
 

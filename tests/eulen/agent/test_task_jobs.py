@@ -341,7 +341,7 @@ async def _student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     return user_id
 
 
@@ -530,7 +530,7 @@ async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
         assert rearmed is not None and rearmed.kind == tasks.RUN_SCHEDULED_TASK
 
     # Re-upgrade: the preserved occurrence runs, and a one-shot task then ends.
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
     assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
 

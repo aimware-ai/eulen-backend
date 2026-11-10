@@ -281,7 +281,7 @@ async def _students(
             session.add(user)
             await session.flush()
             session.add(
-                Subscription(user_id=user.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE)
+                Subscription(user_id=user.id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE)
             )
             await session.flush()
             students[(university, major, language)] = user.id

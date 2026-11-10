@@ -80,9 +80,7 @@ def model_rates(
     )
 
 
-def vendor_unit_usd(
-    vendor: str, *, at: datetime | None = None, path: Path = CATALOG_PATH
-) -> float:
+def vendor_unit_usd(vendor: str, *, at: datetime | None = None, path: Path = CATALOG_PATH) -> float:
     """What one billing unit of `vendor` costs at `at` (default: now)."""
     moment = at or datetime.now(timezone.utc)
     entries = [entry for entry in _entries(path, "vendor") if entry["vendor"] == vendor]

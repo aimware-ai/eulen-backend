@@ -31,7 +31,7 @@ ECONOMICS = Path(__file__).resolve().parents[2] / "economics"
 
 # `eval/economics/REPORT.md` §13, and `EULEN_UNIT_ECONOMICS.md` §5.1. Deliberately a
 # literal: the point of this file is that these do not move when the sizing constant does.
-MONTHLY_BUDGET_CEILING_USD = {"plus": 6.449, "pro": 19.649}
+MONTHLY_BUDGET_CEILING_USD = {"plus": 2.786, "pro": 5.756, "max": 11.696}
 """What each paid plan's ceiling leaves for a student's own usage (§32.107,
 `tools.cost_ceiling`). Idle is one-time, so it has no monthly figure to average."""
 

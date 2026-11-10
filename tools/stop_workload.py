@@ -330,8 +330,10 @@ class Receipts:
             )
 
 
-def registered_cases() -> list[stop_calibration.CuratedCase]:
+def registered_cases(*, every_case: bool = False) -> list[stop_calibration.CuratedCase]:
     _, cases = stop_calibration.load_cases(REPOSITORY_ROOT / "eval" / "stop" / "v1")
+    if every_case:
+        return list(cases)
     # Fixed development pilot with two questions per language; no independence claim.
     identifiers = {"en-stop-001", "ar-stop-001", "en-stop-002", "ar-stop-002"}
     selected = [case for case in cases if case.id in identifiers]
@@ -345,7 +347,16 @@ def corpus_digest() -> str:
     return text_sha256(path)
 
 
-async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str) -> None:
+async def run(
+    path: Path,
+    cap: Decimal,
+    priors: list[Path],
+    seed: int,
+    sha: str,
+    *,
+    every_case: bool = False,
+    arms: tuple[str, ...] = ("candidate", "baseline"),
+) -> None:
     require_commit(sha)
     settings = load_settings(Environment.LOCAL)
     require_evaluation_route(settings)
@@ -359,14 +370,15 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
         raise ValueError("The workload must match its registered production models and route.")
     receipts = Receipts(path, cap, priors, Path(".stopping-workload-pool/vectors.jsonl"))
     gold, _ = stop_calibration.load_cases(REPOSITORY_ROOT / "eval" / "stop" / "v1")
-    pairs = [(case, arm) for case in registered_cases() for arm in ("candidate", "baseline")]
+    pairs = [(case, arm) for case in registered_cases(every_case=every_case) for arm in arms]
     random.Random(seed).shuffle(pairs)
     journal(
         path,
         {
             "event": "registration",
             "validity": (
-                "Development only; four questions, independence unreviewed; no acceptance claim."
+                f"Development only; {len(pairs)} runs, independence unreviewed; "
+                "no acceptance claim."
             ),
             "sha": sha,
             "provider_cap_usd": str(cap),
@@ -484,7 +496,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
                             session.add(user)
                             await session.flush()
                             subscription = Subscription(
-                                user_id=user.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE
+                                user_id=user.id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE
                             )
                             session.add(subscription)
                             await session.flush()
@@ -591,8 +603,22 @@ def main() -> None:
     parser.add_argument(
         "--sha", required=True, help="The commit measured; the workflow passes $GITHUB_SHA."
     )
+    parser.add_argument("--every-case", action="store_true", help="Every curated question.")
+    parser.add_argument(
+        "--arms", default="candidate,baseline", help="Comma-separated arms to run per question."
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.out, args.budget_usd, args.prior_journal, args.seed, args.sha))
+    asyncio.run(
+        run(
+            args.out,
+            args.budget_usd,
+            args.prior_journal,
+            args.seed,
+            args.sha,
+            every_case=args.every_case,
+            arms=tuple(arm.strip() for arm in args.arms.split(",")),
+        )
+    )
 
 
 if __name__ == "__main__":

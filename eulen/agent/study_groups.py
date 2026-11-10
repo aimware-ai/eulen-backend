@@ -1,7 +1,7 @@
 """Study groups: creation, single-use invites, membership, shared threads, and moderation
 (§16.5, §32.55).
 
-**Pro creates; Plus and Pro join by invite; Idle is excluded** (§32.55,
+**Max creates; Plus, Pro and Max join by invite; Idle is excluded** (§32.55,
 founder decision). **No stored membership status** (§32.58) — whether a member may
 currently act is computed live from their own subscription at the point of use,
 exactly as every other dormant capability in this backend is, so a downgrade or
@@ -90,7 +90,7 @@ sizing, the same class of single-use secret."""
 
 
 class NotGroupOwnerError(ValueError):
-    """Only the creating Pro student may manage a group (§16.5) — "owner (manage,
+    """Only the creating Max student may manage a group (§16.5) — "owner (manage,
     remove, delete)" is the whole of that permission, and it never transfers."""
 
 
@@ -153,10 +153,10 @@ async def create_group(
     name: str,
     max_owned: int,
 ) -> StudyGroup:
-    """A Pro student creates a group (§16.5). "Who can create one: only a Pro
-    student" is founder-decided and carries no dormancy exception — a paused Pro
+    """A Max student creates a group (§16.5). "Who can create one: only a Max
+    student" is founder-decided and carries no dormancy exception — a paused Max
     subscriber cannot open a new one until they resume, exactly as any other
-    Pro-only capability behaves.
+    Max-only capability behaves.
 
     An account owns at most `max_owned` live groups. The owner's row is locked while they
     are counted, so two creations at once cannot both take the last place.
@@ -396,7 +396,7 @@ async def redeem_invite(
     subscription: Subscription,
     now: datetime | None = None,
 ) -> StudyGroupMember:
-    """Join a group by invite (§16.5). Plus and Pro only — an Idle student holding
+    """Join a group by invite (§16.5). Plus, Pro and Max only — an Idle student holding
     an invite is refused with the entitlement error naming the requirement, never a
     silent redemption.
 

@@ -89,7 +89,7 @@ class ProvisionRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     tier: Tier
-    """Plus or Pro — one tier per institution, not a mix. Idle is refused."""
+    """Plus, Pro or Max — one tier per institution, not a mix. Idle is refused."""
 
     seats: int = Field(gt=0, le=10_000)
     discount: float | None = Field(default=None, ge=0, lt=1)

@@ -6,7 +6,7 @@
 through the machine-only administrative surface, and the only thing a student ever
 touches is `redeem` below.
 
-**A seat is a full annual Plus or Pro subscription, not a fourth tier** (§19.6).
+**A seat is a full annual Plus, Pro or Max subscription, not a fourth tier** (§19.6).
 Every entitlement in §18 applies to an institutional student exactly as it does to any
 other student on that tier, which is why `entitlements.py` treats the `institutional`
 status as fully entitled and has no institutional branch at all.
@@ -27,7 +27,7 @@ each fails silently if it is missing:
    (§6.4's Redis-backed limiter), not here.
 
 **The discount schedule is positioning, not cost** (§19.6). The simulation shows Plus
-clearing a 50%-true-margin floor up to a 90% discount and Pro at every level tested,
+clearing a 50%-true-margin floor up to a 90% discount and Max at every level tested,
 so nothing in this schedule is cost-constrained — recorded here so it is never later
 defended as if it were, and so it is re-checked if the underlying cost basis moves,
 since institutional seats are annual and a mid-contract change lands inside a committed
@@ -235,7 +235,7 @@ class Institution(Base):
     name: Mapped[str] = mapped_column(nullable=False)
 
     tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
-    """Plus or Pro — **one tier per institution, not a mix** (§19.6). Idle is
+    """Plus, Pro or Max — **one tier per institution, not a mix** (§19.6). Idle is
     accepted by the type and refused by `create` below, because a free seat is not a
     licence and an institution that bought nothing has nothing to provision."""
 
@@ -494,7 +494,7 @@ async def provision(
     subscription events vanish into the institution's history.
     """
     if tier is Tier.IDLE:
-        raise ValueError("An institutional seat is a Plus or Pro subscription (§19.6).")
+        raise ValueError("An institutional seat is a Plus, Pro or Max subscription (§19.6).")
     if seats <= 0:
         raise ValueError("An institution must be provisioned at least one seat.")
     if paid_through <= at:
@@ -528,7 +528,7 @@ async def provision(
     institution = Institution(
         name=name,
         tier=tier,
-        # §19.6: a seat is a full **annual** Plus or Pro subscription.
+        # §19.6: a seat is a full **annual** Plus, Pro or Max subscription.
         billing_interval=BillingInterval.YEAR,
         seat_count=seats,
         discount=applied,

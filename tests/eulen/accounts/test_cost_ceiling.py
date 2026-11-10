@@ -93,7 +93,7 @@ async def reserve(
     )
 
 
-@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO])
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.MAX])
 async def test_an_action_that_would_cross_the_ceiling_is_refused(
     metering: CreditService, database: Database, student: uuid.UUID, tier: Tier
 ) -> None:
@@ -228,23 +228,67 @@ async def test_a_non_token_cost_counts_as_the_input_it_would_have_bought(
     assert outcome.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED
 
 
-async def test_idle_cannot_stack_running_work_past_its_bound(
+async def test_idle_cannot_stack_running_work_past_its_allowance(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """Just under the thresholds, one action may start; a second cannot be added to it."""
+    """What is running counts, so concurrent actions cannot spend the same allowance twice."""
     now = datetime.now(UTC)
-    await spent(
-        database, student, Decimal(1400), at=now, input_tokens=900_000, output_tokens=900_000
-    )
+    limit = metering._ceiling_credits(idle(student), now)
     first = await metering.reserve(
-        idle(student), action=Action.REASONING_MESSAGE, now=now, reasoning_level="high"
+        idle(student), action=Action.ATTACHMENT_PROCESSING, now=now, hold=limit - Decimal(1)
     )
+    assert first.reservation is not None
+
     second = await metering.reserve(
-        idle(student), action=Action.REASONING_MESSAGE, now=now, reasoning_level="high"
+        idle(student), action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(2)
     )
 
-    assert first.refusal is None
+    assert second.reservation is None
     assert second.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED
+
+
+async def test_a_call_on_idle_clears_the_same_gate_against_its_allowance(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    subscription = idle(student)
+    admission = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(1)
+    )
+    assert admission.reservation is not None
+    limit = metering._ceiling_credits(subscription, now)
+
+    too_much = await metering.open_call(
+        subscription,
+        reservation_id=admission.reservation.id,
+        bound=limit + Decimal(1),
+        absorbed=False,
+        now=now,
+    )
+    fits = await metering.open_call(
+        subscription,
+        reservation_id=admission.reservation.id,
+        bound=limit - Decimal(1),
+        absorbed=False,
+        now=now,
+    )
+
+    assert not too_much.allowed
+    assert fits.allowed
+    assert fits.exposure is not None
+
+
+async def test_idles_ceiling_does_not_reset_after_thirty_one_days(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    subscription = idle(student)
+    limit = metering._ceiling_credits(subscription, now)
+    await spent(database, student, limit, at=now - timedelta(days=400))
+
+    outcome = await reserve(metering, subscription, now, "1")
+
+    assert outcome.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED
 
 
 async def test_idle_is_told_what_remains(

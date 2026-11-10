@@ -73,6 +73,7 @@ from typing import Any, Final, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import CallClearance
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
@@ -528,24 +529,59 @@ class TurnRunner:
         )
 
     async def embedding_for(
-        self, query: str
+        self,
+        query: str,
+        *,
+        user_id: uuid.UUID | None = None,
+        reservation_id: uuid.UUID | None = None,
     ) -> tuple[tuple[float, ...] | None, tuple[ModelCall, ...]]:
-        """The turn's one query vector, or `None`, and the calls it cost (§11.5, §11.6, §10.5).
+        """The turn's one query vector, or `None`, and the calls still to be charged (§11.5,
+        §11.6, §10.5).
 
         Best-effort by design and at both call sites: without it §11.5's memory ranking
         keeps its keyword and recency arms and §10.5's retrieval keeps its lexical arm.
         Degradation, not a disabled layer. The calls are returned whatever the outcome,
         because the provider billed them.
+
+        **Where a hold is open the embedding clears the student's ceiling first** (§32.108), and
+        is charged to that hold here. A student the ceiling refuses at this point could not
+        afford the far larger model call that follows either.
         """
         if self._embed is None:
             return None, ()
+        credits_service = self._metered.credits
+        clearance: CallClearance | None = None
+        if reservation_id is not None and user_id is not None and self._embedding_model is not None:
+            clearance = await credits_service.open_compute_call(
+                user_id=user_id,
+                reservation_id=reservation_id,
+                model=self._embedding_model,
+                estimated_input_tokens=count_text(query),
+                now=now(),
+            )
+            if not clearance.allowed:
+                return None, ()
         try:
             embedded = await self._embed(query)
         except Exception:
             logger.warning("Query embedding unavailable; ranking without it", exc_info=True)
-            return None, ()
+            embedded = Embedded(vectors=None, calls=())
         vector = embedded.vectors[0] if embedded.vectors else None
-        return (tuple(vector) if vector is not None else None), embedded.calls
+        calls = embedded.calls
+        if reservation_id is not None:
+            exposure = clearance.exposure if clearance is not None else None
+            for index, call in enumerate(calls):
+                await credits_service.record_use(
+                    reservation_id=reservation_id,
+                    call=call,
+                    resolved=(exposure,) if exposure is not None and index == 0 else (),
+                )
+            if exposure is not None and not calls:
+                await credits_service.conclude_call(
+                    reservation_id=reservation_id, exposure=exposure, billed=True
+                )
+            calls = ()
+        return (tuple(vector) if vector is not None else None), calls
 
     async def memories(
         self,
@@ -725,11 +761,9 @@ class TurnRunner:
             carried=carried,
         )
 
-        embedding, embedding_calls = await self.embedding_for(content)
-        if reservation_id is not None:
-            for call in embedding_calls:
-                await self._metered.credits.record_use(reservation_id=reservation_id, call=call)
-            embedding_calls = ()
+        embedding, embedding_calls = await self.embedding_for(
+            content, user_id=user.id, reservation_id=reservation_id
+        )
 
         selected: tuple[str, ...] = ()
         if not shared:

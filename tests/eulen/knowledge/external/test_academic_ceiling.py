@@ -66,7 +66,7 @@ class Ledger:
         assert reservation_id == RESERVATION
         self.charged.append((vendor, tuple(resolved)))
 
-    async def conclude_vendor_call(
+    async def conclude_call(
         self, *, reservation_id: uuid.UUID, exposure: uuid.UUID, billed: bool
     ) -> None:
         assert (reservation_id, exposure) == (RESERVATION, EXPOSURE)

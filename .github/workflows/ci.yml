@@ -154,6 +154,45 @@ on:
         required: false
         default: "0"
         type: string
+      council_levels:
+        description: Comma-separated reasoning levels a council probe measures.
+        required: false
+        default: high
+        type: string
+      council_first:
+        description: First corpus scenario a council probe uses.
+        required: false
+        default: "0"
+        type: string
+      council_last:
+        description: One past the last corpus scenario a council probe uses.
+        required: false
+        default: "3"
+        type: string
+      retrieval_activation:
+        description: >-
+          Measure the reranker (`rerank`) or the page embedder (`pixel`) against the rule fixed
+          in eval/reservations/activation/PREREGISTRATION.md. Spends gateway credit up to
+          activation_budget_usd, so it is never implied by a push.
+        required: false
+        default: none
+        type: choice
+        options: [none, rerank, pixel]
+      activation_budget_usd:
+        description: The approved hard cap for a retrieval_activation run, in US dollars.
+        required: false
+        default: "0"
+        type: string
+      workload_every_case:
+        description: Run every curated Deep Research question rather than the four-question pilot.
+        required: false
+        default: false
+        type: boolean
+      workload_arms:
+        description: Comma-separated arms of the Deep Research workload.
+        required: false
+        default: candidate,baseline
+        type: string
       stop_evaluation:
         description: >-
           Explicit scoped Deep Research work: refresh the exploratory calibration record,
@@ -224,7 +263,7 @@ jobs:
       - name: Require the authorized branch
         env:
           SOURCE_REF: ${{ github.ref }}
-        run: test "$SOURCE_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+        run: test "$SOURCE_REF" = 'refs/heads/fix/reservations'
       # This job commits its receipts to the authorized research branch, so the checkout's
       # token has to persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
@@ -389,7 +428,7 @@ jobs:
       - name: Preserve generated evidence on the authorized branch
         if: always()
         run: |
-          test "$GITHUB_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+          test "$GITHUB_REF" = 'refs/heads/fix/reservations'
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add eval/launch/stop_calibration.json
@@ -398,7 +437,7 @@ jobs:
           fi
           if ! git diff --cached --quiet; then
             git commit -m "evidence(research): scoped stopping evaluation ${GITHUB_RUN_ID} [skip ci]"
-            git push origin HEAD:refs/heads/fix/agentic-boundary-f1-f6
+            git push origin HEAD:refs/heads/fix/reservations
           fi
 
   lint:
@@ -1277,11 +1316,15 @@ jobs:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           CASES: ${{ inputs.reservation_probe }}
           BUDGET: ${{ inputs.reservation_budget_usd }}
+          COUNCIL_LEVELS: ${{ inputs.council_levels }}
+          COUNCIL_FIRST: ${{ inputs.council_first }}
+          COUNCIL_LAST: ${{ inputs.council_last }}
         run: |
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.reservation_probe run \
             --out "eval/reservations/probe/${GITHUB_RUN_ID}" \
-            --budget-usd "$BUDGET" --cases "$CASES"
+            --budget-usd "$BUDGET" --cases "$CASES" --council-levels "$COUNCIL_LEVELS" \
+            --council-first "$COUNCIL_FIRST" --council-last "$COUNCIL_LAST"
 
       - name: Preserve the evidence
         if: ${{ always() }}
@@ -1292,6 +1335,75 @@ jobs:
           git checkout -b "$branch"
           git add --force eval/reservations/probe
           git commit --message "Reservation probe run ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
+          git push origin "$branch"
+
+  # Whether the reranker and the page embedder earn activation, on an explicit dispatch only
+  # (eval/reservations/activation/PREREGISTRATION.md). They reach the model gateway, so they spend
+  # money and never run because a push did. Evidence leaves the runner as a commit to a branch of
+  # its own, written whether the measurement succeeded or not.
+  retrieval-activation:
+    name: Retrieval activation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.retrieval_activation != 'none' }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    environment: ci
+    timeout-minutes: 240
+    permissions:
+      contents: write # commit the raw evidence to activation-evidence/<run>
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports: ["5432:5432"]
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: Measure the reranker
+        if: ${{ inputs.retrieval_activation == 'rerank' }}
+        env:
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+          BUDGET: ${{ inputs.activation_budget_usd }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.retrieval_activation \
+            --out "eval/reservations/activation/rerank-${GITHUB_RUN_ID}" --budget-usd "$BUDGET"
+      - name: Install a browser for the corpus
+        if: ${{ inputs.retrieval_activation == 'pixel' }}
+        run: uv run --frozen playwright install --with-deps chromium
+      - name: Rebuild the confirmatory corpus and measure the page embedder
+        if: ${{ inputs.retrieval_activation == 'pixel' }}
+        env:
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+        run: |
+          uv run --frozen python -m tools.pixel_corpus --out eval/pixel/confirmatory-v1 \
+            --vidore-documents confirmatory --exclude-manifest eval/pixel/books-v1/manifest.json \
+            --browser-channel ""
+          uv run --frozen --env-file eval/economics/calibration.env python -m tools.pixel_retrieval \
+            --corpus eval/pixel/confirmatory-v1 \
+            --out "eval/reservations/activation/pixel-${GITHUB_RUN_ID}.json"
+      - name: Preserve the evidence
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="activation-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/reservations/activation eval/pixel/confirmatory-v1/manifest.json
+          git commit --allow-empty --message "Activation evidence ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
           git push origin "$branch"
 
   # §10.13's memory arm, on an explicit dispatch only (`memory_eval`, B6). It reaches the live
@@ -1676,7 +1788,7 @@ jobs:
       - name: Require the authorized branch
         env:
           SOURCE_REF: ${{ github.ref }}
-        run: test "$SOURCE_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+        run: test "$SOURCE_REF" = 'refs/heads/fix/reservations'
       # This job commits its receipts to the authorized research branch, so the checkout's
       # token has to persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
@@ -1697,6 +1809,8 @@ jobs:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
+          ARMS: ${{ inputs.workload_arms }}
+          EVERY_CASE: ${{ inputs.workload_every_case }}
         run: |
           set -a
           source eval/economics/calibration.env
@@ -1704,15 +1818,11 @@ jobs:
           test -n "$INFERENCE_API_KEY"
           test -n "$MODEL_GATEWAY_API_KEY"
           mkdir -p eval/stop/validation/evidence
-          prior=()
-          for journal in eval/stop/validation/evidence/workload-*.jsonl; do
-            if [ -f "$journal" ]; then
-              prior+=(--prior-journal "$journal")
-            fi
-          done
+          every=()
+          if [ "$EVERY_CASE" = 'true' ]; then every=(--every-case); fi
           uv run --frozen python -m tools.stop_workload \
             --out "eval/stop/validation/evidence/workload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
-            --budget-usd "$APPROVED_BUDGET" --sha "$GITHUB_SHA" "${prior[@]}"
+            --budget-usd "$APPROVED_BUDGET" --sha "$GITHUB_SHA" --arms "$ARMS" "${every[@]}"
       - name: Verify the approved visual provider contract
         if: inputs.stop_evaluation == 'visual'
         env:
@@ -1752,11 +1862,11 @@ jobs:
       - name: Preserve receipts on the authorized branch
         if: always()
         run: |
-          test "$GITHUB_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+          test "$GITHUB_REF" = 'refs/heads/fix/reservations'
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add eval/stop/validation/evidence
           if ! git diff --cached --quiet; then
             git commit -m "evidence(research): paired workload ${GITHUB_RUN_ID} [skip ci]"
-            git push origin HEAD:refs/heads/fix/agentic-boundary-f1-f6
+            git push origin HEAD:refs/heads/fix/reservations
           fi

@@ -186,7 +186,7 @@ class CapabilitiesResponse(BaseModel):
     status: SubscriptionStatus
     dormant: bool
     """Whether entitlements are paused rather than absent (§19.5). What lets a client say
-    "your tasks are paused, not gone" instead of showing a Pro subscriber an empty
+    "your tasks are paused, not gone" instead of showing a Max subscriber an empty
     room."""
 
     capabilities: CapabilityMatrix

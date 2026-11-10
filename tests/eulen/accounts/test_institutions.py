@@ -158,7 +158,7 @@ async def test_only_the_hash_is_stored(database: Database) -> None:
     """§19.6: keys are stored hashed. A key that can be read back out of the database is
     a key every future database dump contains."""
     async with database.session() as session:
-        provisioned = await provision(session, **contract(), name="Yarmouk", tier=Tier.PRO, seats=3)
+        provisioned = await provision(session, **contract(), name="Yarmouk", tier=Tier.MAX, seats=3)
 
     async with database.session() as session:
         stored = (
@@ -200,7 +200,7 @@ async def test_a_negotiated_discount_above_the_floor_is_recorded(database: Datab
             session,
             **contract(),
             name="Anchor",
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             seats=600,
             discount=Decimal("0.38"),
         )

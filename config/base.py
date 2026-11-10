@@ -592,7 +592,7 @@ class AppSettings(BaseSettings):
     Admission orders waiting requests by a **virtual deadline** — arrival instant plus a
     per-class offset — so a Standard-class request's effective priority rises with wait
     time by construction rather than by a timer that could be forgotten. This value is
-    Standard's offset and the ceiling it buys: an Idle request outranks any Pro
+    Standard's offset and the ceiling it buys: an Idle request outranks any Max
     request arriving more than 30 seconds after it, and any Plus request arriving more
     than 15 seconds after it (Plus takes half the offset, Pro none).
 
@@ -918,11 +918,17 @@ class AppSettings(BaseSettings):
     """Stripe price id — Plus, annual. Annual ships at launch and is the default toggle
     position (§19.2)."""
 
-    stripe_price_escape_month: str | None = None
+    stripe_price_pro_month: str | None = None
     """Stripe price id — Pro, monthly (§19.2)."""
 
-    stripe_price_escape_year: str | None = None
+    stripe_price_pro_year: str | None = None
     """Stripe price id — Pro, annual (§19.2)."""
+
+    stripe_price_max_month: str | None = None
+    """Stripe price id — Max, monthly (§19.2)."""
+
+    stripe_price_max_year: str | None = None
+    """Stripe price id — Max, annual (§19.2)."""
 
     stripe_price_overage_credits: str | None = None
     """Stripe price id for an overage credit purchase (§18.7)."""
@@ -972,18 +978,24 @@ class AppSettings(BaseSettings):
 
     # -- What each plan sells for, and what it may cost (§32.107) ------------------------
 
-    plan_price_plus_month_usd: float = Field(default=20.0, gt=0.0)
+    plan_price_plus_month_usd: float = Field(default=9.0, gt=0.0)
     """Plus, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
 
-    plan_price_plus_year_usd: float = Field(default=200.0, gt=0.0)
-    """Plus, billed yearly: two months free, the annual price Claude Pro and Perplexity Pro also
-    charge (§32.107). The windows are sized for this, the plan's lowest revenue."""
+    plan_price_plus_year_usd: float = Field(default=89.0, gt=0.0)
+    """Plus, billed yearly. The windows are sized for each plan's annual price, its lowest
+    revenue. **[DECIDED — founder, 2026-11-08]**"""
 
-    plan_price_pro_month_usd: float = Field(default=60.0, gt=0.0)
-    """Pro, billed monthly: three times Plus, the ratio the two plans always had (§32.107)."""
+    plan_price_pro_month_usd: float = Field(default=19.0, gt=0.0)
+    """Pro, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
 
-    plan_price_pro_year_usd: float = Field(default=600.0, gt=0.0)
-    """Pro, billed yearly: two months free, like Plus."""
+    plan_price_pro_year_usd: float = Field(default=179.0, gt=0.0)
+    """Pro, billed yearly. **[DECIDED — founder, 2026-11-08]**"""
+
+    plan_price_max_month_usd: float = Field(default=39.0, gt=0.0)
+    """Max, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
+
+    plan_price_max_year_usd: float = Field(default=359.0, gt=0.0)
+    """Max, billed yearly. **[DECIDED — founder, 2026-11-08]**"""
 
     cost_ceiling_fraction: float = Field(default=0.49, gt=0.0, le=0.49)
     """The share of a plan's lowest monthly revenue that one student may cost, over any 31 days,
@@ -1021,17 +1033,23 @@ class AppSettings(BaseSettings):
     credits_idle_5d: float = Field(default=1500.0, ge=0.0)
     """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""
 
-    credits_plus_5h: float = Field(default=225.0, ge=0.0)
-    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+    credits_plus_5h: float = Field(default=88.0, ge=0.0)
+    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
 
-    credits_plus_5d: float = Field(default=734.0, ge=0.0)
-    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.734 of cost."""
+    credits_plus_5d: float = Field(default=289.0, ge=0.0)
+    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.289 of cost."""
 
-    credits_pro_5h: float = Field(default=710.0, ge=0.0)
-    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+    credits_pro_5h: float = Field(default=200.0, ge=0.0)
+    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
 
-    credits_pro_5d: float = Field(default=2308.0, ge=0.0)
-    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $2.308 of cost.
+    credits_pro_5d: float = Field(default=653.0, ge=0.0)
+    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.653 of cost."""
+
+    credits_max_5h: float = Field(default=422.0, ge=0.0)
+    """Max's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+
+    credits_max_5d: float = Field(default=1374.0, ge=0.0)
+    """Max's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $1.374 of cost.
 
     The 5-day:5-hour ratio is 3.25x across every tier, deliberately widened from a
     first-pass 2.222x so a realistic multi-day exam-period pattern fits without granting
@@ -1049,17 +1067,23 @@ class AppSettings(BaseSettings):
     web_search_credits_idle_5d: float = Field(default=300.0, ge=0.0)
     """Idle's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_plus_5h: float = Field(default=37.0, ge=0.0)
+    web_search_credits_plus_5h: float = Field(default=14.0, ge=0.0)
     """Plus's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_plus_5d: float = Field(default=124.0, ge=0.0)
+    web_search_credits_plus_5d: float = Field(default=48.0, ge=0.0)
     """Plus's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_pro_5h: float = Field(default=93.0, ge=0.0)
+    web_search_credits_pro_5h: float = Field(default=28.0, ge=0.0)
     """Pro's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_pro_5d: float = Field(default=305.0, ge=0.0)
+    web_search_credits_pro_5d: float = Field(default=97.0, ge=0.0)
     """Pro's 5-day web-search capacity (§18.2)."""
+
+    web_search_credits_max_5h: float = Field(default=54.0, ge=0.0)
+    """Max's 5-hour web-search capacity (§18.2)."""
+
+    web_search_credits_max_5d: float = Field(default=181.0, ge=0.0)
+    """Max's 5-day web-search capacity (§18.2)."""
 
     # -- What Eulen absorbs, and how much of it (§18.9) --------------------------------
 
@@ -1071,7 +1095,14 @@ class AppSettings(BaseSettings):
     structured-output attempt, the work of a turn that failed on Eulen's side — and every
     item on it is bounded per event. This bounds their sum per student: once it is spent,
     the optional items are skipped and the product degrades honestly (§10.12's uncited
-    answer) rather than absorbing without limit. Plus 36.7, Pro 115.4 credits."""
+    answer) rather than absorbing without limit."""
+
+    absorbed_budget_floor_credits: float = Field(default=48.0, ge=0.0)
+    """The least any plan's absorbed budget is, per rolling 5 days (§18.9, §32.107).
+
+    One citation correction at the most expensive reasoning level: the measured hold of a turn
+    there. Five percent of Plus's window would be about 14 credits, under what a correction at the
+    default level is predicted to cost, so the budget would refuse the one thing it exists for."""
 
     # -- The company-wide spend fuse (§18.9, `eulen.accounts.fuse`) --------------------
 
@@ -1788,6 +1819,10 @@ class AppSettings(BaseSettings):
     their single slot. Only runs that reached a terminal state that was not Eulen's fault —
     completed, or cancelled by the student — count against it
     (`eulen.agent.deep_research._plus_runs_in_window`)."""
+
+    deep_research_pro_run_cap_per_5d: int = Field(default=2, ge=0)
+    """Pro's "limited" Deep Research allowance: twice Plus's, as its windows are about twice as
+    large (§12.4). Counted exactly as Plus's is, with the same rule for a run that failed."""
 
     deep_research_suggest_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     """The `deep_research_score` at or above which Eulen surfaces the auto-suggested door

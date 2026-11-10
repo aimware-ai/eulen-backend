@@ -451,7 +451,7 @@ class World:
     user: User = field(init=False)
     thread_id: uuid.UUID = field(init=False)
 
-    def subscription(self, tier: Tier = Tier.PRO) -> Subscription:
+    def subscription(self, tier: Tier = Tier.MAX) -> Subscription:
         return Subscription(user_id=self.user.id, tier=tier, status=SubscriptionStatus.ACTIVE)
 
 

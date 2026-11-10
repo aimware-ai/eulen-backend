@@ -246,10 +246,10 @@ async def eligible_for_recap(
       genuinely worth reporting", implemented where it costs nothing rather than after a
       model call has already been spent.
     - **No recap already stored.** What makes the sweep re-runnable.
-    - **A tier that has recaps.** §10.2's matrix puts the weekly recap on Plus and Pro;
+    - **A tier that has recaps.** §10.2's matrix puts the weekly recap on Plus, Pro and Max;
       the tier is re-derived through `entitlements_for` at generation time rather than
       filtered on `subscriptions.tier` here, because a paused subscriber's row still says
-      Pro and only the resolver knows that means Idle today (§32.58).
+      Max and only the resolver knows that means Idle today (§32.58).
 
     **The page is cut from the population, not from who is still waiting.** It is the
     `limit` active, undeleted students after `after` in id order, and only then are the ones
@@ -549,7 +549,7 @@ async def _generate_one(
             user_id,
             week_start=week_start,
             week_end=week_end,
-            # §17.3: monitoring results are Pro only, because Plus has no agent tasks
+            # §17.3: monitoring results are Max only, because Plus has no agent tasks
             # to report on. Read from the resolver, never re-derived here.
             include_tasks=entitlements.agent_tasks,
         )

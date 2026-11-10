@@ -378,7 +378,7 @@ async def test_council_is_pro_only(
         )
         assert refused.refusal is Refusal.NOT_ENTITLED
     allowed = await metering.reserve(
-        plan(student, Tier.PRO),
+        plan(student, Tier.MAX),
         action=Action.COUNCIL_DELIBERATION,
         now=now,
         hold=Decimal(10),

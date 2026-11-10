@@ -131,7 +131,7 @@ async def test_a_paused_pro_subscriber_resolves_to_idle_and_gets_none(
     Nothing was rewritten on downgrade — the row still says Pro — and the dashboard is
     absent because the *resolver* answers Idle today.
     """
-    user = await account(session, Tier.PRO, status=SubscriptionStatus.PAUSED)
+    user = await account(session, Tier.MAX, status=SubscriptionStatus.PAUSED)
 
     built = await dashboards.build(
         session,
@@ -176,7 +176,7 @@ async def test_pro_gets_its_deadlines_and_monitoring_results(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§17.1: "upcoming deadlines and recurring-monitoring results (Pro only)"."""
-    user = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
     task = ScheduledTask(
         user_id=user.id,
         kind=TaskKind.DEADLINE_PREP,
@@ -225,7 +225,7 @@ async def test_a_monitoring_run_that_surfaced_nothing_is_not_a_result(
     A dashboard listing every run would invert that — most of them found nothing, which is
     the ordinary outcome rather than a finding.
     """
-    user = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    user = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
     task = ScheduledTask(
         user_id=user.id,
         kind=TaskKind.RECURRING_MONITORING,
@@ -359,7 +359,7 @@ async def test_the_suggested_skill_is_a_real_published_row_the_student_lacks(
 ) -> None:
     """§17.1's "suggested skill", without inventing a recommendation model."""
     user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
-    author = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    author = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
     skill = Skill(
         owner_user_id=author.id,
         provenance=SkillProvenance.USER_CREATED,
@@ -392,7 +392,7 @@ async def test_a_skill_the_student_already_adopted_is_not_suggested(
     """Adoption copies the body (§15.4), so `adopted_from_skill_id` is the only record that
     the student already has it — and a suggestion they already took is not a suggestion."""
     user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
-    author = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    author = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
     published = Skill(
         owner_user_id=author.id,
         provenance=SkillProvenance.USER_CREATED,
@@ -531,8 +531,8 @@ async def test_an_unknown_account_cannot_be_read_through_another_students_dashbo
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """Every query is scoped to the principal's own id; there is no route that takes one."""
-    owner = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
-    stranger = await account(session, Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    owner = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
+    stranger = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
     session.add(Thread(user_id=owner.id, title="Owner's thread"))
     await session.flush()
 

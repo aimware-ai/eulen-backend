@@ -185,7 +185,7 @@ async def _circle(
     *,
     member_tier: Tier = Tier.PLUS,
 ) -> Circle:
-    owner_id = await _on(api, identity, subscribe, OWNER, Tier.PRO)
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.MAX)
     created = await api.post(
         "/v1/study-groups", json={"name": "Cell biology"}, headers=bearer(OWNER)
     )
@@ -258,7 +258,7 @@ async def test_a_shared_thread_is_read_by_every_member_and_by_nobody_else(
     """Sharing publishes what is already in the thread to the whole group, readers
     included; to anyone outside it the thread does not exist (§21.2)."""
     circle = await _circle(api, identity, subscribe)
-    await _on(api, identity, subscribe, STRANGER, Tier.PRO)
+    await _on(api, identity, subscribe, STRANGER, Tier.MAX)
     thread_id = await _thread(api, OWNER)
     assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
 
@@ -446,7 +446,7 @@ async def test_a_suspended_creator_reads_their_thread_but_posts_to_the_group_on_
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
 
-    await subscribe(circle.owner_id, Tier.PRO, SubscriptionStatus.PAUSED)
+    await subscribe(circle.owner_id, Tier.MAX, SubscriptionStatus.PAUSED)
 
     assert (await _read(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
     sent = await _send(api, thread_id, OWNER)
@@ -532,7 +532,7 @@ async def test_who_may_share_what(
     """Only a thread's creator shares it, only as a contributor or the owner, only into a
     group they are in, and only into one group at a time. A repeat is the same share."""
     circle = await _circle(api, identity, subscribe)
-    await _on(api, identity, subscribe, STRANGER, Tier.PRO)
+    await _on(api, identity, subscribe, STRANGER, Tier.MAX)
     owners = await _thread(api, OWNER)
     readers = await _thread(api, READER)
     strangers = await _thread(api, STRANGER)
@@ -820,7 +820,7 @@ async def test_a_turn_in_a_shared_thread_is_shown_none_of_the_students_skills(
     install_chat(
         api_app, provider_for(routing=RoutingDecision(needs_retrieval=False), bodies=bodies)
     )
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.PRO)
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
     authored = await api.post(
         "/v1/skills",
         json={
@@ -1014,7 +1014,7 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
     that would hide it. Its searches leave the member's own uploads unread; the same run
     in their private thread reads them, so the difference is the thread."""
     install_chat(api_app, provider_for())
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.PRO)
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
     await _book(researching)
     await _own_upload(researching, circle.member_id)
     shared = await _shared_thread(api, circle)
@@ -1399,7 +1399,7 @@ async def test_a_departed_members_deep_research_lands_in_their_copy(
     it — their copy of the thread — and not in front of the group they left. They can find
     it from the run, and export it from there."""
     runtime = install_chat(api_app, provider_for())
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.PRO)
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
     await _book(researching)
     thread_id = await _shared_thread(api, circle)
     assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK

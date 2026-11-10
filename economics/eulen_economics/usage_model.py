@@ -130,13 +130,9 @@ class ActionMix:
             + self.p_council
         )
         if not math.isclose(total, 1.0, abs_tol=1e-6):
-            raise ValueError(
-                f"ActionMix probabilities must sum to 1.0, got {total!r}"
-            )
+            raise ValueError(f"ActionMix probabilities must sum to 1.0, got {total!r}")
 
-    def as_probability_list(
-        self, action_order: tuple[str, ...]
-    ) -> list[float]:
+    def as_probability_list(self, action_order: tuple[str, ...]) -> list[float]:
         mapping = {
             "reasoning_message_none": self.p_none,
             "reasoning_message_low": self.p_low,
@@ -200,8 +196,7 @@ def exam_period_usage_profile(peak_multiplier: float = 2.35) -> UsageProfile:
     return UsageProfile(
         label="exam_period_peak",
         distribution=UsageDistributionParams(
-            median_messages_per_day=DEFAULT_BASELINE_MEDIAN_MESSAGES_PER_DAY
-            * peak_multiplier,
+            median_messages_per_day=DEFAULT_BASELINE_MEDIAN_MESSAGES_PER_DAY * peak_multiplier,
             p95_to_p50_ratio=DEFAULT_P95_TO_P50_RATIO,
         ),
     )

@@ -35,8 +35,9 @@ window costs."""
 
 DECIDED_CAPACITIES: dict[str, tuple[int, int, int, int]] = {
     "idle": (1500, 1500, 300, 300),
-    "plus": (225, 734, 37, 124),
-    "pro": (710, 2308, 93, 305),
+    "plus": (88, 289, 14, 48),
+    "pro": (200, 653, 28, 97),
+    "max": (422, 1374, 54, 181),
 }
 """Each tier's decided windows in credits -- general 5h, general 5d, web-search 5h,
 web-search 5d -- exactly as `config/base.py` states them. Every ceiling and share below
@@ -46,6 +47,7 @@ the two files agree."""
 # ---------------------------------------------------------------------------
 # Provider pricing
 # ---------------------------------------------------------------------------
+
 
 def deepseek_pricing() -> ProviderPricing:
     """DeepSeek serving `deepseek-flash` -- the active provider since the founder's
@@ -103,6 +105,7 @@ RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # the 128K-200K band AIMWARE_CONCEPT.md 
 # Action-cost assumptions
 # ---------------------------------------------------------------------------
 
+
 def default_action_assumptions() -> ActionAssumptions:
     # MEASURED 2026-09-22 (eval/economics/calls.jsonl, read by `measured.py`): 108 turns
     # at each wire effort through the production path, in both languages, with uncached,
@@ -153,6 +156,7 @@ def default_action_assumptions() -> ActionAssumptions:
 # ---------------------------------------------------------------------------
 # Tier economics
 # ---------------------------------------------------------------------------
+
 
 def default_tiers() -> dict[str, TierEconomics]:
     # Observed + Inference: COMPARABLE_USAGE_BENCHMARKS.md Sec 5.4/5.5. The
@@ -248,24 +252,36 @@ def default_tiers() -> dict[str, TierEconomics]:
         ),
         "plus": TierEconomics(
             name="Plus",
-            monthly_price_usd=20.0,
+            monthly_price_usd=9.0,
             target_monthly_cogs_ceiling_usd=ceiling("plus"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=general_5h_share("plus"),
             web_search_budget_fraction_of_monthly_cogs=web_search_share("plus"),
             web_search_bucket_5h_fraction_of_5d=web_search_5h_share("plus"),
             allow_deep_research=True,  # "limited" per AIMWARE_CONCEPT.md Sec 4.9.2 tier matrix
-            allow_council=False,  # Pro-exclusive per EULEN_UX_BLUEPRINT.md Sec 7.6
+            allow_council=False,  # top-plan exclusive per EULEN_UX_BLUEPRINT.md Sec 7.6
             reasoning_ceiling="all",
         ),
         "pro": TierEconomics(
             name="Pro",
-            monthly_price_usd=60.0,
+            monthly_price_usd=19.0,
             target_monthly_cogs_ceiling_usd=ceiling("pro"),
             bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
             bucket_5h_fraction_of_5d=general_5h_share("pro"),
             web_search_budget_fraction_of_monthly_cogs=web_search_share("pro"),
             web_search_bucket_5h_fraction_of_5d=web_search_5h_share("pro"),
+            allow_deep_research=True,  # "limited", twice Plus's runs
+            allow_council=False,
+            reasoning_ceiling="all",
+        ),
+        "max": TierEconomics(
+            name="Max",
+            monthly_price_usd=39.0,
+            target_monthly_cogs_ceiling_usd=ceiling("max"),
+            bucket_5d_fraction_of_monthly=_BUCKET_5D_FRACTION_OF_MONTHLY,
+            bucket_5h_fraction_of_5d=general_5h_share("max"),
+            web_search_budget_fraction_of_monthly_cogs=web_search_share("max"),
+            web_search_bucket_5h_fraction_of_5d=web_search_5h_share("max"),
             allow_deep_research=True,  # "full" access
             allow_council=True,
             reasoning_ceiling="all",
@@ -285,6 +301,7 @@ def default_overage_pricing() -> OveragePricing:
 # ---------------------------------------------------------------------------
 # Top-level default config
 # ---------------------------------------------------------------------------
+
 
 def default_config() -> EulenEconomicConfig:
     """The founder-decided default configuration: DeepSeek active (since

@@ -334,7 +334,7 @@ async def test_a_student_paying_for_a_plan_of_their_own_is_refused(
         await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -350,7 +350,7 @@ async def test_a_student_paying_for_a_plan_of_their_own_is_refused(
     assert (await _seat(database, minted[0])).status is SeatStatus.AVAILABLE
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert (subscription.status, subscription.tier) == (SubscriptionStatus.ACTIVE, Tier.PRO)
+    assert (subscription.status, subscription.tier) == (SubscriptionStatus.ACTIVE, Tier.MAX)
     assert subscription.stripe_subscription_id == "sub_own"
     assert subscription.institution_seat_id is None
 

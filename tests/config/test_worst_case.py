@@ -70,7 +70,7 @@ def settings() -> AppSettings:
 
 def test_the_founders_prices(settings: AppSettings) -> None:
     assert plan_price_usd(settings, Tier.PLUS, BillingInterval.MONTH) == Decimal(20)
-    assert plan_price_usd(settings, Tier.PRO, BillingInterval.MONTH) > Decimal(30)
+    assert plan_price_usd(settings, Tier.MAX, BillingInterval.MONTH) > Decimal(30)
 
 
 def test_the_worst_period_starts_full_and_refills_for_31_days() -> None:
@@ -155,7 +155,7 @@ def test_pros_allowance_tracks_its_price(settings: AppSettings) -> None:
     """Three times the price buys about three times the allowance: slightly more, because the
     card processor's fixed fee weighs less on the larger charge."""
     plus = capacities_for(settings, Tier.PLUS, Pool.GENERAL).five_day
-    pro = capacities_for(settings, Tier.PRO, Pool.GENERAL).five_day
+    pro = capacities_for(settings, Tier.MAX, Pool.GENERAL).five_day
 
     assert Decimal("3.0") <= pro / plus <= Decimal("3.2")
 

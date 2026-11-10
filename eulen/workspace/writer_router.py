@@ -28,7 +28,7 @@ router = APIRouter(prefix="/v1", tags=["writer"])
 
 
 def _require_editor_entitlement(access: WriterAccess, kind: EditorKind) -> None:
-    """Idle gets the document canvas only; Plus and Pro unlock all three (§16.2)."""
+    """Idle gets the document canvas only; Plus, Pro and Max unlock all three (§16.2)."""
     if kind is not EditorKind.DOC and access is WriterAccess.DOCUMENT:
         raise errors.not_entitled()
 

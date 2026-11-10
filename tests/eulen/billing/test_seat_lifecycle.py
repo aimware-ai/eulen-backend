@@ -890,7 +890,7 @@ async def test_a_plan_bought_while_the_charge_was_in_flight_stays_and_the_fallba
             await transition(
                 session,
                 holder.user_id,
-                tier=Tier.PRO,
+                tier=Tier.MAX,
                 status=SubscriptionStatus.ACTIVE,
                 reason=TransitionReason.CHECKOUT,
                 at=datetime.now(UTC),
@@ -903,7 +903,7 @@ async def test_a_plan_bought_while_the_charge_was_in_flight_stays_and_the_fallba
     (charge,) = await charges(database, holder.seat_id)
     assert charge.state is SeatFallbackState.CHARGED
     tier, status, _, subscription_id, _ = await plan(database, holder.user_id)
-    assert (tier, status, subscription_id) == (Tier.PRO, SubscriptionStatus.ACTIVE, "sub_own")
+    assert (tier, status, subscription_id) == (Tier.MAX, SubscriptionStatus.ACTIVE, "sub_own")
     assert report.fallbacks_ended == 1
     assert gateway.ended == [(FALLBACK, f"{charge.idempotency_key}:end")]
 

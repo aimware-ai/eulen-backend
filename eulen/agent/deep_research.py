@@ -82,7 +82,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
-from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
+from eulen.accounts.entitlements import (
+    DeepResearchAccess,
+    deep_research_run_cap,
+    effective_tier,
+    entitlements_for,
+    permits,
+)
 from eulen.accounts.ledger import (
     ComputePurpose,
     ModelCall,
@@ -389,10 +395,9 @@ async def start(
         # hold the row a caller's transaction is already waiting to commit.
         await lock_account(session, user.id)
         window_start = moment - timedelta(days=5)
-        if (
-            await _plus_runs_in_window(session, user.id, since=window_start)
-            >= settings.deep_research_plus_run_cap_per_5d
-        ):
+        if await _plus_runs_in_window(
+            session, user.id, since=window_start
+        ) >= deep_research_run_cap(settings, effective_tier(subscription)):
             raise errors.deep_research_allowance_exhausted()
 
     # The thread's own recent messages, region C and nothing else — part of what the plan reads

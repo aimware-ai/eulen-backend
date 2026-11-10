@@ -7,7 +7,7 @@ may do so it can render honestly (§26.2's capabilities endpoint exists precisel
 client hardcodes a tier rule) — but being told is not being granted, and every gate is
 re-checked where the capability is actually used.
 
-**Dormancy is computed, never materialised** (§32.58, §19.5). A paused Pro subscriber
+**Dormancy is computed, never materialised** (§32.58, §19.5). A paused Max subscriber
 keeps every row they had: their scheduled tasks, their user-created skills, their
 in-flight Deep Research. What changes is the answer this module gives. No job rewrites a
 student's data on downgrade, because a resume has to be *exact* rather than
@@ -45,7 +45,7 @@ class ReasoningCeiling(StrEnum):
 
     Relative to the levels the served model offers rather than naming one, because the
     provider decides the set (`accounts.reasoning`): Idle gets every level but the most
-    intensive, Plus and Pro get them all — the same split the tiers had when the levels
+    intensive, Plus, Pro and Max get them all — the same split the tiers had when the levels
     were a fixed ladder. On Idle the top level is **visible but locked**, not hidden — the API
     publishes the permitted levels beside the full set and the server refuses the parameter
     if it is sent anyway.
@@ -136,10 +136,10 @@ class TierEntitlements:
     agent_tasks: bool
     scheduled_tasks: bool
     study_groups: bool
-    """Whether this tier may **create** a study group — Pro only (§16.5, §32.55)."""
+    """Whether this tier may **create** a study group — Max only (§16.5, §32.55)."""
 
     study_group_membership: bool
-    """Whether this tier may **join** one, by invite — Plus and Pro, never Idle
+    """Whether this tier may **join** one, by invite — Plus, Pro and Max, never Idle
     (founder, 2026-08-21; §16.5, §32.55).
 
     A separate field rather than folded into `study_groups`, because the two gates differ
@@ -197,14 +197,34 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         grounded_retrieval=True,
     ),
+    # The middle plan: Plus's capabilities with about twice its usage and twice its Deep Research.
+    # Everything that a third plan was added to protect stays on Max.
     Tier.PRO: TierEntitlements(
         tier=Tier.PRO,
         reasoning_ceiling=ReasoningCeiling.ALL,
+        queue_priority=QueuePriority.PRIORITY,
+        deep_research=DeepResearchAccess.LIMITED,
+        council=False,
+        agent_tasks=False,
+        scheduled_tasks=False,
+        study_groups=False,
+        study_group_membership=True,
+        weekly_recap=True,
+        dashboard=DashboardAccess.BASIC,
+        skills=SkillAccess.AGENT_CREATED,
+        writer=WriterAccess.STRUCTURED,
+        export=True,
+        reference_manager_import=True,
+        grounded_retrieval=True,
+    ),
+    Tier.MAX: TierEntitlements(
+        tier=Tier.MAX,
+        reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.HIGHEST,
         deep_research=DeepResearchAccess.FULL,
-        # Council stays Pro-exclusive as a **product** decision, not a cost-driven
+        # Council stays Max-exclusive as a **product** decision, not a cost-driven
         # one: its simulated margin impact is within ±0.1 percentage points on both Plus
-        # and Pro (`EULEN_UNIT_ECONOMICS.md` §10.2). Recorded so the gate is never
+        # and Max (`EULEN_UNIT_ECONOMICS.md` §10.2). Recorded so the gate is never
         # later defended as economically necessary when it is not.
         council=True,
         agent_tasks=True,
@@ -232,7 +252,7 @@ _ENTITLED_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
 """Statuses that still carry their tier's entitlements.
 
 `past_due` is here and `paused` is not — see this module's docstring. `institutional` is
-here because §19.6 is explicit that a seat *is* a full Plus or Pro subscription and
+here because §19.6 is explicit that a seat *is* a full Plus, Pro or Max subscription and
 every entitlement applies to an institutional student exactly as it does to anyone else
 on that tier.
 """
@@ -259,7 +279,7 @@ def entitlements_for(subscription: Subscription) -> TierEntitlements:
 def is_dormant(subscription: Subscription) -> bool:
     """Whether the account holds a tier it is not currently drawing on (§19.5).
 
-    True for a paused Plus or Pro subscriber, and false for a student who is
+    True for a paused Plus, Pro or Max subscriber, and false for a student who is
     genuinely on Idle. The distinction is what lets a client say "your tasks are paused,
     not gone" to the first and say nothing to the second.
     """
@@ -270,12 +290,14 @@ _GENERAL_CAPACITY: Final[dict[Tier, tuple[str, str]]] = {
     Tier.IDLE: ("credits_idle_5h", "credits_idle_5d"),
     Tier.PLUS: ("credits_plus_5h", "credits_plus_5d"),
     Tier.PRO: ("credits_pro_5h", "credits_pro_5d"),
+    Tier.MAX: ("credits_max_5h", "credits_max_5d"),
 }
 
 _WEB_SEARCH_CAPACITY: Final[dict[Tier, tuple[str, str]]] = {
     Tier.IDLE: ("web_search_credits_idle_5h", "web_search_credits_idle_5d"),
     Tier.PLUS: ("web_search_credits_plus_5h", "web_search_credits_plus_5d"),
     Tier.PRO: ("web_search_credits_pro_5h", "web_search_credits_pro_5d"),
+    Tier.MAX: ("web_search_credits_max_5h", "web_search_credits_max_5d"),
 }
 """Which configuration field holds each tier's capacity, per pool.
 
@@ -300,6 +322,13 @@ def capacities_for(settings: AppSettings, tier: Tier, pool: Pool) -> Capacities:
         five_hour=Decimal(str(getattr(settings, five_hour))),
         five_day=Decimal(str(getattr(settings, five_day))),
     )
+
+
+def deep_research_run_cap(settings: AppSettings, tier: Tier) -> int:
+    """How many Deep Research runs a `LIMITED` tier may start per rolling 5 days (§12.4)."""
+    if tier is Tier.PRO:
+        return settings.deep_research_pro_run_cap_per_5d
+    return settings.deep_research_plus_run_cap_per_5d
 
 
 def permitted_levels(entitlements: TierEntitlements, levels: ReasoningLevels) -> tuple[str, ...]:

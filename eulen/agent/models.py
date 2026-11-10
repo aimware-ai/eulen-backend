@@ -647,7 +647,7 @@ class StudyGroup(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     owner_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    """The Pro student who created this group (§16.5). Ownership never transfers —
+    """The Max student who created this group (§16.5). Ownership never transfers —
     the blueprint's minimum permission set gives an owner "manage, remove, delete" and
     names no succession mechanism."""
 

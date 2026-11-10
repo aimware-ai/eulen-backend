@@ -91,13 +91,9 @@ class TierBucketCapacities:
         return self.web_search_calls_per_month * self.web_search_dollar_cost_per_call
 
 
-def derive_bucket_capacities(
-    config: EulenEconomicConfig, tier_name: str
-) -> TierBucketCapacities:
+def derive_bucket_capacities(config: EulenEconomicConfig, tier_name: str) -> TierBucketCapacities:
     if tier_name not in config.tiers:
-        raise KeyError(
-            f"Unknown tier {tier_name!r}; known tiers: {sorted(config.tiers)}"
-        )
+        raise KeyError(f"Unknown tier {tier_name!r}; known tiers: {sorted(config.tiers)}")
     tier = config.tiers[tier_name]
     cost_per_credit = config.credit_usd
 
@@ -106,8 +102,7 @@ def derive_bucket_capacities(
     bucket_5h = bucket_5d * tier.bucket_5h_fraction_of_5d
 
     web_search_budget = (
-        tier.target_monthly_cogs_ceiling_usd
-        * tier.web_search_budget_fraction_of_monthly_cogs
+        tier.target_monthly_cogs_ceiling_usd * tier.web_search_budget_fraction_of_monthly_cogs
     )
     web_search_monthly_credits = web_search_budget / cost_per_credit
     web_search_5d = web_search_monthly_credits * tier.bucket_5d_fraction_of_monthly

@@ -209,7 +209,9 @@ def estimate_capacity_at_milestone(
     pods_needed = None
     monthly_cost = None
     if effective_tps_per_pod > 0:
-        pods_needed = max(1, math.ceil(concurrency.required_tokens_per_second / effective_tps_per_pod))
+        pods_needed = max(
+            1, math.ceil(concurrency.required_tokens_per_second / effective_tps_per_pod)
+        )
         monthly_cost = pods_needed * runpod_economics.gpu_hourly_cost_usd * 24.0 * 30.4375
         # 30.4375 = average days/month (365.25/12), a standard convention,
         # not a sourced figure.

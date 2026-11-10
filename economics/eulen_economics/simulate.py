@@ -169,9 +169,7 @@ def run_population_simulation(
             credit_amount = action_credit_costs[action]
             dollar_amount = action_dollar_costs[action]
 
-            pool = (
-                Pool.WEB_SEARCH if action is ActionType.WEB_SEARCH else Pool.GENERAL
-            )
+            pool = Pool.WEB_SEARCH if action is ActionType.WEB_SEARCH else Pool.GENERAL
             result = account.try_spend(float(t), credit_amount, pool)
             if pool is Pool.WEB_SEARCH:
                 web_search_attempts += 1
@@ -199,7 +197,9 @@ def run_population_simulation(
 
     mean_cost = float(np.mean(per_user_cost))
     mean_overage_cost = float(np.mean(per_user_overage_cost))
-    overage_price_per_credit = capacities.cost_per_credit_usd * config.overage_pricing.price_multiplier
+    overage_price_per_credit = (
+        capacities.cost_per_credit_usd * config.overage_pricing.price_multiplier
+    )
     mean_overage_revenue = float(np.mean(per_user_overage_credits)) * overage_price_per_credit
 
     naive_margin = float("nan")

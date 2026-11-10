@@ -50,7 +50,7 @@ from eulen.knowledge.models import (
     NotCheckedReason,
 )
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.rerank import NoReranker, Reranker
 from eulen.knowledge.retrieval import descend
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import (
@@ -411,7 +411,13 @@ def scope_id(name: str | None) -> uuid.UUID | None:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"eulen-gold-scope:{name}")
 
 
-async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> Report:
+async def score(
+    session: AsyncSession,
+    gold: GoldSet,
+    *,
+    k: int = DEFAULT_K,
+    reranker: Reranker | None = None,
+) -> Report:
     """Run every pair and return the complete report (§10.13)."""
     chunks = tuple(gold.chunks().values())
     owners = {chunk.id: document.id for document in gold.documents for chunk in document.chunks}
@@ -468,7 +474,7 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
             candidates,
             query=pair.query,
             silo=Silo(university_id=scope_id(pair.university), major_id=scope_id(pair.major)),
-            reranker=NoReranker(),
+            reranker=reranker if reranker is not None else NoReranker(),
             disclosure=SourceKind.BOOK_LIBRARY.disclosure,
             top_k=k,
             floor=0.0,

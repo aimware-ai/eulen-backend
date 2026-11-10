@@ -38,10 +38,10 @@ INPUT_TOLERANCE: Final = Decimal("1.25")
 overrun. Measured maximum 1.198× (`eval/thinking/runs/`)."""
 
 
-EMBEDDING_INPUT_LIMIT: Final = 32_768
-"""The longest text a student's words are embedded at, in estimated tokens. Beyond it ranking runs
-without the vector arm (§11.6). A paste that long is not a query, and the limit is what gives an
-embedding a known worst case, because no check precedes one (`CreditService._ceiling_credits`)."""
+EMBEDDING_SEGMENT_TOKENS: Final = 26_214
+"""The most estimated tokens sent to the text embedder as one input: its 32,768-token context over
+`INPUT_TOLERANCE`, so a text the estimate undercounts by the full tolerance still fits. A longer
+text is embedded in pieces and pooled, so all of it is read (`chat.runtime.build_embedder`)."""
 
 
 OUTPUT_TOLERANCE: Final = Decimal("1.07")

@@ -443,7 +443,7 @@ class CreditModel:
             windows={
                 "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
                 "plus": (settings.credits_plus_5h, settings.credits_plus_5d),
-                "pro": (settings.credits_pro_5h, settings.credits_pro_5d),
+                "pro": (settings.credits_max_5h, settings.credits_max_5d),
             },
         )
 

@@ -96,9 +96,7 @@ class SelfHostedGpuEconomics(BaseModel):
         cost_per_token = self.gpu_hourly_cost_usd / tokens_per_hour
         return cost_per_token * 1_000_000.0
 
-    def to_provider_pricing(
-        self, model_name: str, context_window_tokens: int
-    ) -> ProviderPricing:
+    def to_provider_pricing(self, model_name: str, context_window_tokens: int) -> ProviderPricing:
         """Derive a ProviderPricing so RunPod can be compared/simulated using
         exactly the same downstream cost logic as a metered API provider.
 
@@ -119,8 +117,7 @@ class SelfHostedGpuEconomics(BaseModel):
             output_price_per_million=price,
             context_window_tokens=context_window_tokens,
             source_note=(
-                self.source_note
-                + " -- derived effective $/M-token rate; blended input=output "
+                self.source_note + " -- derived effective $/M-token rate; blended input=output "
                 "rate is a documented simplification, see method docstring."
             ),
         )

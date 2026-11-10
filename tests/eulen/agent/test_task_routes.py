@@ -49,7 +49,7 @@ async def _escape(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     return user_id
 
 
@@ -438,7 +438,7 @@ async def test_another_students_task_is_not_found_everywhere(
     thread_id = await open_thread(api, TOKEN)
     task_id = (await _create(api, _monitoring(thread_id))).json()["id"]
     other_id = await signed_in(api, identity, OTHER)
-    await subscribe(other_id, Tier.PRO)
+    await subscribe(other_id, Tier.MAX)
 
     patch = await api.patch(
         f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(OTHER)

@@ -18,7 +18,7 @@ from tools import cost_ceiling
 def test_each_plans_worst_case_is_under_49_percent() -> None:
     plans = cost_ceiling.report(
         load_settings(Environment.TEST),
-        counts={Tier.PLUS: 0, Tier.PRO: 0},
+        counts={Tier.PLUS: 0, Tier.MAX: 0},
         shared_bill=Decimal(0),
     )["plans"]
 
@@ -29,14 +29,14 @@ def test_each_plans_worst_case_is_under_49_percent() -> None:
 
 @pytest.mark.parametrize(
     ("plus", "bill", "whole"),
-    [(100, Decimal(400), False), (1_000, Decimal(400), True)],
+    [(100, Decimal(400), False), (2_000, Decimal(400), True)],
 )
 def test_the_report_says_when_students_would_carry_the_whole_bill(
     plus: int, bill: Decimal, whole: bool
 ) -> None:
     shared = cost_ceiling.report(
         load_settings(Environment.TEST),
-        counts={Tier.PLUS: plus, Tier.PRO: 0},
+        counts={Tier.PLUS: plus, Tier.MAX: 0},
         shared_bill=bill,
     )["shared_costs"]
 
@@ -68,7 +68,7 @@ class _Gateway:
         )
 
 
-@pytest.mark.parametrize(("amount", "offered"), [(Decimal(200), 1), (Decimal(96), 0)])
+@pytest.mark.parametrize(("amount", "offered"), [(Decimal(89), 1), (Decimal(96), 0)])
 async def test_a_plan_priced_differently_in_stripe_is_withheld(
     amount: Decimal, offered: int
 ) -> None:

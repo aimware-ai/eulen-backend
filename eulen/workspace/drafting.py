@@ -149,7 +149,7 @@ async def draft_document(
 
     Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
     admission every other model call uses (§18.5, §20.2). `WRITER_DRAFT` rather than
-    `AGENT_TASK` because the tier gate is the whole difference: `agent_tasks` is Pro's alone,
+    `AGENT_TASK` because the tier gate is the whole difference: `agent_tasks` is Max's alone,
     and the blueprint gives Idle prose drafting. The revision is written with
     `origin=assistant`; `generation_id` stays null because this is not a chat generation and a
     reference to one would make the column mean two different things — the *request* that caused

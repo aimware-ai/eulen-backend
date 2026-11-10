@@ -304,7 +304,7 @@ def two_plan_app(billing_app: FastAPI) -> FastAPI:
     settings = accounts.settings.model_copy(
         update={
             "stripe_price_plus_month": PLUS_MONTHLY,
-            "stripe_price_escape_month": PRO_MONTHLY,
+            "stripe_price_max_month": PRO_MONTHLY,
         }
     )
     runtime = getattr(billing_app.state, BILLING_STATE)
@@ -342,7 +342,7 @@ async def test_moving_between_paid_plans_records_the_direction(
     await _deliver(two_plan_app, api, database, "customer.subscription.updated", plus)
     await _deliver(two_plan_app, api, database, "customer.subscription.updated", escape)
 
-    assert await _plan(database, student) == (Tier.PRO, SubscriptionStatus.ACTIVE)
+    assert await _plan(database, student) == (Tier.MAX, SubscriptionStatus.ACTIVE)
     async with database.session() as session:
         reasons = (
             (

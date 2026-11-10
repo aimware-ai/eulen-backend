@@ -60,7 +60,7 @@ async def _escape(
     token: str = TOKEN,
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, token)
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     return user_id
 
 
@@ -274,7 +274,7 @@ async def test_another_students_run_is_not_found_to_read_or_to_cancel(
     thread_id = await open_thread(api, TOKEN)
     run_id = (await _start(api, thread_id, confirmed=True)).json()["id"]
     other_id = await signed_in(api, identity, OTHER)
-    await subscribe(other_id, Tier.PRO)
+    await subscribe(other_id, Tier.MAX)
 
     read = await api.get(f"/v1/deep-research/{run_id}", headers=bearer(OTHER))
     cancel = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(OTHER))

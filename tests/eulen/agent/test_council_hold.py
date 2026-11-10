@@ -60,7 +60,7 @@ def test_an_ordinary_question_holds_the_costliest_measured_session() -> None:
 
 
 def test_two_ordinary_sessions_fit_the_window_of_the_plan_that_has_council() -> None:
-    assert 2 * held() <= Decimal(str(load_settings(Environment.TEST).credits_pro_5h))
+    assert 2 * held() <= Decimal(str(load_settings(Environment.TEST).credits_max_5h))
 
 
 def test_a_long_question_adds_what_every_call_rereads() -> None:

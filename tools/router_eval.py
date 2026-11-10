@@ -179,7 +179,7 @@ async def _classify(
         session.add(user)
         await session.flush()
         user_id = user.id
-        session.add(Subscription(user_id=user_id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE))
+        session.add(Subscription(user_id=user_id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE))
         await session.flush()
         thread = await chat_service.create_thread(session, user_id)
         parent = None

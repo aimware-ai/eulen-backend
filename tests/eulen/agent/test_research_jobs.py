@@ -113,7 +113,7 @@ async def _student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     return user_id
 
 

@@ -62,7 +62,7 @@ RECAPS_IN_PERIOD: Final = 5
 RECAP_INPUT_TOKENS: Final = 16_000
 """A ceiling on what a recap reads: one week's activity facts and its instructions."""
 
-PAID_TIERS: Final = (Tier.PLUS, Tier.PRO)
+PAID_TIERS: Final = (Tier.PLUS, Tier.PRO, Tier.MAX)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,8 +141,21 @@ def allowance_usd(settings: AppSettings, tier: Tier) -> Decimal:
     """What emptying every window of a full-start 31-day period costs, absorbed budget included."""
     general = capacities_for(settings, tier, Pool.GENERAL).five_day
     web_search = capacities_for(settings, tier, Pool.WEB_SEARCH).five_day
-    absorbed = general * Decimal(str(settings.absorbed_budget_fraction))
+    absorbed = absorbed_budget_credits(settings, tier)
     return WINDOWS_IN_WORST_PERIOD * (general + web_search + absorbed) * CREDIT_USD
+
+
+def absorbed_budget_credits(settings: AppSettings, tier: Tier) -> Decimal:
+    """How much company-side failure Eulen absorbs for one student, per rolling 5 days (§18.9).
+
+    A share of the plan's 5-day window, and never less than one citation correction at the most
+    expensive level: a smaller budget than that would refuse every correction it exists to pay for.
+    """
+    general = capacities_for(settings, tier, Pool.GENERAL).five_day
+    return max(
+        general * Decimal(str(settings.absorbed_budget_fraction)),
+        Decimal(str(settings.absorbed_budget_floor_credits)),
+    )
 
 
 def maximum_seat_discount(settings: AppSettings, tier: Tier, chat_price: ModelPrice) -> Decimal:
@@ -211,6 +224,7 @@ __all__ = [
     "PAID_TIERS",
     "WINDOWS_IN_WORST_PERIOD",
     "CeilingBreakdown",
+    "absorbed_budget_credits",
     "allowance_usd",
     "ceiling_breakdown",
     "free_usage_exhausted",

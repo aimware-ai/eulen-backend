@@ -418,7 +418,7 @@ async def test_a_plan_with_no_configured_price_refuses_honestly(
     not created a Pro price cannot sell one, and says so rather than opening a
     session against a missing price."""
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PRO.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MAX.value}
     )
 
     assert response.status_code == 503

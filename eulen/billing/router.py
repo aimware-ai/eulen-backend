@@ -348,7 +348,7 @@ async def redeem_key(
 
     **Possessing a valid key is the proof of eligibility** — there is no separate
     university-email verification layered on top, by founder decision. The key is
-    redeemed atomically and is single-use; the seat becomes a full annual Plus or Pro
+    redeemed atomically and is single-use; the seat becomes a full annual Plus, Pro or Max
     subscription with exactly the entitlements any other student on that tier has.
 
     **A valid key is necessary and not sufficient: the account must have nothing to

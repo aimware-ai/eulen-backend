@@ -81,8 +81,7 @@ def test_web_search_budget_is_a_share_of_the_same_cogs_ceiling():
         caps = derive_bucket_capacities(config, tier_name)
         tier = config.tiers[tier_name]
         expected = (
-            tier.target_monthly_cogs_ceiling_usd
-            * tier.web_search_budget_fraction_of_monthly_cogs
+            tier.target_monthly_cogs_ceiling_usd * tier.web_search_budget_fraction_of_monthly_cogs
         )
         assert math.isclose(caps.web_search_budget_usd, expected, rel_tol=1e-9)
 
@@ -110,10 +109,7 @@ def test_the_general_pool_is_untouched_by_the_web_search_budget():
     # Sec 18.1's general capacities are [DECIDED]. Adding the separate quota must not
     # move them, whatever share it is given.
     config = default_config()
-    baseline = {
-        name: derive_bucket_capacities(config, name)
-        for name in ("idle", "plus", "pro")
-    }
+    baseline = {name: derive_bucket_capacities(config, name) for name in ("idle", "plus", "pro")}
     widened = config
     for tier_name in config.tiers:
         widened = widened.with_tier_update(
@@ -153,9 +149,7 @@ def test_a_web_search_share_outside_zero_to_one_is_rejected():
     config = default_config()
     for invalid in (-0.1, 1.0, 1.5):
         try:
-            config.with_tier_update(
-                "idle", web_search_budget_fraction_of_monthly_cogs=invalid
-            )
+            config.with_tier_update("idle", web_search_budget_fraction_of_monthly_cogs=invalid)
             assert False, f"expected ValueError for {invalid!r}"
         except ValueError:
             pass

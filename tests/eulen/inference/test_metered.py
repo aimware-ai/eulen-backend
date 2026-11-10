@@ -963,7 +963,7 @@ async def test_a_step_its_hold_cannot_cover_tops_the_hold_up_first(
     """Deep Research holds each step's prediction just before it runs (§12.5, §32.108): an
     action opened on a one-credit hold makes its call only after the hold has grown to cover
     it."""
-    plan = subscription(student, Tier.PRO)
+    plan = subscription(student, Tier.MAX)
     service = metered(database, redis, metering, _answered())
     reservation = await _held(
         database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
@@ -986,8 +986,8 @@ async def test_a_step_the_window_cannot_hold_is_never_made(
 ) -> None:
     """A step that cannot be held ends the steps there — before the call, never mid-call —
     and the action's own report is what still runs (`eulen.agent.deep_research`)."""
-    plan = subscription(student, Tier.PRO)
-    five_hour = capacities_for(metering.settings, Tier.PRO, Pool.GENERAL).five_hour
+    plan = subscription(student, Tier.MAX)
+    five_hour = capacities_for(metering.settings, Tier.MAX, Pool.GENERAL).five_hour
     await _held(
         database,
         metering,
@@ -1016,7 +1016,7 @@ async def test_what_is_kept_for_the_report_is_not_spent_by_the_steps_before_it(
     """The report's synthesis is held from the start and set aside (§12.5): a step whose
     bound the whole hold would cover still tops up, because the protected part is not its
     to spend."""
-    plan = subscription(student, Tier.PRO)
+    plan = subscription(student, Tier.MAX)
     service = metered(database, redis, metering, _answered())
     predicted = request_prediction(metering, service.client, chat(), datetime.now(UTC))
     hold = hold_credits(usd_of(predicted)) + Decimal(1)
@@ -1123,7 +1123,7 @@ async def test_a_turn_leaves_nothing_in_flight_when_it_closes(
 async def test_a_stepped_action_replaces_each_bound_with_its_cost_as_it_goes(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    plan = subscription(student, Tier.PRO)
+    plan = subscription(student, Tier.MAX)
     service = metered(database, redis, metering, _answered())
     reservation = await _held(
         database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(80)

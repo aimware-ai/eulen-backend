@@ -60,7 +60,7 @@ def report(
             + binding.shared_cost_contribution_usd
             + binding.recap_usd
         )
-        contribution += binding.shared_cost_contribution_usd * counts[tier]
+        contribution += binding.shared_cost_contribution_usd * counts.get(tier, 0)
         plans[tier.value] = {
             "monthly_usd": str(plan_price_usd(settings, tier, BillingInterval.MONTH)),
             "yearly_usd": str(plan_price_usd(settings, tier, BillingInterval.YEAR)),
@@ -91,12 +91,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tools.cost_ceiling", description=__doc__)
     parser.add_argument("--plus", type=int, default=0, help="Paying Plus students")
     parser.add_argument("--pro", type=int, default=0, help="Paying Pro students")
+    parser.add_argument("--max", type=int, default=0, help="Paying Max students")
     parser.add_argument("--shared-bill", type=Decimal, default=Decimal(0), help="USD a month")
     args = parser.parse_args(argv)
     settings = load_settings(Environment.LOCAL)
     outcome = report(
         settings,
-        counts={Tier.PLUS: args.plus, Tier.PRO: args.pro},
+        counts={Tier.PLUS: args.plus, Tier.PRO: args.pro, Tier.MAX: args.max},
         shared_bill=args.shared_bill,
     )
     sys.stdout.write(json.dumps(outcome, indent=2) + "\n")

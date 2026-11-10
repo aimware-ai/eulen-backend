@@ -71,7 +71,7 @@ async def _shared(session: AsyncSession) -> tuple[User, Thread, uuid.UUID]:
     """A Pro owner, their group, and a thread of theirs shared into it."""
     owner = await _user(session)
     group = await study_groups.create_group(
-        session, owner=owner, subscription=_plan(owner, Tier.PRO), name="Anatomy", max_owned=10
+        session, owner=owner, subscription=_plan(owner, Tier.MAX), name="Anatomy", max_owned=10
     )
     thread = Thread(user_id=owner.id, shared_thread_id=group.id)
     session.add(thread)
@@ -221,7 +221,7 @@ async def test_an_invite_expires_at_the_instant_it_says(session: AsyncSession) -
         session,
         group,
         requesting_user_id=owner.id,
-        subscription=_plan(owner, Tier.PRO),
+        subscription=_plan(owner, Tier.MAX),
         role=GroupRole.READER,
         ttl_hours=48,
         max_members=50,
@@ -689,7 +689,7 @@ async def test_paid_work_is_delivered_where_its_payer_can_still_read_it(
 
 
 def _escape(user_id: uuid.UUID) -> Subscription:
-    return Subscription(user_id=user_id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE)
+    return Subscription(user_id=user_id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE)
 
 
 def _plus(user_id: uuid.UUID) -> Subscription:
@@ -811,7 +811,7 @@ async def test_a_group_holds_no_more_seats_than_it_is_allowed(session: AsyncSess
             session,
             group,
             requesting_user_id=owner.id,
-            subscription=_plan(owner, Tier.PRO),
+            subscription=_plan(owner, Tier.MAX),
             role=GroupRole.CONTRIBUTOR,
             ttl_hours=24,
             max_members=3,
@@ -851,7 +851,7 @@ async def test_a_revoked_invite_stops_redeeming_and_gives_its_seat_back(
             session,
             group,
             requesting_user_id=owner.id,
-            subscription=_plan(owner, Tier.PRO),
+            subscription=_plan(owner, Tier.MAX),
             role=GroupRole.READER,
             ttl_hours=24,
             max_members=max_members,
@@ -899,7 +899,7 @@ async def test_an_account_owns_no_more_live_groups_than_the_limit(session: Async
 
     async def create(who: User, name: str) -> StudyGroup:
         return await study_groups.create_group(
-            session, owner=who, subscription=_plan(who, Tier.PRO), name=name, max_owned=2
+            session, owner=who, subscription=_plan(who, Tier.MAX), name=name, max_owned=2
         )
 
     first = await create(owner, "A")
@@ -926,7 +926,7 @@ async def test_every_change_to_who_is_in_a_group_is_recorded(session: AsyncSessi
             session,
             group,
             requesting_user_id=owner.id,
-            subscription=_plan(owner, Tier.PRO),
+            subscription=_plan(owner, Tier.MAX),
             role=role,
             ttl_hours=24,
             max_members=50,
@@ -996,7 +996,7 @@ async def test_deleting_an_account_leaves_its_groups_and_ends_those_it_owns(
     friend = await _user(session)
 
     owned = await study_groups.create_group(
-        session, owner=leaver, subscription=_plan(leaver, Tier.PRO), name="Mine", max_owned=10
+        session, owner=leaver, subscription=_plan(leaver, Tier.MAX), name="Mine", max_owned=10
     )
     session.add(StudyGroupMember(group_id=owned.id, user_id=friend.id, role=GroupRole.CONTRIBUTOR))
     mine = Thread(user_id=leaver.id, shared_thread_id=owned.id)
@@ -1007,7 +1007,7 @@ async def test_deleting_an_account_leaves_its_groups_and_ends_those_it_owns(
     )
 
     joined = await study_groups.create_group(
-        session, owner=friend, subscription=_plan(friend, Tier.PRO), name="Theirs", max_owned=10
+        session, owner=friend, subscription=_plan(friend, Tier.MAX), name="Theirs", max_owned=10
     )
     session.add(StudyGroupMember(group_id=joined.id, user_id=leaver.id, role=GroupRole.CONTRIBUTOR))
     theirs = Thread(user_id=leaver.id, shared_thread_id=joined.id)

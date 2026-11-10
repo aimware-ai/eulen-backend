@@ -314,7 +314,7 @@ async def test_the_disconnect_case_tells_the_two_behaviours_apart(
 async def test_the_council_case_reads_what_each_stage_wrote(tmp_path: Path) -> None:
     report = await _run(tmp_path, Provider(), ["council"])
 
-    written: dict[str, list[int]] = report["council"]["output_tokens"]
+    written: dict[str, list[int]] = report["council"]["high"]["output_tokens"]
     assert {purpose: len(counts) for purpose, counts in written.items()} == {
         "council_take": 4,
         "council_review": 4,

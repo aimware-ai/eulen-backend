@@ -56,12 +56,12 @@ from typing import Final
 from pydantic import BaseModel
 
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
-from eulen.accounts.entitlements import QueuePriority, entitlements_for
-from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
+from eulen.accounts.entitlements import QueuePriority, effective_tier, entitlements_for
+from eulen.accounts.ledger import CallPurpose, ModelCall, Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import ACTION_POOL, AbsorbedCause, Action, Attribution
 from eulen.accounts.pricing.bounds import call_bound_usd, input_bound, output_bound
 from eulen.accounts.pricing.units import charge_credits
-from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController, Lease, QueuedCallback
 from eulen.inference.client import (
@@ -69,6 +69,7 @@ from eulen.inference.client import (
     ContentDelta,
     CostCeilingReachedError,
     EmptyResponseError,
+    FreeAllowanceSpentError,
     HoldExhaustedError,
     InferenceClient,
     InferenceError,
@@ -354,7 +355,7 @@ class Turn:
         self._write_ahead = False
         self._persisted = 0
         self._carried = Decimal(0)
-        self._unresolved: dict[Purpose, list[_Exposure]] = {}
+        self._unresolved: dict[CallPurpose, list[_Exposure]] = {}
         """The calls that have left and not reported, by purpose, oldest first (§32.108)."""
         self._resolved: list[uuid.UUID] = []
         """Exposures whose calls have reported; closed by the next write of their cost."""
@@ -470,7 +471,7 @@ class Turn:
         self._resolve(request.purpose, call)
         return call
 
-    def _resolve(self, purpose: Purpose, call: ModelCall | None = None) -> None:
+    def _resolve(self, purpose: CallPurpose, call: ModelCall | None = None) -> None:
         """Mark the oldest unreported call of `purpose` as having reported.
 
         `call` is what it reported. A provider that charged more than the bound the call was
@@ -597,8 +598,30 @@ class Turn:
     def record_call(self, call: ModelCall) -> None:
         """Charge a call this turn caused but did not make through this object — the
         student's query embedding, made before the turn's hold was open (§10.5) — like any
-        other call."""
+        other call, and close the clearance it was given (`clear_compute`)."""
         self._recorded.append(Recorded(call=call))
+        self._resolve(call.purpose)
+
+    async def clear_compute(
+        self, purpose: CallPurpose, *, model: str, estimated_input_tokens: int, at: datetime
+    ) -> bool:
+        """Clear an embedding this turn is about to make, at the most it can cost (§32.108).
+
+        A call that reports closes this through `record_call`. One that never does stays on the
+        action's record at this bound, as for any call nobody saw the end of.
+        """
+        clearance = await self._credits.open_compute_call(
+            user_id=self._reservation.user_id,
+            reservation_id=self._reservation.id,
+            model=model,
+            estimated_input_tokens=estimated_input_tokens,
+            now=at,
+        )
+        if clearance.allowed and clearance.exposure is not None:
+            self._unresolved.setdefault(purpose, []).append(
+                _Exposure(identifier=clearance.exposure, bound=Decimal(0))
+            )
+        return clearance.allowed
 
     # ------------------------------------------------------------ the bounds ---
 
@@ -619,6 +642,10 @@ class Turn:
             now=at,
         )
         if not clearance.allowed:
+            if effective_tier(self._subscription) is Tier.IDLE:
+                raise FreeAllowanceSpentError(
+                    "This call's worst case does not fit what is left of the free allowance."
+                )
             raise CostCeilingReachedError(
                 "This call's worst case does not fit the student's 31-day cost ceiling."
             )

@@ -41,6 +41,7 @@ MANIFEST: Final = BlockManifest(
             "council_panelist_count",
             "deep_research_batch_ceiling",
             "deep_research_plus_run_cap_per_5d",
+            "deep_research_pro_run_cap_per_5d",
             "deep_research_output_character_budget",
             "deep_research_query_budget",
             "deep_research_search_result_budget",

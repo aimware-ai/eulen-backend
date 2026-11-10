@@ -199,7 +199,7 @@ async def test_a_second_institution_is_invisible(
             session,
             **contract(),
             name="Yarmouk University",
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             seats=5,
             admin_user_id=other_admin,
         )

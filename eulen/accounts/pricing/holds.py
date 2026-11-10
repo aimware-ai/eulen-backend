@@ -110,7 +110,10 @@ of the comparison.
 """
 
 HOLD_QUANTILE: Final = Decimal("0.95")
-"""The share of measured turns a hold covers without an overrun."""
+"""The share of turns not yet seen that a hold should cover without an overrun.
+
+**Of turns not yet seen, so the rank is the conformal one** (`held_quantile`): the nearest-rank
+95th percentile of a sample is exceeded by more than 5% of what comes after it."""
 
 CHAT_PURPOSE: Final = "chat"
 """The purpose whose measurements stand in for one no record measured (§32.108)."""
@@ -381,7 +384,7 @@ def _shape(
 
 
 def _token_quantile(counts: Sequence[int]) -> int:
-    return int(quantile([Decimal(count) for count in counts], HOLD_QUANTILE))
+    return int(held_quantile([Decimal(count) for count in counts]))
 
 
 def serving_configuration(settings: AppSettings) -> dict[str, Any]:
@@ -449,6 +452,19 @@ def quantile(values: Sequence[Decimal], share: Decimal) -> Decimal:
     return ordered[max(rank, 1) - 1]
 
 
+def held_quantile(values: Sequence[Decimal], share: Decimal = HOLD_QUANTILE) -> Decimal:
+    """The value a prediction from `values` should hold to cover `share` of what comes next.
+
+    The `(n + 1) * share`-th smallest, the rank that gives at least `share` coverage of one more
+    draw from the same distribution. A sample too small to have that rank holds its largest.
+    """
+    if not values:
+        raise ValueError("A quantile of nothing is undefined.")
+    ordered = sorted(values)
+    rank = math.ceil((len(ordered) + 1) * share)
+    return ordered[min(rank, len(ordered)) - 1]
+
+
 class HoldPolicy:
     """Holds, priced at the instant they are taken (§18.5)."""
 
@@ -463,9 +479,7 @@ class HoldPolicy:
         different set of levels, because a level it never saw has no measurement to stand on.
         """
         if calibration is not None and level in calibration.turns:
-            return quantile(
-                [shape.cost_usd(price) for shape in calibration.turns[level]], HOLD_QUANTILE
-            )
+            return held_quantile([shape.cost_usd(price) for shape in calibration.turns[level]])
         internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens
         answer = call_bound_usd(
@@ -483,9 +497,7 @@ class HoldPolicy:
     def retention_usd(self, price: ModelPrice, calibration: Calibration | None) -> Decimal:
         """What a settled turn keeps back for its post-turn work, in dollars."""
         if calibration is not None:
-            return quantile(
-                [shape.cost_usd(price) for shape in calibration.post_turn], HOLD_QUANTILE
-            )
+            return held_quantile([shape.cost_usd(price) for shape in calibration.post_turn])
         internal = reasoning_levels(self._settings).internal
         return (
             call_bound_usd(
@@ -534,7 +546,7 @@ class HoldPolicy:
         sessions = None if shapes is None else shapes.sessions.get(action, {}).get(level)
         if sessions is None:
             return None
-        return quantile([shape.cost_usd(price) for shape in sessions], HOLD_QUANTILE)
+        return held_quantile([shape.cost_usd(price) for shape in sessions])
 
     def typical_turn(self, price: ModelPrice, level: str) -> Decimal | None:
         """The median measured turn at `level`, in credits — what a student is told a turn
@@ -558,6 +570,7 @@ __all__ = [
     "HoldPolicy",
     "TokenShape",
     "calibration_for",
+    "held_quantile",
     "calibration_path",
     "call_shapes_for",
     "call_shapes_path",

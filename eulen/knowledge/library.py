@@ -43,10 +43,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
+from eulen.inference.tokens import count_text
 from eulen.inference.visual_embedding import VisualEmbedder
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_config
-from eulen.knowledge.charging import charge_call, charger
+from eulen.knowledge.charging import charge_call, charger, clear_compute, conclude_vendor
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusDocument,
@@ -707,9 +708,23 @@ class VisualPageSource:
             if (await session.execute(candidates.limit(1))).first() is None:
                 return ()
         started = datetime.now(UTC)
-        result = await self._embedder.embed_query(request.query)
         # The query's embedding is the student's cost — this rung runs because their turn
-        # asked something (§18.9) — so it is charged to their action like every other call.
+        # asked something (§18.9) — so it clears their ceiling and is charged to their action
+        # like every other call.
+        clearance = await clear_compute(
+            self._metering,
+            request,
+            model=self._model,
+            estimated_input_tokens=count_text(request.query),
+            at=started,
+        )
+        if not clearance.allowed:
+            return ()
+        try:
+            result = await self._embedder.embed_query(request.query)
+        except BaseException:
+            await asyncio.shield(conclude_vendor(self._metering, request, clearance, billed=True))
+            raise
         await charge_call(
             self._metering,
             request,
@@ -720,6 +735,7 @@ class VisualPageSource:
                 occurred_at=started,
                 input_tokens=result.input_tokens,
             ),
+            clearance=clearance,
         )
         silo = Silo(
             university_id=_as_uuid(request.university_id),

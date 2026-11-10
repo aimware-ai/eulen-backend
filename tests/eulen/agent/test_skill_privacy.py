@@ -57,7 +57,7 @@ async def test_a_shared_threads_catalog_keeps_the_platform_library_and_drops_the
     agent: AgentRuntime,
 ) -> None:
     user_id = await signed_in(api, identity, "shared-catalog")
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     mine, platform = await _skills(agent, user_id)
 
     async with agent.database.session() as session:
@@ -80,7 +80,7 @@ async def test_a_personal_skill_cannot_be_invoked_in_a_shared_thread(
     agent: AgentRuntime,
 ) -> None:
     user_id = await signed_in(api, identity, "shared-invocation")
-    await subscribe(user_id, Tier.PRO)
+    await subscribe(user_id, Tier.MAX)
     mine, platform = await _skills(agent, user_id)
 
     async with agent.database.session() as session:

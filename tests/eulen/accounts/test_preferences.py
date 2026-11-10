@@ -101,7 +101,7 @@ async def test_a_level_the_served_model_does_not_offer_is_invalid_not_aliased(
 ) -> None:
     """`medium` is what the previous ladder sent, and DeepSeek silently runs it as `high`: it
     is refused as invalid at every tier rather than stored or mapped onto a neighbour."""
-    await subscribe(student, Tier.PRO)
+    await subscribe(student, Tier.MAX)
 
     response = await _preferences(api, reasoning_default="medium")
 

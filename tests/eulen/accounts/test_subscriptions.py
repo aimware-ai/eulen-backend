@@ -273,7 +273,7 @@ async def test_identifiers_are_carried_forward_not_cleared_by_omission(
         await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -308,7 +308,7 @@ async def test_pause_keeps_the_tier(database: Database, student: uuid.UUID) -> N
         await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -318,7 +318,7 @@ async def test_pause_keeps_the_tier(database: Database, student: uuid.UUID) -> N
             session, student, reason=TransitionReason.PAYMENT_FAILED, at=at + timedelta(days=30)
         )
 
-    assert paused.tier is Tier.PRO
+    assert paused.tier is Tier.MAX
     assert paused.status is SubscriptionStatus.PAUSED
     assert effective_tier(paused) is Tier.IDLE
     assert is_dormant(paused) is True
@@ -339,7 +339,7 @@ async def test_downgrade_then_re_upgrade_restores_entitlements_exactly(
         original = await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -354,13 +354,13 @@ async def test_downgrade_then_re_upgrade_restores_entitlements_exactly(
     async with database.session() as session:
         dormant = await resolve(session, student)
     assert entitlements_for(dormant).council is False
-    assert dormant.tier is Tier.PRO  # nothing was rewritten
+    assert dormant.tier is Tier.MAX  # nothing was rewritten
 
     async with database.session() as session:
         resumed = await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.RENEWAL,
             at=at + timedelta(days=31),
@@ -390,7 +390,7 @@ async def test_nothing_is_deleted_in_between(database: Database, student: uuid.U
         await transition(
             session,
             student,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=at,
@@ -408,7 +408,7 @@ async def test_nothing_is_deleted_in_between(database: Database, student: uuid.U
         after = await resolve(session, student)
 
     assert (after.id, after.stripe_customer_id, after.stripe_subscription_id) == identity
-    assert after.tier is Tier.PRO
+    assert after.tier is Tier.MAX
 
 
 async def test_the_audit_trail_is_append_only(database: Database, student: uuid.UUID) -> None:
@@ -417,9 +417,9 @@ async def test_the_audit_trail_is_append_only(database: Database, student: uuid.
     at = datetime.now(UTC)
     moves = (
         (Tier.PLUS, SubscriptionStatus.ACTIVE, TransitionReason.CHECKOUT),
-        (Tier.PRO, SubscriptionStatus.ACTIVE, TransitionReason.UPGRADE),
-        (Tier.PRO, SubscriptionStatus.PAUSED, TransitionReason.CANCELLED),
-        (Tier.PRO, SubscriptionStatus.ACTIVE, TransitionReason.RENEWAL),
+        (Tier.MAX, SubscriptionStatus.ACTIVE, TransitionReason.UPGRADE),
+        (Tier.MAX, SubscriptionStatus.PAUSED, TransitionReason.CANCELLED),
+        (Tier.MAX, SubscriptionStatus.ACTIVE, TransitionReason.RENEWAL),
     )
     for index, (tier, status, reason) in enumerate(moves):
         async with database.session() as session:

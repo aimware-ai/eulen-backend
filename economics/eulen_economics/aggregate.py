@@ -58,9 +58,7 @@ def estimate_peak_concurrency(
     concurrent_sessions = (
         base_active_users * fraction_active_in_peak_window * seasonal_multiplier_at_peak
     )
-    required_tps = (
-        concurrent_sessions * avg_session_total_tokens
-    ) / avg_session_duration_seconds
+    required_tps = (concurrent_sessions * avg_session_total_tokens) / avg_session_duration_seconds
 
     within_capacity: bool | None = None
     utilization: float | None = None

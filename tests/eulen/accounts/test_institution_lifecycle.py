@@ -155,7 +155,7 @@ async def test_provisioning_records_the_term_on_every_seat_and_in_the_history(
     terms = contract(days=200)
     async with database.session() as session:
         provisioned = await provision(
-            session, **terms, name="Yarmouk University", tier=Tier.PRO, seats=3
+            session, **terms, name="Yarmouk University", tier=Tier.MAX, seats=3
         )
         institution_id = provisioned.institution.id
 
@@ -378,7 +378,7 @@ async def test_a_renewal_extends_every_seat_and_resumes_only_what_the_seat_cover
         await transition(
             session,
             personal,
-            tier=Tier.PRO,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),

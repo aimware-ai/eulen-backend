@@ -115,11 +115,11 @@ def test_the_pool_is_least_recently_used_and_falls_back() -> None:
     assert pool.take("idle").tier == "plus"
     assert pool.fallbacks == 1
     with pytest.raises(RuntimeError, match="seed more"):
-        pool.take("pro")
+        pool.take("max")
 
 
 def test_tiers_follow_their_shares_exactly() -> None:
-    tiers = tiers_for(100, {"idle": 1 / 3, "plus": 1 / 3, "pro": 1 / 3}, random.Random(0))
+    tiers = tiers_for(100, {"idle": 1 / 3, "plus": 1 / 3, "max": 1 / 3}, random.Random(0))
     counts = {tier.value: tiers.count(tier) for tier in set(tiers)}
     assert sorted(counts.values()) == [33, 33, 34]
 

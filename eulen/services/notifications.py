@@ -86,7 +86,7 @@ def approaching(remaining: Decimal, capacity: Decimal) -> bool:
     """Whether a window is close enough to empty to say so (§18.8).
 
     A **share** rather than an absolute, because §18.1's capacities differ by tier: twenty
-    credits left means something different on Idle than on Pro, and a fixed figure would
+    credits left means something different on Idle than on Max, and a fixed figure would
     warn one tier constantly and the other never.
 
     A capacity of zero is not "approaching" — it is a pool this tier does not have, and

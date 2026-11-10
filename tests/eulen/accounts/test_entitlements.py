@@ -48,7 +48,7 @@ def subscription(tier: Tier, status: SubscriptionStatus) -> Subscription:
 def test_tiers_are_compared_by_rank_not_alphabetically() -> None:
     """`rank` is the only correct comparison: that the names sort into the ladder today is an
     accident a fourth plan would break. This asserts the ladder §19.2 describes."""
-    assert Tier.IDLE.rank < Tier.PLUS.rank < Tier.PRO.rank
+    assert Tier.IDLE.rank < Tier.PLUS.rank < Tier.MAX.rank
 
 
 # -------------------------------------------------------------- the tier matrix ---
@@ -109,7 +109,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert plus.skills is SkillAccess.AGENT_CREATED
     assert plus.writer is WriterAccess.STRUCTURED
 
-    escape = MATRIX[Tier.PRO]
+    escape = MATRIX[Tier.MAX]
     assert escape.reasoning_ceiling is ReasoningCeiling.ALL
     assert escape.queue_priority is QueuePriority.HIGHEST
     assert escape.deep_research is DeepResearchAccess.FULL
@@ -143,7 +143,7 @@ def test_an_entitled_status_keeps_its_tier(tier: Tier, status: SubscriptionStatu
     assert is_dormant(subscription(tier, status)) is False
 
 
-@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO])
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.MAX])
 def test_a_paused_subscription_resolves_to_idle_without_losing_its_tier(tier: Tier) -> None:
     """§19.5's graceful pause, and §32.58's rule that dormancy is computed.
 
@@ -167,7 +167,7 @@ def test_past_due_is_still_entitled() -> None:
     """Stripe reports `past_due` while it is still retrying a card, which is a payment in
     progress rather than one that failed. Cutting a student off mid-essay for their
     bank's timing is a punishment for something they did not do."""
-    past_due = subscription(Tier.PRO, SubscriptionStatus.PAST_DUE)
+    past_due = subscription(Tier.MAX, SubscriptionStatus.PAST_DUE)
     assert entitlements_for(past_due).council is True
     assert is_dormant(past_due) is False
 
@@ -176,8 +176,8 @@ def test_an_institutional_seat_is_entitled_exactly_like_any_other_student() -> N
     """§19.6: a seat *is* a full Plus or Pro subscription, and every entitlement in
     §18 applies to an institutional student exactly as it does to anyone else on that
     tier. There is no institutional row in the matrix, and that absence is the rule."""
-    seat = subscription(Tier.PRO, SubscriptionStatus.INSTITUTIONAL)
-    assert entitlements_for(seat) is MATRIX[Tier.PRO]
+    seat = subscription(Tier.MAX, SubscriptionStatus.INSTITUTIONAL)
+    assert entitlements_for(seat) is MATRIX[Tier.MAX]
 
 
 # ------------------------------------------------------------------- action gates ---
@@ -186,7 +186,7 @@ def test_an_institutional_seat_is_entitled_exactly_like_any_other_student() -> N
 def test_deep_research_and_council_are_gated_and_everything_else_is_not() -> None:
     idle = MATRIX[Tier.IDLE]
     plus = MATRIX[Tier.PLUS]
-    escape = MATRIX[Tier.PRO]
+    escape = MATRIX[Tier.MAX]
 
     assert permits(idle, Action.DEEP_RESEARCH) is False
     assert permits(plus, Action.DEEP_RESEARCH) is True
@@ -230,7 +230,7 @@ def test_capacities_match_the_decided_values() -> None:
     expected = {
         Tier.IDLE: ((1500, 1500), (300, 300)),
         Tier.PLUS: ((225, 734), (37, 124)),
-        Tier.PRO: ((710, 2308), (93, 305)),
+        Tier.MAX: ((710, 2308), (93, 305)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():
         general = capacities_for(settings, tier, Pool.GENERAL)

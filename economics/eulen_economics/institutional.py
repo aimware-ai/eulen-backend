@@ -68,7 +68,9 @@ class InstitutionalDiscountSweep:
     max_defensible_discount: float | None  # highest swept discount that still clears the floor
 
 
-def _price_at_discount(config: EulenEconomicConfig, tier_name: str, discount: float) -> EulenEconomicConfig:
+def _price_at_discount(
+    config: EulenEconomicConfig, tier_name: str, discount: float
+) -> EulenEconomicConfig:
     tier = config.tiers[tier_name]
     new_price = tier.monthly_price_usd * (1.0 - discount)
     return config.with_tier_update(tier_name, monthly_price_usd=new_price)
@@ -90,8 +92,13 @@ def scenario_institutional_discount_sweep(
     for discount in discount_fractions:
         swept_config = _price_at_discount(config, tier_name, discount)
         sim = run_population_simulation(
-            swept_config, tier_name, n_users, simulated_days,
-            profile.distribution, profile.action_mix, seed=3003,
+            swept_config,
+            tier_name,
+            n_users,
+            simulated_days,
+            profile.distribution,
+            profile.action_mix,
+            seed=3003,
         )
         results.append(
             DiscountLevelResult(
@@ -105,7 +112,9 @@ def scenario_institutional_discount_sweep(
     # revenue), so the max defensible discount is simply the largest swept
     # value that still clears the floor -- computed from the results
     # regardless of the order `discount_fractions` was passed in.
-    qualifying = [r.discount_fraction for r in results if r.simulation.implied_margin >= margin_floor]
+    qualifying = [
+        r.discount_fraction for r in results if r.simulation.implied_margin >= margin_floor
+    ]
     max_defensible = max(qualifying) if qualifying else None
 
     return InstitutionalDiscountSweep(

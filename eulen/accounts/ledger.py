@@ -39,7 +39,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -1038,49 +1038,6 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
         await session.execute(delete(CallExposure).where(CallExposure.id == identifier))
     await session.flush()
     return len(rows)
-
-
-async def running_bound(
-    session: AsyncSession,
-    user_id: uuid.UUID,
-    *,
-    message_bound: Decimal,
-    retention_bound: Decimal,
-) -> Decimal:
-    """The most this student's unfinished actions can still cost (§32.107).
-
-    A message holds a prediction, so it is counted at its hard bound; every other action already
-    holds at its bound. A settled turn whose post-turn work has not been charged can still
-    spend its retention. No age filter: a row a dead process left behind is still unaccounted
-    money until the sweeper closes it.
-    """
-    rows = await session.execute(
-        select(
-            CreditLedgerEntry.action,
-            CreditLedgerEntry.held_credits,
-            CreditLedgerEntry.status,
-        ).where(
-            CreditLedgerEntry.user_id == user_id,
-            CreditLedgerEntry.from_overage.is_not(True),
-            or_(
-                CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
-                and_(
-                    CreditLedgerEntry.status == LedgerStatus.SETTLED,
-                    CreditLedgerEntry.retained_credits.is_not(None),
-                    CreditLedgerEntry.retention_closed_at.is_(None),
-                ),
-            ),
-        )
-    )
-    total = Decimal(0)
-    for action, held, entry_status in rows:
-        if entry_status is LedgerStatus.SETTLED:
-            total += retention_bound
-        elif action is Action.REASONING_MESSAGE:
-            total += max(held, message_bound)
-        else:
-            total += held
-    return total
 
 
 @dataclass(frozen=True, slots=True)

@@ -350,7 +350,7 @@ async def _group_reading(session: AsyncSession, owner: User, member: User) -> uu
         session,
         owner=owner,
         subscription=Subscription(
-            user_id=owner.id, tier=Tier.PRO, status=SubscriptionStatus.ACTIVE
+            user_id=owner.id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE
         ),
         name="Algorithms",
         max_owned=10,

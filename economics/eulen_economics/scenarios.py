@@ -171,12 +171,22 @@ def scenario_feature_eligibility(
     # the effect would be swamped by simulation noise at DEFAULT_N_USERS.
 
     with_result = run_population_simulation(
-        with_config, tier_name, n_users, simulated_days,
-        profile.distribution, profile.action_mix, seed=1001,
+        with_config,
+        tier_name,
+        n_users,
+        simulated_days,
+        profile.distribution,
+        profile.action_mix,
+        seed=1001,
     )
     without_result = run_population_simulation(
-        without_config, tier_name, n_users, simulated_days,
-        profile.distribution, profile.action_mix, seed=1001,
+        without_config,
+        tier_name,
+        n_users,
+        simulated_days,
+        profile.distribution,
+        profile.action_mix,
+        seed=1001,
     )
 
     margin_delta = without_result.implied_margin - with_result.implied_margin
@@ -288,10 +298,15 @@ def scenario_overage_markup_sweep(
         )
         results[multiplier] = {
             tier_name: run_population_simulation(
-                swept_config, tier_name, n_users, simulated_days,
-                profile.distribution, profile.action_mix, seed=2002,
+                swept_config,
+                tier_name,
+                n_users,
+                simulated_days,
+                profile.distribution,
+                profile.action_mix,
+                seed=2002,
             )
-            for tier_name in ("plus", "pro")
+            for tier_name in ("plus", "pro", "max")
         }
     return OverageMarkupScenario(
         price_multipliers=list(price_multipliers), results_by_multiplier=results
@@ -427,10 +442,14 @@ def scenario_institutional_discounts(
 ) -> InstitutionalDiscountScenario:
     return InstitutionalDiscountScenario(
         plus=scenario_institutional_discount_sweep(
-            config, "plus", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+            config,
+            "plus",
+            margin_floor=margin_floor,
+            n_users=n_users,
+            simulated_days=simulated_days,
         ),
         pro=scenario_institutional_discount_sweep(
-            config, "pro", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+            config, "max", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
         ),
     )
 
@@ -447,7 +466,7 @@ class FullScenarioSuite:
     usage_stress: UsageStressScenarios
     deep_research_on_plus: TierEligibilityScenario
     council_on_plus: TierEligibilityScenario
-    council_on_pro: TierEligibilityScenario
+    council_on_max: TierEligibilityScenario
     price_sensitivity: PriceSensitivityScenario
     overage_markup_sweep: OverageMarkupScenario
     web_search_cap_sweep: WebSearchCapSweep
@@ -468,7 +487,7 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
     usage_stress = scenario_usage_stress(cfg)
     deep_research_on_plus = scenario_feature_eligibility(cfg, "deep_research", "plus")
     council_on_plus = scenario_feature_eligibility(cfg, "council", "plus")
-    council_on_pro = scenario_feature_eligibility(cfg, "council", "pro")
+    council_on_max = scenario_feature_eligibility(cfg, "council", "max")
     price_sensitivity = scenario_price_sensitivity(cfg)
     overage_markup_sweep = scenario_overage_markup_sweep(cfg)
     web_search_cap_sweep = scenario_web_search_cap_sweep(cfg)
@@ -482,7 +501,7 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         usage_stress=usage_stress,
         deep_research_on_plus=deep_research_on_plus,
         council_on_plus=council_on_plus,
-        council_on_pro=council_on_pro,
+        council_on_max=council_on_max,
         price_sensitivity=price_sensitivity,
         overage_markup_sweep=overage_markup_sweep,
         web_search_cap_sweep=web_search_cap_sweep,

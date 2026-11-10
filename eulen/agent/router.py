@@ -122,7 +122,7 @@ async def start_deep_research(
 
     In a shared thread that is the creator and any `contributor` or owner of its group,
     and the run is entirely theirs (§16.5): it is gated and reserved against *their*
-    entitlements and windows — a Plus participant cannot start a Pro-sized run in
+    entitlements and windows — a Plus participant cannot start a Max-sized run in
     someone else's thread — and its report is authored by them."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -441,7 +441,7 @@ async def list_council(
     response or a `COUNCIL_READY` notification (`council.py`), and neither is a way to find one
     again — so before this the only index of their own questions was their memory of them.
 
-    **Not gated on the Council entitlement.** §13.5 makes the *surface* Pro-exclusive and §19.5
+    **Not gated on the Council entitlement.** §13.5 makes the *surface* Max-exclusive and §19.5
     makes a downgraded student's access dormant rather than destructive — "nothing is lost" — and
     `GET /v1/council/sessions/{id}` already lets them read a session they posed. A list that
     answered `not entitled` to the student who asked the questions would be the one reading of

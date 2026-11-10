@@ -314,7 +314,7 @@ async def test_a_personal_plan_that_ends_hands_the_student_back_to_their_seat(
     """The student redeemed a key while paying for Plus; the seat — Pro, still paid for
     — waited behind the plan. The plan ends, and the seat covers them instead of a pause,
     dated to the seat's own term (§32.101)."""
-    _, keys = await _institution(database, tier=Tier.PRO)
+    _, keys = await _institution(database, tier=Tier.MAX)
     await _on_personal_plan(database, student)
     seat_id = await _hold_behind_plan(database, student, keys[0])
 
@@ -323,7 +323,7 @@ async def test_a_personal_plan_that_ends_hands_the_student_back_to_their_seat(
     )
 
     tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.PRO, SubscriptionStatus.INSTITUTIONAL)
+    assert (tier, status) == (Tier.MAX, SubscriptionStatus.INSTITUTIONAL)
     assert period_end == await _paid_through(database, seat_id)
     assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_RESUMED
 
@@ -332,7 +332,7 @@ async def test_a_personal_plan_that_ends_after_the_seat_did_is_paused(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
     """A seat past its own paid-through date covers nobody: the ordinary §19.5 pause."""
-    _, keys = await _institution(database, tier=Tier.PRO)
+    _, keys = await _institution(database, tier=Tier.MAX)
     await _on_personal_plan(database, student)
     seat_id = await _hold_behind_plan(database, student, keys[0])
     await _expire(database, seat_id)
@@ -351,7 +351,7 @@ async def test_a_cancelled_personal_plan_hands_the_student_back_to_their_seat_to
 ) -> None:
     """Stripe also reports an ended plan as an update with a terminal status. It is the same
     fact, so it has the same answer — the seat, not a pause."""
-    _, keys = await _institution(database, tier=Tier.PRO)
+    _, keys = await _institution(database, tier=Tier.MAX)
     await _on_personal_plan(database, student)
     seat_id = await _hold_behind_plan(database, student, keys[0])
 
@@ -364,7 +364,7 @@ async def test_a_cancelled_personal_plan_hands_the_student_back_to_their_seat_to
     )
 
     tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.PRO, SubscriptionStatus.INSTITUTIONAL)
+    assert (tier, status) == (Tier.MAX, SubscriptionStatus.INSTITUTIONAL)
     assert period_end == await _paid_through(database, seat_id)
     assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_RESUMED
 

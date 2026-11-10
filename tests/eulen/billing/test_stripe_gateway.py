@@ -65,7 +65,7 @@ def test_a_monthly_price_is_restated_per_day_over_thirty_days() -> None:
 def test_an_annual_price_is_restated_over_a_year() -> None:
     price = Price(
         price_id="price_pro_year",
-        tier=Tier.PRO,
+        tier=Tier.MAX,
         interval=BillingInterval.YEAR,
         amount_usd=Decimal("288.00"),
         currency="USD",
@@ -79,7 +79,7 @@ def test_the_daily_equivalent_never_rounds_down_into_a_cheaper_claim() -> None:
     must not present as one."""
     price = Price(
         price_id="price_pro_month",
-        tier=Tier.PRO,
+        tier=Tier.MAX,
         interval=BillingInterval.MONTH,
         amount_usd=Decimal("30.15"),
         currency="USD",
@@ -157,14 +157,14 @@ def test_only_configured_prices_appear_in_the_catalogue() -> None:
     settings = load_settings(Environment.TEST).model_copy(
         update={
             "stripe_price_plus_month": "price_mm",
-            "stripe_price_escape_year": "price_ey",
+            "stripe_price_max_year": "price_ey",
         }
     )
     built = build_stripe_gateway(settings, RedisConnection(settings))
 
     assert set(built.catalogue) == {
         PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id="price_mm"),
-        PriceRef(tier=Tier.PRO, interval=BillingInterval.YEAR, price_id="price_ey"),
+        PriceRef(tier=Tier.MAX, interval=BillingInterval.YEAR, price_id="price_ey"),
     }
     assert built.price_ref_for(Tier.PLUS, BillingInterval.MONTH) is not None
     assert built.price_ref_for(Tier.PLUS, BillingInterval.YEAR) is None
@@ -178,8 +178,8 @@ def test_idle_has_no_price() -> None:
         update={
             "stripe_price_plus_month": "price_mm",
             "stripe_price_plus_year": "price_my",
-            "stripe_price_escape_month": "price_em",
-            "stripe_price_escape_year": "price_ey",
+            "stripe_price_max_month": "price_em",
+            "stripe_price_max_year": "price_ey",
         }
     )
     built = build_stripe_gateway(settings, RedisConnection(settings))

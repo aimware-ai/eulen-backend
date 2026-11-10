@@ -49,12 +49,14 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
 
+from eulen.accounts.credits import CallClearance
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
+from eulen.inference.tokens import count_text
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import elapsed_ms
 
@@ -62,7 +64,28 @@ Charge = Callable[[ModelCall], Awaitable[None]]
 """Where one billed rerank receipt is charged: the requesting action's ledger, normally
 `eulen.knowledge.charging.charge_call` bound to the request."""
 
+
+@runtime_checkable
+class ClearingCharge(Protocol):
+    """A `Charge` that also clears each request against the student's ceiling first (§32.108)."""
+
+    async def __call__(self, call: ModelCall) -> None: ...
+
+    async def clear(
+        self, *, model: str, estimated_input_tokens: int, at: datetime
+    ) -> CallClearance: ...
+
+    async def conclude(self, clearance: CallClearance, *, billed: bool) -> None: ...
+
+
 logger = logging.getLogger(__name__)
+
+
+class _Ceiling:
+    """The answer of a rerank that the student's ceiling would not let leave."""
+
+
+CEILING: Final = _Ceiling()
 
 RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
 """Transient rerank statuses worth a retry — `VisualEmbeddingClient`'s own set, because it is
@@ -280,6 +303,9 @@ class HostedReranker:
         if scores is None:
             self._record(len(passages), started, "degraded:contract")
             return tuple(passages)
+        if isinstance(scores, _Ceiling):
+            self._record(len(passages), started, "degraded:ceiling")
+            return tuple(passages)
         ordered, input_tokens = scores
         self._record(len(passages), started, "reordered", input_tokens=input_tokens)
         return ordered
@@ -298,8 +324,9 @@ class HostedReranker:
 
     async def _score(
         self, query: str, passages: Sequence[Passage], charge: Charge | None, *, timeout: float
-    ) -> tuple[tuple[Passage, ...], int | None] | None:
-        """The scores, mapped back onto `passages`, or `None` where the body is unusable.
+    ) -> tuple[tuple[Passage, ...], int | None] | _Ceiling | None:
+        """The scores, mapped back onto `passages`, or `None` where the body is unusable, or
+        `CEILING` where the call would not fit the student's ceiling and was never made.
 
         `None` rather than an exception for a well-formed-HTTP-but-wrong-body response, so the
         caller records it as a contract failure rather than a transport one.
@@ -317,24 +344,51 @@ class HostedReranker:
         # nobody, whoever asked.
         recorder = None if self.record is None else (charge or self.record)
 
+        clearing = charge if isinstance(charge, ClearingCharge) and self.record else None
+        # A hedged attempt can be billed twice, so that is what each one is cleared for.
+        sends = 2 if self.hedge_seconds is not None and self.hedge_seconds < timeout else 1
+        estimate = sends * (count_text(query) + sum(count_text(p.text) for p in passages))
+
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
             if attempt > 1 and self.allowed is not None and await self.allowed() is not None:
                 return None
             occurred_at = datetime.now(UTC)
+            clearance = (
+                None
+                if clearing is None
+                else await clearing.clear(
+                    model=self.model, estimated_input_tokens=estimate, at=occurred_at
+                )
+            )
+            if clearance is not None and not clearance.allowed:
+                return CEILING
             try:
                 response, also_completed = await self._post(
                     route, {"Authorization": f"Bearer {key}"}, body, timeout
                 )
-            except httpx2.TimeoutException as error:
-                raise TimeoutError from error
-            except httpx2.HTTPError as error:
-                raise RuntimeError(f"The hosted rerank call failed: {error}") from error
+            except BaseException as error:
+                # It may have been answered and billed with nobody left to read the receipt.
+                if clearing is not None and clearance is not None:
+                    await asyncio.shield(clearing.conclude(clearance, billed=True))
+                if isinstance(error, httpx2.TimeoutException):
+                    raise TimeoutError from error
+                if isinstance(error, httpx2.HTTPError):
+                    raise RuntimeError(f"The hosted rerank call failed: {error}") from error
+                raise
 
             # Every response that completed was billed, the one used and any duplicate that
             # finished beside it, so each receipt is charged.
-            for completed in (response, *also_completed):
+            receipts = [
                 await self._charge(completed, recorder, occurred_at)
+                for completed in (response, *also_completed)
+            ]
+            if clearing is not None and clearance is not None:
+                await clearing.conclude(
+                    clearance,
+                    # An error status bills nothing; an answer that hid its bill may have.
+                    billed=response.status_code == 200 and not all(receipts),
+                )
 
             if response.status_code == 200:
                 return _ordered(response.json(), passages)
@@ -412,14 +466,15 @@ class HostedReranker:
         response: httpx2.Response,
         recorder: Callable[[ModelCall], Awaitable[None]] | None,
         occurred_at: datetime,
-    ) -> None:
-        """Charge one response's billed receipt to `recorder`, if this route bills.
+    ) -> bool:
+        """Charge one response's billed receipt to `recorder`, if this route bills. Returns
+        whether its bill was known.
 
         Shielded once started: a receipt the provider returned is a cost Eulen incurred, and a
         cancellation arriving mid-write must not leave it unrecorded.
         """
         if recorder is None:
-            return
+            return True
         try:
             receipt = response.json()
         except ValueError:
@@ -441,11 +496,12 @@ class HostedReranker:
             except asyncio.CancelledError:
                 await recording
                 raise
-        else:
-            logger.warning(
-                "Hosted rerank cost unverified: provider usage unavailable",
-                extra={"reranker_model": self.model, "reranker_status": response.status_code},
-            )
+            return True
+        logger.warning(
+            "Hosted rerank cost unverified: provider usage unavailable",
+            extra={"reranker_model": self.model, "reranker_status": response.status_code},
+        )
+        return False
 
     async def aclose(self) -> None:
         """Release the connection pool this client opened for itself, if any.
@@ -711,11 +767,13 @@ def build(
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
+    "CEILING",
     "DEADLINE_MARGIN_SECONDS",
     "MINIMUM_RERANK_SECONDS",
     "ORDERED_OUTCOMES",
     "RETRYABLE_STATUSES",
     "Charge",
+    "ClearingCharge",
     "CrossEncoderReranker",
     "HostedReranker",
     "NoReranker",

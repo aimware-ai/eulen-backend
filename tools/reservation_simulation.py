@@ -147,7 +147,7 @@ def per_action_trial(
 
 def _settings_at(settings: AppSettings, annual: int, monthly: int) -> AppSettings:
     return settings.model_copy(
-        update={"plan_price_pro_year_usd": annual, "plan_price_pro_month_usd": monthly}
+        update={"plan_price_max_year_usd": annual, "plan_price_max_month_usd": monthly}
     )
 
 
@@ -161,10 +161,10 @@ def report() -> dict[str, Any]:
     )
     plans = {
         "Plus, today ($200/yr)": (settings, Tier.PLUS),
-        "Pro, today ($600/yr)": (settings, Tier.PRO),
-        "At $89/yr": (_settings_at(settings, 89, 9), Tier.PRO),
-        "At $179/yr": (_settings_at(settings, 179, 19), Tier.PRO),
-        "At $359/yr": (_settings_at(settings, 359, 39), Tier.PRO),
+        "Pro, today ($600/yr)": (settings, Tier.MAX),
+        "At $89/yr": (_settings_at(settings, 89, 9), Tier.MAX),
+        "At $179/yr": (_settings_at(settings, 179, 19), Tier.MAX),
+        "At $359/yr": (_settings_at(settings, 359, 39), Tier.MAX),
     }
     results: dict[str, Any] = {}
     for name, (configured, tier) in plans.items():

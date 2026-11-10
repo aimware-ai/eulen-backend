@@ -146,7 +146,7 @@ async def test_a_vendor_call_that_reported_nothing_counts_only_if_it_may_have_be
     )
     assert clearance.exposure is not None
 
-    await metering.conclude_vendor_call(
+    await metering.conclude_call(
         reservation_id=reservation.id, exposure=clearance.exposure, billed=billed
     )
 
@@ -186,22 +186,33 @@ async def test_a_charged_vendor_call_replaces_its_clearance(
     assert await exposures(database, student) == 0
 
 
-async def test_room_is_kept_under_the_ceiling_for_what_no_check_precedes(
-    metering: CreditService, student: uuid.UUID
+async def test_an_embedding_past_the_ceiling_is_refused_and_one_that_fits_is_counted(
+    metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    subscription = plan(student)
-    bare = cap(metering, subscription.tier, now)
-    settings = metering.settings.model_copy(update={"embedding_model": "qwen/qwen3-embedding-4b"})
-    keeping = object.__new__(CreditService)
-    keeping._settings = settings
-    keeping._meter = metering.meter
+    subscription = await stored_plan(database, student)
+    reservation = await opened(metering, subscription, now)
+    await spent(database, student, cap(metering, subscription.tier, now) - Decimal(1), at=now)
 
-    kept = bare - keeping._ceiling_credits(subscription, now)
+    fits = await metering.open_compute_call(
+        user_id=student,
+        reservation_id=reservation.id,
+        model=CHAT_MODEL,
+        estimated_input_tokens=100,
+        now=now,
+    )
+    assert fits.allowed
+    assert fits.exposure is not None
 
-    # Three actions, three embeddings each, of 32,768 tokens at the 1.25 tolerance, at most 2.2e-8
-    # dollars a token: under eight credits, and over nothing.
-    assert Decimal(0) < kept < Decimal(8)
+    past = await metering.open_compute_call(
+        user_id=student,
+        reservation_id=reservation.id,
+        model=CHAT_MODEL,
+        estimated_input_tokens=10_000_000,
+        now=now,
+    )
+    assert not past.allowed
+    assert await exposures(database, student) == 1
 
 
 # --------------------------------------------------------------- what a commitment is ---
@@ -522,29 +533,6 @@ async def test_an_overrun_purchased_credits_could_not_cover_counts(
     assert await committed(database, student, now) == Decimal(7)
 
 
-async def test_a_settled_turn_with_an_open_retention_is_still_counted_for_idle(
-    database: Database, student: uuid.UUID
-) -> None:
-    """`settle` writes `retention_charged_credits = 0`, so a test for null never matched."""
-    reservation = uuid.uuid4()
-    async with database.session() as session:
-        session.add(
-            _row(
-                student,
-                reservation,
-                status=LedgerStatus.SETTLED,
-                settled_at=datetime.now(UTC),
-                retained_credits=Decimal(5),
-                retention_charged_credits=Decimal(0),
-            )
-        )
-        running = await ledger.running_bound(
-            session, student, message_bound=Decimal(1000), retention_bound=Decimal(471)
-        )
-
-    assert running == Decimal(471)
-
-
 # ------------------------------------------------------------------ the invariant ---
 
 
@@ -587,7 +575,7 @@ async def test_no_sequence_of_calls_can_cross_the_ceiling(
                     resolved=(exposure,),
                 )
             else:
-                await metering.conclude_vendor_call(
+                await metering.conclude_call(
                     reservation_id=reservation.id,
                     exposure=exposure,
                     billed=outcome == "may have been billed",

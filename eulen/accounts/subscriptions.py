@@ -15,7 +15,7 @@ everything back up exactly where it was.
 
 **Dormancy is computed at use time, never materialised** (§32.58). No job here deletes
 or rewrites a student's scheduled tasks, skills or Council access on downgrade. A paused
-Pro subscriber's agent tasks stay in the database untouched; what changes is that
+Max subscriber's agent tasks stay in the database untouched; what changes is that
 `entitlements.py` resolves them as dormant when something asks. That is what makes a
 resume exact rather than approximately restored, and it is why `pause` below writes one
 column and one append-only row and nothing else.
@@ -62,6 +62,7 @@ class Tier(StrEnum):
     IDLE = "idle"
     PLUS = "plus"
     PRO = "pro"
+    MAX = "max"
 
     @property
     def rank(self) -> int:
@@ -69,7 +70,7 @@ class Tier(StrEnum):
         return _TIER_ORDER.index(self)
 
 
-_TIER_ORDER: tuple[Tier, ...] = (Tier.IDLE, Tier.PLUS, Tier.PRO)
+_TIER_ORDER: tuple[Tier, ...] = (Tier.IDLE, Tier.PLUS, Tier.PRO, Tier.MAX)
 """The ladder, least entitled first. Declared after the enum because `rank` reads it."""
 
 DEFAULT_TIER = Tier.IDLE
@@ -98,8 +99,16 @@ def plan_price_usd(settings: AppSettings, tier: Tier, interval: BillingInterval)
         (Tier.PLUS, BillingInterval.YEAR): settings.plan_price_plus_year_usd,
         (Tier.PRO, BillingInterval.MONTH): settings.plan_price_pro_month_usd,
         (Tier.PRO, BillingInterval.YEAR): settings.plan_price_pro_year_usd,
+        (Tier.MAX, BillingInterval.MONTH): settings.plan_price_max_month_usd,
+        (Tier.MAX, BillingInterval.YEAR): settings.plan_price_max_year_usd,
     }
     return Decimal(str(prices[(tier, interval)]))
+
+
+def annual_discount(settings: AppSettings, tier: Tier) -> Decimal:
+    """What paying yearly saves against twelve monthly payments, as a fraction of those."""
+    twelve_months = plan_price_usd(settings, tier, BillingInterval.MONTH) * 12
+    return (twelve_months - plan_price_usd(settings, tier, BillingInterval.YEAR)) / twelve_months
 
 
 class SubscriptionStatus(StrEnum):
