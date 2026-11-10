@@ -173,7 +173,7 @@ async def test_only_the_hash_is_stored(database: Database) -> None:
 async def test_an_idle_institution_is_refused(database: Database) -> None:
     """§19.6: a seat is a Plus or Pro subscription. A free seat is not a licence."""
     async with database.session() as session:
-        with pytest.raises(ValueError, match="Plus or Pro"):
+        with pytest.raises(ValueError, match="Plus, Pro or Max"):
             await provision(session, **contract(), name="Free U", tier=Tier.IDLE, seats=5)
 
 
