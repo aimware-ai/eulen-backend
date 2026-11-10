@@ -415,6 +415,36 @@ async def test_the_rerank_case_reports_timing_and_what_it_billed(tmp_path: Path)
     assert len(provider.requests) == 2 * probe.RERANK_CALLS
 
 
+async def test_the_data_policy_case_asks_every_route_under_every_policy(tmp_path: Path) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if body["provider"].get("data_collection") == "not-a-policy":
+            return httpx.Response(400, json={"error": {"message": "invalid"}})
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        report = await probe.run(
+            client,
+            out=tmp_path,
+            budget=Decimal(1),
+            cases=["data_policy"],
+            deepseek_key=KEY,
+            gateway_key=KEY,
+            corpus=CORPUS,
+            scenarios=[("a question", Language.EN)],
+            sleep=immediate,
+        )
+
+    assert len(sent) == len(probe.POLICY_ROUTES) * len(probe.DATA_POLICIES)
+    for route in probe.POLICY_ROUTES:
+        outcome = report["data_policy"][route]
+        assert outcome["no_retention_or_training"]["status"] == 200
+        assert outcome["invalid_control"]["status"] == 400
+
+
 async def test_each_paid_call_is_filed_in_the_spend_register(tmp_path: Path) -> None:
     """§18.9 Group D spend that reaches only a run's own report is not in the register."""
 

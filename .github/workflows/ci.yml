@@ -151,7 +151,8 @@ on:
       reservation_probe:
         description: >-
           Measure what the provider does that the 31-day cost ceiling rests on: comma-separated
-          cases from contract, disconnect, council, gateway (eval/reservations/PROTOCOL.md).
+          cases from contract, disconnect, council, gateway, embedding, rerank, data_policy
+          (eval/reservations/PROTOCOL.md).
           Spends provider credit up to reservation_budget_usd, so it is never implied by a push.
         required: false
         default: ""

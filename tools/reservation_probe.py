@@ -74,6 +74,7 @@ OPENROUTER: Final = "https://openrouter.ai/api/v1"
 CHAT_MODEL: Final = "deepseek-flash"
 EMBEDDING_MODEL: Final = "qwen/qwen3-embedding-4b"
 RERANK_MODEL: Final = "cohere/rerank-5-fast"
+PAGE_EMBEDDING_MODEL: Final = "cohere/embed-5-fast"
 ALLOWED_HOSTS: Final = frozenset({"api.deepseek.com", "openrouter.ai"})
 
 LEVELS: Final = ("none", "low", "high", "max")
@@ -873,7 +874,78 @@ async def rerank(probe: Probe, corpus: Path) -> dict[str, Any]:
     }
 
 
-CASES: Final = ("contract", "disconnect", "council", "gateway", "embedding", "rerank")
+DATA_POLICIES: Final[dict[str, dict[str, Any]]] = {
+    "no_retention_or_training": {"data_collection": "deny"},
+    "zero_data_retention": {"zdr": True},
+    "invalid_control": {"data_collection": "not-a-policy"},
+}
+"""What each gateway route is asked to honour. The invalid one says whether the route reads the
+field at all: a route that ignored it would answer all three alike."""
+
+POLICY_ROUTES: Final[dict[str, tuple[str, dict[str, Any]]]] = {
+    "text_embedding": (
+        "/embeddings",
+        {"model": EMBEDDING_MODEL, "input": ["a short sentence"], "dimensions": 1024},
+    ),
+    "page_embedding": (
+        "/embeddings",
+        {
+            "model": PAGE_EMBEDDING_MODEL,
+            "input": [{"content": [{"type": "text", "text": "a short sentence"}]}],
+            "input_type": "search_query",
+            "encoding_format": "float",
+            "dimensions": 2048,
+        },
+    ),
+    "rerank": (
+        "/rerank",
+        {"model": RERANK_MODEL, "query": "a question", "documents": ["one", "two"], "top_n": 2},
+    ),
+}
+
+POLICY_CALL_BOUND_USD: Final = Decimal("0.0002")
+"""Far above what one of these few-token calls can cost, and what each is held at."""
+
+
+async def data_policy(probe: Probe) -> dict[str, Any]:
+    """Whether each gateway route answers when a provider may not keep or train on what it reads.
+
+    Student questions, passages and book pages go through these routes. Vectors are not kept.
+    """
+    if probe.gateway_key is None:
+        raise ValueError("The data_policy case needs a gateway key.")
+    found: dict[str, dict[str, Any]] = {}
+    for route_name, (path, body) in POLICY_ROUTES.items():
+        found[route_name] = {}
+        for policy_name, policy in DATA_POLICIES.items():
+            probe.spend.hold(POLICY_CALL_BOUND_USD)
+            response = await probe.client.post(
+                probe._url(OPENROUTER, path),
+                headers=probe._headers(probe.gateway_key),
+                json={**body, "provider": policy},
+            )
+            payload = response.json()
+            error = payload.get("error") if isinstance(payload, dict) else None
+            probe.journal.write(
+                "response",
+                case=f"data_policy:{route_name}:{policy_name}",
+                status=response.status_code,
+                error=error,
+            )
+            probe.spend.settle(POLICY_CALL_BOUND_USD, POLICY_CALL_BOUND_USD)
+            found[route_name][policy_name] = {"status": response.status_code, "error": error}
+    return found
+
+
+CASES: Final = (
+    "contract",
+    "disconnect",
+    "council",
+    "gateway",
+    "embedding",
+    "rerank",
+    "data_policy",
+)
 
 
 async def run(
@@ -928,6 +1000,8 @@ async def run(
                 report["rerank"] = await rerank(probe, corpus)
             elif case == "gateway":
                 report["gateway"] = await gateway(probe)
+            elif case == "data_policy":
+                report["data_policy"] = await data_policy(probe)
     finally:
         report["held_at_end_usd"] = str(spend.held)
         (out / "report.json").write_text(
