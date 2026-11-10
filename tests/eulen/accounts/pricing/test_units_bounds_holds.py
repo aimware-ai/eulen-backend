@@ -149,14 +149,14 @@ def test_the_shipped_calibration_record_still_loads() -> None:
 
 
 def test_the_served_model_is_held_from_its_own_measured_record() -> None:
-    """Measured on the served route on 2026-11-09 at every level the product offers (§32.108).
+    """Measured on the served route on 2026-11-10 at every level the product offers (§32.109).
     A model with no record still has no calibration."""
     served = calibration_for(CHAT)
     assert served is not None
     assert served.key == CHAT
     assert set(served.turns) == set(reasoning_levels(load_settings(Environment.TEST)).levels)
-    assert all(len(shapes) == 54 for shapes in served.turns.values())
-    assert len(served.post_turn) == 216
+    assert all(len(shapes) == 108 for shapes in served.turns.values())
+    assert len(served.post_turn) == 432
     assert calibration_for(ModelKey("deepseek", "a-later-model", "standard")) is None
 
 

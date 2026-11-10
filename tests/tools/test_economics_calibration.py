@@ -819,9 +819,8 @@ def test_the_declared_configuration_is_the_configuration_the_record_carries() ->
         "embedding_model",
         "web_search_provider",
     }
-    # Unset by declaration rather than by omission: neither is enabled until it is
-    # re-evaluated, and an empty value would reach the settings as "" rather than as unset.
-    assert not {"visual_embedding_model", "retrieval_reranker_model"} & set(declared)
+    # Both retrieval stages are served since their activation (§32.109), so the record carries them.
+    assert {"visual_embedding_model", "retrieval_reranker_model"} <= set(declared)
     # The secrets are exactly the ones deliberately absent: they decide who may call, not
     # how many tokens a turn sends, and a record must never carry one.
     assert not {"inference_api_key", "model_gateway_api_key", "web_search_api_key"} & set(declared)

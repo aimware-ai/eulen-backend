@@ -29,12 +29,5 @@
     "and the surface recomputed from that revision's module must equal the one the tree's module",
     "produces now."
   ],
-  "modules": {
-    "eulen/agent/council.py": {
-      "measured": "7039a924635d5379ddb5273873ba25603dd6e398589d00dd7b8953247cac3ed3",
-      "current": "24325f8a6f339e8d91ed45a2151c52f05cd630e744ea2de12133a41d1b599e63",
-      "commit": "f2dc3e25cc732562308265559925e9d698a0dff8",
-      "surface": "44d30a05271d1555eeede8c2b59e06e84dcf36c8b61780154f7eadc8f27e3734"
-    }
-  }
+  "modules": {}
 }
