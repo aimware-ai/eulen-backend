@@ -14,10 +14,10 @@
     "en",
     "ar"
   ],
-  "scenarios": 9,
-  "units": 72,
-  "turns_indexed": 216,
-  "calls_collected": 1199,
+  "scenarios": 18,
+  "units": 13,
+  "turns_indexed": 39,
+  "calls_collected": 235,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -25,10 +25,10 @@
   "service_tier": "standard",
   "model": "deepseek-flash",
   "revision": {
-    "commit": "9aa36cf35ef5b1bfb62742c6360daa2dc8771e34",
+    "commit": "32d464989cfc6f0300cec37b0895e209df009967",
     "dirty": true
   },
-  "run": "42558779244",
+  "run": "42803595322",
   "inputs": {
     "configuration": {
       "provider": "deepseek",
@@ -56,17 +56,17 @@
       "ingestion_chunk_characters": 1400,
       "ingestion_chunk_overlap_characters": 150,
       "embedding_model": "qwen/qwen3-embedding-4b",
-      "visual_embedding_model": null,
-      "retrieval_reranker_model": null
+      "visual_embedding_model": "cohere/embed-5-fast",
+      "retrieval_reranker_model": "cohere/rerank-5-fast"
     },
     "modules": [
       {
         "path": "eulen/agent/council.py",
-        "sha256": "7039a924635d5379ddb5273873ba25603dd6e398589d00dd7b8953247cac3ed3"
+        "sha256": "bb47d5487bcf006a6a1f96d2c4962ced86df4b509a7efd0a483da5d8552a1a37"
       },
       {
         "path": "eulen/agent/deep_research.py",
-        "sha256": "f0a6f0d1777814568f5d726dedd401eaf6b62f6757c2072b1c0fdd64f4e81e42"
+        "sha256": "3e876b442b56f243b2c358c762fae7392b6e0fe4bb92974c5f702fd474f88c2e"
       },
       {
         "path": "eulen/agent/research_tools.py",
@@ -74,11 +74,11 @@
       },
       {
         "path": "eulen/agent/skills.py",
-        "sha256": "bf52c17a7e63ce05878e7e4312861e6e8326fd88adfb56f30eabf046b2814433"
+        "sha256": "82cbbb3fab04739d8634c0c26d830a70d7f71f4456dd59653784fcde35ac7830"
       },
       {
         "path": "eulen/agent/tasks.py",
-        "sha256": "7e466ab8fe13f08fed4b6de72bdb00337ce76fce5f23c240a1fc3bcf5aaab833"
+        "sha256": "fc2037981e9ad534bee928e99886dd1db642e5db63062dc329e6162af1855252"
       },
       {
         "path": "eulen/agent/toolloop.py",
@@ -146,15 +146,15 @@
       },
       {
         "path": "eulen/retention/recap.py",
-        "sha256": "f3b598b05108fdc757d8483fa2f8753123e205bbfc48c6ee91ba5a6097ad921f"
+        "sha256": "ba6f8ee1dca01f008c10b77cab79e51aa45d0930253760a544c3aaaed6246c44"
       },
       {
         "path": "eulen/workspace/card_generation.py",
-        "sha256": "2cb9bf7d27a22efd7561ef272a8b8f4aae9bd0c8b8cb1ccdf465fe5e106406be"
+        "sha256": "8c50f2a71a09cfbb3d53b1146d60d1f6233d8bd3c67ba1b582c400fbfc8ef253"
       },
       {
         "path": "eulen/workspace/drafting.py",
-        "sha256": "64e0d2e30e140cfaf114258d467c305bcbebf883cd3cdd8328233a787c99463d"
+        "sha256": "1583e85455a264de29843dbeaee1e1d158a9255cfd55fdf341ceb33aab0b457b"
       }
     ]
   },
