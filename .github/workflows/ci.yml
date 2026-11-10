@@ -177,7 +177,7 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, rerank, pixel]
+        options: [none, rerank, pixel, all]
       activation_budget_usd:
         description: The approved hard cap for a retrieval_activation run, in US dollars.
         required: false
@@ -1375,7 +1375,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
       - name: Measure the reranker
-        if: ${{ inputs.retrieval_activation == 'rerank' }}
+        if: ${{ inputs.retrieval_activation == 'rerank' || inputs.retrieval_activation == 'all' }}
         env:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           BUDGET: ${{ inputs.activation_budget_usd }}
@@ -1384,19 +1384,23 @@ jobs:
             python -m tools.retrieval_activation \
             --out "eval/reservations/activation/rerank-${GITHUB_RUN_ID}" --budget-usd "$BUDGET"
       - name: Install a browser for the corpus
-        if: ${{ inputs.retrieval_activation == 'pixel' }}
+        if: ${{ inputs.retrieval_activation == 'pixel' || inputs.retrieval_activation == 'all' }}
         run: uv run --frozen playwright install --with-deps chromium
       - name: Rebuild the confirmatory corpus and measure the page embedder
-        if: ${{ inputs.retrieval_activation == 'pixel' }}
+        if: ${{ inputs.retrieval_activation == 'pixel' || inputs.retrieval_activation == 'all' }}
         env:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+          BUDGET: ${{ inputs.activation_budget_usd }}
         run: |
           uv run --frozen python -m tools.pixel_corpus --out eval/pixel/confirmatory-v1 \
             --vidore-documents confirmatory --exclude-manifest eval/pixel/books-v1/manifest.json \
             --browser-channel ""
           uv run --frozen --env-file eval/economics/calibration.env python -m tools.pixel_retrieval \
-            --corpus eval/pixel/confirmatory-v1 \
+            --corpus eval/pixel/confirmatory-v1 --budget-usd "$BUDGET" \
             --out "eval/reservations/activation/pixel-${GITHUB_RUN_ID}.json"
+          uv run --frozen python -m tools.pixel_retrieval_confirmatory_decision \
+            --report "eval/reservations/activation/pixel-${GITHUB_RUN_ID}.json" \
+            --out "eval/reservations/activation/pixel-decision-${GITHUB_RUN_ID}.json"
       - name: Preserve the evidence
         if: ${{ always() }}
         run: |

@@ -84,6 +84,7 @@ EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
 
 VISUAL_MODEL: Final = "cohere/embed-5-fast"
+VISUAL_USD_PER_TOKEN: Final = Decimal("0.422") / Decimal(1_000_000)
 VISUAL_ROUTE: Final = "https://openrouter.ai/api/v1/embeddings"
 """The gateway's embeddings route, which takes a page as one multimodal input."""
 
@@ -737,6 +738,8 @@ class VisualClient:
     tally: Tally = field(default_factory=Tally)
     latencies: list[float] = field(default_factory=list)
     gate: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(CONCURRENCY))
+    budget_usd: Decimal | None = None
+    billed_tokens: int = 0
 
     async def embed(self, message: dict[str, Any], *, attempts: int = 4) -> np.ndarray:
         from tools.spend import Usage as SpendUsage
@@ -770,6 +773,10 @@ class VisualClient:
                         purpose=ComputePurpose.EMBEDDING,
                         model=VISUAL_MODEL,
                     )
+                    self.billed_tokens += tokens
+                    spent = VISUAL_USD_PER_TOKEN * self.billed_tokens
+                    if self.budget_usd is not None and spent > self.budget_usd:
+                        raise RuntimeError(f"Spent ${spent}, past the ${self.budget_usd} cap.")
                     [item] = body["data"]
                     if type(item.get("index")) is not int or item["index"] != 0:
                         raise ValueError("Visual evaluation requires the original input index.")
@@ -919,7 +926,7 @@ def decide(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def run(directory: Path) -> tuple[int, dict[str, Any]]:
+async def run(directory: Path, budget_usd: Decimal | None = None) -> tuple[int, dict[str, Any]]:
     from config import Environment, load_settings
     from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 
@@ -965,7 +972,7 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
         )
 
         async with httpx.AsyncClient(timeout=240) as http:
-            visual = VisualClient(http=http, key=key, spend=spend)
+            visual = VisualClient(http=http, key=key, spend=spend, budget_usd=budget_usd)
             pages_image = await page_vectors(
                 documents, extractions, directory, visual, with_text=False
             )
@@ -1073,8 +1080,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="§33.1 item 5's pixel-retrieval experiment.")
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--budget-usd", type=Decimal, default=None)
     arguments = parser.parse_args(argv)
-    status, report = asyncio.run(run(arguments.corpus))
+    status, report = asyncio.run(run(arguments.corpus, arguments.budget_usd))
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     out = arguments.out or arguments.corpus / "report.json"
     out.write_text(rendered + "\n", encoding="utf-8")

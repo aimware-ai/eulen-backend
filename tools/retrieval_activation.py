@@ -168,8 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tools.retrieval_activation", description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--budget-usd", type=Decimal, required=True)
+    parser.add_argument("--k", type=int, default=10, help="The registered depth is 10.")
     args = parser.parse_args(argv)
-    report = asyncio.run(evaluate(args.out, args.budget_usd))
+    report = asyncio.run(evaluate(args.out, args.budget_usd, k=args.k))
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
     return 0
 
