@@ -592,7 +592,8 @@ seat ending with consent and a card (a monthly subscription, `seat_fallback`); a
 an authentication-required card (`refused`, paused, nothing created); and a late renewal (the
 fallback set to end at its period end). It needs no webhook event beyond those already handled —
 `checkout.session.completed` (setup mode) and `customer.subscription.*` — and the monthly price
-id for each tier (`STRIPE_PRICE_PLUS_MONTH`, `STRIPE_PRICE_PRO_MONTH`); a tier with no monthly
+id for each tier (`STRIPE_PRICE_PLUS_MONTH`, `STRIPE_PRICE_PRO_MONTH`,
+`STRIPE_PRICE_MAX_MONTH`); a tier with no monthly
 price always pauses.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
@@ -919,12 +920,12 @@ peg, no `w_aux` and no safety margin: `CREDIT_WEIGHT_*`, `CREDIT_COST_USD` and e
 in `eulen/accounts/pricing/catalog.toml`. **Remove those variables from every environment**; the
 application no longer reads them.
 
-| | Idle | Plus | Pro |
-|---|---|---|---|
-| General 5h / 5d | one-time allowance | 225 / 734 | 710 / 2,308 |
-| Web search 5h / 5d | one-time allowance | 37 / 124 | 93 / 305 |
-| Absorbed budget / 5d | n/a | 36.7 | 115.4 |
-| Worst 31 days | $2.58 once per account | **$8.16 of $16.67** (48.96%) | **$24.50 of $50** (48.99%) |
+| | Idle | Plus | Pro | Max |
+|---|---|---|---|---|
+| General 5h / 5d | one-time allowance | 88 / 289 | 200 / 653 | 422 / 1,374 |
+| Web search 5h / 5d | one-time allowance | 14 / 48 | 28 / 97 | 54 / 181 |
+| Absorbed budget / 5d | n/a | 48 | 48 | 68.7 |
+| Worst 31 days | $1.50 once per account | **$3.62 of $7.42** (48.81%) | **$7.30 of $14.92** (48.93%) | **$14.65 of $29.92** (48.98%) |
 
 Idle is 1M input or 1M output tokens, once per account, then the paywall. The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Set Stripe's prices to exactly $20/$200 and $60/$600**: a plan whose Stripe price differs is withheld and logged.
 

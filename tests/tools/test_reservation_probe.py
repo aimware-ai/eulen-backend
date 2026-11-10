@@ -24,6 +24,14 @@ KEY = "sk-simulated-probe-key"
 CORPUS = Path("eval/gold/v2/corpus.jsonl")
 
 
+TOPICS = ("photosynthesis", "Roman", "prime", "lentil")
+
+
+def _topic_vector(text: str) -> list[float]:
+    """A vector with one axis per subject the text mentions."""
+    return [float(topic in text) + 0.01 for topic in TOPICS]
+
+
 class Provider:
     """Answers as a provider would, with counts the tests can state in advance."""
 
@@ -54,8 +62,24 @@ class Provider:
                 },
             )
         if request.url.path.endswith("/embeddings"):
+            text = json.loads(request.content)["input"][0]
             return httpx.Response(
-                200, json={"data": [], "usage": {"prompt_tokens": 100, "cost": 0.000002}}
+                200,
+                json={
+                    "data": [{"embedding": _topic_vector(text)}],
+                    "usage": {"prompt_tokens": 100, "cost": 0.000002},
+                },
+            )
+        if request.url.path.endswith("/rerank"):
+            documents = json.loads(request.content)["documents"]
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"index": index, "relevance_score": 0.5} for index in range(len(documents))
+                    ],
+                    "usage": {"total_tokens": 9_000},
+                },
             )
         body = json.loads(request.content)
         cap = int(body["max_tokens"])
@@ -328,6 +352,56 @@ async def test_the_gateway_case_keeps_the_reported_charge_beside_the_catalogs(
     report = await _run(tmp_path, Provider(), ["gateway"])
 
     assert [row["reported_cost_usd"] for row in report["gateway"]["embeddings"]] == [0.000002] * 3
+
+
+async def test_the_council_case_measures_each_level_at_its_own_cap(tmp_path: Path) -> None:
+    provider = Provider()
+    async with client_for(provider) as client:
+        report = await probe.run(
+            client,
+            out=tmp_path,
+            budget=Decimal(5),
+            cases=["council"],
+            deepseek_key=KEY,
+            gateway_key=KEY,
+            corpus=CORPUS,
+            scenarios=[("a question", Language.EN)],
+            sleep=immediate,
+            council_levels=("low", "max"),
+        )
+
+    assert set(report["council"]) == {"low", "max"}
+    caps = {json.loads(request.content)["max_tokens"] for request in provider.requests}
+    assert caps == {16_000, 128_000}
+    sessions = [
+        json.loads(line)
+        for line in (tmp_path / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["level"] for row in sessions if row["event"] == "council_session"] == [
+        "low",
+        "max",
+    ]
+
+
+async def test_the_embedding_case_shows_a_pooled_text_still_points_at_its_parts(
+    tmp_path: Path,
+) -> None:
+    report = await _run(tmp_path, Provider(), ["embedding"])
+
+    embedding = report["embedding"]
+    assert [piece["answered"] for piece in embedding["pieces"]] == [True, True]
+    for answer in embedding["pooled"].values():
+        assert answer["pooled_to_query"] > answer["pooled_to_unrelated"]
+
+
+async def test_the_rerank_case_reports_timing_and_what_it_billed(tmp_path: Path) -> None:
+    provider = Provider()
+
+    report = await _run(tmp_path, provider, ["rerank"])
+
+    assert set(report["rerank"]["latency_seconds"]) == {"en", "ar"}
+    assert report["rerank"]["billed_over_estimate_largest"] > 0
+    assert len(provider.requests) == 2 * probe.RERANK_CALLS
 
 
 async def test_each_paid_call_is_filed_in_the_spend_register(tmp_path: Path) -> None:

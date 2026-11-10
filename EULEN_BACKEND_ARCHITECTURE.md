@@ -2149,7 +2149,7 @@ Queue priority by tier — Standard (Idle), Priority (Plus), Highest (Pro), with
 
 ### 19.2 Subscriptions
 
-Three plans: **Idle (free, a one-time allowance), Plus ($20/month or $200/year), Pro ($60/month or $600/year)**. **[DECIDED — founder, 2026-11-08, §32.107, superseding §4.9.1's names and prices]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
+Four plans: **Idle (free, a one-time allowance), Plus ($9/month or $89/year), Pro ($19/month or $179/year), Max ($39/month or $359/year)**. **[DECIDED — founder, 2026-11-08, §32.107 and §32.109, superseding §4.9.1's names and prices]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
 
 Stripe integration follows the same discipline Track A applies to its own Stripe feed, for the same reasons:
 
