@@ -1392,11 +1392,13 @@ jobs:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           BUDGET: ${{ inputs.activation_budget_usd }}
         run: |
+          cp eval/pixel/confirmatory-v1/manifest.json "$RUNNER_TEMP/registered-manifest.json"
           uv run --frozen python -m tools.pixel_corpus --out eval/pixel/confirmatory-v1 \
             --vidore-documents confirmatory --exclude-manifest eval/pixel/books-v1/manifest.json \
             --browser-channel ""
           uv run --frozen --env-file eval/economics/calibration.env python -m tools.pixel_retrieval \
             --corpus eval/pixel/confirmatory-v1 --budget-usd "$BUDGET" \
+            --registered "$RUNNER_TEMP/registered-manifest.json" --skip-documents-needing-ocr \
             --out "eval/reservations/activation/pixel-${GITHUB_RUN_ID}.json"
           uv run --frozen python -m tools.pixel_retrieval_confirmatory_decision \
             --report "eval/reservations/activation/pixel-${GITHUB_RUN_ID}.json" \

@@ -61,7 +61,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -362,9 +362,16 @@ def load_extraction(stored: dict[str, Any]) -> Any:
     )
 
 
-def extract(documents: Sequence[Document], directory: Path, pipeline: Any) -> dict[str, Any]:
+def extract(
+    documents: Sequence[Document],
+    directory: Path,
+    pipeline: Any,
+    *,
+    skip_needing_ocr: bool = False,
+) -> dict[str, Any]:
     """Each PDF through the production pipeline, once; cached by content digest."""
     from eulen.knowledge.ingestion.batch import PDF_MIME
+    from eulen.knowledge.ingestion.pipeline import RouteUnavailableError
 
     extractions: dict[str, Any] = {}
     for document in documents:
@@ -373,9 +380,15 @@ def extract(documents: Sequence[Document], directory: Path, pipeline: Any) -> di
             extractions[document.id] = load_extraction(json.loads(path.read_text(encoding="utf-8")))
             continue
         started = time.monotonic()
-        extraction = pipeline.extract(
-            document.pdf.read_bytes(), declared_mime=PDF_MIME, language=document.language
-        )
+        try:
+            extraction = pipeline.extract(
+                document.pdf.read_bytes(), declared_mime=PDF_MIME, language=document.language
+            )
+        except RouteUnavailableError:
+            if not skip_needing_ocr:
+                raise
+            sys.stdout.write(f"skipped {document.id}: no OCR engine is configured here\n")
+            continue
         path.write_text(
             json.dumps(dump_extraction(extraction), ensure_ascii=False), encoding="utf-8"
         )
@@ -926,7 +939,35 @@ def decide(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def run(directory: Path, budget_usd: Decimal | None = None) -> tuple[int, dict[str, Any]]:
+def restricted_to(
+    documents: Sequence[Document],
+    queries: Sequence[Query],
+    registered: Mapping[str, Any],
+) -> tuple[list[Document], list[Query]]:
+    """Only the documents and queries a registered manifest named, whatever was rebuilt beside
+    them: a confirmatory comparison is of the corpus it was registered on."""
+    named_documents = {item["id"] for item in registered["documents"]}
+    named_queries = {item["id"] for item in registered["queries"]}
+    return (
+        [document for document in documents if document.id in named_documents],
+        [query for query in queries if query.id in named_queries],
+    )
+
+
+def answerable_in(queries: Sequence[Query], documents: Collection[str]) -> list[Query]:
+    """The queries whose relevant pages are all in `documents`."""
+    return [
+        query for query in queries if all(document in documents for document, _ in query.relevant)
+    ]
+
+
+async def run(
+    directory: Path,
+    budget_usd: Decimal | None = None,
+    *,
+    registered: Path | None = None,
+    skip_needing_ocr: bool = False,
+) -> tuple[int, dict[str, Any]]:
     from config import Environment, load_settings
     from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 
@@ -942,6 +983,10 @@ async def run(directory: Path, budget_usd: Decimal | None = None) -> tuple[int, 
             "EMBEDDING_MODEL are required."
         }
     documents, queries, manifest = load_corpus(directory)
+    if registered is not None:
+        documents, queries = restricted_to(
+            documents, queries, json.loads(registered.read_text(encoding="utf-8"))
+        )
 
     import httpx2
 
@@ -965,7 +1010,12 @@ async def run(directory: Path, budget_usd: Decimal | None = None) -> tuple[int, 
             model=settings.embedding_model,
         )
         pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
-        extractions = await asyncio.to_thread(extract, documents, directory, pipeline)
+        extractions = await asyncio.to_thread(
+            extract, documents, directory, pipeline, skip_needing_ocr=skip_needing_ocr
+        )
+        needed_ocr = sorted(document.id for document in documents if document.id not in extractions)
+        documents = [document for document in documents if document.id in extractions]
+        queries = answerable_in(queries, {document.id for document in documents})
         text_tally = Tally()
         full_text, product_text = await text_rankings(
             documents, queries, extractions, directory, settings, text_tally, spend, pipeline
@@ -1035,6 +1085,7 @@ async def run(directory: Path, budget_usd: Decimal | None = None) -> tuple[int, 
             "name": manifest["name"],
             "fingerprint": manifest["fingerprint"],
             "documents": len(documents),
+            "documents_skipped_for_needing_ocr": needed_ocr,
             "pages": sum(d.pages for d in documents),
             "queries": {name: len(members) for name, members in slices.items()},
         },
@@ -1081,8 +1132,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--budget-usd", type=Decimal, default=None)
+    parser.add_argument(
+        "--registered", type=Path, default=None, help="A manifest naming the corpus to score."
+    )
+    parser.add_argument("--skip-documents-needing-ocr", action="store_true")
     arguments = parser.parse_args(argv)
-    status, report = asyncio.run(run(arguments.corpus, arguments.budget_usd))
+    status, report = asyncio.run(
+        run(
+            arguments.corpus,
+            arguments.budget_usd,
+            registered=arguments.registered,
+            skip_needing_ocr=arguments.skip_documents_needing_ocr,
+        )
+    )
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     out = arguments.out or arguments.corpus / "report.json"
     out.write_text(rendered + "\n", encoding="utf-8")
