@@ -305,6 +305,21 @@ async def test_a_rejected_call_files_nothing_in_the_register(tmp_path: Path) -> 
     assert register.filed == []
 
 
+async def test_a_request_refused_before_any_work_gives_its_bound_back(tmp_path: Path) -> None:
+    receipts = Receipts(tmp_path / "pilot.jsonl", Decimal(1), [])
+    request = httpx2.Request(
+        "POST",
+        "https://openrouter.ai/api/v1/rerank",
+        json={"model": RERANKER, "query": "q", "documents": ["d"]},
+    )
+    await receipts.request(request)
+    assert receipts.reserved > 0
+
+    await receipts.response(httpx2.Response(400, request=request, json={"error": "refused"}))
+
+    assert receipts.reserved == 0
+
+
 @pytest.mark.parametrize("sha", ["", "abc123", "A" * 40, "g" * 40, "0" * 39])
 def test_an_evaluation_without_the_commit_it_measures_is_refused(sha: str) -> None:
     from tools.stop_evidence import require_commit

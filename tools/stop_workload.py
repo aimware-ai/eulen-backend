@@ -64,6 +64,8 @@ VISUAL_CONTEXT = 128000
 `eval/launch/openrouter_pricing.json`). The models replaced the retired provider's on
 2026-11-07, so this evaluation's earlier registration and evidence describe the previous
 models; a paid run on these needs a new registration."""
+REFUSED_BEFORE_ANY_WORK = 400
+"""DeepSeek's answer to a request it will not run, such as a `response_format` it has paused."""
 ACTIVITY = Activity.RETRIEVAL_EVAL_TIER2
 """The register activity this evaluation's provider spend is filed under: the same §18.9
 Group D member the blinded judges and stopping embeddings already file under."""
@@ -272,6 +274,13 @@ class Receipts:
                 input_tokens=prompt - cached, cached_input_tokens=cached, output_tokens=output
             )
         except (ValueError, AttributeError) as error:
+            if response.status_code == REFUSED_BEFORE_ANY_WORK:
+                # An invalid request is rejected before any model runs: it cost nothing, and
+                # keeping its bound would exhaust a budget on calls that were never made.
+                async with self.lock:
+                    self.reserved -= held.bound
+                journal(self.path, {"event": "refused_call", "id": held.identifier})
+                return
             reason = (
                 str(error)
                 if response.status_code < 400
