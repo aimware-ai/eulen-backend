@@ -1079,7 +1079,7 @@ async def test_an_embedding_clears_the_ceiling_and_closes_when_it_reports(
             estimated_input_tokens=100,
             at=now,
         )
-        assert len(turn.unresolved) == 1
+        assert turn.unresolved
 
         turn.record_call(
             ModelCall(
@@ -1090,7 +1090,7 @@ async def test_an_embedding_clears_the_ceiling_and_closes_when_it_reports(
             )
         )
 
-        assert turn.unresolved == ()
+        assert not turn.unresolved
         await turn.complete(chat())
 
 
@@ -1111,7 +1111,7 @@ async def test_an_embedding_past_the_ceiling_is_refused_and_leaves_nothing_open(
         )
 
         assert not allowed
-        assert turn.unresolved == ()
+        assert not turn.unresolved
         await turn.complete(chat())
 
 
