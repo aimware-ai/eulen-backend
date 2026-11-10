@@ -559,6 +559,8 @@ def test_a_query_answered_on_an_unread_page_is_not_scored() -> None:
 
 
 def test_no_engine_leaves_a_scanned_page_empty_and_in_place() -> None:
+    from types import SimpleNamespace
+
     images = [SimpleNamespace(number=3), SimpleNamespace(number=7)]
 
     document = pixel_retrieval.NoReadingOcr().recognise(images)
