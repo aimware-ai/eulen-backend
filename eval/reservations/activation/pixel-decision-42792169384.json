@@ -4,27 +4,27 @@
     "arm": "fusion+text",
     "metric": "ndcg@10",
     "pooled_minus_text": {
-      "mean": 0.1281,
+      "mean": 0.1474,
       "ci95": [
-        0.0899,
-        0.1722
+        0.1053,
+        0.1939
       ],
       "significant": true
     },
     "by_language_minus_text": {
       "en": {
-        "mean": 0.0493,
+        "mean": 0.1445,
         "ci95": [
-          0.0493,
-          0.0493
+          0.0435,
+          0.2411
         ],
         "significant": true
       },
       "ar": {
-        "mean": 0.1324,
+        "mean": 0.1485,
         "ci95": [
-          0.0931,
-          0.1788
+          0.1083,
+          0.1984
         ],
         "significant": true
       }
@@ -36,27 +36,27 @@
     "arm": "visual+text",
     "metric": "ndcg@10",
     "pooled_minus_text": {
-      "mean": 0.1531,
+      "mean": 0.179,
       "ci95": [
-        0.0928,
-        0.2168
+        0.1253,
+        0.2348
       ],
       "significant": true
     },
     "by_language_minus_text": {
       "en": {
-        "mean": 0.0389,
+        "mean": 0.1893,
         "ci95": [
-          0.0389,
-          0.0389
+          0.0663,
+          0.2743
         ],
         "significant": true
       },
       "ar": {
-        "mean": 0.1594,
+        "mean": 0.1751,
         "ci95": [
-          0.097,
-          0.2258
+          0.1146,
+          0.2435
         ],
         "significant": true
       }

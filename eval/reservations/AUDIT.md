@@ -80,11 +80,11 @@ two more, neither of which the model-call gate could see.
   each clears at its exact price first (`CreditService.open_vendor_call`). A search that fails stays
   on the record unless the vendor refused it (`tests/eulen/knowledge/external/test_academic_ceiling.py`).
 - **R14. Embeddings had no check and no known worst case.** A student's message was embedded in
-  full, at any length. Fixed: text past 32,768 estimated tokens is ranked without the vector arm,
-  and the worst case of what actions in flight can embed after their last check, under eight
-  credits, is kept below the ceiling.
+  full, at any length. First fixed by not embedding text past 32,768 estimated tokens, and by
+  keeping room under the ceiling for the rest. Replaced on 2026-11-10: every embedding clears the
+  ceiling at its bound (`CreditService.open_compute_call`), and a long text is cut into pieces and
+  pooled, so all of it is read and no margin is kept.
 
 Checked and already covered: web search (its own hold at the exact price), page reads (a top-up at
 the scrape's bound), OCR and transcription (a top-up to the file's bound), and library indexing.
-Not served today, and needing the same treatment before they are enabled: a reranker and a page
-embedder.
+The reranker and the page embedder, activated on 2026-11-10, clear the same way.
