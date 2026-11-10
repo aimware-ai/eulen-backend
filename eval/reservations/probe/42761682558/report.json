@@ -1,0 +1,67 @@
+{
+ "budget_usd": "0.10",
+ "cases": [
+  "embedding",
+  "rerank"
+ ],
+ "embedding": {
+  "past_the_context": [
+   {
+    "answered": false,
+    "error": {
+     "code": 422,
+     "message": "HTTP 422: {\"error\":{\"message\":\"Value error, The input sequence should have less than 131072 characters. Input length: 323169\",\"type\":\"invalid_request_error\",\"param\":\"input\",\"code\":null}}"
+    },
+    "estimated_tokens": 65534,
+    "provider_tokens": null
+   }
+  ],
+  "pieces": [
+   {
+    "answered": true,
+    "error": null,
+    "estimated_tokens": 26215,
+    "provider_tokens": 26716
+   },
+   {
+    "answered": true,
+    "error": null,
+    "estimated_tokens": 26229,
+    "provider_tokens": 28762
+   }
+  ],
+  "pooled": {
+   "photosynthesis in plants": {
+    "piece_to_query": 0.7010609837868942,
+    "pooled_to_query": 0.5151535655972583,
+    "pooled_to_unrelated": 0.4547527626548365
+   },
+   "prime number theory": {
+    "piece_to_query": 0.8239939938627481,
+    "pooled_to_query": 0.5988762541071931,
+    "pooled_to_unrelated": 0.4563246472981225
+   },
+   "the Roman senate": {
+    "piece_to_query": 0.6974412224919606,
+    "pooled_to_query": 0.45736174250930817,
+    "pooled_to_unrelated": 0.4563246472981225
+   }
+  }
+ },
+ "held_at_end_usd": "0.0285570565",
+ "rerank": {
+  "billed_over_estimate_largest": 1.0768509212730317,
+  "latency_seconds": {
+   "ar": {
+    "largest": 0.558,
+    "median": 0.424,
+    "p90": 0.4598000000000001
+   },
+   "en": {
+    "largest": 0.39,
+    "median": 0.326,
+    "p90": 0.3792
+   }
+  }
+ }
+}
