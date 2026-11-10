@@ -1700,7 +1700,9 @@ async def test_a_check_is_not_run_once_the_absorbed_budget_cannot_cover_it(
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
     exhausted = CreditService(
-        agent.settings.model_copy(update={"absorbed_budget_fraction": 0.0}),
+        agent.settings.model_copy(
+            update={"absorbed_budget_fraction": 0.0, "absorbed_budget_floor_credits": 0.0}
+        ),
         BucketEngine(redis),
         agent.credits.stream,
         database=agent.database,

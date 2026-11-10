@@ -51,7 +51,7 @@ def test_the_projection_follows_the_model_it_is_given() -> None:
     cheaper = report.analyse("holdout", credit_model=doubled)["subscription_projection"]
 
     assert today.credit_usd == RECORDED_UNDER.credit_usd
-    assert today.windows["plus"] == (225.0, 734.0)  # §32.107; the record states Mach's
+    assert today.windows["plus"] == (88.0, 289.0)  # §32.107; the record states Mach's
     arm, figures = next(iter(payload["by_arm"].items()))
     assert figures["credits_per_turn"] == round(figures["usd_per_turn"] / today.credit_usd, 3)
     assert cheaper["by_arm"][arm]["credits_per_turn"] == pytest.approx(

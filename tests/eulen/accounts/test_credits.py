@@ -26,6 +26,7 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts import credits as credits_module
 from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.cost_ceiling import absorbed_budget_credits
 from eulen.accounts.credits import CreditService, Recorded, Refusal, refusal_error
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.events.tinybird import CostLedgerStream
@@ -391,9 +392,9 @@ async def test_an_exhausted_window_says_which_one_when_and_what_was_needed(
 ) -> None:
     """§18.8's third obligation: a hard block carries the window that bound, the reset
     instant, what the action needed, and whether overage is on offer."""
-    subscription = plan(student, Tier.IDLE)
+    subscription = plan(student, Tier.PLUS)
     now = datetime.now(UTC)
-    hold = Decimal(str(metering.settings.credits_idle_5h)) / 2
+    hold = Decimal(str(metering.settings.credits_plus_5h)) / 2
     for _ in range(2):
         admitted = await metering.reserve(
             subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=hold
@@ -979,9 +980,7 @@ async def test_eulen_absorbs_failures_only_up_to_its_budget(
     already absorbed for this student in the trailing five days."""
     subscription = plan(student)
     now = datetime.now(UTC)
-    budget = Decimal(str(api_settings.credits_plus_5d)) * Decimal(
-        str(api_settings.absorbed_budget_fraction)
-    )
+    budget = absorbed_budget_credits(api_settings, Tier.PLUS)
     failed = call(10_000, 5_000, at=now)
     async with database.session() as session:
         assert await metering.absorbed_remaining(session, subscription, now) == budget

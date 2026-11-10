@@ -285,7 +285,7 @@ async def test_a_configured_price_is_published_with_its_daily_equivalent(
         api_app.state.redis,
     )
     await Cache(api_app.state.redis).set(
-        PRICE_CACHE_SEGMENT, PLUS_YEAR, value="200.00|USD", ttl=timedelta(minutes=5)
+        PRICE_CACHE_SEGMENT, PLUS_YEAR, value="89.00|USD", ttl=timedelta(minutes=5)
     )
     setattr(
         api_app.state,
@@ -299,9 +299,9 @@ async def test_a_configured_price_is_published_with_its_daily_equivalent(
     plan = body["plans"][0]
     assert plan["tier"] == Tier.PLUS
     assert plan["interval"] == BillingInterval.YEAR
-    assert Decimal(plan["amount"]) == Decimal("200.00")
+    assert Decimal(plan["amount"]) == Decimal("89.00")
     assert plan["currency"] == "USD"
-    assert Decimal(plan["daily_equivalent"]) == Decimal("0.55")
+    assert Decimal(plan["daily_equivalent"]) == Decimal("0.24")
 
 
 async def test_capabilities_needs_authentication(api: httpx2.AsyncClient) -> None:

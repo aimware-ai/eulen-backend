@@ -324,13 +324,6 @@ def capacities_for(settings: AppSettings, tier: Tier, pool: Pool) -> Capacities:
     )
 
 
-def deep_research_run_cap(settings: AppSettings, tier: Tier) -> int:
-    """How many Deep Research runs a `LIMITED` tier may start per rolling 5 days (§12.4)."""
-    if tier is Tier.PRO:
-        return settings.deep_research_pro_run_cap_per_5d
-    return settings.deep_research_plus_run_cap_per_5d
-
-
 def permitted_levels(entitlements: TierEntitlements, levels: ReasoningLevels) -> tuple[str, ...]:
     """The levels this tier may select, least to most intensive (§9.5's tier gate).
 

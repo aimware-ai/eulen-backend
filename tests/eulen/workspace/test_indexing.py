@@ -179,12 +179,12 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         embedding_model=EMBEDDING_MODEL,
         embed=embed,  # type: ignore[arg-type]
     )
-    subscription = plan(student, Tier.IDLE)
+    subscription = plan(student, Tier.PLUS)
     await metering.reserve(
         subscription,
         action=Action.ATTACHMENT_PROCESSING,
         now=datetime.now(UTC),
-        hold=Decimal(str(metering.settings.credits_idle_5h)),  # the whole five-hour window
+        hold=Decimal(str(metering.settings.credits_plus_5h)),  # the whole five-hour window
     )
     chunks = await _chunks(database, student, 1)
 

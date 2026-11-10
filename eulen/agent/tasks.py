@@ -1285,10 +1285,9 @@ async def _run_deadline_prep(
     try:
         vector: tuple[float, ...] | None = None
         model = collaborators.credits.settings.embedding_model
-        if (
-            collaborators.embed is not None
-            and model is not None
-            and await turn.clear_compute(
+        if collaborators.embed is not None and (
+            model is None
+            or await turn.clear_compute(
                 ComputePurpose.EMBEDDING,
                 model=model,
                 estimated_input_tokens=count_text(instruction),

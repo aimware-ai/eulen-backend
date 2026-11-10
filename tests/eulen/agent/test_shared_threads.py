@@ -345,9 +345,9 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     owner_before = await _remaining(api, OWNER)
     async with chatting.database.session() as session:
         member_plan = await resolve_subscription(session, circle.member_id)
-        # Plus's 5-hour window is 225 credits and a message holds a whole number of them, so
+        # Plus's 5-hour window is 88 credits and a message holds a whole number of them, so
         # two holds that sum to the window leave less than one: nothing a turn holds fits.
-        for hold in (Decimal(100), Decimal(125)):
+        for hold in (Decimal(40), Decimal(48)):
             held = await chatting.metered.credits.reserve(
                 member_plan,
                 action=Action.ATTACHMENT_PROCESSING,

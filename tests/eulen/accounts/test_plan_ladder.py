@@ -8,12 +8,9 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.accounts.cost_ceiling import PAID_TIERS, absorbed_budget_credits
-from eulen.accounts.entitlements import (
-    MATRIX,
-    DeepResearchAccess,
-    deep_research_run_cap,
-)
+from eulen.accounts.entitlements import MATRIX, DeepResearchAccess
 from eulen.accounts.subscriptions import BillingInterval, Tier, annual_discount, plan_price_usd
+from eulen.agent.deep_research import deep_research_run_cap
 
 SETTINGS = load_settings(Environment.TEST)
 

@@ -281,9 +281,9 @@ async def test_a_refused_top_up_is_asked_again_once_the_window_refills(
     retry reaches the same movement, finds it refused, and asks again at the instant it is
     actually asking; the operation's marker holds no refusal to answer it with.
     """
-    subscription = plan(student, Tier.IDLE)
+    subscription = plan(student, Tier.PLUS)
     now = datetime.now(UTC)
-    limits = capacities_for(metering.settings, Tier.IDLE, Pool.GENERAL)
+    limits = capacities_for(metering.settings, Tier.PLUS, Pool.GENERAL)
     admission = await metering.reserve(
         subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=limits.five_hour - 3
     )

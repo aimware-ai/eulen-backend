@@ -272,7 +272,7 @@ async def test_the_schedules_discount_is_applied_by_default(
 
     assert response.status_code == 200
     # The schedule's 20%, held to what the plan's 49% ceiling allows (§32.107).
-    assert 0.10 < response.json()["discount"] < 0.11
+    assert 0.11 < response.json()["discount"] < 0.12
 
 
 async def test_a_negotiated_rate_better_than_the_band_is_recorded(
@@ -353,8 +353,8 @@ async def test_the_quote_follows_the_published_schedule(
     assert response.json()["seats"] == seats
     # The schedule, held to what Plus's 49% ceiling allows (§32.107).
     assert response.json()["discount"] <= discount
-    assert response.json()["discount"] == pytest.approx(min(discount, 0.1043), abs=0.0002)
-    assert response.json()["limited_by_cost_ceiling"] is (discount > 0.11)
+    assert response.json()["discount"] == pytest.approx(min(discount, 0.1119), abs=0.0002)
+    assert response.json()["limited_by_cost_ceiling"] is (discount > 0.1119)
 
 
 async def test_only_the_flagship_band_is_negotiable(api: httpx2.AsyncClient) -> None:

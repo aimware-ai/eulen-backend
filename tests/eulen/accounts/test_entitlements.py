@@ -229,8 +229,9 @@ def test_capacities_match_the_decided_values() -> None:
     # at the annual price, and Idle's are set where they can never be its limit.
     expected = {
         Tier.IDLE: ((1500, 1500), (300, 300)),
-        Tier.PLUS: ((225, 734), (37, 124)),
-        Tier.MAX: ((710, 2308), (93, 305)),
+        Tier.PLUS: ((88, 289), (14, 48)),
+        Tier.PRO: ((200, 653), (28, 97)),
+        Tier.MAX: ((422, 1374), (54, 181)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():
         general = capacities_for(settings, tier, Pool.GENERAL)

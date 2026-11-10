@@ -153,7 +153,7 @@ async def enabled_student(database: Database) -> uuid.UUID:
         await transition(
             db,
             user.id,
-            tier=Tier.PLUS,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),

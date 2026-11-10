@@ -29,8 +29,10 @@ depends_on: str | Sequence[str] | None = None
 
 _COLUMNS = (
     ("subscriptions", "tier"),
-    ("entitlement_snapshots", "tier"),
+    ("entitlement_snapshots", "from_tier"),
+    ("entitlement_snapshots", "to_tier"),
     ("institutions", "tier"),
+    ("seat_fallback_consents", "tier"),
 )
 
 

@@ -915,10 +915,9 @@ class CreditService:
                 chat_price=self.model_price(now),
             ):
                 return Refusal.FREE_ALLOWANCE_EXHAUSTED
-        else:
-            capacities = self._capacities(subscription, ACTION_POOL[action])
-            if hold > min(capacities.five_hour, capacities.five_day):
-                return None  # No window can hold it, which is the refusal the student needs.
+        capacities = self._capacities(subscription, ACTION_POOL[action])
+        if hold > min(capacities.five_hour, capacities.five_day):
+            return None  # No window can hold it, which is the refusal the student needs.
         if not await self._beyond_ceiling(session, subscription, hold, now):
             return None
         return Refusal.FREE_ALLOWANCE_EXHAUSTED if tier is Tier.IDLE else Refusal.COST_CEILING

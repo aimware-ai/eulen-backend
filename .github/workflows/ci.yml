@@ -1365,6 +1365,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
     steps:
+      # This job commits its evidence to a branch of its own, so the checkout's token has to
+      # persist; nothing the job uploads is or contains the repository's git directory.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:

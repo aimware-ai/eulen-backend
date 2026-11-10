@@ -558,6 +558,7 @@ async def test_a_students_council_sessions_are_listed_newest_first(
     await _escape(api, identity, subscribe)
     older = await _council(api)
     await _backdate(agent, older, days=1)
+    await _cancel_and_release(api, older)
     newest = await _council(api)
 
     listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))

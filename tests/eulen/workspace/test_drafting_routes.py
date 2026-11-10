@@ -445,7 +445,7 @@ async def test_a_credit_refusal_does_not_burn_the_idempotency_key(
     holds = []
     async with workspace.database.session() as session:
         subscription = await resolve_subscription(session, student)
-        for hold in (Decimal(100), Decimal(125)):  # together, Plus's 5-hour window
+        for hold in (Decimal(40), Decimal(48)):  # together, Plus's 5-hour window
             held = await workspace.metered.credits.reserve(
                 subscription,
                 action=Action.WRITER_DRAFT,

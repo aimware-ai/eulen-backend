@@ -69,8 +69,9 @@ def settings() -> AppSettings:
 
 
 def test_the_founders_prices(settings: AppSettings) -> None:
-    assert plan_price_usd(settings, Tier.PLUS, BillingInterval.MONTH) == Decimal(20)
-    assert plan_price_usd(settings, Tier.MAX, BillingInterval.MONTH) > Decimal(30)
+    assert plan_price_usd(settings, Tier.PLUS, BillingInterval.MONTH) == Decimal(9)
+    assert plan_price_usd(settings, Tier.PRO, BillingInterval.MONTH) == Decimal(19)
+    assert plan_price_usd(settings, Tier.MAX, BillingInterval.MONTH) == Decimal(39)
 
 
 def test_the_worst_period_starts_full_and_refills_for_31_days() -> None:
@@ -151,13 +152,16 @@ def test_each_five_hour_window_is_its_five_day_one_over_three_and_a_quarter(
     assert Decimal(str(general.five_hour)) == expected
 
 
-def test_pros_allowance_tracks_its_price(settings: AppSettings) -> None:
-    """Three times the price buys about three times the allowance: slightly more, because the
-    card processor's fixed fee weighs less on the larger charge."""
+def test_each_plans_allowance_tracks_its_price(settings: AppSettings) -> None:
+    """Twice and four times the annual price buy somewhat more than that much allowance, because
+    the amounts every plan shares (the card's fixed fee, the recaps, the absorbed floor) weigh
+    least on the largest."""
     plus = capacities_for(settings, Tier.PLUS, Pool.GENERAL).five_day
-    pro = capacities_for(settings, Tier.MAX, Pool.GENERAL).five_day
+    pro = capacities_for(settings, Tier.PRO, Pool.GENERAL).five_day
+    top = capacities_for(settings, Tier.MAX, Pool.GENERAL).five_day
 
-    assert Decimal("3.0") <= pro / plus <= Decimal("3.2")
+    assert Decimal("2.0") <= pro / plus <= Decimal("2.5")
+    assert Decimal("4.0") <= top / plus <= Decimal("5.0")
 
 
 def test_idles_allowance_costs_at_most_a_dollar_fifty_at_peak(settings: AppSettings) -> None:
