@@ -1276,6 +1276,15 @@ def _inputs(settings: AppSettings) -> dict[str, Any]:
     return {"configuration": serving_configuration(settings), "modules": _modules()}
 
 
+MEASUREMENT_WINDOWS: Final[dict[str, float]] = {
+    "credits_max_5h": 1_000_000.0,
+    "credits_max_5d": 1_000_000.0,
+    "web_search_credits_max_5h": 1_000_000.0,
+    "web_search_credits_max_5d": 1_000_000.0,
+}
+"""Windows no measurement can reach. The accounts a measurement runs under are on Max."""
+
+
 async def measure(
     *,
     dials: tuple[str, ...],
@@ -1287,6 +1296,7 @@ async def measure(
     limit: int | None,
     run: str | None = None,
     directory: Path = DIRECTORY,
+    unit_filter: tuple[str, ...] = (),
 ) -> tuple[int, dict[str, Any]]:
     """Run the corpus and keep every model call §25.2's stream carries.
 
@@ -1316,6 +1326,8 @@ async def measure(
         for language in languages
         for dial in dials
     ]
+    if unit_filter:
+        units = [unit for unit in units if unit.key in unit_filter]
     random.Random(seed).shuffle(units)
     if limit is not None:
         units = units[:limit]
@@ -1334,6 +1346,9 @@ async def measure(
                 "database_url": scratch_database.url,
                 "analytics_api_url": collector.url,
                 "analytics_token": COLLECTOR_TOKEN,
+                # A corpus puts most scenarios under one account. What is measured is what a turn
+                # costs, so no plan's window may stop the measurement of one.
+                **MEASUREMENT_WINDOWS,
             }
         )
         await scratch_database.create()
@@ -1829,6 +1844,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--scenario", action="append", help="Repeatable.")
     run.add_argument("--seed", type=int, default=DEFAULT_SEED)
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
+    run.add_argument("--unit", action="append", help="SCENARIO|LANGUAGE|LEVEL. Repeatable.")
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--out", type=Path, default=None)
     run.add_argument(
@@ -1889,6 +1905,7 @@ def main(argv: list[str] | None = None) -> int:
                 limit=arguments.limit,
                 run=arguments.run,
                 directory=arguments.directory,
+                unit_filter=tuple(arguments.unit or ()),
             )
         )
         text = json.dumps(payload, indent=2, ensure_ascii=False)

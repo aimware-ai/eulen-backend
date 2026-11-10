@@ -109,6 +109,13 @@ on:
         required: false
         default: ""
         type: string
+      calibrate_units:
+        description: >-
+          Space-separated SCENARIO|LANGUAGE|LEVEL units to measure, instead of whole scenarios.
+          Used to complete a run some of whose units did not finish.
+        required: false
+        default: ""
+        type: string
       calibrate_language:
         description: Measure one language (en or ar) instead of both. Used for a pilot run.
         required: false
@@ -1239,11 +1246,13 @@ jobs:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           SPEND_CEILINGS_USD: ${{ inputs.calibrate_ceilings }}
           SCENARIOS: ${{ inputs.calibrate_scenarios }}
+          UNITS: ${{ inputs.calibrate_units }}
           LANGUAGE: ${{ inputs.calibrate_language }}
         run: |
           test -n "$SPEND_CEILINGS_USD"
           selected=()
           for scenario in $SCENARIOS; do selected+=(--scenario "$scenario"); done
+          for unit in $UNITS; do selected+=(--unit "$unit"); done
           if [ -n "$LANGUAGE" ]; then selected+=(--language "$LANGUAGE"); fi
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.economics_calibration measure --split all --concurrency 10 \
