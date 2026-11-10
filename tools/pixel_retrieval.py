@@ -371,7 +371,7 @@ def extract(
 ) -> dict[str, Any]:
     """Each PDF through the production pipeline, once; cached by content digest."""
     from eulen.knowledge.ingestion.batch import PDF_MIME
-    from eulen.knowledge.ingestion.pipeline import RouteUnavailableError
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
 
     extractions: dict[str, Any] = {}
     for document in documents:
@@ -384,10 +384,10 @@ def extract(
             extraction = pipeline.extract(
                 document.pdf.read_bytes(), declared_mime=PDF_MIME, language=document.language
             )
-        except RouteUnavailableError:
+        except DocumentParseError:
             if not skip_needing_ocr:
                 raise
-            sys.stdout.write(f"skipped {document.id}: no OCR engine is configured here\n")
+            sys.stdout.write(f"skipped {document.id}: unreadable without an OCR engine\n")
             continue
         path.write_text(
             json.dumps(dump_extraction(extraction), ensure_ascii=False), encoding="utf-8"
@@ -557,6 +557,39 @@ class CachedOcr:
             page_count=len(images),
             warnings=tuple(dict.fromkeys(warnings)),
         )
+
+
+class NoReadingOcr:
+    """Stands where no OCR engine is configured: a page with no text layer stays unread.
+
+    So the pipeline can process a document some of whose pages are scanned. Those pages keep
+    their place in the corpus, which is fair to no arm's advantage: the text arm cannot find them
+    and a visual arm can only be distracted by them. A query answered on such a page is not
+    scored (`scoreable_queries`), because the text arm would have no way to answer it.
+    """
+
+    name = "none"
+
+    def available(self) -> bool:
+        return True
+
+    def handles_handwriting(self) -> bool:
+        return False
+
+    def recognise(self, images: Sequence[Any], *, language: str | None = None) -> Any:
+        from eulen.knowledge.ingestion.parsers import ParsedDocument, ParsedPage
+
+        return ParsedDocument(
+            pages=tuple(ParsedPage(number=image.number) for image in images),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+        )
+
+
+def scoreable_queries(queries: Sequence[Query], unread: Collection[PageKey]) -> list[Query]:
+    """The queries none of whose relevant pages went unread."""
+    return [query for query in queries if not any(page in unread for page in query.relevant)]
 
 
 def with_cached_ocr(pipeline: Any, directory: Path) -> Any:
@@ -1010,12 +1043,21 @@ async def run(
             model=settings.embedding_model,
         )
         pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
+        if skip_needing_ocr and getattr(pipeline, "_ocr", None) is None:
+            pipeline._ocr = NoReadingOcr()
         extractions = await asyncio.to_thread(
             extract, documents, directory, pipeline, skip_needing_ocr=skip_needing_ocr
         )
         needed_ocr = sorted(document.id for document in documents if document.id not in extractions)
         documents = [document for document in documents if document.id in extractions]
-        queries = answerable_in(queries, {document.id for document in documents})
+        unread = {
+            (document_id, page)
+            for document_id, extraction in extractions.items()
+            for page in extraction.ocr_pages
+        }
+        queries = scoreable_queries(
+            answerable_in(queries, {document.id for document in documents}), unread
+        )
         text_tally = Tally()
         full_text, product_text = await text_rankings(
             documents, queries, extractions, directory, settings, text_tally, spend, pipeline
@@ -1086,6 +1128,7 @@ async def run(
             "fingerprint": manifest["fingerprint"],
             "documents": len(documents),
             "documents_skipped_for_needing_ocr": needed_ocr,
+            "pages_left_unread_for_want_of_ocr": len(unread),
             "pages": sum(d.pages for d in documents),
             "queries": {name: len(members) for name, members in slices.items()},
         },

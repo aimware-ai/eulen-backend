@@ -545,3 +545,23 @@ def test_a_query_whose_answer_was_skipped_is_not_scored() -> None:
     ]
 
     assert [query.id for query in pixel_retrieval.answerable_in(queries, {"kept"})] == ["q1"]
+
+
+def test_a_query_answered_on_an_unread_page_is_not_scored() -> None:
+    queries = [
+        pixel_retrieval.Query("q1", "en", "text", (), {("kept", 1): 1}, "vidore"),
+        pixel_retrieval.Query("q2", "en", "text", (), {("kept", 2): 1}, "vidore"),
+    ]
+
+    scored = pixel_retrieval.scoreable_queries(queries, {("kept", 2)})
+
+    assert [query.id for query in scored] == ["q1"]
+
+
+def test_no_engine_leaves_a_scanned_page_empty_and_in_place() -> None:
+    images = [SimpleNamespace(number=3), SimpleNamespace(number=7)]
+
+    document = pixel_retrieval.NoReadingOcr().recognise(images)
+
+    assert [page.number for page in document.pages] == [3, 7]
+    assert all(page.blocks == () for page in document.pages)
