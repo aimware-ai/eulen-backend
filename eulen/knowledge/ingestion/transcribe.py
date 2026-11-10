@@ -33,13 +33,14 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import math
 from typing import Final
 
 import httpx
 
-from eulen.inference.client import CredentialReference
+from eulen.inference.client import GATEWAY_DATA_POLICY, CredentialReference
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
     DocumentParseError,
@@ -186,6 +187,9 @@ class TranscriptionEngine:
                 # present under `verbose_json` (`eval/launch/openrouter_pricing.json`).
                 response_format="verbose_json",
                 language=subtag if subtag else omit,
+                # One field holding JSON: this is a form, and the route validates the policy in
+                # that shape and ignores the SDK's bracketed one (`probe/42825727336`).
+                extra_body={"provider": json.dumps(dict(GATEWAY_DATA_POLICY))},
             )
         except OpenAIError as error:
             # The provider's own message is discarded rather than propagated: §21.1 retains

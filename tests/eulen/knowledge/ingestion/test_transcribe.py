@@ -191,6 +191,15 @@ def test_no_declared_language_sends_no_hint() -> None:
     assert 'name="language"' not in seen["body"]
 
 
+def test_no_provider_may_keep_a_students_recording() -> None:
+    """§32.109: sent as one JSON field, the only form the audio route validates."""
+    seen: dict[str, str] = {}
+    _transcribing(TRANSCRIPT, seen=seen).parse(b"ID3 audio bytes", language=None)
+
+    assert 'name="provider"' in seen["body"]
+    assert '{"data_collection": "deny"}' in seen["body"]
+
+
 def test_a_provider_failure_never_carries_its_own_message() -> None:
     """§21.1: conversations are retained indefinitely and a provider error can echo a request
     header, so what propagates is the exception's type rather than its text."""
