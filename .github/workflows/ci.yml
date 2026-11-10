@@ -155,19 +155,11 @@ on:
         default: "0"
         type: string
       council_levels:
-        description: Comma-separated reasoning levels a council probe measures.
+        description: >-
+          Comma-separated reasoning levels a council probe measures, each optionally
+          LEVEL:FIRST:LAST for the corpus scenarios it uses.
         required: false
         default: high
-        type: string
-      council_first:
-        description: First corpus scenario a council probe uses.
-        required: false
-        default: "0"
-        type: string
-      council_last:
-        description: One past the last corpus scenario a council probe uses.
-        required: false
-        default: "3"
         type: string
       retrieval_activation:
         description: >-
@@ -1317,14 +1309,11 @@ jobs:
           CASES: ${{ inputs.reservation_probe }}
           BUDGET: ${{ inputs.reservation_budget_usd }}
           COUNCIL_LEVELS: ${{ inputs.council_levels }}
-          COUNCIL_FIRST: ${{ inputs.council_first }}
-          COUNCIL_LAST: ${{ inputs.council_last }}
         run: |
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.reservation_probe run \
             --out "eval/reservations/probe/${GITHUB_RUN_ID}" \
-            --budget-usd "$BUDGET" --cases "$CASES" --council-levels "$COUNCIL_LEVELS" \
-            --council-first "$COUNCIL_FIRST" --council-last "$COUNCIL_LAST"
+            --budget-usd "$BUDGET" --cases "$CASES" --council-levels "$COUNCIL_LEVELS"
 
       - name: Preserve the evidence
         if: ${{ always() }}

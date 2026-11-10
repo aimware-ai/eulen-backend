@@ -383,6 +383,17 @@ async def test_the_council_case_measures_each_level_at_its_own_cap(tmp_path: Pat
     ]
 
 
+def test_a_council_plan_gives_each_level_its_own_scenarios() -> None:
+    plan = probe.council_plan("high:3:9,low:3:5,max", Path("eval/thinking/corpus.json"))
+
+    # Each scenario is asked in both languages.
+    assert {level: len(sessions) for level, sessions in plan.items()} == {
+        "high": 12,
+        "low": 4,
+        "max": 6,
+    }
+
+
 async def test_the_embedding_case_shows_a_pooled_text_still_points_at_its_parts(
     tmp_path: Path,
 ) -> None:

@@ -889,7 +889,9 @@ async def run(
     sleep: Callable[[float], Any] = asyncio.sleep,
     register: development_spend.DevelopmentSpend | None = None,
     council_levels: Sequence[str] = (COUNCIL_LEVEL,),
+    council_scenarios: Mapping[str, Sequence[tuple[str, Language]]] | None = None,
 ) -> dict[str, Any]:
+    council_scenarios = council_scenarios or {}
     spend = Spend(budget)
     journal = Journal(out)
     probe = Probe(
@@ -914,7 +916,7 @@ async def run(
                 report["council"] = {
                     level: await council(
                         probe,
-                        scenarios,
+                        council_scenarios.get(level, scenarios),
                         level=level,
                         cap=settings.inference_max_output_tokens[level],
                     )
@@ -946,6 +948,19 @@ def _scenarios(path: Path, first: int = 0, last: int = 3) -> list[tuple[str, Lan
     ]
 
 
+CORPUS_OF_SCENARIOS: Final = Path("eval/thinking/corpus.json")
+
+
+def council_plan(spec: str, corpus: Path) -> dict[str, list[tuple[str, Language]]]:
+    """`high:3:9,low:3:5` as the sessions each level runs; a bare level takes the first three."""
+    plan: dict[str, list[tuple[str, Language]]] = {}
+    for item in filter(None, (part.strip() for part in spec.split(","))):
+        level, _, bounds = item.partition(":")
+        first, _, last = bounds.partition(":")
+        plan[level] = _scenarios(corpus, int(first or 0), int(last or 3))
+    return plan
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tools.reservation_probe", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -953,9 +968,11 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("--out", type=Path, required=True)
     runner.add_argument("--budget-usd", type=Decimal, required=True)
     runner.add_argument("--cases", required=True, help=f"Comma-separated, from {', '.join(CASES)}")
-    runner.add_argument("--council-levels", default="high", help="Comma-separated levels.")
-    runner.add_argument("--council-first", type=int, default=0, help="First corpus scenario.")
-    runner.add_argument("--council-last", type=int, default=3, help="One past the last scenario.")
+    runner.add_argument(
+        "--council-levels",
+        default="high",
+        help="Comma-separated levels, each optionally LEVEL:FIRST:LAST for its corpus scenarios.",
+    )
     balance_reader = commands.add_parser(
         "balance", help="Append the account's USD balance to a file. Reads only; costs nothing."
     )
@@ -974,6 +991,8 @@ def main(argv: list[str] | None = None) -> int:
     if not set(cases) <= set(CASES):
         parser.error(f"Unknown case in {cases}")
 
+    plan = council_plan(args.council_levels, CORPUS_OF_SCENARIOS)
+
     async def launch() -> None:
         async with (
             httpx.AsyncClient(timeout=httpx.Timeout(1800.0, connect=30.0)) as client,
@@ -987,13 +1006,10 @@ def main(argv: list[str] | None = None) -> int:
                 deepseek_key=deepseek_key,
                 gateway_key=settings.model_gateway_api_key,
                 corpus=Path("eval/gold/v2/corpus.jsonl"),
-                scenarios=_scenarios(
-                    Path("eval/thinking/corpus.json"), args.council_first, args.council_last
-                ),
+                scenarios=_scenarios(CORPUS_OF_SCENARIOS),
                 register=development_spend.recorder(settings, register_http, ACTIVITY),
-                council_levels=tuple(
-                    level.strip() for level in args.council_levels.split(",") if level.strip()
-                ),
+                council_levels=tuple(plan),
+                council_scenarios=plan,
             )
 
     asyncio.run(launch())
