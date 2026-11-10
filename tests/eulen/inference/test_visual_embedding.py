@@ -115,6 +115,7 @@ async def test_a_page_is_embedded_in_the_document_formulation() -> None:
     assert body["model"] == MODEL
     assert body["input_type"] == "search_document"
     assert body["encoding_format"] == "float"
+    assert body["provider"] == {"data_collection": "deny"}, "no provider may keep a student's page"
     assert body["dimensions"] == DIMENSIONS
     [entry] = body["input"]
     image, text = entry["content"]

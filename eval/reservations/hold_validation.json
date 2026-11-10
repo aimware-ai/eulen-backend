@@ -6,57 +6,57 @@
   "current": 18
  },
  "at_the_configured_share": {
-  "share": "0.96",
+  "share": "0.97",
   "leave_one_scenario_out": {
    "high": {
     "turns": 108,
-    "over_their_hold": 4,
-    "rate": 0.037,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0145,
-     0.0914
+     0.0095,
+     0.0785
     ]
    },
    "low": {
     "turns": 108,
-    "over_their_hold": 4,
-    "rate": 0.037,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0145,
-     0.0914
+     0.0095,
+     0.0785
     ]
    },
    "max": {
     "turns": 108,
-    "over_their_hold": 5,
-    "rate": 0.0463,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0199,
-     0.1038
+     0.0095,
+     0.0785
     ]
    },
    "none": {
     "turns": 108,
-    "over_their_hold": 4,
-    "rate": 0.037,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0145,
-     0.0914
+     0.0095,
+     0.0785
     ]
    }
   },
   "overall": {
    "turns": 432,
-   "over_their_hold": 17,
-   "rate": 0.0394,
+   "over_their_hold": 12,
+   "rate": 0.0278,
    "interval": [
-    0.0247,
-    0.0621
+    0.016,
+    0.0479
    ]
   },
   "forward": {
    "high": {
-    "hold_credits": 27.13,
+    "hold_credits": 30.75,
     "turns": 54,
     "over_their_hold": 0,
     "rate": 0.0,
@@ -66,17 +66,7 @@
     ]
    },
    "low": {
-    "hold_credits": 14.43,
-    "turns": 54,
-    "over_their_hold": 3,
-    "rate": 0.0556,
-    "interval": [
-     0.0191,
-     0.1511
-    ]
-   },
-   "max": {
-    "hold_credits": 48.24,
+    "hold_credits": 18.29,
     "turns": 54,
     "over_their_hold": 1,
     "rate": 0.0185,
@@ -85,8 +75,8 @@
      0.0977
     ]
    },
-   "none": {
-    "hold_credits": 5.46,
+   "max": {
+    "hold_credits": 55.77,
     "turns": 54,
     "over_their_hold": 0,
     "rate": 0.0,
@@ -94,46 +84,102 @@
      0.0,
      0.0664
     ]
+   },
+   "none": {
+    "hold_credits": 7.19,
+    "turns": 54,
+    "over_their_hold": 3,
+    "rate": 0.0556,
+    "interval": [
+     0.0191,
+     0.1511
+    ]
    }
   }
  },
  "smallest_share_meeting_the_target_at_every_level": {
-  "share": "0.96",
+  "share": "0.97",
   "leave_one_scenario_out": {
    "high": {
     "turns": 108,
-    "over_their_hold": 4,
-    "rate": 0.037,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0145,
-     0.0914
+     0.0095,
+     0.0785
     ]
    },
    "low": {
     "turns": 108,
-    "over_their_hold": 4,
-    "rate": 0.037,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0145,
-     0.0914
+     0.0095,
+     0.0785
     ]
    },
    "max": {
     "turns": 108,
-    "over_their_hold": 5,
-    "rate": 0.0463,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0199,
-     0.1038
+     0.0095,
+     0.0785
     ]
    },
    "none": {
     "turns": 108,
-    "over_their_hold": 4,
-    "rate": 0.037,
+    "over_their_hold": 3,
+    "rate": 0.0278,
     "interval": [
-     0.0145,
-     0.0914
+     0.0095,
+     0.0785
+    ]
+   }
+  }
+ },
+ "deep_research": {
+  "unit_held_out": "a whole run",
+  "fresh_runs": 22,
+  "earlier_checkpoint_predictions_against_fresh_runs": {
+   "deep_research_plan": {
+    "predicted_output_tokens": 2919,
+    "turns": 22,
+    "over_their_hold": 0,
+    "rate": 0.0,
+    "interval": [
+     0.0,
+     0.1487
+    ]
+   },
+   "deep_research_synthesis": {
+    "predicted_output_tokens": 19622,
+    "turns": 26,
+    "over_their_hold": 0,
+    "rate": 0.0,
+    "interval": [
+     0.0,
+     0.1287
+    ]
+   }
+  },
+  "leave_one_run_out": {
+   "deep_research_plan": {
+    "turns": 22,
+    "over_their_hold": 1,
+    "rate": 0.0455,
+    "interval": [
+     0.0081,
+     0.218
+    ]
+   },
+   "deep_research_synthesis": {
+    "turns": 26,
+    "over_their_hold": 1,
+    "rate": 0.0385,
+    "interval": [
+     0.0068,
+     0.1889
     ]
    }
   }

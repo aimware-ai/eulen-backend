@@ -15,6 +15,10 @@ Two tests, both offline and free:
 - **Leave one scenario out**, over the whole measured corpus.
 - **Forward**: the holds the first nine scenarios derive, against the nine scenarios that were not
   measured until afterwards.
+
+Deep Research is judged the same way on what its steps are predicted from, the output each kind of
+step writes: the predictions from the earlier checkpoint against fresh runs on the served one, and
+each fresh run against the prediction the others derive. The unit held out is a whole run.
 """
 
 from __future__ import annotations
@@ -34,10 +38,12 @@ from eulen.accounts.pricing.holds import HOLD_QUANTILE, held_quantile
 
 CURRENT: Final = Path("eval/economics/holds_deepseek")
 EARLIER: Final = Path("eval/reservations/calibration_nine_scenarios")
+RESEARCH_EARLIER: Final = Path("eval/stop/validation/evidence/workload-38659510195-1.jsonl")
+RESEARCH_CURRENT: Final = Path("eval/stop/validation/evidence/workload-42811009575-1.jsonl")
+RESEARCH_PURPOSES: Final = ("deep_research_plan", "deep_research_synthesis")
 TARGET: Final = Decimal("0.05")
 """The founder's: no more than one turn in twenty costs more than its hold."""
 
-CHAT_MODEL: Final = "deepseek-flash"
 PEAK_INPUT: Final = Decimal("0.30")
 PEAK_CACHED: Final = Decimal("0.006")
 PEAK_OUTPUT: Final = Decimal("1.20")
@@ -55,17 +61,21 @@ def _rows(path: Path) -> list[dict[str, Any]]:
 
 
 def load(directory: Path) -> list[Turn]:
-    """Each measured turn at what its chat-model calls cost at the peak price, in credits."""
+    """Each measured turn at the credits its hold is derived from.
+
+    Exactly the record's sum (`economics_calibration.record_from`): every call the turn made,
+    priced at the chat model's peak rates. `input_tokens` is what was not cached, as on the ledger.
+    """
     turns = _rows(directory / "turns.jsonl")
     cost: dict[str, Decimal] = defaultdict(Decimal)
     for call in _rows(directory / "calls.jsonl"):
-        if call.get("model_served", call.get("model")) != CHAT_MODEL:
+        reservation = call.get("reservation_id")
+        if reservation is None:
             continue
-        cached = int(call["cached_input_tokens"])
-        uncached = int(call["input_tokens"]) - cached
-        output = int(call["output_tokens"])
-        cost[str(call["reservation_id"])] += (
-            uncached * PEAK_INPUT + cached * PEAK_CACHED + output * PEAK_OUTPUT
+        cost[str(reservation)] += (
+            int(call["input_tokens"]) * PEAK_INPUT
+            + int(call["cached_input_tokens"]) * PEAK_CACHED
+            + int(call["output_tokens"]) * PEAK_OUTPUT
         ) / Decimal(1000)
     return [
         Turn(scenario=row["scenario_id"], dial=row["dial"], credits=cost[row["reservation_id"]])
@@ -147,6 +157,57 @@ def smallest_share_meeting_target(turns: Sequence[Turn]) -> Decimal:
     return Decimal("0.99")
 
 
+def research_steps(path: Path) -> dict[str, dict[str, list[int]]]:
+    """What each kind of Deep Research step wrote, per purpose and run."""
+    steps: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    for event in _rows(path):
+        if event.get("event") != "cost_ledger":
+            continue
+        row = event["row"]
+        if row["purpose"] in RESEARCH_PURPOSES:
+            steps[row["purpose"]][event["phase"]].append(int(row["output_tokens"]))
+    return steps
+
+
+def _over(written: Sequence[int], prediction: Decimal) -> int:
+    return sum(1 for value in written if value > prediction)
+
+
+def research_forward(
+    earlier: Mapping[str, Mapping[str, Sequence[int]]],
+    current: Mapping[str, Mapping[str, Sequence[int]]],
+    share: Decimal = HOLD_QUANTILE,
+) -> dict[str, dict[str, Any]]:
+    """The earlier checkpoint's predictions, against every step of the fresh runs."""
+    result: dict[str, dict[str, Any]] = {}
+    for purpose in RESEARCH_PURPOSES:
+        prediction = held_quantile(
+            [Decimal(value) for values in earlier[purpose].values() for value in values], share
+        )
+        written = [value for values in current[purpose].values() for value in values]
+        result[purpose] = {
+            "predicted_output_tokens": int(prediction),
+            **_summary(_over(written, prediction), len(written)),
+        }
+    return result
+
+
+def research_leave_one_run_out(
+    current: Mapping[str, Mapping[str, Sequence[int]]], share: Decimal = HOLD_QUANTILE
+) -> dict[str, dict[str, Any]]:
+    """Each fresh run's steps against the prediction the other runs derive."""
+    result: dict[str, dict[str, Any]] = {}
+    for purpose in RESEARCH_PURPOSES:
+        runs = current[purpose]
+        misses = total = 0
+        for name, written in runs.items():
+            rest = [Decimal(v) for other, values in runs.items() if other != name for v in values]
+            misses += _over(written, held_quantile(rest, share))
+            total += len(written)
+        result[purpose] = _summary(misses, total)
+    return result
+
+
 def report(earlier_directory: Path, current_directory: Path) -> dict[str, Any]:
     earlier, current = load(earlier_directory), load(current_directory)
     by_dial = leave_one_scenario_out(current)
@@ -168,6 +229,17 @@ def report(earlier_directory: Path, current_directory: Path) -> dict[str, Any]:
             "share": str(chosen),
             "leave_one_scenario_out": leave_one_scenario_out(current, chosen),
         },
+        "deep_research": _research_report(),
+    }
+
+
+def _research_report() -> dict[str, Any]:
+    earlier, current = research_steps(RESEARCH_EARLIER), research_steps(RESEARCH_CURRENT)
+    return {
+        "unit_held_out": "a whole run",
+        "fresh_runs": len({run for runs in current.values() for run in runs}),
+        "earlier_checkpoint_predictions_against_fresh_runs": research_forward(earlier, current),
+        "leave_one_run_out": research_leave_one_run_out(current),
     }
 
 

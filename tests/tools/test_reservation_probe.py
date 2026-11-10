@@ -417,8 +417,14 @@ async def test_the_rerank_case_reports_timing_and_what_it_billed(tmp_path: Path)
 
 async def test_the_data_policy_case_asks_every_route_under_every_policy(tmp_path: Path) -> None:
     sent: list[dict[str, Any]] = []
+    forms: list[bytes] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/audio/transcriptions"):
+            forms.append(request.content)
+            if b"not-a-policy" in request.content:
+                return httpx.Response(400, json={"error": {"message": "invalid"}})
+            return httpx.Response(200, json={"text": "", "duration": 2})
         body = json.loads(request.content)
         sent.append(body)
         if body["provider"].get("data_collection") == "not-a-policy":
@@ -439,7 +445,9 @@ async def test_the_data_policy_case_asks_every_route_under_every_policy(tmp_path
         )
 
     assert len(sent) == len(probe.POLICY_ROUTES) * len(probe.DATA_POLICIES)
-    for route in probe.POLICY_ROUTES:
+    assert len(forms) == len(probe.DATA_POLICIES)
+    assert b"provider[data_collection]" in forms[0]
+    for route in (*probe.POLICY_ROUTES, "transcription"):
         outcome = report["data_policy"][route]
         assert outcome["no_retention_or_training"]["status"] == 200
         assert outcome["invalid_control"]["status"] == 400

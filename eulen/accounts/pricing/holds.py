@@ -109,14 +109,14 @@ exists on `AppSettings`, so a rename fails the build instead of quietly dropping
 of the comparison.
 """
 
-HOLD_QUANTILE: Final = Decimal("0.96")
+HOLD_QUANTILE: Final = Decimal("0.97")
 """The share of measured work a hold is drawn at, so that no more than one turn in twenty the
 hold has not seen costs more than it (§32.109).
 
-**Measured, not assumed.** Holding out each scenario in turn, 0.95 missed 5.56% of turns at every
-level and 0.96 at most 4.63% (`eval/reservations/hold_validation.json`). The rank is the conformal
-one (`held_quantile`), because a sample's nearest-rank percentile is exceeded by more than its share
-of what comes after it."""
+**Measured, not assumed.** Holding out each of 18 scenarios in turn, 0.95 and 0.96 each left a level
+at 5.56% of its turns over the hold, and 0.97 left every level at 2.78%
+(`eval/reservations/hold_validation.json`). The rank is the conformal one (`held_quantile`), because
+a sample's nearest-rank percentile is exceeded by more than its share of what comes after it."""
 
 CHAT_PURPOSE: Final = "chat"
 """The purpose whose measurements stand in for one no record measured (§32.108)."""

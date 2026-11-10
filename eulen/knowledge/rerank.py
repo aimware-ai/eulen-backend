@@ -55,7 +55,7 @@ import httpx2
 
 from eulen.accounts.credits import CallClearance
 from eulen.accounts.ledger import ComputePurpose, ModelCall
-from eulen.inference.client import CredentialReference
+from eulen.inference.client import GATEWAY_DATA_POLICY, CredentialReference
 from eulen.inference.tokens import count_text
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import elapsed_ms
@@ -338,6 +338,7 @@ class HostedReranker:
             "query": query,
             "documents": [passage.text for passage in passages],
             "top_n": len(passages),
+            "provider": dict(GATEWAY_DATA_POLICY),
         }
         assert self.http_client is not None  # narrowed by __post_init__
         # `record` is set only where this route bills per token; an unbilled route charges

@@ -33,7 +33,7 @@ from eulen.accounts.pricing.bounds import output_cap
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.admission import DEFAULT_NAMESPACE, AdmissionController
-from eulen.inference.client import CredentialReference, InferenceClient
+from eulen.inference.client import GATEWAY_DATA_POLICY, CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
 from eulen.inference.reasoning import reasoning_levels
 from eulen.inference.structured import StructuredOutput
@@ -148,6 +148,7 @@ def build_gateway_client(
         max_output_tokens={},
         context_window_tokens=settings.inference_context_window_tokens,
         http_client=http_client,
+        data_policy=GATEWAY_DATA_POLICY,
     )
 
 

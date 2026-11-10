@@ -47,6 +47,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, Final
 
 import httpx
@@ -904,6 +905,14 @@ def _root_failure(error: BaseException) -> BaseException:
     return cause if isinstance(error, InstructorRetryException) and cause is not None else error
 
 
+GATEWAY_DATA_POLICY: Final[Mapping[str, str]] = MappingProxyType({"data_collection": "deny"})
+"""Sent as `provider` on every model-gateway call that carries a student's content (§32.109).
+
+The gateway's default admits providers that store inputs or train on them. Measured on each route
+(`eval/reservations/probe/42817983471/`): the field is validated, and all three embedding and
+reranking models still answer with it set. If one stops qualifying its calls are refused, which
+every caller already degrades on, rather than the content going somewhere it should not."""
+
 attempt_failed: Final[ContextVar[Callable[[], None] | None]] = ContextVar(
     "attempt_failed", default=None
 )
@@ -1136,6 +1145,7 @@ class InferenceClient:
         context_window_tokens: int,
         http_client: httpx.AsyncClient | None = None,
         levels: ReasoningLevels | None = None,
+        data_policy: Mapping[str, str] | None = None,
     ) -> None:
         """`http_client` is the seam §29.3's recorded fixtures reach this client through.
 
@@ -1153,9 +1163,12 @@ class InferenceClient:
         one needs an output cap, and `probe` compares them with the levels the provider declares
         for the model; a client that sends no reasoning effort at all — the gateway's embedding
         client — passes none.
+
+        `data_policy` is the gateway's `GATEWAY_DATA_POLICY`, sent with each embedding.
         """
         self._base_url = base_url
         self._max_retries = max_retries
+        self._data_policy = data_policy
         self._model = model
         self._credential = credential
         self._timeout = timeout_seconds
@@ -1586,17 +1599,13 @@ class InferenceClient:
         if self._client is None:
             raise InferenceNotConfiguredError
         self._credential.resolve()
+        options: dict[str, Any] = {} if dimensions is None else {"dimensions": dimensions}
+        if self._data_policy is not None:
+            options["extra_body"] = {"provider": dict(self._data_policy)}
         try:
-            if dimensions is None:
-                response = await self.attempts(
-                    lambda: self.sdk.embeddings.create(model=model, input=list(texts))
-                )
-            else:
-                response = await self.attempts(
-                    lambda: self.sdk.embeddings.create(
-                        model=model, input=list(texts), dimensions=dimensions
-                    )
-                )
+            response = await self.attempts(
+                lambda: self.sdk.embeddings.create(model=model, input=list(texts), **options)
+            )
         except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(error) from error
         if response.usage is None:

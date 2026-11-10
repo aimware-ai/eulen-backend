@@ -35,7 +35,9 @@ before the depth was corrected to the registered 10. It shows the same thing.
 | `visual+text`, Arabic | **+0.175** | +0.115 to +0.244 |
 | `fusion+text`, both languages | **+0.147** | +0.105 to +0.194 |
 
-The registered rule passes on both arms. `visual+text` is what production ranks with.
+The registered rule passes on both arms. The decision file names `fusion+text` because that is the
+harness's first hypothesis. Production ranks with `visual+text` (`VisualPageSource`), the arm the
+first confirmatory run adopted and the larger gain here, and it passes the same rule.
 
 **One departure from the registration, stated here.** OCR is not available in this measurement: no
 OCR credential is held in CI. Pages with no text layer (104 of 837) stayed in the corpus, unread, and

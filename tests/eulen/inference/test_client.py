@@ -19,6 +19,7 @@ import httpx
 import openai
 import pytest
 
+from config import Environment, load_settings
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import (
     PURPOSE_HEADER,
@@ -50,6 +51,7 @@ from eulen.inference.client import (
     failure_facts,
     translate,
 )
+from eulen.inference.runtime import build_gateway_client
 from eulen.inference.wire import Attachment, Message, ToolCall
 from tests.eulen.inference.conftest import (
     API_KEY,
@@ -1361,3 +1363,36 @@ def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None
     assert client.output_bound(tighter) == cap // 4
     assert client.payload(tighter)["max_tokens"] == cap // 4
     assert client.output_bound(dataclasses.replace(request, max_output_tokens=cap * 2)) == cap
+
+
+async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> None:
+    """§32.109: a student's text goes through this route, and the gateway's default allows a
+    provider to store it and train on it."""
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "a-model",
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                "usage": {"prompt_tokens": 3, "total_tokens": 3},
+            },
+        )
+
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "model_gateway_base_url": BASE_URL,
+            "model_gateway_api_key": API_KEY,
+            "embedding_model": "a-model",
+        }
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        await build_gateway_client(settings, http_client=http).embed(
+            ["a sentence"], model="a-model", dimensions=2
+        )
+
+    assert sent[0]["provider"] == {"data_collection": "deny"}
+    assert sent[0]["dimensions"] == 2

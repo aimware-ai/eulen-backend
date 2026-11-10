@@ -27,6 +27,7 @@ from typing import Any, Final, Protocol, runtime_checkable
 import httpx2
 
 from eulen.inference.client import (
+    GATEWAY_DATA_POLICY,
     CapabilityState,
     CredentialReference,
     ProviderError,
@@ -235,6 +236,7 @@ class VisualEmbeddingClient:
             "input_type": provider_input_type(message["role"]),
             "encoding_format": "float",
             "dimensions": self.dimensions,
+            "provider": dict(GATEWAY_DATA_POLICY),
         }
 
         last_status: int | None = None

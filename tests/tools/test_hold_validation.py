@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
+from pathlib import Path
 
 from tools import hold_validation
 from tools.hold_validation import Turn
@@ -49,3 +51,27 @@ def test_the_interval_covers_the_rate() -> None:
     low, high = hold_validation.wilson(5, 100)
 
     assert low < 0.05 < high
+
+
+def test_a_turn_costs_what_the_shipped_record_says_it_cost() -> None:
+    """The validation judges the holds the product ships, so it must price turns as they were
+    derived: `input_tokens` is the uncached remainder, and subtracting the cached count again
+    understated every cached turn."""
+    record = json.loads(
+        Path("eulen/accounts/pricing/calibration/deepseek/standard/deepseek-flash.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    measured = hold_validation.load(hold_validation.CURRENT)
+
+    for dial, shapes in record["turns"].items():
+        expected = sorted(
+            (
+                input_tokens * hold_validation.PEAK_INPUT
+                + cached * hold_validation.PEAK_CACHED
+                + output * hold_validation.PEAK_OUTPUT
+            )
+            / Decimal(1000)
+            for input_tokens, cached, output in shapes
+        )
+        assert sorted(turn.credits for turn in measured if turn.dial == dial) == expected

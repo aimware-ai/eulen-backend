@@ -27,12 +27,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import io
 import json
 import math
 import statistics
 import sys
 import time
 import uuid
+import wave
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -903,6 +905,8 @@ POLICY_ROUTES: Final[dict[str, tuple[str, dict[str, Any]]]] = {
     ),
 }
 
+TRANSCRIPTION_MODEL: Final = "openai/whisper-large-v3-turbo"
+
 POLICY_CALL_BOUND_USD: Final = Decimal("0.0002")
 """Far above what one of these few-token calls can cost, and what each is held at."""
 
@@ -934,6 +938,46 @@ async def data_policy(probe: Probe) -> dict[str, Any]:
             )
             probe.spend.settle(POLICY_CALL_BOUND_USD, POLICY_CALL_BOUND_USD)
             found[route_name][policy_name] = {"status": response.status_code, "error": error}
+    found["transcription"] = await _transcription_data_policy(probe, probe.gateway_key)
+    return found
+
+
+def _silence(seconds: int = 2, rate: int = 16_000) -> bytes:
+    """A real, valid recording of nothing, so no one's voice is sent to find this out."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes(b"\0\0" * (seconds * rate))
+    return buffer.getvalue()
+
+
+async def _transcription_data_policy(probe: Probe, key: str) -> dict[str, Any]:
+    """The audio route takes a form, so the policy goes the way the SDK encodes `extra_body`."""
+    found: dict[str, Any] = {}
+    for policy_name, policy in DATA_POLICIES.items():
+        probe.spend.hold(POLICY_CALL_BOUND_USD)
+        fields = {
+            f"provider[{name}]": str(value).lower() if isinstance(value, bool) else str(value)
+            for name, value in policy.items()
+        }
+        response = await probe.client.post(
+            probe._url(OPENROUTER, "/audio/transcriptions"),
+            headers=probe._headers(key),
+            data={"model": TRANSCRIPTION_MODEL, "response_format": "verbose_json", **fields},
+            files={"file": ("silence.wav", _silence(), "audio/wav")},
+        )
+        payload = response.json()
+        error = payload.get("error") if isinstance(payload, dict) else None
+        probe.journal.write(
+            "response",
+            case=f"data_policy:transcription:{policy_name}",
+            status=response.status_code,
+            error=error,
+        )
+        probe.spend.settle(POLICY_CALL_BOUND_USD, POLICY_CALL_BOUND_USD)
+        found[policy_name] = {"status": response.status_code, "error": error}
     return found
 
 

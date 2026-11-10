@@ -67,7 +67,7 @@ COUNCIL_CALLS: Final = (
 COUNCIL_LEVEL: Final = "high"
 HTTP_OK: Final = 200
 """The level the Council measurement sent: the product's default. Others predict from chat."""
-DEEP_RESEARCH_RUNS: Final = Path("eval/stop/validation/evidence/workload-38659510195-1.jsonl")
+DEEP_RESEARCH_RUNS: Final = Path("eval/stop/validation/evidence/workload-42811009575-1.jsonl")
 LOAD_TEST: Final = Path("eval/launch/load_test_256k/observations.jsonl")
 REPORT: Final = Path("eval/reservations/recorded/report.json")
 
@@ -153,8 +153,7 @@ def _research_rows() -> list[dict[str, Any]]:
 def call_shapes() -> dict[str, Any]:
     """The record predictions read: what each kind of call measurably read and wrote.
 
-    The served model's own measurements. Deep Research is the exception: its only runs are on an
-    earlier checkpoint of the same model, so the record keeps those and says so in `evidence`.
+    The served model's own measurements, Deep Research's included (22 fresh runs, §32.109).
     """
     outputs: dict[str, dict[str, list[int]]] = {"chat": {level: [] for level in CHAT_LEVELS}}
     pooled: dict[str, list[int]] = defaultdict(list)
@@ -191,7 +190,7 @@ def call_shapes() -> dict[str, Any]:
         "provider": SERVED.provider,
         "model": SERVED.model,
         "service_tier": SERVED.service_tier,
-        "measured_on": "2026-11-09",
+        "measured_on": "2026-11-10",
         "evidence": [
             SERVED_CALLS.as_posix(),
             *((PROBES / run / "report.json").as_posix() for run in COUNCIL_RUNS),
@@ -443,7 +442,7 @@ def _research(price: ModelPrice) -> dict[str, Any]:
         "largest_output_tokens_of_any_call": max(
             int(row["output_tokens"]) for row in research_rows
         ),
-        "scope": "Eight runs on a controlled corpus, so no web-search cost is included.",
+        "scope": "22 runs on a controlled corpus, so no web-search cost is included.",
     }
 
 

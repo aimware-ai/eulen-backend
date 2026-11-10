@@ -338,6 +338,7 @@ async def test_the_hosted_stage_sends_one_query_and_the_candidates_in_order() ->
         "query": "the question",
         "documents": ["a body", "b body"],
         "top_n": 2,
+        "provider": {"data_collection": "deny"},
     }
 
 
