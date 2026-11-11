@@ -240,6 +240,11 @@ class Extraction:
         return self.document.billed_audio_seconds
 
     @property
+    def ocr_estimated(self) -> int:
+        """Page analyses the OCR service may have billed without a result (§32.110)."""
+        return self.document.estimated_ocr_pages
+
+    @property
     def estimated_audio_seconds(self) -> int:
         """Seconds of audio failed attempts may have been billed for (§32.110)."""
         return self.document.estimated_audio_seconds
@@ -572,11 +577,15 @@ class Pipeline:
                 self.ocr_engine_name or structural.engine,
                 f"pages {_numbered(lost)} could not be read by either engine",
                 billed_units=billed,
+                estimated_units=recognised.estimated_ocr_pages,
             )
 
         self._raise_if_cancelled(cancel, billed=billed)
         return self._finish(
-            _merge(structural, recognised, scanned=frozenset(recover)),
+            replace(
+                _merge(structural, recognised, scanned=frozenset(recover)),
+                estimated_ocr_pages=recognised.estimated_ocr_pages,
+            ),
             entry=sniffed.entry,
             source=source,
             language=language,
@@ -760,6 +769,7 @@ class Pipeline:
             born_digital=False,
             page_count=len(scanned),
             warnings=tuple(dict.fromkeys(warnings)),
+            estimated_ocr_pages=recognised.estimated_ocr_pages,
         )
         return document, tuple(reading.kept), len(recognised.pages)
 

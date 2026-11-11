@@ -215,6 +215,18 @@ class UploadMetering:
             if model is not None and extraction.audio_seconds
             else ()
         )
+        if vendor is not None and extraction.ocr_estimated:
+            pages = (
+                *pages,
+                VendorUse(
+                    vendor=vendor,
+                    units=extraction.ocr_estimated,
+                    purpose=Purpose.CHAT,
+                    occurred_at=now,
+                    step_key=uuid.uuid4().hex,
+                    estimated=True,
+                ),
+            )
         if model is not None and extraction.estimated_audio_seconds:
             audio = (
                 *audio,
@@ -239,11 +251,10 @@ class UploadMetering:
         """
         if reservation is None:
             return
-        billed = self._billed.setdefault(reservation.id, _Billed())
         now = datetime.now(UTC)
         if failure.engine == TRANSCRIPTION_ENGINE:
             if failure.estimated_units and self.transcription_model is not None:
-                billed.audio.append(
+                self._billed.setdefault(reservation.id, _Billed()).audio.append(
                     AudioUse(
                         model=self.transcription_model,
                         seconds=failure.estimated_units,
@@ -258,7 +269,7 @@ class UploadMetering:
             return
         for units, estimated in ((failure.billed_units, False), (failure.estimated_units, True)):
             if units:
-                billed.vendor.append(
+                self._billed.setdefault(reservation.id, _Billed()).vendor.append(
                     VendorUse(
                         vendor=vendor,
                         units=units,

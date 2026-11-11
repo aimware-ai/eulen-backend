@@ -196,6 +196,10 @@ class ParsedDocument:
     billed_model: str | None = None
     """The model a per-second engine billed under, so the charge names its price (§18.3)."""
 
+    estimated_ocr_pages: int = 0
+    """Page analyses a hosted OCR service may have billed without returning a result: accepted
+    and never read, or ended by a `5xx` (§32.110). Recorded as Eulen's, flagged as estimates."""
+
     estimated_audio_seconds: int = 0
     """Seconds of audio attempts a `5xx` ended before the one that answered may have been
     billed for (§32.110); recorded as Eulen's, flagged as estimates."""

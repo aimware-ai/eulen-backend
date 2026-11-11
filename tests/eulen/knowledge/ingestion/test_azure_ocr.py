@@ -1231,3 +1231,38 @@ def test_a_recovered_page_counts_as_billed_when_a_later_page_fails(
         )
 
     assert failure.value.billed_units == 1
+
+
+# ---------------------------------------- what an analysis may have cost (§32.110) ---
+
+
+def test_a_server_error_before_the_answer_is_counted_as_an_unconfirmed_page(
+    service: _Service,
+) -> None:
+    """The service does not say whether an analysis a `5xx` ended is billed: counted."""
+    service.results = [_refused(503), _analysis()]
+
+    read = _engine().recognise((_page(),))
+
+    assert len(read.pages) == 1
+    assert read.estimated_ocr_pages == 1
+
+
+def test_a_throttled_page_is_not_counted_because_nothing_ran(service: _Service) -> None:
+    service.results = [_refused(429, {"Retry-After": "1"}), _analysis()]
+
+    read = _engine().recognise((_page(),))
+
+    assert read.estimated_ocr_pages == 0
+
+
+def test_an_accepted_analysis_nobody_read_is_counted_on_the_failure(service: _Service) -> None:
+    """It was accepted, so it finishes and is billed whether or not it is read."""
+    service.results = [_analysis()]
+    service.finishes = False
+
+    with pytest.raises(DocumentParseError, match="did not finish") as failure:
+        _engine().recognise((_page(),))
+
+    assert failure.value.estimated_units == 1
+    assert failure.value.billed_units == 0

@@ -27,7 +27,7 @@ from config import Environment, load_settings
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion import render as render_module
-from eulen.knowledge.ingestion.azure_ocr import AzureDocumentIntelligenceEngine
+from eulen.knowledge.ingestion.azure_ocr import AzureDocumentIntelligenceEngine, Unconfirmed
 from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedPage
 from eulen.knowledge.ingestion.pipeline import Extraction, ExtractionCancelledError, Pipeline
@@ -67,7 +67,11 @@ class Pool(AzureDocumentIntelligenceEngine):
         return True
 
     def _attempts(
-        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
+        self,
+        image: PageImage,
+        stop: threading.Event,
+        hooks: RecognitionHooks | None,
+        unconfirmed: Unconfirmed,
     ) -> tuple[ParsedPage, tuple[str, ...]] | None:
         if stop.is_set():
             return None
@@ -148,6 +152,7 @@ def test_the_setting_is_the_width_at_every_value_it_accepts(
         image: PageImage,
         stop: threading.Event,
         hooks: RecognitionHooks | None,
+        unconfirmed: Unconfirmed,
     ) -> tuple[ParsedPage, tuple[str, ...]]:
         nonlocal arrived, peak, live
         with lock:
