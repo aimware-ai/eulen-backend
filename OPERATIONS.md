@@ -1358,6 +1358,12 @@ High / Max at DeepSeek's peak price, with a post-turn retention of 3. Holding ou
 turn, 2.78% of 432 turns went over their hold, at every level
 (`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
 
+**Its re-measurement for `eulen/agent/tasks.py` is deferred by founder decision (2026-11-11).** That
+module changed to file a monitoring check's unanswered scrape as Eulen's estimate, which moves
+nothing a model receives, and a full re-measurement would have cost about $2.02 of DeepSeek, past
+the $8 cap (architecture §32.110). `eval/economics/holds/deferred_remeasurement.json` names exactly
+that staleness; the next authorized measurement replaces the record and the file is deleted.
+
 **The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
 216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.
 

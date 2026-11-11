@@ -134,9 +134,11 @@ class _Firecrawl:
     `test_monitoring.py` uses. Firecrawl is a vendor SDK with its own transport; the
     extraction, fingerprinting and every decision after the fetch are the real code."""
 
-    def __init__(self, page: ScrapedPage | None) -> None:
+    def __init__(self, page: ScrapedPage | None, *, unanswered: int = 0) -> None:
         self.page = page
         self.fetched: list[str] = []
+        self.unanswered = unanswered
+        """Attempts reported as sent and never answered before the page is returned."""
 
     @property
     def is_configured(self) -> bool:
@@ -148,9 +150,15 @@ class _Firecrawl:
         return 5
 
     async def scrape(
-        self, url: str, *, track_changes: bool = False, unconfirmed: object = None
+        self,
+        url: str,
+        *,
+        track_changes: bool = False,
+        unconfirmed: Callable[[], None] = lambda: None,
     ) -> ScrapedPage | None:
         self.fetched.append(url)
+        for _ in range(self.unanswered):
+            unconfirmed()
         return self.page
 
 
@@ -1633,6 +1641,34 @@ async def test_a_check_that_finds_nothing_new_is_charged_exactly_one_scrape(
     assert established.status is LedgerStatus.RELEASED and established.charged_credits == 0
     [established_line] = await _lines(agent, established.reservation_id)
     assert established_line.attribution is Attribution.PLATFORM
+
+
+async def test_an_unanswered_scrape_attempt_is_eulens_estimate_beside_the_charge(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+) -> None:
+    """§32.110: Firecrawl may have finished and billed it. It is on the ledger at the scrape's
+    bound, as Eulen's, and the student is charged the answered scrape and nothing more."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    collaborators = _collaborators(
+        agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE), unanswered=1), priced
+    )
+    await _baseline(agent, task_id, collaborators)
+
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    [_, silent] = await _actions(agent, user_id)
+    assert silent.status is LedgerStatus.SETTLED
+    assert silent.charged_credits == _scrape_credits(priced)
+    lines = await _lines(agent, silent.reservation_id)
+    [estimate] = [line for line in lines if line.estimated]
+    assert estimate.attribution is Attribution.PLATFORM
+    assert estimate.cause is AbsorbedCause.FAILED_ACTION
+    assert estimate.credits == _scrape_credits(priced, 5)
 
 
 @pytest.mark.parametrize(

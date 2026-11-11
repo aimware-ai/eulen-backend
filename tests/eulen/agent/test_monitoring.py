@@ -319,5 +319,16 @@ def test_the_meter_records_only_what_the_hosted_scraper_billed(vendor: Vendor) -
     used = meter()
 
     used.record(vendor, 3)
+    used.record(vendor, 3, estimated=True)
 
-    assert used.credits == 0
+    assert (used.credits, used.unconfirmed) == (0, 0)
+
+
+def test_an_unanswered_scrape_is_kept_apart_from_what_the_check_is_charged() -> None:
+    """§32.110: it may have been billed, so it is Eulen's estimate, never the check's credits."""
+    used = meter()
+
+    used.record(Vendor.FIRECRAWL, 1)
+    used.record(Vendor.FIRECRAWL, 5, estimated=True)
+
+    assert (used.credits, used.unconfirmed) == (1, 5)

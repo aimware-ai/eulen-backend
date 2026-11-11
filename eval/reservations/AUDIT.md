@@ -142,10 +142,12 @@ an attempt that may have been billed left no line, or one below what it could ha
 Every new estimate is Eulen's (`Attribution.PLATFORM`, `FAILED_ACTION`): it counts against the
 student's ceiling and is never charged to them.
 
-- **R27. Agent-task monitoring checks drop an unanswered Firecrawl attempt.** `MonitoringMeter`
-  keeps only confirmed credits, so R26's estimate does not reach the ledger on this path. Filing it
-  as Eulen's needs `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing
-  extractor, so any edit means re-measuring the holds. **Open: put to the founder on 2026-11-11.**
+- **R27. Agent-task monitoring checks dropped an unanswered Firecrawl attempt.** `MonitoringMeter`
+  kept only confirmed credits, so R26's estimate never reached the ledger on this path. Fixed: the
+  meter keeps unconfirmed credits apart, and the task runner files them as Eulen's estimate on every
+  outcome, a check that raised included (`tasks._unconfirmed`). `tasks.py` is fingerprinted by the
+  hold record with no model-facing extractor, so its re-measurement is deferred by founder decision
+  (`../economics/holds/deferred_remeasurement.json`).
 
 Found in the documents while doing so, and corrected: the architecture's §18.1 table still showed the
 windows of 2026-11-08, and OPERATIONS still told an operator to set Stripe to that day's prices and

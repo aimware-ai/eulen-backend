@@ -1,0 +1,38 @@
+{
+  "record": "eulen/accounts/pricing/calibration/deepseek/standard/deepseek-flash.json",
+  "record_sha256": "b33948ad36c2a84bc491a26a01c6dabb3e81302a7cfbe35831ee2dd797482ad5",
+  "configuration": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "service_tier": "standard",
+    "reasoning_levels": {
+      "levels": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "internal": "low"
+    },
+    "context_budget_tokens": 262144,
+    "inference_max_output_tokens": {
+      "none": 16000,
+      "low": 16000,
+      "high": 96000,
+      "max": 128000
+    },
+    "inference_max_output_tokens_router": 4096,
+    "inference_attachment_byte_budget": 262144,
+    "retrieval_top_k": 8,
+    "ingestion_chunk_characters": 1400,
+    "ingestion_chunk_overlap_characters": 150,
+    "embedding_model": "qwen/qwen3-embedding-4b",
+    "visual_embedding_model": "cohere/embed-5-fast",
+    "retrieval_reranker_model": "cohere/rerank-5-fast"
+  },
+  "modules": {
+    "eulen/agent/tasks.py": "fc2037981e9ad534bee928e99886dd1db642e5db63062dc329e6162af1855252"
+  },
+  "reason": "Founder brief of 2026-11-11 (§32.110): an agent-task monitoring check's unanswered Firecrawl scrape attempt is filed as Eulen's estimate, which needs `eulen/agent/tasks.py` to pass the check meter's unconfirmed credits to the action's settlement (AUDIT.md R27). The edit changes how a check is billed and nothing a model receives. Re-measuring the holds would cost about $2.02 of DeepSeek at off-peak prices, past the $8 cap that stood at $7.07, so re-measurement is deferred: the record stays as measured on 2026-11-10, visibly stale in this one module, until the next authorized measurement.",
+  "authorized_by": "founder, 2026-11-11"
+}

@@ -3934,7 +3934,7 @@ No other document required an edit, and none was made to one.
 | Document OCR | Each page analysis accepted and never read, or ended by a `5xx`: one page | Undocumented; the SDK's own retries were already off |
 | Web search (Brave; Tavily search) | One request | Undocumented |
 | Hosted browser | The session's bound, in minutes | Undocumented |
-| Firecrawl scrape | Each attempt sent and never answered: the scrape's bound. Retried here, three attempts, not in the SDK | A failure Firecrawl reports returns no document, which it does not bill |
+| Firecrawl scrape, agent-task monitoring checks included | Each attempt sent and never answered: the scrape's bound. Retried here, three attempts, not in the SDK | A failure Firecrawl reports returns no document, which it does not bill |
 | Tavily extract and map, OpenAlex, Firecrawl's research index | A reported failure: nothing | Documented as free, or never billed |
 
 **[DECIDED — founder, 2026-11-11] Flat monthly bills stay in the 5% share (§32.107).** Servers, database, email, analytics, error tracking, plan base fees and file storage cost the same whatever a student does, so each subscriber contributes a fixed share of revenue; what a student's own action causes is charged per call. **No paid measurement of Deep Research's web search was made**: the founder judged the accounting above sufficient.
@@ -3955,10 +3955,12 @@ No other document required an edit, and none was made to one.
 
 **Cohere's terms were reviewed** (`eval/reservations/COHERE_TERMS.md`). Neither model offers zero data retention, and no published document says which of Cohere's regimes covers traffic forwarded by OpenRouter. The 2022 Terms of Use permit use and third-party sharing of API data with no opt-out, and the Privacy Policy says the products are not intended for minors. Whether these terms suit a product serving students remains a founder decision (§28).
 
+**[DECIDED — founder, 2026-11-11] The hold re-measurement is deferred.** Filing a monitoring check's unanswered scrape needed `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing extractor, so the edit cannot be reconciled and would otherwise mean re-measuring every turn: about $2.02 of DeepSeek at off-peak prices, past the $8 cap. The edit changes billing and nothing a model receives. `eval/economics/holds/deferred_remeasurement.json` records the decision, and it voids itself on any further change to the record, its configuration or the modules.
+
 **Not yet true.**
 
-- **Agent-task monitoring checks do not yet file an unanswered Firecrawl attempt.** `MonitoringMeter` keeps only confirmed credits, and filing the estimate as Eulen's needs `eulen/agent/tasks.py`, a module the hold record fingerprints with no model-facing extractor, so any edit to it means re-measuring the holds. Put to the founder on 2026-11-11.
-- **A chat `5xx` files no output.** §32.109's measured window bounds it, and only the invoice can confirm it.
+- **The hold record is stale in `eulen/agent/tasks.py`** by the decision above, until the next authorized measurement.
+- **A chat `5xx` files no output** (founder, 2026-11-11). §32.109's measured window bounds it, and only the invoice can confirm it.
 - **The book library's own ingestion is platform work**, outside any student's ceiling (§32.107), and keeps its existing records.
 - **No client reads `session_used` yet.**
 

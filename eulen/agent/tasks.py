@@ -959,6 +959,23 @@ def _charged(settlement: Settlement | None) -> Decimal:
     return settlement.charged_credits if settlement is not None else Decimal(0)
 
 
+def _unconfirmed(meter: monitoring.MonitoringMeter) -> tuple[VendorUse, ...]:
+    """What a check's unanswered scrape attempts may have cost, filed as Eulen's estimate: on
+    the ledger and counted against the ceiling, never charged to the student (§32.110)."""
+    if not meter.unconfirmed:
+        return ()
+    return (
+        VendorUse(
+            vendor=Vendor.FIRECRAWL,
+            units=meter.unconfirmed,
+            purpose=Purpose.AGENT_TASK,
+            occurred_at=datetime.now(UTC),
+            step_key=uuid.uuid4().hex,
+            estimated=True,
+        ),
+    )
+
+
 async def _run_monitoring(
     collaborators: TaskCollaborators,
     *,
@@ -1034,11 +1051,14 @@ async def _run_monitoring(
             meter=meter,
         )
     except BaseException:
-        await _close(collaborators, subscription, scrape, turn=None, vendor=(), failed=True)
+        await _close(
+            collaborators, subscription, scrape, turn=None, vendor=_unconfirmed(meter), failed=True
+        )
         raise
     # What the vendor billed for the hosted reads, whatever they found: a returned document is
     # billed even when it held a block page, and `_close` decides whose cost that is. (The
-    # pacing hold the hosted rung took, and what it gives back, are the ladder's own.)
+    # pacing hold the hosted rung took, and what it gives back, are the ladder's own.) What an
+    # unanswered attempt may have billed rides beside it as Eulen's estimate.
     use = (
         (
             VendorUse(
@@ -1051,7 +1071,7 @@ async def _run_monitoring(
         )
         if result.credits
         else ()
-    )
+    ) + _unconfirmed(meter)
 
     if result.outcome is monitoring.CheckOutcome.BASELINE:
         # The task's first successful check establishes what it is watching (§14.3, founder

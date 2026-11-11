@@ -162,6 +162,9 @@ class MonitoringMeter:
         self._ceiling = ceiling
         self.credits = 0
         """What the hosted rung has billed this check so far, in the vendor's own unit."""
+        self.unconfirmed = 0
+        """What scrape attempts that were never answered may have billed, at each one's bound
+        (§32.110): Eulen's to bear, never the check's."""
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         if vendor is not Vendor.FIRECRAWL:
@@ -171,10 +174,12 @@ class MonitoringMeter:
         return not await self._fuse.closed(vendor.value, datetime.now(UTC))
 
     def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
-        # Only confirmed credits are the check's to charge. An unanswered scrape attempt is
-        # filed by the ladder as an estimate (§32.110); this path does not yet carry it to the
-        # ledger, because the charge is built in `tasks.py` (`eval/reservations/AUDIT.md` R27).
-        if vendor is Vendor.FIRECRAWL and not estimated:
+        # A check never opens a browser, so only the hosted scrape files anything here.
+        if vendor is not Vendor.FIRECRAWL:
+            return
+        if estimated:
+            self.unconfirmed += units
+        else:
             self.credits += units
 
 

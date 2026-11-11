@@ -121,6 +121,6 @@ stays manual (§32.110).
 **Cohere's terms were reviewed** in `COHERE_TERMS.md`, with OpenRouter's own records for the two
 endpoints in `cohere_terms/openrouter_2026-11-11.json`: neither is on its zero-data-retention list.
 
-**Still open.** Agent-task monitoring checks do not file an unanswered Firecrawl attempt (`AUDIT.md`
-R27), because the fix needs a fingerprinted module and so a hold re-measurement. The `5xx` question
-waits for the invoice.
+**Still open.** The hold record is stale in `eulen/agent/tasks.py`, whose edit (`AUDIT.md` R27) would
+need a full re-measurement, about $2.02 at off-peak prices, past the $8 cap. The founder deferred it
+(`../economics/holds/deferred_remeasurement.json`). The `5xx` question waits for the invoice.
