@@ -1007,6 +1007,20 @@ async def test_an_answer_that_hid_its_bill_stays_on_the_record() -> None:
     assert clearing.concluded == [True]
 
 
+@pytest.mark.parametrize(("status", "billed"), [(503, True), (400, False), (429, False)])
+async def test_a_server_error_stays_on_the_record_and_a_refusal_does_not(
+    status: int, billed: bool
+) -> None:
+    """§32.110: the gateway may bill a failed request's prompt; a refusal ran nothing."""
+    clearing = Clearing()
+    stage = hosted(lambda _: httpx2.Response(status, json={"error": "no"}), retries=0)
+    stage.record = _platform
+
+    await stage.rerank("question", [passage("a"), passage("b")], charge=clearing)
+
+    assert clearing.concluded == [billed]
+
+
 async def test_a_rerank_that_never_answered_stays_on_the_record() -> None:
     clearing = Clearing()
 

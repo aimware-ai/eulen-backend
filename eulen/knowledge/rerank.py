@@ -65,6 +65,10 @@ Charge = Callable[[ModelCall], Awaitable[None]]
 `eulen.knowledge.charging.charge_call` bound to the request."""
 
 
+SERVER_ERROR: Final = 500
+"""The first status a provider may still have billed for (§32.110)."""
+
+
 @runtime_checkable
 class ClearingCharge(Protocol):
     """A `Charge` that also clears each request against the student's ceiling first (§32.108)."""
@@ -387,8 +391,11 @@ class HostedReranker:
             if clearing is not None and clearance is not None:
                 await clearing.conclude(
                     clearance,
-                    # An error status bills nothing; an answer that hid its bill may have.
-                    billed=response.status_code == 200 and not all(receipts),
+                    # A refusal ran nothing. A `5xx` may still be billed for the prompt (the
+                    # gateway says so), and an answer that hid its bill may have been: both stay
+                    # on the record at this attempt's bound (§32.110).
+                    billed=response.status_code >= SERVER_ERROR
+                    or (response.status_code == 200 and not all(receipts)),
                 )
 
             if response.status_code == 200:
