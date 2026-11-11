@@ -908,8 +908,11 @@ async def test_an_overage_funded_action_returns_its_refund_to_overage(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     """§18.7: purchased credits pay only once both windows are spent, and a refund returns
-    to the ledger the hold came from — never converting a purchase into an allowance."""
-    subscription = plan(student, Tier.IDLE)
+    to the ledger the hold came from — never converting a purchase into an allowance.
+
+    On a paid plan, whose windows a student can empty: Idle's dollar cap is far below its
+    windows (§32.110), so an Idle hold that empties one is refused before it is taken."""
+    subscription = plan(student, Tier.PLUS)
     now = datetime.now(UTC)
     # A purchase's grant, recorded the way a checkout's is: the movement commits with its
     # cause and the credits reach the balance after that commit (`eulen.accounts.movements`).
@@ -928,7 +931,7 @@ async def test_an_overage_funded_action_returns_its_refund_to_overage(
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=now,
-            hold=Decimal(str(metering.settings.credits_idle_5h)),
+            hold=Decimal(str(metering.settings.credits_plus_5h)),
         )
         overage = await metering.reserve(
             subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(50)

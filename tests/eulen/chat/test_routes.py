@@ -20,6 +20,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.copy import MEMORY_FULL
+from eulen.accounts.subscriptions import Tier
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
@@ -243,9 +244,11 @@ async def test_an_answer_with_no_diagram_sends_no_diagram_event(
 
 
 async def test_editing_a_message_forks_and_answers_again(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Any
 ) -> None:
     """§7.3: the edit produces a new subtree, and the newest becomes the active path."""
+    # A second turn, which Idle's one free session does not include (§32.110).
+    await subscribe(student, Tier.PLUS)
     thread_id = await _thread(api)
     await _send(api, thread_id, "original question")
 
@@ -265,9 +268,11 @@ async def test_editing_a_message_forks_and_answers_again(
 
 
 async def test_regenerating_asks_again_without_a_user_facing_setting(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Any
 ) -> None:
     """§7.3's alternative response: sampling varies, and nothing says so on the wire."""
+    # A second turn, which Idle's one free session does not include (§32.110).
+    await subscribe(student, Tier.PLUS)
     thread_id = await _thread(api)
     await _send(api, thread_id, "what is mitosis?")
     detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()

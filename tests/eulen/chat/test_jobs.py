@@ -1014,12 +1014,13 @@ async def test_a_fact_retired_before_its_job_ran_buys_no_vector(
 
 
 async def test_a_fact_already_embedded_by_the_configured_model_buys_nothing_again(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """A redelivered job, or a re-embedding pass that got there first, finds the vector and
     pays for nothing."""
     runtime = _with_embedder(install(api_app, _transport("unused")), _vector)
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     memory_id = await _remembered(api)
 
     assert await jobs.embed_memory(_ctx(runtime), str(memory_id), panel=True) == "embedded"
@@ -1144,12 +1145,16 @@ async def test_a_remembered_facts_vector_carries_its_turn_s_dimensions(
     api_app: FastAPI,
     identity: StubIdentityProvider,
     monkeypatch: pytest.MonkeyPatch,
+    subscribe: Any,
 ) -> None:
     """§11.4's later half: the fact's own vector is charged to the turn that remembered it,
     and is labelled from that turn's lineage — not from the thread's present, and not with
     the absent dimension a call that had no turn behind it carries (§25.2).
     """
     runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    # Two turns, and Idle's one free session is one (§32.110).
+    await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     thread_id, _ = await _turn(api, identity, "I'm studying biology at JU")
     second = await _follow_up(api, thread_id, "and I prefer worked examples")
     assert await jobs.extract_memory(_ctx(runtime), str(second)) == MemoryAction.ADD.value
