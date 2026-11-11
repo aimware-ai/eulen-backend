@@ -47,6 +47,7 @@ from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.service import wire_history
 from eulen.inference.client import InferenceError, InferenceRequest, answer_of
 from eulen.inference.reasoning import effort_for
+from eulen.inference.runtime import embedding_attempts
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.memory import lifecycle
@@ -368,7 +369,7 @@ async def _post_turn_vector(
         user_id=user_id,
         reservation_id=reservation_id,
         model=model,
-        estimated_input_tokens=count_text(text),
+        estimated_input_tokens=count_text(text) * embedding_attempts(runtime.settings),
         now=datetime.now(UTC),
     )
     if not clearance.allowed:

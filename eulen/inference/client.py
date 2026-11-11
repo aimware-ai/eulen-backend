@@ -42,6 +42,7 @@ import asyncio
 import logging
 import random
 import re
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -60,6 +61,7 @@ from openai.types.completion_usage import CompletionUsage
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import FailureCause
+from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.reasoning import NONE, ReasoningLevels
 from eulen.inference.tokens import count_messages
 from eulen.inference.tools import ToolDefinition
@@ -94,6 +96,12 @@ TRANSPORT_TIMEOUT_MARGIN_SECONDS: Final = 30.0
 
 class InferenceError(RuntimeError):
     """Anything that stopped a model call from producing an answer."""
+
+    retried_attempts: int = 0
+    """Earlier attempts of the same call that a `5xx` ended and that were sent again (§32.110).
+
+    Each may be on the provider's invoice, so a caller that records this call records them too
+    (`failed_embedding_calls`)."""
 
 
 class InferenceNotConfiguredError(InferenceError):
@@ -712,6 +720,8 @@ class Embedding:
     vectors: tuple[list[float], ...]
     usage: Usage
     model_requested: str
+    retried_attempts: int = 0
+    """Attempts a `5xx` ended before this one answered (§32.110)."""
 
     def as_model_call(
         self, purpose: ComputePurpose, *, occurred_at: datetime, step_key: str | None = None
@@ -721,6 +731,76 @@ class Embedding:
             purpose, model_requested=self.model_requested, occurred_at=occurred_at
         )
         return call if step_key is None else replace(call, step_key=step_key)
+
+    def as_model_calls(
+        self, purpose: ComputePurpose, *, occurred_at: datetime
+    ) -> tuple[ModelCall, ...]:
+        """This call's line, and an estimated line for each attempt a `5xx` ended before it.
+
+        A retried attempt sent the same input, so the answered attempt's count is its estimate.
+        """
+        call = self.as_model_call(purpose, occurred_at=occurred_at)
+        retried = tuple(
+            replace(
+                call,
+                estimated=True,
+                model_served=None,
+                provider_request_id=None,
+                step_key=uuid.uuid4().hex,
+            )
+            for _ in range(self.retried_attempts)
+        )
+        return (call, *retried)
+
+
+def may_have_been_billed(error: BaseException) -> bool:
+    """Whether a failed call may still be on the provider's invoice (§32.110).
+
+    It reached the provider and ended without a usage report: a `5xx`, a timeout, a connection
+    lost after the request left, or an answer that broke the contract. A refusal (`4xx`, `429`)
+    and a request that never left ran nothing.
+    """
+    return isinstance(
+        error,
+        (
+            ProviderServerError,
+            ProviderTimeoutError,
+            ProviderConnectionLostError,
+            WireContractViolationError,
+        ),
+    )
+
+
+def _after(failure: InferenceError, retried: int) -> InferenceError:
+    """`failure`, carrying the attempts a `5xx` ended before it (§32.110)."""
+    failure.retried_attempts = retried
+    return failure
+
+
+def failed_embedding_calls(
+    error: BaseException,
+    *,
+    model: str,
+    estimated_input_tokens: int,
+    purpose: ComputePurpose,
+    occurred_at: datetime,
+) -> tuple[ModelCall, ...]:
+    """What a failed embedding may have cost, at its upper bound and flagged `estimated`.
+
+    One line for the failure if it may have been billed, and one for each earlier attempt a
+    `5xx` ended (§32.110). Nothing for a refusal.
+    """
+    count = getattr(error, "retried_attempts", 0) + (1 if may_have_been_billed(error) else 0)
+    return tuple(
+        ModelCall(
+            purpose=purpose,
+            model_requested=model,
+            occurred_at=occurred_at,
+            input_tokens=input_bound(estimated_input_tokens),
+            estimated=True,
+        )
+        for _ in range(count)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1602,16 +1682,28 @@ class InferenceClient:
         options: dict[str, Any] = {} if dimensions is None else {"dimensions": dimensions}
         if self._data_policy is not None:
             options["extra_body"] = {"provider": dict(self._data_policy)}
+        retried = 0
+
+        def count_retry() -> None:
+            nonlocal retried
+            retried += 1
+
+        token = attempt_failed.set(count_retry)
         try:
             response = await self.attempts(
                 lambda: self.sdk.embeddings.create(model=model, input=list(texts), **options)
             )
         except (openai.OpenAIError, httpx.HTTPError) as error:
-            raise translate(error) from error
+            raise _after(translate(error), retried) from error
+        finally:
+            attempt_failed.reset(token)
         if response.usage is None:
-            raise WireContractViolationError(
-                "The provider returned no usage block for an embedding, so it cannot be "
-                "charged (§18.9)."
+            raise _after(
+                WireContractViolationError(
+                    "The provider returned no usage block for an embedding, so it cannot be "
+                    "charged (§18.9)."
+                ),
+                retried,
             )
         return Embedding(
             vectors=tuple(item.embedding for item in response.data),
@@ -1622,7 +1714,13 @@ class InferenceClient:
                 model_served=response.model or None,
             ),
             model_requested=model,
+            retried_attempts=retried,
         )
+
+    @property
+    def max_attempts(self) -> int:
+        """The most times one call may be sent: the first attempt and every retry."""
+        return self._max_retries + 1
 
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).

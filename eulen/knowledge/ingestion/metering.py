@@ -121,7 +121,11 @@ class UploadMetering:
         if await self.credits.fuse.closed(self.credits.model_account(model), datetime.now(UTC)):
             return False
         price = self.credits.meter.model_price(model, datetime.now(UTC))
-        cost = charge_credits(price.cost_usd(input_tokens=input_bound(sum(token_counts))))
+        # Every attempt may be recorded (§32.110), so every attempt is held.
+        attempts = self.credits.settings.inference_max_retries + 1
+        cost = charge_credits(
+            price.cost_usd(input_tokens=input_bound(sum(token_counts)) * attempts)
+        )
         return await self.hold(subscription, reservation, self._current(reservation) + cost)
 
     def _current(self, reservation: Reservation) -> Decimal:

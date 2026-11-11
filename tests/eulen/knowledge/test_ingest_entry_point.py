@@ -157,7 +157,79 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
 
     embedded = await embed(("a chunk of a textbook",))
     assert embedded.vectors is None
-    assert embedded.calls == ()  # nothing answered, so nothing was billed
+    # Nothing answered, but a gateway may bill a failed request's prompt (§32.110).
+    [estimate] = embedded.calls
+    assert estimate.estimated
+    assert estimate.input_tokens > 0
+
+
+async def test_a_refused_request_records_nothing(settings: AppSettings) -> None:
+    """A `4xx` ran nothing, so nothing is on the record."""
+    import httpx
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "invalid"}})
+
+    client = InferenceClient(
+        base_url="https://inference.test/v1",
+        model="a-model",
+        credential=_credential(),
+        timeout_seconds=1.0,
+        max_retries=0,
+        attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
+    )
+    embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
+    assert embed is not None
+
+    embedded = await embed(("a chunk of a textbook",))
+
+    assert embedded.vectors is None
+    assert embedded.calls == ()
+
+
+async def test_an_attempt_a_server_error_ended_is_recorded_beside_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.110: the retried attempt sent the same input, so the answer's count estimates it."""
+    import httpx
+
+    monkeypatch.setattr("eulen.inference.client._retry_delay", lambda *_: 0.0)
+    replies = [
+        httpx.Response(503, json={"error": "unavailable"}),
+        httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [{"object": "embedding", "index": 0, "embedding": _chunk_vector(0.1, 0.2)}],
+                "model": "qwen/qwen3-embedding-4b",
+                "usage": {"prompt_tokens": 4, "total_tokens": 4},
+            },
+        ),
+    ]
+
+    client = InferenceClient(
+        base_url="https://inference.test/v1",
+        model="a-model",
+        credential=_credential(),
+        timeout_seconds=5.0,
+        max_retries=1,
+        attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: replies.pop(0))),
+    )
+    embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
+    assert embed is not None
+
+    embedded = await embed(("first chunk",))
+
+    assert embedded.vectors == (_chunk_vector(0.1, 0.2),)
+    answered, retried = embedded.calls
+    assert (answered.estimated, answered.input_tokens) == (False, 4)
+    assert (retried.estimated, retried.input_tokens) == (True, 4)
 
 
 async def test_a_reachable_provider_returns_vectors() -> None:

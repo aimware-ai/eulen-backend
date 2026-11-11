@@ -123,6 +123,14 @@ def build_inference_client(
     )
 
 
+def embedding_attempts(settings: AppSettings) -> int:
+    """The most times one embedding may be sent: the gateway client's first try and retries.
+
+    An embedding clears the ceiling for every one of them, because each that a `5xx` ends is
+    recorded at its upper bound (§32.110)."""
+    return settings.inference_max_retries + 1
+
+
 def build_gateway_client(
     settings: AppSettings, *, http_client: httpx.AsyncClient | None = None
 ) -> InferenceClient:

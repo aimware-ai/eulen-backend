@@ -41,7 +41,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ComputePurpose, ModelCall
-from eulen.inference.client import InferenceClient, InferenceError
+from eulen.inference.client import InferenceClient, InferenceError, failed_embedding_calls
 from eulen.inference.tokens import count_text
 from eulen.knowledge import text as text_config
 from eulen.knowledge.models import (
@@ -181,8 +181,23 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
             for start in range(0, len(texts), EMBEDDING_BATCH):
                 batch = texts[start : start + EMBEDDING_BATCH]
                 started = datetime.now(UTC)
-                answered = await client.embed(batch, model=model, dimensions=EMBEDDING_DIMENSIONS)
-                calls.append(answered.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started))
+                try:
+                    answered = await client.embed(
+                        batch, model=model, dimensions=EMBEDDING_DIMENSIONS
+                    )
+                except InferenceError as error:
+                    # Billed for its input or not, the record cannot tell: upper bound (§32.110).
+                    calls.extend(
+                        failed_embedding_calls(
+                            error,
+                            model=model,
+                            estimated_input_tokens=sum(count_text(text) for text in batch),
+                            purpose=ComputePurpose.EMBEDDING,
+                            occurred_at=started,
+                        )
+                    )
+                    raise
+                calls.extend(answered.as_model_calls(ComputePurpose.EMBEDDING, occurred_at=started))
                 if len(answered.vectors) != len(batch):
                     logger.warning(
                         "Embedding answered the wrong number of vectors; the document is "

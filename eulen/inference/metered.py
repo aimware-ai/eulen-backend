@@ -634,6 +634,11 @@ class Turn:
         """
         return lambda: self._file_unseen(request, started=started, output_tokens=0)
 
+    @property
+    def _gateway_attempts(self) -> int:
+        """The most times a model-gateway call this turn clears may be sent (§32.110)."""
+        return self._credits.settings.inference_max_retries + 1
+
     def record_call(self, call: ModelCall) -> None:
         """Charge a call this turn caused but did not make through this object — the
         student's query embedding, made before the turn's hold was open (§10.5) — like any
@@ -647,13 +652,14 @@ class Turn:
         """Clear an embedding this turn is about to make, at the most it can cost (§32.108).
 
         A call that reports closes this through `record_call`. One that never does stays on the
-        action's record at this bound, as for any call nobody saw the end of.
+        action's record at this bound, as for any call nobody saw the end of. Cleared for every
+        attempt it may be sent, because each one a `5xx` ends is recorded too (§32.110).
         """
         clearance = await self._credits.open_compute_call(
             user_id=self._reservation.user_id,
             reservation_id=self._reservation.id,
             model=model,
-            estimated_input_tokens=estimated_input_tokens,
+            estimated_input_tokens=estimated_input_tokens * self._gateway_attempts,
             now=at,
         )
         if clearance.allowed and clearance.exposure is not None:
@@ -714,11 +720,12 @@ class Turn:
         """Reserve a conservatively bounded auxiliary call before it reaches the provider.
 
         The actual receipt is recorded separately with `record_call`; this estimate never
-        enters the ledger. Stepped actions retain their final-step protection.
+        enters the ledger. Stepped actions retain their final-step protection. Held for every
+        attempt the call may be sent, because each one a `5xx` ends is recorded too (§32.110).
         """
         if not self._stepped:
             return
-        bound = sum(
+        bound = self._gateway_attempts * sum(
             (
                 line.credits
                 for line in self._credits.price_calls(self._reservation, [Recorded(call)])

@@ -104,6 +104,7 @@ from eulen.inference.metered import MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
+from eulen.inference.runtime import embedding_attempts
 from eulen.inference.tokens import count_text, reconcile
 from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
@@ -556,7 +557,8 @@ class TurnRunner:
                 user_id=user_id,
                 reservation_id=reservation_id,
                 model=self._embedding_model,
-                estimated_input_tokens=count_text(query),
+                estimated_input_tokens=count_text(query)
+                * embedding_attempts(credits_service.settings),
                 now=now(),
             )
             if not clearance.allowed:

@@ -9,13 +9,15 @@ from typing import Any, cast
 import pytest
 
 from config import Environment, load_settings
+from eulen.accounts.ledger import ModelCall
 from eulen.accounts.pricing.bounds import (
     EMBEDDING_SEGMENT_CHARACTERS,
     EMBEDDING_SEGMENT_TOKENS,
     INPUT_TOLERANCE,
+    input_bound,
 )
 from eulen.chat.runtime import build_embedder, embedding_segments, pooled_vector
-from eulen.inference.client import InferenceError
+from eulen.inference.client import InferenceError, ProviderServerError
 from eulen.inference.runtime import InferenceRuntime
 from eulen.inference.tokens import count_text
 
@@ -25,17 +27,17 @@ PASTE = "the quick brown fox jumps over the lazy dog " * 20_000
 class Gateway:
     is_configured = True
 
-    def __init__(self, *, failing: int | None = None) -> None:
+    def __init__(self, *, failing: int | None = None, error: InferenceError | None = None) -> None:
         self.sent: list[tuple[str, ...]] = []
         self.failing = failing
+        self.error = error or InferenceError("The gateway refused this one.")
 
     async def embed(self, texts: tuple[str, ...], **_: Any) -> Any:
         self.sent.append(texts)
         if self.failing is not None and len(self.sent) == self.failing:
-            raise InferenceError("The gateway failed this one.")
-        return SimpleNamespace(
-            vectors=((1.0, 0.0),), as_model_call=lambda *_a, **_k: f"bill {len(self.sent)}"
-        )
+            raise self.error
+        bill = f"bill {len(self.sent)}"
+        return SimpleNamespace(vectors=((1.0, 0.0),), as_model_calls=lambda *_a, **_k: (bill,))
 
 
 def embedder(gateway: Gateway) -> Any:
@@ -103,6 +105,19 @@ async def test_a_failed_piece_reports_what_was_billed_and_makes_no_partial_vecto
 
     assert embedded.vectors is None
     assert len(embedded.calls) == len(gateway.sent) - 1
+
+
+async def test_a_piece_the_server_failed_is_on_the_record_at_its_upper_bound() -> None:
+    """§32.110: the gateway may bill a failed request's prompt, so the failure is recorded."""
+    gateway = Gateway(failing=2, error=ProviderServerError("down"))
+
+    embedded = await embedder(gateway)(PASTE)
+
+    assert embedded.vectors is None
+    [estimate] = [call for call in embedded.calls if isinstance(call, ModelCall)]
+    assert estimate.estimated
+    assert estimate.input_tokens == input_bound(count_text(embedding_segments(PASTE)[1]))
+    assert len(embedded.calls) == len(gateway.sent)
 
 
 def test_pooling_is_a_unit_vector_weighted_by_how_much_each_piece_read() -> None:

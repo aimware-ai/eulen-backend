@@ -42,7 +42,7 @@ from eulen.chat.turn import EmbedFn, TurnRunner
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, RedisConnection
-from eulen.inference.client import InferenceError
+from eulen.inference.client import InferenceError, failed_embedding_calls
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
 from eulen.inference.tokens import count_text
@@ -312,13 +312,26 @@ def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedF
             *(one(segment) for segment in segments), return_exceptions=True
         )
         answered = [answer for answer in answers if not isinstance(answer, BaseException)]
-        calls = tuple(
-            answer.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started)
-            for answer in answered
-        )
         for failure in answers:
             if isinstance(failure, BaseException) and not isinstance(failure, InferenceError):
                 raise failure
+        # A piece that failed may still have been billed for its input (§32.110), so it is on
+        # the record at its upper bound beside every piece that answered.
+        calls = tuple(
+            call
+            for segment, answer in zip(segments, answers, strict=True)
+            for call in (
+                failed_embedding_calls(
+                    answer,
+                    model=model,
+                    estimated_input_tokens=count_text(segment),
+                    purpose=ComputePurpose.EMBEDDING,
+                    occurred_at=started,
+                )
+                if isinstance(answer, BaseException)
+                else answer.as_model_calls(ComputePurpose.EMBEDDING, occurred_at=started)
+            )
+        )
         if len(answered) < len(segments):
             logger.warning("Embedding unavailable; ranking without the vector arm")
             return Embedded(vectors=None, calls=calls)
