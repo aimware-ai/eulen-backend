@@ -345,11 +345,6 @@ class VisualEmbeddingClient:
         failure.retried_attempts = retried
         raise failure
 
-    @property
-    def max_attempts(self) -> int:
-        """The most times one embedding may be sent: the first attempt and every retry."""
-        return self.max_retries + 1
-
     async def aclose(self) -> None:
         """Release the connection pool this client opened for itself, if any.
 

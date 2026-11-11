@@ -1717,11 +1717,6 @@ class InferenceClient:
             retried_attempts=retried,
         )
 
-    @property
-    def max_attempts(self) -> int:
-        """The most times one call may be sent: the first attempt and every retry."""
-        return self._max_retries + 1
-
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).
 
