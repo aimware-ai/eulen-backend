@@ -42,6 +42,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
+from eulen.knowledge.ingestion.transcribe import TRANSCRIPTION_ENGINE
 
 
 def one_page_hold(metering: CreditService, ocr_engine: str | None, at: datetime) -> Decimal:
@@ -214,6 +215,17 @@ class UploadMetering:
             if model is not None and extraction.audio_seconds
             else ()
         )
+        if model is not None and extraction.estimated_audio_seconds:
+            audio = (
+                *audio,
+                AudioUse(
+                    model=model,
+                    seconds=extraction.estimated_audio_seconds,
+                    occurred_at=now,
+                    step_key=uuid.uuid4().hex,
+                    estimated=True,
+                ),
+            )
         billed = self._billed.setdefault(reservation.id, _Billed())
         billed.vendor.extend(pages)
         billed.audio.extend(audio)
@@ -225,18 +237,37 @@ class UploadMetering:
         run is released in full to the student — so this is Eulen's cost, and the only record
         of it. `close(succeeded=False)` files whatever was recorded here as the platform's.
         """
-        vendor = BILLED_OCR_ENGINES.get(failure.engine)
-        if reservation is None or vendor is None or not failure.billed_units:
+        if reservation is None:
             return
-        self._billed.setdefault(reservation.id, _Billed()).vendor.append(
-            VendorUse(
-                vendor=vendor,
-                units=failure.billed_units,
-                purpose=Purpose.CHAT,
-                occurred_at=datetime.now(UTC),
-                step_key=uuid.uuid4().hex,
-            )
-        )
+        billed = self._billed.setdefault(reservation.id, _Billed())
+        now = datetime.now(UTC)
+        if failure.engine == TRANSCRIPTION_ENGINE:
+            if failure.estimated_units and self.transcription_model is not None:
+                billed.audio.append(
+                    AudioUse(
+                        model=self.transcription_model,
+                        seconds=failure.estimated_units,
+                        occurred_at=now,
+                        step_key=uuid.uuid4().hex,
+                        estimated=True,
+                    )
+                )
+            return
+        vendor = BILLED_OCR_ENGINES.get(failure.engine)
+        if vendor is None:
+            return
+        for units, estimated in ((failure.billed_units, False), (failure.estimated_units, True)):
+            if units:
+                billed.vendor.append(
+                    VendorUse(
+                        vendor=vendor,
+                        units=units,
+                        purpose=Purpose.CHAT,
+                        occurred_at=now,
+                        step_key=uuid.uuid4().hex,
+                        estimated=estimated,
+                    )
+                )
 
     def record_calls(self, reservation: Reservation | None, calls: Sequence[ModelCall]) -> None:
         """Record the embedding calls a run made, each the moment it returned."""

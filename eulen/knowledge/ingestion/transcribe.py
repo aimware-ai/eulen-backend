@@ -36,11 +36,17 @@ import io
 import json
 import logging
 import math
-from typing import Final
+from typing import Any, Final
 
 import httpx
 
-from eulen.inference.client import GATEWAY_DATA_POLICY, CredentialReference
+from eulen.inference.client import (
+    GATEWAY_DATA_POLICY,
+    CredentialReference,
+    may_have_been_billed,
+    may_retry,
+    translate,
+)
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
     DocumentParseError,
@@ -51,6 +57,32 @@ from eulen.knowledge.ingestion.parsers import (
 logger = logging.getLogger(__name__)
 
 TRANSCRIPTION_ENGINE: Final = "transcription"
+
+TRANSCRIPTION_ATTEMPTS: Final = 3
+"""The first send and two retries: what the SDK's own default gave, now counted (§32.110)."""
+
+
+def _backoff(attempt: int) -> float:
+    return min(2.0**attempt, 8.0)
+
+
+def recording_seconds(data: bytes) -> int:
+    """A recording's own duration, rounded up: the most a transcription of it can be billed.
+
+    Raises `DocumentParseError` for a container whose length cannot be read, as the
+    pipeline's bound does before anything is held (`Pipeline.billing_bound`).
+    """
+    import mutagen
+
+    try:
+        recording = mutagen.File(io.BytesIO(data))
+    except mutagen.MutagenError as error:
+        raise DocumentParseError("audio", "the recording's duration could not be read") from error
+    length = getattr(getattr(recording, "info", None), "length", None)
+    if not isinstance(length, (int, float)) or length <= 0:
+        raise DocumentParseError("audio", "the recording's duration could not be read")
+    return math.ceil(length)
+
 
 _SEGMENT_CHARACTERS: Final = 1_200
 """How much transcript goes into one block before it is split.
@@ -157,7 +189,7 @@ class TranscriptionEngine:
         return asyncio.run(self._transcribe(data, language))
 
     async def _transcribe(self, data: bytes, language: str | None) -> ParsedDocument:
-        from openai import AsyncOpenAI, OpenAIError, omit
+        from openai import AsyncOpenAI, OpenAIError
 
         client = AsyncOpenAI(
             base_url=self._base_url,
@@ -167,45 +199,48 @@ class TranscriptionEngine:
             api_key=self._resolve,
             timeout=self._timeout,
             http_client=self._http_client,
+            # Retried here rather than in the SDK, so each attempt a `5xx` ends is counted:
+            # it may be on the invoice, and is recorded at its upper bound (§32.110).
+            max_retries=0,
         )
-        stream = io.BytesIO(data)
-        # The SDK identifies the format from the filename it is given, and the container was
-        # already established by `sniff.py` — so a name is required and is not a claim this
-        # module is making about the bytes.
-        stream.name = "attachment.audio"
         # The hint is passed only when there is one, through the SDK's own `omit` sentinel
         # rather than as `None`: the parameter accepts a language or nothing at all, and an
         # explicit null would be Eulen asserting an unknown language rather than declining to
         # assert one.
         subtag = (language or "").strip().split("-")[0]
+        unconfirmed = 0
         try:
-            response = await client.audio.transcriptions.create(
-                model=self._model or "",
-                file=stream,
-                # `verbose_json` rather than `text`, because only it reports the duration
-                # the provider bills on — the gateway documents it as `duration` in seconds,
-                # present under `verbose_json` (`eval/launch/openrouter_pricing.json`).
-                response_format="verbose_json",
-                language=subtag if subtag else omit,
-                # One field holding JSON: this is a form, and the route validates the policy in
-                # that shape and ignores the SDK's bracketed one (`probe/42825727336`).
-                extra_body={"provider": json.dumps(dict(GATEWAY_DATA_POLICY))},
-            )
-        except OpenAIError as error:
-            # The provider's own message is discarded rather than propagated: §21.1 retains
-            # conversations indefinitely and a provider error can echo a request header.
-            raise DocumentParseError(TRANSCRIPTION_ENGINE, type(error).__name__) from error
+            for attempt in range(TRANSCRIPTION_ATTEMPTS):
+                try:
+                    response = await self._send(client, data, subtag)
+                    break
+                except OpenAIError as error:
+                    if may_have_been_billed(translate(error)):
+                        unconfirmed += 1
+                    if attempt + 1 < TRANSCRIPTION_ATTEMPTS and may_retry(error):
+                        await asyncio.sleep(_backoff(attempt))
+                        continue
+                    # The provider's own message is discarded rather than propagated: §21.1
+                    # retains conversations indefinitely and a provider error can echo a
+                    # request header. What the failed attempts may have cost travels with it.
+                    raise DocumentParseError(
+                        TRANSCRIPTION_ENGINE,
+                        type(error).__name__,
+                        estimated_units=unconfirmed * recording_seconds(data) if unconfirmed else 0,
+                    ) from error
         finally:
             await client.close()
 
         # A transcription whose duration is not reported cannot be charged, and a billed call
         # nobody can charge for is exactly what §18.3 refuses (`eulen.accounts.pricing`):
         # refused as a parse failure, which releases the student's hold, rather than served
-        # for free.
+        # for free. It may still have been billed, so it is on the record as an estimate.
         duration = getattr(response, "duration", None)
         if not isinstance(duration, (int, float)) or duration < 0:
             raise DocumentParseError(
-                TRANSCRIPTION_ENGINE, "the provider reported no billable duration"
+                TRANSCRIPTION_ENGINE,
+                "the provider reported no billable duration",
+                estimated_units=(unconfirmed + 1) * recording_seconds(data),
             )
         blocks = tuple(
             ParsedBlock(text=segment, kind=BlockKind.TEXT) for segment in _segments(response.text)
@@ -216,10 +251,33 @@ class TranscriptionEngine:
             born_digital=False,
             billed_audio_seconds=math.ceil(duration),
             billed_model=self._model,
+            # A retried attempt sent the same recording, so the answer's duration estimates it.
+            estimated_audio_seconds=unconfirmed * math.ceil(duration),
+        )
+
+    async def _send(self, client: Any, data: bytes, subtag: str) -> Any:
+        from openai import omit
+
+        stream = io.BytesIO(data)
+        # The SDK identifies the format from the filename it is given, and the container was
+        # already established by `sniff.py` — so a name is required and is not a claim this
+        # module is making about the bytes.
+        stream.name = "attachment.audio"
+        return await client.audio.transcriptions.create(
+            model=self._model or "",
+            file=stream,
+            # `verbose_json` rather than `text`, because only it reports the duration the
+            # provider bills on — the gateway documents it as `duration` in seconds, present
+            # under `verbose_json` (`eval/launch/openrouter_pricing.json`).
+            response_format="verbose_json",
+            language=subtag if subtag else omit,
+            # One field holding JSON: this is a form, and the route validates the policy in
+            # that shape and ignores the SDK's bracketed one (`probe/42825727336`).
+            extra_body={"provider": json.dumps(dict(GATEWAY_DATA_POLICY))},
         )
 
     async def _resolve(self) -> str:
         return self._credential.resolve()
 
 
-__all__ = ["TRANSCRIPTION_ENGINE", "TranscriptionEngine"]
+__all__ = ["TRANSCRIPTION_ENGINE", "TranscriptionEngine", "recording_seconds"]

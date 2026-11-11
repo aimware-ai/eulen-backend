@@ -196,6 +196,10 @@ class ParsedDocument:
     billed_model: str | None = None
     """The model a per-second engine billed under, so the charge names its price (§18.3)."""
 
+    estimated_audio_seconds: int = 0
+    """Seconds of audio attempts a `5xx` ended before the one that answered may have been
+    billed for (§32.110); recorded as Eulen's, flagged as estimates."""
+
     warnings: tuple[str, ...] = field(default_factory=tuple)
     """What the engine wanted to say about this parse, for the ingestion log.
 
@@ -251,10 +255,15 @@ class DocumentParseError(Exception):
     mid-document still cost what it cost, and the ledger should say so.
     """
 
-    def __init__(self, engine: str, reason: str, *, billed_units: int = 0) -> None:
+    def __init__(
+        self, engine: str, reason: str, *, billed_units: int = 0, estimated_units: int = 0
+    ) -> None:
         self.engine = engine
         self.reason = reason
         self.billed_units = billed_units
+        self.estimated_units = estimated_units
+        """Units an attempt may have been billed for without reporting them, at their upper
+        bound (§32.110): recorded as Eulen's, flagged as estimates."""
         super().__init__(f"{engine} could not parse the document: {reason}")
 
 

@@ -15,12 +15,18 @@ rather than a student discovering it after a 200 MB upload.
 
 from __future__ import annotations
 
+import math
+
 import httpx
 import pytest
 
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion.parsers import DocumentParseError
-from eulen.knowledge.ingestion.transcribe import TRANSCRIPTION_ENGINE, TranscriptionEngine
+from eulen.knowledge.ingestion.transcribe import (
+    TRANSCRIPTION_ATTEMPTS,
+    TRANSCRIPTION_ENGINE,
+    TranscriptionEngine,
+)
 
 TRANSCRIPT = (
     "Good morning. Today we are covering oxidative phosphorylation. "
@@ -151,8 +157,11 @@ def test_a_transcript_with_no_billable_duration_is_refused() -> None:
     def no_duration(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"task": "transcribe", "text": TRANSCRIPT})
 
-    with pytest.raises(DocumentParseError, match="billable duration"):
-        _transcribing(TRANSCRIPT, handler=no_duration).parse(b"ID3 audio bytes", language="en")
+    with pytest.raises(DocumentParseError, match="billable duration") as refused:
+        _transcribing(TRANSCRIPT, handler=no_duration).parse(_recording(), language="en")
+
+    # Billed or not, the record cannot tell, so it holds the recording's length (§32.110).
+    assert refused.value.estimated_units == 2
 
 
 def test_a_transcript_becomes_unpaginated_blocks() -> None:
@@ -211,6 +220,54 @@ def test_a_provider_failure_never_carries_its_own_message() -> None:
         _transcribing(TRANSCRIPT, handler=refuse).parse(b"ID3 audio bytes")
 
     assert "sk-secret-value" not in str(failure.value)
+    assert failure.value.estimated_units == 0, "a refusal ran nothing"
+
+
+def _recording(seconds: int = 2) -> bytes:
+    """A real recording of silence, so its length can be read."""
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(8_000)
+        output.writeframes(b"\0\0" * (seconds * 8_000))
+    return buffer.getvalue()
+
+
+def test_an_attempt_a_server_error_ended_is_estimated_beside_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.110: retried here rather than in the SDK, so each attempt a `5xx` ends is counted."""
+    monkeypatch.setattr("eulen.knowledge.ingestion.transcribe._backoff", lambda _: 0.0)
+    replies = [
+        httpx.Response(503, json={"error": "down"}),
+        httpx.Response(200, json={"task": "transcribe", "text": TRANSCRIPT, "duration": DURATION}),
+    ]
+
+    parsed = _transcribing(TRANSCRIPT, handler=lambda _: replies.pop(0)).parse(_recording())
+
+    assert parsed.billed_audio_seconds == math.ceil(DURATION)
+    assert parsed.estimated_audio_seconds == math.ceil(DURATION)
+
+
+def test_every_attempt_a_server_error_ended_is_estimated_at_the_recordings_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("eulen.knowledge.ingestion.transcribe._backoff", lambda _: 0.0)
+    sent: list[int] = []
+
+    def down(_request: httpx.Request) -> httpx.Response:
+        sent.append(1)
+        return httpx.Response(503, json={"error": "down"})
+
+    with pytest.raises(DocumentParseError) as failure:
+        _transcribing(TRANSCRIPT, handler=down).parse(_recording(seconds=3))
+
+    assert len(sent) == TRANSCRIPTION_ATTEMPTS
+    assert failure.value.estimated_units == TRANSCRIPTION_ATTEMPTS * 3
 
 
 def _transcribing(

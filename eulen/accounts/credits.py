@@ -299,6 +299,8 @@ class AudioUse:
     seconds: int
     occurred_at: datetime
     step_key: str
+    estimated: bool = False
+    """Seconds an attempt may have been billed for without reporting them (§32.110)."""
 
 
 class CreditService:
@@ -1030,8 +1032,10 @@ class CreditService:
                     user_id=reservation.user_id,
                     step_key=use.step_key,
                     kind=LineKind.VENDOR_CALL,
-                    attribution=Attribution.STUDENT,
-                    cause=None,
+                    # An estimate is what the call may have cost, so it is Eulen's: counted
+                    # against the ceiling, never charged to the student (§32.110).
+                    attribution=Attribution.PLATFORM if use.estimated else Attribution.STUDENT,
+                    cause=AbsorbedCause.FAILED_ACTION if use.estimated else None,
                     purpose=use.purpose.value,
                     price_version=priced.price_version,
                     usd=priced.usd,
@@ -1055,8 +1059,8 @@ class CreditService:
                     user_id=reservation.user_id,
                     step_key=use.step_key,
                     kind=LineKind.TRANSCRIPTION,
-                    attribution=Attribution.STUDENT,
-                    cause=None,
+                    attribution=Attribution.PLATFORM if use.estimated else Attribution.STUDENT,
+                    cause=AbsorbedCause.FAILED_ACTION if use.estimated else None,
                     purpose=Purpose.CHAT.value,
                     price_version=price.version,
                     usd=usd,
@@ -1067,6 +1071,7 @@ class CreditService:
                     model_served=use.model,
                     service_tier=self._settings.inference_service_tier,
                     audio_seconds=use.seconds,
+                    estimated=use.estimated,
                 )
             )
         return lines
