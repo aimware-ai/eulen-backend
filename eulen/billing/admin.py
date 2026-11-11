@@ -67,7 +67,6 @@ from eulen.accounts.institutions import (
     provision,
     renew,
 )
-from eulen.accounts.pricing.catalog import UnpricedError
 from eulen.accounts.subscriptions import Tier
 from eulen.security.signed_requests import operator_signature
 
@@ -90,12 +89,10 @@ def _discount_limit(request: Request, tier: Tier) -> Decimal:
     ceiling is what the limit exists to prevent, and an operator can configure the model and
     retry.
     """
-    try:
-        return runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))
-    except UnpricedError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=UNPRICED_DETAIL
-        ) from error
+    limit = runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))
+    if limit is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=UNPRICED_DETAIL)
+    return limit
 
 
 Operator = Annotated[str, Field(min_length=1, max_length=200)]

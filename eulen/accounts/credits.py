@@ -462,9 +462,19 @@ class CreditService:
         """What a whole session of `action` is predicted to cost in dollars, if one was measured."""
         return self._holds.predicted_session(self.model_price(at), action, level)
 
-    def seat_discount_limit(self, tier: Tier, at: datetime) -> Decimal:
-        """The largest institutional discount `tier` can be sold at inside the ceiling."""
-        return maximum_seat_discount(self._settings, tier, self.model_price(at))
+    def seat_discount_limit(self, tier: Tier, at: datetime) -> Decimal | None:
+        """The largest institutional discount `tier` can be sold at inside the ceiling.
+
+        `None` where no chat model is priced at `at` — none is configured, or the catalogue has
+        no entry in force for it. The ceiling is sized from that price, so there is then no
+        limit anyone can know, and a caller must refuse rather than sell a seat as if there
+        were none (§32.107).
+        """
+        try:
+            price = self.model_price(at)
+        except UnpricedError:
+            return None
+        return maximum_seat_discount(self._settings, tier, price)
 
     def typical_turn(self, level: str, at: datetime) -> Decimal | None:
         """What a turn at reasoning `level` usually costs, for §18.8's disclosure."""
