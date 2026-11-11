@@ -170,8 +170,10 @@ class MonitoringMeter:
             return False
         return not await self._fuse.closed(vendor.value, datetime.now(UTC))
 
-    def record(self, vendor: Vendor, units: int) -> None:
-        if vendor is Vendor.FIRECRAWL:
+    def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
+        # Only confirmed credits are the check's: a check never reaches the hosted browser,
+        # the one rung that files an estimate (§32.110).
+        if vendor is Vendor.FIRECRAWL and not estimated:
             self.credits += units
 
 

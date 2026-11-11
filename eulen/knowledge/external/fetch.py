@@ -169,7 +169,7 @@ class LadderMeter(Protocol):
         """Whether a call to `vendor` that can consume up to `bound` units may be made."""
         ...
 
-    def record(self, vendor: Vendor, units: int) -> None:
+    def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
         """`units` of `vendor` were consumed — billed, whatever the call returned."""
         ...
 
@@ -182,7 +182,7 @@ class NoBilledRungs:
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         return False
 
-    def record(self, vendor: Vendor, units: int) -> None:
+    def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
         raise AssertionError("A refused rung consumed nothing, so nothing is recorded.")
 
 
@@ -829,6 +829,10 @@ class FetchLadder:
             )
             if isinstance(error, BrowserSessionError):
                 meter.record(Vendor.HOSTED_BROWSER, error.billed_minutes)
+            else:
+                # The hosted browser does not say whether a session that failed to open was
+                # billed, so it is filed at the most one can be, flagged as an estimate (§32.110).
+                meter.record(Vendor.HOSTED_BROWSER, self.browser_bound, estimated=True)
             return response, tuple(skipped)
         meter.record(Vendor.HOSTED_BROWSER, minutes)
         return rendered, ()
