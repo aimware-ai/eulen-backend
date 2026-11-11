@@ -541,7 +541,10 @@ async def test_credits_spent_before_the_landing_leave_the_ceilings_refusal(
     land = metering.movements.land
 
     async def refunded_first(op_id: str) -> Any:
-        await grant(metering, database, student, "-10")
+        # Only the hold is preceded by the refund. The refund's own landing passes straight
+        # through, as every other movement's does: it goes through this same method.
+        if op_id.startswith("hold:"):
+            await grant(metering, database, student, "-10")
         return await land(op_id)
 
     monkeypatch.setattr(metering.movements, "land", refunded_first)
