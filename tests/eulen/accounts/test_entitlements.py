@@ -14,6 +14,7 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.accounts.entitlements import (
+    FREE_SESSION_ACTIONS,
     MATRIX,
     DashboardAccess,
     DeepResearchAccess,
@@ -201,14 +202,29 @@ def test_deep_research_and_council_are_gated_and_everything_else_is_not() -> Non
     assert permits(plus, Action.AGENT_TASK) is False
     assert permits(escape, Action.AGENT_TASK) is True
 
-    # Every other action is available on every tier — the tiers differ in how much of
+    # Every other action is available on every paid tier — the tiers differ in how much of
     # them a window buys, not in whether they exist (§18.1's "usage window multiplier").
     gated_actions = (Action.DEEP_RESEARCH, Action.COUNCIL_DELIBERATION, Action.AGENT_TASK)
     for tier in Tier:
+        if tier is Tier.IDLE:
+            continue
         for action in Action:
             if action in gated_actions:
                 continue
             assert permits(MATRIX[tier], action) is True
+
+
+def test_idle_may_perform_only_what_its_free_session_is_made_of() -> None:
+    """One chat turn, the files it reads and the searches its answer makes (§32.110)."""
+    idle = MATRIX[Tier.IDLE]
+
+    assert {action for action in Action if permits(idle, action)} == FREE_SESSION_ACTIONS
+    assert {
+        Action.REASONING_MESSAGE,
+        Action.ATTACHMENT_PROCESSING,
+        Action.LIBRARY_INDEXING,
+        Action.WEB_SEARCH_CALL,
+    } == FREE_SESSION_ACTIONS
 
 
 # -------------------------------------------------------------------- capacities ---

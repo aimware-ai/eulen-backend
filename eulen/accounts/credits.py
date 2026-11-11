@@ -59,8 +59,6 @@ from eulen.accounts.cost_ceiling import (
     CEILING_PERIOD,
     absorbed_budget_credits,
     ceiling_breakdown,
-    free_usage_exhausted,
-    input_equivalent_tokens,
     maximum_seat_discount,
     require_within_ceiling,
 )
@@ -125,17 +123,16 @@ window, so the budget and the capacity it is a fraction of refresh at the same p
 
 
 _EVER: Final = datetime(2000, 1, 1, tzinfo=UTC)
-"""Before any account existed: Idle's allowance is whole-life."""
+"""Before any account existed: Idle's dollar cap is whole-life."""
 
 
 @dataclass(frozen=True, slots=True)
 class FreeAllowance:
-    """Idle's one-time allowance, as a student is shown it (§32.107)."""
+    """Idle's one free session, as a student is shown it (§32.110)."""
 
-    input_tokens_used: int
-    input_tokens_limit: int
-    output_tokens_used: int
-    output_tokens_limit: int
+    session_used: bool
+    """A chat turn was answered, or stopped once its work had begun: every later action that
+    costs anything meets the paywall."""
 
 
 class Refusal(StrEnum):
@@ -160,7 +157,8 @@ class Refusal(StrEnum):
     (§32.107). Waiting helps, and purchased credits still pay."""
 
     FREE_ALLOWANCE_EXHAUSTED = "free_allowance_exhausted"
-    """Idle's one-time allowance is spent (§32.107). Only upgrading helps."""
+    """Idle's one free session is used, or its dollar cap reached (§32.110). Only upgrading
+    helps."""
 
     TOO_MANY_ACTIONS = "too_many_actions"
     """`metering_max_concurrent_actions` are already running for this student (§18.5).
@@ -746,7 +744,8 @@ class CreditService:
         """What this student may cost over `_ceiling_start`, in credits (§32.107, §32.108).
 
         A paying student's is what the plan's 49% leaves for usage. Idle earns nothing, so its
-        ceiling is the dollar value of its one-time allowance. One gate holds both.
+        ceiling is its dollar cap: what `idle_lifetime_input_tokens` and
+        `idle_lifetime_output_tokens` cost together, $0.75 (§32.110). One gate holds both.
         """
         tier = effective_tier(subscription)
         price = self.model_price(now)
@@ -761,7 +760,7 @@ class CreditService:
 
     def _ceiling_start(self, subscription: Subscription, now: datetime) -> datetime:
         """Where the period a student's ceiling is measured over begins: 31 days ago, or for
-        Idle, whose allowance is once per account, the beginning."""
+        Idle, whose one free session is once per account, the beginning."""
         return _EVER if effective_tier(subscription) is Tier.IDLE else now - CEILING_PERIOD
 
     async def open_call(
@@ -904,28 +903,39 @@ class CreditService:
         hold: Decimal,
         now: datetime,
     ) -> Refusal | None:
-        """The ceiling a paying student has reached, or the allowance Idle has spent."""
+        """The ceiling a paying student has reached, or the free session Idle has used."""
         if self._settings.inference_model is None:
             return None  # Nothing a student does can reach a model here.
         tier = effective_tier(subscription)
         if tier is Tier.IDLE:
-            used = await ledger.free_usage(
-                session, subscription.user_id, provider=self._settings.inference_provider
-            )
-            if free_usage_exhausted(
-                self._settings,
-                input_tokens=used.input_tokens,
-                output_tokens=used.output_tokens,
-                other_credits=used.other_credits,
-                chat_price=self.model_price(now),
-            ):
-                return Refusal.FREE_ALLOWANCE_EXHAUSTED
+            refused = await self._outside_free_session(session, subscription, action, now)
+            if refused is not None:
+                return refused
         capacities = self._capacities(subscription, ACTION_POOL[action])
         if hold > min(capacities.five_hour, capacities.five_day):
             return None  # No window can hold it, which is the refusal the student needs.
         if not await self._beyond_ceiling(session, subscription, hold, now):
             return None
         return Refusal.FREE_ALLOWANCE_EXHAUSTED if tier is Tier.IDLE else Refusal.COST_CEILING
+
+    async def _outside_free_session(
+        self, session: AsyncSession, subscription: Subscription, action: Action, now: datetime
+    ) -> Refusal | None:
+        """Why Idle's one free session cannot admit `action`, if it cannot (§32.110).
+
+        The session is one chat turn, with the files it reads and the searches its answer
+        makes (founder, 2026-11-11). It is used once a turn is answered, or stopped once its
+        work has begun; a turn that failed on Eulen's or the provider's side leaves it unused.
+        Until then a second turn cannot start beside a running one, and waiting for that one
+        is the remedy: if it fails, the session is still unused.
+        """
+        lease = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
+        turns = await ledger.chat_turns(session, subscription.user_id, since=lease)
+        if turns.finished:
+            return Refusal.FREE_ALLOWANCE_EXHAUSTED
+        if action is Action.REASONING_MESSAGE and turns.running:
+            return Refusal.TOO_MANY_ACTIONS
+        return None
 
     async def _ceiling_lifts_at(
         self, session: AsyncSession, subscription: Subscription, now: datetime, refusal: Refusal
@@ -940,23 +950,12 @@ class CreditService:
     async def free_allowance(
         self, session: AsyncSession, subscription: Subscription, now: datetime
     ) -> FreeAllowance | None:
-        """What remains of Idle's one-time allowance, or `None` on a paid plan (§32.107)."""
+        """Whether Idle's one free session is used, or `None` on a paid plan (§32.110)."""
         if effective_tier(subscription) is not Tier.IDLE or self._settings.inference_model is None:
             return None
-        used = await ledger.free_usage(
-            session, subscription.user_id, provider=self._settings.inference_provider
-        )
-        input_used = input_equivalent_tokens(
-            input_tokens=used.input_tokens,
-            other_credits=used.other_credits,
-            chat_price=self.model_price(now),
-        )
-        return FreeAllowance(
-            input_tokens_used=input_used,
-            input_tokens_limit=self._settings.idle_lifetime_input_tokens,
-            output_tokens_used=used.output_tokens,
-            output_tokens_limit=self._settings.idle_lifetime_output_tokens,
-        )
+        lease = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
+        turns = await ledger.chat_turns(session, subscription.user_id, since=lease)
+        return FreeAllowance(session_used=turns.finished)
 
     async def _other_budget(
         self, session: AsyncSession, subscription: Subscription, spent: Pool, now: datetime

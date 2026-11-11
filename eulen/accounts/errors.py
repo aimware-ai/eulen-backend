@@ -654,7 +654,8 @@ def cost_ceiling_reached(*, reset_at: datetime | None) -> ApiError:
 
 
 def free_allowance_exhausted() -> ApiError:
-    """Idle's one-time allowance, spent (§32.107). `403`: only upgrading helps."""
+    """Idle's one free session used, or its dollar cap reached (§32.110). `403`: only upgrading
+    helps."""
     return ApiError(
         ErrorCode.FREE_ALLOWANCE_EXHAUSTED,
         status.HTTP_403_FORBIDDEN,

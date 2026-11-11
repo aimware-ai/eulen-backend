@@ -1,4 +1,4 @@
-"""The strict per-student cost ceiling, and Idle's one-time allowance (§32.107).
+"""The strict per-student cost ceiling, and Idle's dollar cap (§32.107, §32.110).
 
 **The rule.** Over any 31 days, everything one paying student causes to be spent costs at most
 `cost_ceiling_fraction` (49%) of the revenue their plan earns, at the plan's lowest monthly
@@ -27,18 +27,18 @@ from the student's credits.
 subscriber shares — book-library OCR, corpus embeddings, general evaluation — benefit no
 individual student. A purchased overage credit is paid for by the student who spends it.
 
-**Idle earns nothing, so 49% of it would be nothing.** It has its own hard allowance instead,
-once per account: `idle_lifetime_input_tokens` or `idle_lifetime_output_tokens`, whichever is
-reached first, then the paywall. A non-token cost (a web search, an OCR page, a gateway model)
-counts as the input tokens the same money would have bought, so the allowance holds its dollar
-bound whatever the student spends it on.
+**Idle earns nothing, so 49% of it would be nothing.** It has one free session instead, once
+per account: one chat turn, with the files it reads, then the paywall (founder, 2026-11-11). The
+same gate holds the session to a dollar cap, what `idle_lifetime_input_tokens` and
+`idle_lifetime_output_tokens` cost together at the catalogued chat price ($0.75), and every cost
+counts against it, whatever it was spent on (`CreditService._ceiling_credits`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Final
 
 from config.base import AppSettings
@@ -190,35 +190,6 @@ def require_within_ceiling(settings: AppSettings, chat_price: ModelPrice) -> Non
             )
 
 
-def free_usage_exhausted(
-    settings: AppSettings,
-    *,
-    input_tokens: int,
-    output_tokens: int,
-    other_credits: Decimal,
-    chat_price: ModelPrice,
-) -> bool:
-    """Whether Idle's one-time allowance is spent: either threshold reached, not both."""
-    return (
-        input_equivalent_tokens(
-            input_tokens=input_tokens, other_credits=other_credits, chat_price=chat_price
-        )
-        >= settings.idle_lifetime_input_tokens
-        or output_tokens >= settings.idle_lifetime_output_tokens
-    )
-
-
-def input_equivalent_tokens(
-    *, input_tokens: int, other_credits: Decimal, chat_price: ModelPrice
-) -> int:
-    """Input tokens used, plus the input tokens the student's non-token spending would buy."""
-    usd = other_credits * CREDIT_USD
-    equivalent = (usd / chat_price.input_per_million * Decimal(1_000_000)).to_integral_value(
-        rounding=ROUND_CEILING
-    )
-    return input_tokens + int(equivalent)
-
-
 __all__ = [
     "CEILING_PERIOD",
     "PAID_TIERS",
@@ -227,8 +198,6 @@ __all__ = [
     "absorbed_budget_credits",
     "allowance_usd",
     "ceiling_breakdown",
-    "free_usage_exhausted",
-    "input_equivalent_tokens",
     "maximum_seat_discount",
     "recap_bound_usd",
     "require_within_ceiling",

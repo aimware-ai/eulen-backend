@@ -1,4 +1,4 @@
-"""The gate that makes the 49% ceiling and Idle's one-time allowance true (§32.107).
+"""The gate that makes the 49% ceiling and Idle's one free session true (§32.107, §32.110).
 
 Against a real ledger, because the guarantee is a statement about what the ledger holds:
 failures Eulen absorbed, actions still running, the 31-day horizon, what purchased credits paid.
@@ -16,6 +16,7 @@ from config.base import AppSettings
 from eulen.accounts.cost_ceiling import ceiling_breakdown
 from eulen.accounts.credits import Admission, CreditService, Refusal, refusal_error
 from eulen.accounts.metering import (
+    ACTION_POOL,
     AbsorbedCause,
     Action,
     Attribution,
@@ -23,7 +24,6 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
     LineKind,
-    Pool,
 )
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -46,21 +46,24 @@ async def spent(
     output_tokens: int | None = None,
     provider: str | None = "deepseek",
     kind: LineKind = LineKind.MODEL_CALL,
+    action: Action = Action.ATTACHMENT_PROCESSING,
+    created_at: datetime | None = None,
 ) -> None:
     """One finished action and its one cost line."""
     reservation = uuid.uuid4()
     async with database.session() as session:
-        session.add(
-            CreditLedgerEntry(
-                user_id=user,
-                reservation_id=reservation,
-                action=Action.ATTACHMENT_PROCESSING,
-                pool=Pool.GENERAL,
-                status=status,
-                held_credits=credits,
-                from_overage=from_overage,
-            )
+        entry = CreditLedgerEntry(
+            user_id=user,
+            reservation_id=reservation,
+            action=action,
+            pool=ACTION_POOL[action],
+            status=status,
+            held_credits=credits,
+            from_overage=from_overage,
         )
+        if created_at is not None:
+            entry.created_at = created_at
+        session.add(entry)
         session.add(
             LedgerLine(
                 reservation_id=reservation,
@@ -173,57 +176,145 @@ def idle(user: uuid.UUID) -> Subscription:
     return Subscription(user_id=user, tier=Tier.IDLE, status=SubscriptionStatus.ACTIVE)
 
 
-@pytest.mark.parametrize(
-    ("input_tokens", "output_tokens"), [(1_000_000, 0), (0, 1_000_000), (999_999, 999_999)]
-)
-async def test_idle_stops_at_whichever_threshold_comes_first(
-    metering: CreditService,
-    database: Database,
-    student: uuid.UUID,
-    input_tokens: int,
-    output_tokens: int,
+async def turn(metering: CreditService, user: uuid.UUID, now: datetime) -> Admission:
+    return await metering.reserve(
+        idle(user), action=Action.REASONING_MESSAGE, now=now, hold=Decimal(1)
+    )
+
+
+async def test_idles_session_is_one_chat_turn(
+    metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
+    """Founder, 2026-11-11: once a turn is answered, everything that costs anything meets the
+    paywall: another turn, a file, a search, an index."""
+    now = datetime.now(UTC)
+    first = await turn(metering, student, now)
+    assert first.reservation is not None
+    await spent(database, student, Decimal(2), at=now, action=Action.REASONING_MESSAGE)
+
+    for action in (
+        Action.REASONING_MESSAGE,
+        Action.ATTACHMENT_PROCESSING,
+        Action.WEB_SEARCH_CALL,
+        Action.LIBRARY_INDEXING,
+    ):
+        refused = await metering.reserve(idle(student), action=action, now=now, hold=Decimal(1))
+        assert refused.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED, action
+
+
+async def test_a_turn_that_failed_leaves_idles_session_unused(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Released whole, and its cost Eulen's: the student has not had their session."""
     now = datetime.now(UTC)
     await spent(
         database,
         student,
-        Decimal(1),
+        Decimal(2),
         at=now,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
+        action=Action.REASONING_MESSAGE,
+        status=LedgerStatus.RELEASED,
+        attribution=Attribution.PLATFORM,
     )
 
-    outcome = await reserve(metering, idle(student), now, "1")
+    admitted = await turn(metering, student, now)
 
-    assert (outcome.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED) is (
-        input_tokens == 1_000_000 or output_tokens == 1_000_000
+    assert admitted.reservation is not None
+
+
+async def test_a_second_turn_waits_for_the_first_but_its_files_and_searches_do_not(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """If the first fails, the session is still unused, so waiting is the remedy, not paying."""
+    now = datetime.now(UTC)
+    first = await turn(metering, student, now)
+    assert first.reservation is not None
+
+    second = await turn(metering, student, now)
+    files = await reserve(metering, idle(student), now, "1")
+    search = await metering.reserve(
+        idle(student), action=Action.WEB_SEARCH_CALL, now=now, hold=Decimal(1)
     )
 
+    assert second.refusal is Refusal.TOO_MANY_ACTIONS
+    assert refusal_error(second).status_code == 429
+    assert files.reservation is not None
+    assert search.reservation is not None
 
-async def test_idles_allowance_is_one_time(
+
+async def test_a_turn_a_dead_process_left_held_stops_blocking_at_its_lease(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    lease = timedelta(seconds=metering.settings.metering_concurrency_lease_seconds)
+    await spent(
+        database,
+        student,
+        Decimal(1),
+        at=now - lease,
+        action=Action.REASONING_MESSAGE,
+        status=LedgerStatus.RESERVED,
+        created_at=now - lease - timedelta(minutes=1),
+    )
+
+    admitted = await turn(metering, student, now)
+
+    assert admitted.reservation is not None
+
+
+async def test_idle_may_not_draft_or_embed_a_fact_it_wrote(
+    metering: CreditService, student: uuid.UUID
+) -> None:
+    """Neither is part of a chat turn, so neither is in the free session: a tier gate, worded
+    as one, and never paid for by purchased credits."""
+    now = datetime.now(UTC)
+    for action in (Action.WRITER_DRAFT, Action.MEMORY_EMBEDDING):
+        refused = await metering.reserve(idle(student), action=action, now=now, hold=Decimal(1))
+        assert refused.refusal is Refusal.NOT_ENTITLED, action
+
+
+async def test_idles_session_is_one_time(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     """A year on, the account is still behind the paywall."""
     now = datetime.now(UTC)
     await spent(
-        database, student, Decimal(300), at=now - timedelta(days=365), input_tokens=1_000_000
+        database,
+        student,
+        Decimal(2),
+        at=now - timedelta(days=365),
+        action=Action.REASONING_MESSAGE,
     )
 
-    refused = await reserve(metering, idle(student), now, "1")
+    refused = await turn(metering, student, now)
 
     assert refused.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED
     assert refused.reset_at is None
     assert refusal_error(refused).status_code == 403
 
 
-async def test_a_non_token_cost_counts_as_the_input_it_would_have_bought(
+async def test_idles_dollar_cap_is_its_tokens_at_the_chat_price(
+    metering: CreditService, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    settings = metering.settings
+    price = metering.model_price(now).cost_usd(
+        input_tokens=settings.idle_lifetime_input_tokens,
+        output_tokens=settings.idle_lifetime_output_tokens,
+    )
+
+    assert metering._ceiling_credits(idle(student), now) == price / CREDIT_USD
+
+
+async def test_every_cost_counts_against_idles_dollar_cap(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """300 credits of searches and OCR is $0.30: exactly 1M input tokens at the peak rate."""
+    """Searches and OCR before the turn, whatever they were: the cap is in dollars."""
     now = datetime.now(UTC)
-    await spent(database, student, Decimal(300), at=now, provider=None, kind=LineKind.VENDOR_CALL)
+    limit = metering._ceiling_credits(idle(student), now)
+    await spent(database, student, limit, at=now, provider=None, kind=LineKind.VENDOR_CALL)
 
-    outcome = await reserve(metering, idle(student), now, "1")
+    outcome = await turn(metering, student, now)
 
     assert outcome.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED
 
@@ -291,18 +382,20 @@ async def test_idles_ceiling_does_not_reset_after_thirty_one_days(
     assert outcome.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED
 
 
-async def test_idle_is_told_what_remains(
+async def test_idle_is_told_whether_its_session_is_used(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    await spent(database, student, Decimal(1), at=now, input_tokens=1000, output_tokens=500)
-
+    await spent(database, student, Decimal(1), at=now)  # a file, before the turn
     async with database.session() as session:
-        allowance = await metering.free_allowance(session, idle(student), now)
+        before = await metering.free_allowance(session, idle(student), now)
+    await spent(database, student, Decimal(1), at=now, action=Action.REASONING_MESSAGE)
+    async with database.session() as session:
+        after = await metering.free_allowance(session, idle(student), now)
 
-    assert allowance is not None
-    assert (allowance.input_tokens_used, allowance.output_tokens_used) == (1000, 500)
-    assert allowance.input_tokens_limit == allowance.output_tokens_limit == 1_000_000
+    assert before is not None
+    assert after is not None
+    assert (before.session_used, after.session_used) == (False, True)
 
 
 async def test_a_paid_plan_has_no_free_allowance(

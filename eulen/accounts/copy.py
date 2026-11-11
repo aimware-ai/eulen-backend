@@ -609,7 +609,7 @@ FREE_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
     en="You've used all of your free allowance. Upgrade to keep going.",
     ar="لقد استخدمت كامل رصيدك المجاني. قم بالترقية للمتابعة.",
 )
-"""Idle's one-time allowance, spent: the paywall."""
+"""Idle's one free session used, or its dollar cap reached (§32.110): the paywall."""
 
 ATTACHMENT_REJECTED: Final = LocalisedText(
     en="I can't read that kind of file. Try a document, an image, or a recording.",

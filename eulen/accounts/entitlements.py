@@ -354,6 +354,20 @@ def permits_reasoning(entitlements: TierEntitlements, level: str, levels: Reason
     return level in permitted_levels(entitlements, levels)
 
 
+FREE_SESSION_ACTIONS: Final[frozenset[Action]] = frozenset(
+    {
+        Action.REASONING_MESSAGE,
+        Action.ATTACHMENT_PROCESSING,
+        Action.LIBRARY_INDEXING,
+        Action.WEB_SEARCH_CALL,
+    }
+)
+"""What Idle's one free session is made of: one chat turn, the files it reads and the
+searches its answer makes (founder, 2026-11-11; §32.110). The turn's post-turn work takes no
+hold of its own (`CreditService.charge_post_turn`). Every other metered action is a paid
+plan's."""
+
+
 def permits(entitlements: TierEntitlements, action: Action) -> bool:
     """Whether this tier may perform `action` at all (§5.3's deny-by-default gate).
 
@@ -361,7 +375,12 @@ def permits(entitlements: TierEntitlements, action: Action) -> bool:
     conflated: a tier gate and a usage block are different facts with different copy and
     different remedies (§18.8), and telling an Idle student they are "out of credits"
     when Deep Research was never theirs would be the dishonest version of both.
+
+    Idle may perform only what its one free session is made of (`FREE_SESSION_ACTIONS`).
+    Whether that session is still unused is a usage fact, and is answered at admission.
     """
+    if entitlements.tier is Tier.IDLE and action not in FREE_SESSION_ACTIONS:
+        return False
     if action is Action.DEEP_RESEARCH:
         return entitlements.deep_research is not DeepResearchAccess.NONE
     if action is Action.COUNCIL_DELIBERATION:

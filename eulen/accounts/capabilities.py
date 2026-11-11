@@ -222,14 +222,13 @@ class BudgetResponse(BaseModel):
 
 
 class FreeAllowanceResponse(BaseModel):
-    """Idle's one-time allowance: either side reaching its limit ends it."""
+    """Idle's one free session: one chat turn, with the files it reads (§32.110)."""
 
     model_config = ConfigDict(frozen=True)
 
-    input_tokens_used: int
-    input_tokens_limit: int
-    output_tokens_used: int
-    output_tokens_limit: int
+    session_used: bool
+    """A chat turn was answered, or stopped once its work had begun. Every later action that
+    costs anything meets the paywall; a turn that failed leaves the session unused."""
 
 
 class UsageResponse(BaseModel):
@@ -247,8 +246,8 @@ class UsageResponse(BaseModel):
     overage is presented at the moment of a block, not pre-sold."""
 
     free_allowance: FreeAllowanceResponse | None = None
-    """Idle's one-time allowance (§32.107); absent on a paid plan. Idle's limit is this, not
-    the windows above."""
+    """Idle's one free session (§32.110); absent on a paid plan. Idle's limit is this, not the
+    windows above."""
 
 
 def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> CapabilityMatrix:
@@ -291,10 +290,7 @@ def _usage(usage: Usage, allowance: FreeAllowance | None) -> UsageResponse:
         free_allowance=None
         if allowance is None
         else FreeAllowanceResponse(
-            input_tokens_used=allowance.input_tokens_used,
-            input_tokens_limit=allowance.input_tokens_limit,
-            output_tokens_used=allowance.output_tokens_used,
-            output_tokens_limit=allowance.output_tokens_limit,
+            session_used=allowance.session_used,
         ),
     )
 

@@ -39,7 +39,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -1041,38 +1041,49 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
 
 
 @dataclass(frozen=True, slots=True)
-class FreeUsage:
-    """What an account has used of Idle's one-time allowance."""
+class ChatTurns:
+    """An account's chat turns, as Idle's one free session reads them (§32.110)."""
 
-    input_tokens: int
-    output_tokens: int
-    other_credits: Decimal
-    """Vendor calls and every model the chat provider does not bill, in credits."""
+    finished: bool
+    """A turn was answered, or stopped once its work had begun, and charged: the session is
+    used. A turn that failed on Eulen's or the provider's side, or was stopped before any
+    work, was released whole (§18.5) and is not one."""
+
+    running: bool
+    """A turn is held and has not finished, so a second one cannot start beside it."""
 
 
-async def free_usage(session: AsyncSession, user_id: uuid.UUID, *, provider: str) -> FreeUsage:
-    """An account's whole-life usage, for Idle's one-time allowance (§32.107).
+async def chat_turns(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> ChatTurns:
+    """Whether this account has ever finished a chat turn, and whether one is running now.
 
-    Every line counts, a failure Eulen absorbed included: the allowance is a bound on what the
-    account can cost, and the provider billed those tokens either way.
+    A turn counts as running only if it was taken after `since`: a hold left behind by a dead
+    process stops counting at its lease, as it does for `in_flight`.
     """
-    row = (
-        await session.execute(
-            select(
-                func.coalesce(
-                    func.sum(LedgerLine.input_tokens).filter(LedgerLine.provider == provider), 0
-                ),
-                func.coalesce(func.sum(LedgerLine.output_tokens), 0),
-                func.coalesce(
-                    func.sum(LedgerLine.credits).filter(
-                        or_(LedgerLine.provider.is_(None), LedgerLine.provider != provider)
+    statuses = set(
+        (
+            await session.execute(
+                select(CreditLedgerEntry.status)
+                .where(
+                    CreditLedgerEntry.user_id == user_id,
+                    CreditLedgerEntry.action == Action.REASONING_MESSAGE,
+                    or_(
+                        CreditLedgerEntry.status == LedgerStatus.SETTLED,
+                        and_(
+                            CreditLedgerEntry.status.in_(
+                                (LedgerStatus.PENDING, LedgerStatus.RESERVED)
+                            ),
+                            CreditLedgerEntry.created_at >= since,
+                        ),
                     ),
-                    0,
-                ),
-            ).where(LedgerLine.user_id == user_id)
-        )
-    ).one()
-    return FreeUsage(int(row[0]), int(row[1]), Decimal(row[2]))
+                )
+                .distinct()
+            )
+        ).scalars()
+    )
+    return ChatTurns(
+        finished=LedgerStatus.SETTLED in statuses,
+        running=bool(statuses - {LedgerStatus.SETTLED}),
+    )
 
 
 async def absorbed_since(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> Decimal:
@@ -1114,6 +1125,7 @@ __all__ = [
     "AUXILIARY_PURPOSES",
     "POST_TURN_PURPOSES",
     "CallPurpose",
+    "ChatTurns",
     "ComputePurpose",
     "Line",
     "ModelCall",
@@ -1126,6 +1138,7 @@ __all__ = [
     "absorbed_since",
     "admit",
     "charge_retention",
+    "chat_turns",
     "close_exposures",
     "close_retention",
     "entry_for",

@@ -1019,17 +1019,19 @@ class AppSettings(BaseSettings):
     payment_fee_fixed_usd: float = Field(default=0.30, ge=0.0)
     """The card processor's fixed fee per successful charge."""
 
-    idle_lifetime_input_tokens: int = Field(default=1_000_000, gt=0)
-    """Idle's one-time allowance, in input tokens. Reached, or its output sibling reached, and
-    the account is behind the paywall until it upgrades. **[DECIDED — founder, 2026-11-08]**"""
+    idle_lifetime_input_tokens: int = Field(default=500_000, gt=0)
+    """Half of what sets Idle's dollar cap: the cap is what this many input tokens and
+    `idle_lifetime_output_tokens` output tokens cost together at the catalogued chat price,
+    $0.75 at DeepSeek's peak rate. Every cost of the account's one free session counts
+    against it, whatever it was spent on (§32.110). **[DECIDED — founder, 2026-11-11]**"""
 
-    idle_lifetime_output_tokens: int = Field(default=1_000_000, gt=0)
-    """Idle's one-time allowance, in output tokens: whichever threshold comes first."""
+    idle_lifetime_output_tokens: int = Field(default=500_000, gt=0)
+    """The other half of Idle's dollar cap (`idle_lifetime_input_tokens`)."""
 
     credits_idle_5h: float = Field(default=1500.0, ge=0.0)
-    """Not Idle's limit, and set where it can never be one: Idle's allowance is one-time
-    and counted in tokens (`idle_lifetime_*`, §32.107), and reaching it costs at most 1,500
-    credits. The windows remain because every action holds against one."""
+    """Not Idle's limit, and set where it can never be one: Idle is one free session under a
+    dollar cap (`idle_lifetime_*`, §32.110), and the cap is 750 credits. The windows remain
+    because every action holds against one."""
 
     credits_idle_5d: float = Field(default=1500.0, ge=0.0)
     """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""

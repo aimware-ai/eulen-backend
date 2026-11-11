@@ -164,12 +164,13 @@ def test_each_plans_allowance_tracks_its_price(settings: AppSettings) -> None:
     assert Decimal("4.0") <= top / plus <= Decimal("5.0")
 
 
-def test_idles_allowance_costs_at_most_a_dollar_fifty_at_peak(settings: AppSettings) -> None:
-    """Both thresholds, each stopped just short: the separate hard cap (founder, 2026-11-08)."""
+def test_idles_dollar_cap_is_seventy_five_cents_at_peak(settings: AppSettings) -> None:
+    """500k input and 500k output at DeepSeek's peak rate: the cap every cost of Idle's one
+    free session counts against (founder, 2026-11-11)."""
     price = chat_price(settings)
     cost = price.cost_usd(
         input_tokens=settings.idle_lifetime_input_tokens,
         output_tokens=settings.idle_lifetime_output_tokens,
     )
 
-    assert cost == Decimal("1.50")
+    assert cost == Decimal("0.75")

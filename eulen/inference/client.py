@@ -456,7 +456,7 @@ class CostCeilingReachedError(HoldExhaustedError):
 
 
 class FreeAllowanceSpentError(CostCeilingReachedError):
-    """As `CostCeilingReachedError`, for Idle: the ceiling is its one-time allowance (§32.107)."""
+    """As `CostCeilingReachedError`, for Idle: the ceiling is its dollar cap (§32.110)."""
 
 
 class ReasoningLevelsNotServedError(InferenceError):
