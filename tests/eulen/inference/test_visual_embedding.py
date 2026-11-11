@@ -24,10 +24,13 @@ from eulen.inference import visual_embedding
 from eulen.inference.client import (
     CapabilityState,
     CredentialReference,
+    ProviderConnectionLostError,
     ProviderError,
     ProviderRejectedRequestError,
+    ProviderServerError,
     ProviderTimeoutError,
     WireContractViolationError,
+    may_have_been_billed,
 )
 from eulen.inference.visual_embedding import (
     VisualEmbeddingClient,
@@ -175,6 +178,7 @@ async def test_a_retryable_status_is_retried_and_then_answers() -> None:
 
     assert result.vector == (0.1, 0.2)
     assert len(route.requests) == 3
+    assert result.retried_attempts == 1, "the 503, not the 429, may be on the invoice (§32.110)"
 
 
 async def test_a_rejection_is_not_retried() -> None:
@@ -189,17 +193,30 @@ async def test_a_rejection_is_not_retried() -> None:
 async def test_retries_exhausted_on_a_server_error_is_a_provider_error() -> None:
     route = Route(503)
 
-    with pytest.raises(ProviderError, match="after 3 attempts"):
+    with pytest.raises(ProviderServerError, match="after 3 attempts") as raised:
         await _client(route).embed_query("q")
 
     assert len(route.requests) == 3
+    assert raised.value.retried_attempts == 2
+    assert may_have_been_billed(raised.value)
+
+
+async def test_a_rate_limit_that_never_cleared_is_not_taken_to_be_billed() -> None:
+    with pytest.raises(ProviderError) as raised:
+        await _client(Route(429)).embed_query("q")
+
+    assert not may_have_been_billed(raised.value)
+    assert raised.value.retried_attempts == 0
 
 
 async def test_a_timeout_and_a_transport_failure_are_typed() -> None:
     with pytest.raises(ProviderTimeoutError):
         await _client(Route(httpx2.ReadTimeout("slow"))).embed_query("q")
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as unreached:
         await _client(Route(httpx2.ConnectError("refused"))).embed_query("q")
+    assert not may_have_been_billed(unreached.value), "it never left"
+    with pytest.raises(ProviderConnectionLostError):
+        await _client(Route(httpx2.ReadError("dropped"))).embed_query("q")
 
 
 async def test_an_answer_without_an_embedding_violates_the_wire_contract() -> None:

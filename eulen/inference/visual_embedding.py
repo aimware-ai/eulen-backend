@@ -30,8 +30,11 @@ from eulen.inference.client import (
     GATEWAY_DATA_POLICY,
     CapabilityState,
     CredentialReference,
+    InferenceError,
+    ProviderConnectionLostError,
     ProviderError,
     ProviderRejectedRequestError,
+    ProviderServerError,
     ProviderTimeoutError,
     WireContractViolationError,
 )
@@ -39,6 +42,8 @@ from eulen.inference.client import (
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
+SERVER_ERROR: Final = 500
+"""The first status a provider may still have billed for (§32.110)."""
 """Transient statuses worth a retry — `tools/pixel_retrieval.py:VisualClient.embed`'s own
 set, carried forward so production retries under the same policy both experimental runs
 measured latency under."""
@@ -71,6 +76,8 @@ class PageEmbeddingResult:
 
     vector: tuple[float, ...]
     input_tokens: int
+    retried_attempts: int = 0
+    """Attempts a `5xx` ended before this one answered, each recorded too (§32.110)."""
 
 
 def _image_data_uri(image: bytes, *, long_side: int, jpeg_quality: int) -> str:
@@ -241,6 +248,7 @@ class VisualEmbeddingClient:
 
         last_status: int | None = None
         last_body = ""
+        retried = 0
         for attempt in range(1, self.max_retries + 2):
             try:
                 response = await self.http_client.post(
@@ -250,11 +258,19 @@ class VisualEmbeddingClient:
                     timeout=self.timeout_seconds,
                 )
             except httpx2.TimeoutException as error:
-                raise ProviderTimeoutError(
+                timed_out = ProviderTimeoutError(
                     "The visual embedder did not answer inside the configured timeout."
-                ) from error
+                )
+                timed_out.retried_attempts = retried
+                raise timed_out from error
+            except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as error:
+                unreached = ProviderError(f"The visual embedder could not be reached: {error}")
+                unreached.retried_attempts = retried
+                raise unreached from error
             except httpx2.HTTPError as error:
-                raise ProviderError(f"The visual embedder call failed: {error}") from error
+                lost = ProviderConnectionLostError(f"The visual embedder call failed: {error}")
+                lost.retried_attempts = retried
+                raise lost from error
 
             if response.status_code == 200:
                 body = response.json()
@@ -300,22 +316,39 @@ class VisualEmbeddingClient:
                 return PageEmbeddingResult(
                     vector=tuple(float(value) for value in embeddings[0]),
                     input_tokens=reported,
+                    retried_attempts=retried,
                 )
 
             last_status, last_body = response.status_code, response.text[:200]
             if response.status_code not in RETRYABLE_STATUSES or attempt == self.max_retries + 1:
                 break
+            if response.status_code >= SERVER_ERROR:
+                retried += 1
             await asyncio.sleep(BACKOFF_BASE_SECONDS**attempt)
 
-        if last_status is not None and last_status < 500 and last_status != 429:
-            raise ProviderRejectedRequestError(
+        failure: InferenceError
+        if last_status is not None and last_status < SERVER_ERROR and last_status != 429:
+            failure = ProviderRejectedRequestError(
                 last_status,
                 f"The visual embedder rejected the request ({last_status}): {last_body}",
             )
-        raise ProviderError(
-            f"The visual embedder answered {last_status} after {self.max_retries + 1} "
-            f"attempts: {last_body}"
-        )
+        elif last_status is not None and last_status >= SERVER_ERROR:
+            failure = ProviderServerError(
+                f"The visual embedder answered {last_status} after {self.max_retries + 1} "
+                f"attempts: {last_body}"
+            )
+        else:
+            failure = ProviderError(
+                f"The visual embedder answered {last_status} after {self.max_retries + 1} "
+                f"attempts: {last_body}"
+            )
+        failure.retried_attempts = retried
+        raise failure
+
+    @property
+    def max_attempts(self) -> int:
+        """The most times one embedding may be sent: the first attempt and every retry."""
+        return self.max_retries + 1
 
     async def aclose(self) -> None:
         """Release the connection pool this client opened for itself, if any.

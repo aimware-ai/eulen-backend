@@ -28,6 +28,7 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from eulen.inference.client import ProviderRejectedRequestError, ProviderServerError
 from eulen.inference.visual_embedding import PageEmbeddingResult
 from eulen.knowledge import corpus, library
 from eulen.knowledge.models import CapabilityState, DocumentKind, PageEmbeddingRole
@@ -57,6 +58,7 @@ class FakeEmbedder:
     raises: Exception | None = None
     delay_seconds: float = 0.0
     calls: int = 0
+    retried: int = 0
 
     @property
     def is_configured(self) -> bool:
@@ -71,7 +73,9 @@ class FakeEmbedder:
             await asyncio.sleep(self.delay_seconds)
         if self.raises is not None:
             raise self.raises
-        return PageEmbeddingResult(vector=self.vector, input_tokens=len(text.split()))
+        return PageEmbeddingResult(
+            vector=self.vector, input_tokens=len(text.split()), retried_attempts=self.retried
+        )
 
 
 def _rung(
@@ -222,6 +226,58 @@ async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
+
+
+@pytest.mark.parametrize(
+    ("raised", "billed"),
+    [
+        (ProviderServerError("down"), True),
+        (ProviderRejectedRequestError(400, "refused"), False),
+    ],
+)
+async def test_a_failed_query_embedding_stays_on_the_record_only_if_it_may_have_been_billed(
+    database: Database,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    billed: bool,
+) -> None:
+    """§32.110: a server error may be on the gateway's invoice; a refusal ran nothing."""
+    document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
+    concluded: list[bool] = []
+
+    async def conclude(*_: Any, billed: bool) -> None:
+        concluded.append(billed)
+
+    monkeypatch.setattr(library, "conclude_vendor", conclude)
+
+    await _rung(database, metering, FakeEmbedder(raises=raised)).search(_request())
+
+    assert concluded == [billed]
+
+
+async def test_an_attempt_a_server_error_ended_is_charged_beside_the_answer(
+    database: Database, metering: CreditService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document_id = await _cleared_document(database)
+    vector = _visual_unit_vector(0)
+    await _page_embedding(database, document_id, page=1, vector=vector)
+    await _chunk(database, document_id, page=1, text="The visually-ranked page.")
+    charged: list[Any] = []
+
+    async def charge(*_: Any, call: Any, **__: Any) -> None:
+        charged.append(call)
+
+    monkeypatch.setattr(library, "charge_call", charge)
+
+    await _rung(database, metering, FakeEmbedder(vector=vector, retried=1)).search(_request())
+
+    answered, retried = charged
+    assert not answered.estimated
+    assert retried.estimated
+    assert retried.input_tokens == answered.input_tokens
 
 
 async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty(

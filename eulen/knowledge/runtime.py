@@ -492,6 +492,7 @@ def build_knowledge_runtime(
             visual_candidate_limit=settings.retrieval_candidate_limit,
             visual_relevance_floor=settings.retrieval_relevance_floor,
             visual_query_timeout_seconds=settings.visual_embedding_query_timeout_seconds,
+            visual_query_attempts=settings.visual_embedding_max_retries + 1,
             metering=metering,
             rerank_ceiling=settings.retrieval_rerank_candidates,
         )
