@@ -147,7 +147,9 @@ class _Firecrawl:
         """What a check's hold is sized at: the page and four PDF pages."""
         return 5
 
-    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+    async def scrape(
+        self, url: str, *, track_changes: bool = False, unconfirmed: object = None
+    ) -> ScrapedPage | None:
         self.fetched.append(url)
         return self.page
 

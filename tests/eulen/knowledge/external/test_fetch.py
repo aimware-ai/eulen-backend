@@ -155,9 +155,19 @@ class StubFirecrawl:
         return 5
 
     fails: bool = False
+    unanswered: int = 0
+    """Attempts the client reports as sent and never answered, before it answers or fails."""
 
-    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+    async def scrape(
+        self,
+        url: str,
+        *,
+        track_changes: bool = False,
+        unconfirmed: Callable[[], None] = lambda: None,
+    ) -> ScrapedPage | None:
         self.calls.append(url)
+        for _ in range(self.unanswered):
+            unconfirmed()
         if self.fails:
             raise ConnectionError("the hosted API went away")
         return self.page
@@ -343,6 +353,27 @@ async def test_a_scrape_that_raised_keeps_its_hold() -> None:
     await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert len(pacer.reserved) == 1
+    assert pacer.refunded == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_scrape_attempt_never_answered_is_recorded_at_its_bound_as_an_estimate(
+    fails: bool,
+) -> None:
+    """§32.110: Firecrawl may have finished it, and billed it, without the answer arriving.
+    Recorded as Eulen's estimate whether the scrape then answers or fails, and its hold stays."""
+    firecrawl = StubFirecrawl(
+        page=ScrapedPage(url="https://example.org/p", html=ARTICLE, credits=1),
+        fails=fails,
+        unanswered=2,
+    )
+    pacer = StubPacer()
+    meter = RecordingMeter()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
+
+    await walk.fetch("https://example.org/p", meter=meter)
+
+    assert meter.estimated == [(Vendor.FIRECRAWL, 5), (Vendor.FIRECRAWL, 5)]
     assert pacer.refunded == []
 
 

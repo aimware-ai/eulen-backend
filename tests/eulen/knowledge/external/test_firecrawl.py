@@ -14,15 +14,20 @@ markdown exists. §32.60 requires *one* choke point for every externally fetched
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 import pytest
 from firecrawl.v2.methods.aio import research
+from firecrawl.v2.utils.error_handler import FirecrawlError
 
 from eulen.knowledge.external.firecrawl import (
+    BAD_GATEWAY,
     CHANGE_TRACKING_FORMAT,
+    FIRECRAWL_ATTEMPTS,
     RAW_HTML_FORMAT,
     FirecrawlClient,
     FirecrawlUnavailableError,
@@ -53,9 +58,13 @@ class StubSdk:
     papers: Any = None
     passages: Any = None
     scrape_calls: list[dict[str, Any]] = field(default_factory=list)
+    failures: list[BaseException] = field(default_factory=list)
+    """Raised by the next scrapes, one each, before the document is returned."""
 
     async def scrape(self, url: str, **kwargs: Any) -> Any:
         self.scrape_calls.append({"url": url, **kwargs})
+        if self.failures:
+            raise self.failures.pop(0)
         return self.document
 
     async def search_papers(self, query: str, **kwargs: Any) -> Any:
@@ -86,6 +95,101 @@ def build(sdk: StubSdk | None) -> FirecrawlClient:
     if sdk is not None:
         client._client = sdk
     return client
+
+
+# ---------------------------------------------- attempts that may have been billed ---
+
+
+def _sent_and_lost() -> httpx.ReadTimeout:
+    return httpx.ReadTimeout(
+        "no answer", request=httpx.Request("POST", "https://api.firecrawl.dev")
+    )
+
+
+def _never_sent() -> httpx.ConnectError:
+    return httpx.ConnectError("refused", request=httpx.Request("POST", "https://api.firecrawl.dev"))
+
+
+@pytest.fixture
+def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("eulen.knowledge.external.firecrawl._backoff", lambda _: 0.0)
+
+
+@pytest.mark.usefixtures("no_backoff")
+async def test_an_attempt_sent_and_never_answered_is_reported_and_retried() -> None:
+    """§32.110: Firecrawl may have finished it and billed it, so the caller is told."""
+    sdk = StubSdk(
+        document=StubDocument(
+            raw_html="<html><body>ok</body></html>", metadata=StubMetadata(credits_used=1)
+        ),
+        failures=[_sent_and_lost()],
+    )
+    told: list[int] = []
+
+    page = await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
+
+    assert page is not None
+    assert page.credits == 1
+    assert len(sdk.scrape_calls) == 2
+    assert told == [1]
+
+
+@pytest.mark.usefixtures("no_backoff")
+async def test_a_bad_gateway_is_retried_and_one_never_sent_is_not_reported() -> None:
+    """A failure Firecrawl reported is not billed, and a request that never left ran nothing."""
+    sdk = StubSdk(
+        document=StubDocument(
+            raw_html="<html><body>ok</body></html>", metadata=StubMetadata(credits_used=1)
+        ),
+        failures=[FirecrawlError("bad gateway", status_code=BAD_GATEWAY), _never_sent()],
+    )
+    told: list[int] = []
+
+    page = await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
+
+    assert page is not None
+    assert len(sdk.scrape_calls) == FIRECRAWL_ATTEMPTS
+    assert told == []
+
+
+@pytest.mark.usefixtures("no_backoff")
+async def test_every_attempt_lost_is_reported_before_the_failure_is_raised() -> None:
+    sdk = StubSdk(failures=[_sent_and_lost() for _ in range(FIRECRAWL_ATTEMPTS)])
+    told: list[int] = []
+
+    with pytest.raises(httpx.ReadTimeout):
+        await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
+
+    assert len(told) == FIRECRAWL_ATTEMPTS
+
+
+async def test_a_failure_firecrawl_reported_is_neither_retried_nor_reported() -> None:
+    sdk = StubSdk(failures=[FirecrawlError("server error", status_code=500)])
+    told: list[int] = []
+
+    with pytest.raises(FirecrawlError):
+        await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
+
+    assert len(sdk.scrape_calls) == 1
+    assert told == []
+
+
+async def test_a_scrape_cancelled_in_flight_is_reported() -> None:
+    """A Stop, or the rung's own deadline, abandons a request Firecrawl may still finish."""
+    sdk = StubSdk(failures=[asyncio.CancelledError()])
+    told: list[int] = []
+
+    with pytest.raises(asyncio.CancelledError):
+        await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
+
+    assert told == [1]
+
+
+def test_the_sdk_makes_one_attempt_per_call() -> None:
+    """The retries are Eulen's, so none is made out of the ledger's sight."""
+    client = FirecrawlClient("key", timeout_seconds=1.0, pdf_max_pages=4)
+
+    assert client._require()._v2_client.async_http_client.max_retries == 1
 
 
 # ------------------------------------------------------------------ configuration ---

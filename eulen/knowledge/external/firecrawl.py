@@ -60,16 +60,39 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+import httpx
 from firecrawl import AsyncFirecrawl
 from firecrawl.v2.types import PDFParser
+from firecrawl.v2.utils.error_handler import FirecrawlError
 
 from eulen.knowledge.external.credibility import normalise_doi
 from eulen.knowledge.external.providers import text_field
 
 logger = logging.getLogger(__name__)
+
+FIRECRAWL_ATTEMPTS: Final = 3
+"""The first send and two retries, which is what the SDK's own default gave. Made here rather
+than in the SDK, so each scrape attempt that may have been billed is counted (§32.110)."""
+
+BAD_GATEWAY: Final = 502
+"""The one status the SDK retried, and the one retried here."""
+
+_NEVER_SENT: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+"""Transport errors raised before a request left the process: nothing ran, so nothing billed."""
+
+
+def _nothing() -> None:
+    return None
+
+
+def _backoff(attempt: int) -> float:
+    """The SDK's own: half a second, then a second."""
+    return 0.5 * 2.0**attempt
+
 
 NAME: Final = "firecrawl"
 """The vendor's name, used in §32.73's policy table and in its pacing state.
@@ -232,7 +255,11 @@ class FirecrawlClient:
     def __init__(self, api_key: str | None, *, timeout_seconds: float, pdf_max_pages: int) -> None:
         self._timeout = timeout_seconds
         self._pdf_max_pages = pdf_max_pages
-        self._client: AsyncFirecrawl | None = AsyncFirecrawl(api_key=api_key) if api_key else None
+        # One attempt per SDK call: the retries are this module's (`_retried`), so each one is
+        # visible to the ledger rather than made out of sight.
+        self._client: AsyncFirecrawl | None = (
+            AsyncFirecrawl(api_key=api_key, max_retries=1) if api_key else None
+        )
 
     @property
     def scrape_credit_bound(self) -> int:
@@ -252,7 +279,41 @@ class FirecrawlClient:
             raise FirecrawlUnavailableError
         return self._client
 
-    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+    async def _retried(
+        self, call: Callable[[], Awaitable[Any]], unconfirmed: Callable[[], None]
+    ) -> Any:
+        """`call`, retried as the SDK retried it: on a `502` and on a transport error.
+
+        An attempt that was sent and never answered may still have been finished, and billed,
+        by Firecrawl, so `unconfirmed` is told of each one the moment it is known: a transport
+        error after the request left, and a cancellation while it was in flight (§32.110). A
+        failure Firecrawl reported is not billed: a scrape that returns no document costs no
+        credits (docs.firecrawl.dev/billing).
+        """
+        for attempt in range(FIRECRAWL_ATTEMPTS):
+            try:
+                return await call()
+            except asyncio.CancelledError:
+                unconfirmed()
+                raise
+            except httpx.HTTPError as error:
+                if not isinstance(error, _NEVER_SENT):
+                    unconfirmed()
+                if attempt + 1 == FIRECRAWL_ATTEMPTS:
+                    raise
+            except FirecrawlError as error:
+                if error.status_code != BAD_GATEWAY or attempt + 1 == FIRECRAWL_ATTEMPTS:
+                    raise
+            await asyncio.sleep(_backoff(attempt))
+        raise RuntimeError("Every Firecrawl attempt ended without an answer or an error.")
+
+    async def scrape(
+        self,
+        url: str,
+        *,
+        track_changes: bool = False,
+        unconfirmed: Callable[[], None] = _nothing,
+    ) -> ScrapedPage | None:
         """Rung 2 of §32.43's ladder: JS rendering, anti-bot handling and proxy rotation.
 
         **The buy-rather-than-build layer.** What Firecrawl supplies is not extraction —
@@ -266,6 +327,10 @@ class FirecrawlClient:
         markup — so it comes back with its `credits` and an `html` that may be empty; the
         caller reads an empty `html` as `empty` and still charges the credits. A vendor that
         failed raises, and the caller records `error` — §10.11 keeps those apart.
+
+        `unconfirmed` is called once for every attempt that may have been billed without an
+        answer (`_retried`), whether the scrape then answers, raises or is cancelled, so the
+        caller can record each at the scrape's bound (§32.110).
         """
         formats: list[Any] = [RAW_HTML_FORMAT]
         if track_changes:
@@ -273,8 +338,11 @@ class FirecrawlClient:
         # A PDF is billed a credit per page parsed, so an uncapped parser makes one scrape's
         # cost the length of whatever document a URL happens to point at (§18.9).
         parsers = [PDFParser(max_pages=self._pdf_max_pages)] if self._pdf_max_pages else []
+        client = self._require()
         document = await asyncio.wait_for(
-            self._require().scrape(url, formats=formats, parsers=parsers),
+            self._retried(
+                lambda: client.scrape(url, formats=formats, parsers=parsers), unconfirmed
+            ),
             timeout=self._timeout,
         )
         if document is None:
@@ -309,8 +377,11 @@ class FirecrawlClient:
         before any request left the process — so this rung could never have returned a
         paper. Found by §33.1 item 6; `limit` stays this module's own name for the count.
         """
+        # The research index bills nothing, so an unanswered attempt costs nothing either.
+        client = self._require()
         raw = await asyncio.wait_for(
-            self._require().search_papers(query, k=limit), timeout=self._timeout
+            self._retried(lambda: client.search_papers(query, k=limit), _nothing),
+            timeout=self._timeout,
         )
         hits: list[PaperSearchHit] = []
         for item in _sequence(raw):
@@ -343,8 +414,10 @@ class FirecrawlClient:
         evidence even where the paper object was malformed.
         """
         # `k`, for the reason `search_papers` above gives: `limit` raised `TypeError`.
+        client = self._require()
         raw = await asyncio.wait_for(
-            self._require().read_paper(paper_id, question, k=limit), timeout=self._timeout
+            self._retried(lambda: client.read_paper(paper_id, question, k=limit), _nothing),
+            timeout=self._timeout,
         )
         paper_object = _object_field(raw, "paper")
         metadata = (
@@ -508,7 +581,9 @@ def _change_status(tracking: object) -> str | None:
 
 
 __all__ = [
+    "BAD_GATEWAY",
     "CHANGE_TRACKING_FORMAT",
+    "FIRECRAWL_ATTEMPTS",
     "NAME",
     "RAW_HTML_FORMAT",
     "FirecrawlClient",

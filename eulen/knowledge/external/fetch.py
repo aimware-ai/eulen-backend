@@ -80,6 +80,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Final, Protocol
@@ -789,7 +790,9 @@ class FetchLadder:
                 "Escalating fetch to the hosted API",
                 extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_signal": signal},
             )
-            escalated, credits_used, refused = await self._rung_two(pinned, background=background)
+            escalated, credits_used, refused = await self._rung_two(
+                pinned, background=background, meter=meter
+            )
             meter.record(Vendor.FIRECRAWL, credits_used)
             if refused:
                 skipped.append(Rung.FIRECRAWL.value)
@@ -952,11 +955,14 @@ class FetchLadder:
             )
 
     async def _rung_two(
-        self, pinned: PinnedUrl, *, background: bool
+        self, pinned: PinnedUrl, *, background: bool, meter: LadderMeter
     ) -> tuple[RawResponse | None, int, bool]:
         """Rung 2's response, or `None` where it produced no usable HTML — the credits
         Firecrawl billed for it either way, and whether Eulen's own ceiling refused the call.
-        A call that raised returned no document, which Firecrawl does not bill.
+        A failure Firecrawl reported returned no document, which Firecrawl does not bill. An
+        attempt sent and never answered may still have been finished and billed, so each is
+        recorded on `meter` at the scrape's bound as it happens, as Eulen's estimate, even if
+        the scrape is then cancelled (§32.110).
 
         **Past Eulen's own Firecrawl ceiling the rung is skipped, not queued** (`pacing.py`'s
         `firecrawl` row: the Free plan's rate, its two concurrent browsers and its monthly
@@ -966,8 +972,15 @@ class FetchLadder:
         and gives back what the response says it did not use; a call that raised keeps the hold,
         because a scrape the client abandoned may still have been billed.
         """
+        unconfirmed = 0
+
+        def record_unconfirmed() -> None:
+            nonlocal unconfirmed
+            unconfirmed += 1
+            meter.record(Vendor.FIRECRAWL, self.scrape_bound, estimated=True)
+
         if self._pacer is None:
-            response, credits_used, _ = await self._scrape(pinned)
+            response, credits_used, _ = await self._scrape(pinned, record_unconfirmed)
             return response, credits_used, False
         bound = self.scrape_bound
         async with self._pacer.reserve(
@@ -987,17 +1000,23 @@ class FetchLadder:
                     },
                 )
                 return None, 0, True
-            response, credits_used, completed = await self._scrape(pinned)
-        if completed:
+            response, credits_used, completed = await self._scrape(pinned, record_unconfirmed)
+        if completed and not unconfirmed:
+            # An unanswered attempt may have spent the vendor's credits too, so its hold stays.
             await self._pacer.refund(FIRECRAWL, bound - credits_used)
         return response, credits_used, False
 
-    async def _scrape(self, pinned: PinnedUrl) -> tuple[RawResponse | None, int, bool]:
+    async def _scrape(
+        self, pinned: PinnedUrl, unconfirmed: Callable[[], None]
+    ) -> tuple[RawResponse | None, int, bool]:
         """One rung-2 scrape: its response, the credits it billed, and whether it *completed* —
         answered, with a document or with the statement that there was none — as opposed to
-        raising, which leaves the credits it may have cost unknown."""
+        raising, which leaves the credits it may have cost unknown. `unconfirmed` is told of
+        each attempt that may have been billed without an answer (`FirecrawlClient.scrape`)."""
         try:
-            page = await self._firecrawl.scrape(pinned.url, track_changes=True)
+            page = await self._firecrawl.scrape(
+                pinned.url, track_changes=True, unconfirmed=unconfirmed
+            )
         except Exception as error:
             logger.warning(
                 "Hosted scrape rung failed",

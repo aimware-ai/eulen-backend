@@ -46,7 +46,9 @@ class _Hosted:
     def scrape_credit_bound(self) -> int:
         return 5
 
-    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+    async def scrape(
+        self, url: str, *, track_changes: bool = False, unconfirmed: object = None
+    ) -> ScrapedPage | None:
         self.calls.append(url)
         return self.page
 
