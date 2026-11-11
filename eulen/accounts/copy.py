@@ -605,6 +605,19 @@ COST_CEILING_REACHED: Final = LocalisedText(
 """The rolling 31-day ceiling, reached. Says what happened and that it passes; the response
 carries when."""
 
+COST_CEILING_REACHED_WITH_OVERAGE: Final = LocalisedText(
+    en=(
+        "You've used this month's limit for your plan. It opens up again on its own — "
+        "or add credits if you can't wait that long."
+    ),
+    ar=(
+        "لقد استخدمت حد خطتك لهذا الشهر. سيُفتح مجدداً من تلقاء نفسه — "
+        "أو يمكنك إضافة رصيد إن لم تستطع الانتظار."
+    ),
+)
+"""The ceiling reached where purchased credits can be bought: they still pay past it (§32.107),
+so the remedy is offered at the block and nowhere else (§18.7), in the window block's words."""
+
 FREE_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
     en="You've used all of your free allowance. Upgrade to keep going.",
     ar="لقد استخدمت كامل رصيدك المجاني. قم بالترقية للمتابعة.",

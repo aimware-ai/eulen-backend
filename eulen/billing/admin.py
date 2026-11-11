@@ -67,10 +67,35 @@ from eulen.accounts.institutions import (
     provision,
     renew,
 )
+from eulen.accounts.pricing.catalog import UnpricedError
 from eulen.accounts.subscriptions import Tier
 from eulen.security.signed_requests import operator_signature
 
 router = APIRouter(prefix="/internal/v1/admin", tags=["internal"], include_in_schema=False)
+
+UNPRICED_DETAIL = (
+    "No chat model is priced on this deployment, so the cost ceiling that limits a seat's "
+    "discount cannot be computed. Configure INFERENCE_MODEL with a catalogued price and retry; "
+    "nothing was quoted or provisioned."
+)
+"""What an operator is told when the discount limit cannot be computed (`_discount_limit`)."""
+
+
+def _discount_limit(request: Request, tier: Tier) -> Decimal:
+    """The largest discount a seat on `tier` may carry inside the 49% ceiling (§32.107).
+
+    The ceiling is sized from the served chat model's price, so a deployment serving no model,
+    or one with no catalogued price today, cannot say how far a seat may be discounted. That is
+    refused as unavailable (`503`) rather than answered with no limit: a seat sold past the
+    ceiling is what the limit exists to prevent, and an operator can configure the model and
+    retry.
+    """
+    try:
+        return runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))
+    except UnpricedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=UNPRICED_DETAIL
+        ) from error
 
 
 Operator = Annotated[str, Field(min_length=1, max_length=200)]
@@ -253,12 +278,12 @@ async def provision_institution(
     seat redeemable and an entitlement resolvable.
     """
     runtime = runtime_of(request)
+    limit = (
+        None
+        if body.tier is Tier.IDLE  # `provision` refuses it; there is no price to limit.
+        else _discount_limit(request, body.tier)
+    )
     async with runtime.database.session() as session:
-        limit = (
-            None
-            if body.tier is Tier.IDLE  # `provision` refuses it; there is no price to limit.
-            else runtime.credits.seat_discount_limit(body.tier, datetime.now(UTC))
-        )
         try:
             provisioned = await provision(
                 session,
@@ -314,7 +339,7 @@ async def quote(request: Request, seats: int, tier: Tier) -> QuoteResponse:
             detail="Idle has no seats to quote.",
         )
     band = discount_for(seats)
-    limit = runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))
+    limit = _discount_limit(request, tier)
     return QuoteResponse(
         seats=seats,
         discount=float(min(band.discount, limit)),

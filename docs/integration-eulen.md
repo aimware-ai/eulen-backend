@@ -93,7 +93,7 @@ data — that is explicitly out of Track A's scope (`CLAUDE.md` §3).
 | `event_type` | Fires when | `data` shape |
 |---|---|---|
 | `user.registered` | A new Eulen account is created. | `{"user_id": str, "role": "student" \| "teacher" \| null, "university": str \| null, "major": str \| null, "institutional_email_detected": bool}` |
-| `user.plan_changed` | A user's plan tier changes on the Eulen side. | `{"user_id": str, "previous_plan": "idle" \| "mach" \| "escape" \| null, "new_plan": "idle" \| "mach" \| "escape"}` |
+| `user.plan_changed` | A user's plan tier changes on the Eulen side. | `{"user_id": str, "previous_plan": "idle" \| "plus" \| "pro" \| "max" \| null, "new_plan": "idle" \| "plus" \| "pro" \| "max"}` |
 | `usage.window_summary` | Periodic rollup of the dual rolling usage windows (`CONCEPT §4.6`). | `{"user_id": str, "window": "5h" \| "5d", "credits_used": number, "credits_limit": number, "overage_credits_used": number}` |
 | `abuse.flag_raised` | A free-tier abuse control fires (`CONCEPT §4.8`: CAPTCHA, email verification, device fingerprinting, rate limiting). | `{"user_id": str \| null, "signal": "captcha_failed" \| "email_verification_failed" \| "device_fingerprint_reuse" \| "rate_limit_exceeded", "detail": str \| null}` |
 | `system.health_snapshot` | Periodic platform health telemetry the Eulen backend wants surfaced on this backend's dashboard (Phase 5). | `{"component": str, "status": "ok" \| "degraded" \| "down", "detail": str \| null}` |

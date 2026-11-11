@@ -125,6 +125,11 @@ window, so the budget and the capacity it is a fraction of refresh at the same p
 _EVER: Final = datetime(2000, 1, 1, tzinfo=UTC)
 """Before any account existed: Idle's dollar cap is whole-life."""
 
+CEILING_RESOLUTION: Final = timedelta(microseconds=1)
+"""How long after its last instant inside the period a cost stops counting. A cost is counted
+while it is no more than the period old (`occurred_at >= since`), and the ledger keeps time to
+the microsecond, so it leaves one microsecond after it turns exactly that old (§18.8)."""
+
 
 @dataclass(frozen=True, slots=True)
 class FreeAllowance:
@@ -165,6 +170,12 @@ class Refusal(StrEnum):
 
     The bound that keeps an overrun — an action that cost more than it held — from being
     multiplied across a flood of parallel actions. Waiting for one to finish helps."""
+
+
+_OVERAGE_PAYS_PAST: Final = frozenset({Refusal.COST_CEILING, Refusal.FREE_ALLOWANCE_EXHAUSTED})
+"""The cost gate's refusals that purchased credits pay past: the gates hold what Eulen pays for,
+and what the student bought is outside them (§32.107). A turn waiting on Idle's running one is
+not among them: money does not let one free session start twice."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,15 +246,17 @@ class Admission:
     """Which window bound, on a `WINDOW_EXHAUSTED` refusal (§18.8)."""
 
     reset_at: datetime | None = None
-    """The exact instant the request would become affordable (§18.8). `None` on a refusal
-    means waiting will never make it affordable."""
+    """The exact instant the request would become affordable (§18.8). `None` on a window
+    refusal means waiting will never make it affordable; on a cost-ceiling refusal, that the
+    room is held by the student's own running work, which frees it when it ends."""
 
     overage_available: bool = False
     """Whether purchased credits can be bought to continue right now (§18.7) — populated
-    only on a refusal, where the block may honestly offer a way past itself."""
+    only on a window or cost-ceiling refusal, where the block may honestly offer a way past
+    itself."""
 
     held_credits: Decimal | None = None
-    """What the action would have held, on a window refusal — what the student needs."""
+    """What the action would have held, on a refusal — what the student needs."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,17 +585,15 @@ class CreditService:
             from_overage: bool | None = None
             refused = await self._refused_by_cost(session, subscription, action, hold, now)
             if refused is not None:
-                usage = await self.usage(session, subscription, now)
-                if usage.overage_credits < hold:
-                    return Admission(
-                        reservation=None,
-                        refusal=refused,
-                        usage=usage,
-                        pool=pool,
-                        reset_at=await self._ceiling_lifts_at(session, subscription, now, refused),
-                        held_credits=hold,
+                if (
+                    refused not in _OVERAGE_PAYS_PAST
+                    or (await self.usage(session, subscription, now)).overage_credits < hold
+                ):
+                    return await self._cost_refusal(
+                        session, subscription, refused, pool=pool, hold=hold, now=now
                     )
-                # What the student bought is theirs to spend, and pays for itself.
+                # What the student bought is theirs to spend, and pays for itself. The hold
+                # draws purchased credits alone: the windows are what the gate ruled out.
                 from_overage = True
             # The first phase: what the action asks to hold, written before anything is
             # taken. Nothing may book against it until the landing below agrees.
@@ -603,7 +614,8 @@ class CreditService:
                 amount=-hold,
                 # §18.7's check order picks the ledger at the instant of the debit, so the
                 # movement records none and the landing writes the answer onto both rows —
-                # unless the cost ceiling has already ruled the windows out.
+                # unless the cost gate has already ruled the windows out, when it names
+                # purchased credits and the landing draws nothing else (`Movements`).
                 from_overage=from_overage,
                 at=now,
                 capacities=capacities,
@@ -638,6 +650,13 @@ class CreditService:
                         remaining,
                     ),
                 )
+            if refused is not None:
+                # Purchased credits were all that could pay, and by the landing they no longer
+                # could — another action spent them first. The windows never came into it, so
+                # the cost gate's refusal is still the true one, not a window's.
+                return await self._cost_refusal(
+                    session, subscription, refused, pool=pool, hold=hold, now=now
+                )
             reset_at = state.reset_at(hold, capacities)
             return Admission(
                 reservation=None,
@@ -648,12 +667,44 @@ class CreditService:
                 pool=pool,
                 binding_window=state.binding_window,
                 reset_at=reset_at,
-                # §18.7: overage is offered only at the moment of the block, and only to
-                # an account that may still buy it.
-                overage_available=self._overage_purchasable
-                and not await overage_purchases_blocked(session, subscription.user_id),
+                overage_available=await self._overage_offered(session, subscription.user_id),
                 held_credits=hold,
             )
+
+    async def _cost_refusal(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        refusal: Refusal,
+        *,
+        pool: Pool,
+        hold: Decimal,
+        now: datetime,
+    ) -> Admission:
+        """The answer to an action the cost gate refused (`_refused_by_cost`).
+
+        Only the 31-day ceiling lifts by itself, so only it says when, and only it offers
+        purchased credits: they still pay past it (§32.107), where Idle's paywall is answered
+        by a plan, and a turn waiting on Idle's running one by that turn ending.
+        """
+        ceiling = refusal is Refusal.COST_CEILING
+        return Admission(
+            reservation=None,
+            refusal=refusal,
+            usage=await self.usage(session, subscription, now),
+            pool=pool,
+            reset_at=await self._ceiling_lifts_at(session, subscription, hold, now)
+            if ceiling
+            else None,
+            overage_available=ceiling
+            and await self._overage_offered(session, subscription.user_id),
+            held_credits=hold,
+        )
+
+    async def _overage_offered(self, session: AsyncSession, user_id: uuid.UUID) -> bool:
+        """§18.7: overage is offered only at the moment of a block, and only to an account
+        that may still buy it."""
+        return self._overage_purchasable and not await overage_purchases_blocked(session, user_id)
 
     async def top_up(
         self,
@@ -938,14 +989,34 @@ class CreditService:
         return None
 
     async def _ceiling_lifts_at(
-        self, session: AsyncSession, subscription: Subscription, now: datetime, refusal: Refusal
+        self, session: AsyncSession, subscription: Subscription, hold: Decimal, now: datetime
     ) -> datetime | None:
-        if refusal is not Refusal.COST_CEILING:
-            return None
-        oldest = await ledger.oldest_cost_at(
+        """The first instant `hold` fits under the ceiling again, if nothing else changes (§18.8).
+
+        The sum the gate refused — real cost over the period, everything still committed, this
+        action's hold — with each dated cost leaving the period once it is more than the period
+        old, oldest first, until the rest fits. Not merely when the oldest cost leaves: that
+        frees room, and may not free enough.
+
+        `None` when every dated cost leaving would still not be enough: what remains is the
+        student's own unfinished work, which frees its room when it ends, at an instant nobody
+        can know in advance. If another process freed the room in the meantime, it is now.
+
+        A paying student's ceiling alone, the one that rolls; Idle's never lifts (§32.110).
+        """
+        costs = await ledger.ceiling_costs(
             session, subscription.user_id, since=now - CEILING_PERIOD
         )
-        return None if oldest is None else oldest + CEILING_PERIOD
+        open_costs = await ledger.open_costs(session, subscription.user_id)
+        committed = sum((cost.committed for cost in open_costs.values()), Decimal(0))
+        excess = costs.total + committed + hold - self._ceiling_credits(subscription, now)
+        if excess <= 0:
+            return now
+        for instant, cost in costs.dated:
+            excess -= cost
+            if excess <= 0:
+                return instant + CEILING_PERIOD + CEILING_RESOLUTION
+        return None
 
     async def free_allowance(
         self, session: AsyncSession, subscription: Subscription, now: datetime
@@ -1787,15 +1858,19 @@ def refusal_error(admission: Admission) -> errors.ApiError:
         return errors.not_entitled()
     if admission.refusal is Refusal.TOO_MANY_ACTIONS:
         return errors.too_many_actions()
+    needed = None if admission.held_credits is None else str(admission.held_credits)
     if admission.refusal is Refusal.COST_CEILING:
-        return errors.cost_ceiling_reached(reset_at=admission.reset_at)
+        return errors.cost_ceiling_reached(
+            reset_at=admission.reset_at,
+            overage_available=admission.overage_available,
+            needed_credits=needed,
+        )
     if admission.refusal is Refusal.FREE_ALLOWANCE_EXHAUSTED:
         return errors.free_allowance_exhausted()
 
     pool = admission.pool if admission.pool is not None else Pool.GENERAL
     budget = admission.usage.budget(pool)
     window = admission.binding_window if admission.binding_window is not None else Window.FIVE_HOURS
-    needed = None if admission.held_credits is None else str(admission.held_credits)
     if admission.refusal is Refusal.EXCEEDS_WINDOW:
         return errors.exceeds_window(
             pool=pool.value,

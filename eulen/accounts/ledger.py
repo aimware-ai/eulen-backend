@@ -39,7 +39,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -840,6 +840,10 @@ async def cost_since(session: AsyncSession, user_id: uuid.UUID, *, since: dateti
     Two costs have no line and count all the same: `unaccounted_credits`, the bound on calls
     nobody saw the end of, and an overrun on a purchased-credit action, which a balance that
     was already too small cannot have paid for.
+
+    `ceiling_costs` reads the same costs apart by when each leaves the period. Both are built
+    from `_counted_line`, `_counted_action` and `_unlined_cost`, so the total a student is
+    refused on and the instant they are told it lifts can never count different things.
     """
     lines = await session.scalar(
         select(func.coalesce(func.sum(LedgerLine.credits), 0))
@@ -847,42 +851,93 @@ async def cost_since(session: AsyncSession, user_id: uuid.UUID, *, since: dateti
             CreditLedgerEntry,
             CreditLedgerEntry.reservation_id == LedgerLine.reservation_id,
         )
-        .where(LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since, _borne_by_eulen())
+        .where(_counted_line(user_id, since))
     )
-    row = (
-        await session.execute(
-            select(
-                func.coalesce(func.sum(CreditLedgerEntry.unaccounted_credits), 0),
-                func.coalesce(
-                    func.sum(CreditLedgerEntry.overrun_credits).filter(
-                        CreditLedgerEntry.from_overage.is_(True)
-                    ),
-                    0,
-                ),
-            ).where(
-                CreditLedgerEntry.user_id == user_id,
-                # An open action can already carry an unknown: a vendor call that never answered.
-                or_(CreditLedgerEntry.settled_at >= since, CreditLedgerEntry.settled_at.is_(None)),
-            )
-        )
-    ).one()
-    return Decimal(lines or 0) + Decimal(row[0]) + Decimal(row[1])
+    unlined = await session.scalar(
+        select(func.coalesce(func.sum(_unlined_cost()), 0)).where(_counted_action(user_id, since))
+    )
+    return Decimal(lines or 0) + Decimal(unlined or 0)
 
 
-async def oldest_cost_at(
+@dataclass(frozen=True, slots=True)
+class CeilingCosts:
+    """`cost_since`'s total, apart by when each part leaves the ceiling's period (§18.8)."""
+
+    dated: tuple[tuple[datetime, Decimal], ...]
+    """`(instant, credits)`, oldest first. What was counted from an instant stays in the period
+    while it is no more than the period old: a line from when it happened, a settled action's
+    unlined cost from when it settled."""
+
+    unsettled: Decimal
+    """The unlined cost of actions still open. It has no instant until its action settles, so
+    no amount of waiting moves it out of the period before then."""
+
+    @property
+    def total(self) -> Decimal:
+        """The same figure `cost_since` returns for the same `since`."""
+        return sum((cost for _, cost in self.dated), self.unsettled)
+
+
+async def ceiling_costs(
     session: AsyncSession, user_id: uuid.UUID, *, since: datetime
-) -> datetime | None:
-    """When the oldest line still inside the ceiling's period happened: the earliest instant
-    the rolling total can fall (§18.8's obligation to say when)."""
-    found: datetime | None = await session.scalar(
-        select(func.min(LedgerLine.occurred_at))
+) -> CeilingCosts:
+    """What `cost_since` counts, with the instant each part entered the period (§18.8).
+
+    For the one question a total cannot answer: when a refused request fits again. Read only on
+    a refusal, so a row per instant is affordable here where `cost_since`'s hot path sums.
+    """
+    lines = await session.execute(
+        select(LedgerLine.occurred_at, func.sum(LedgerLine.credits))
         .join(
             CreditLedgerEntry,
             CreditLedgerEntry.reservation_id == LedgerLine.reservation_id,
         )
-        .where(LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since, _borne_by_eulen())
+        .where(_counted_line(user_id, since))
+        .group_by(LedgerLine.occurred_at)
     )
-    return found
+    settled = await session.execute(
+        select(CreditLedgerEntry.settled_at, func.sum(_unlined_cost()))
+        .where(_counted_action(user_id, since), CreditLedgerEntry.settled_at.is_not(None))
+        .group_by(CreditLedgerEntry.settled_at)
+    )
+    unsettled = await session.scalar(
+        select(func.coalesce(func.sum(_unlined_cost()), 0)).where(
+            _counted_action(user_id, since), CreditLedgerEntry.settled_at.is_(None)
+        )
+    )
+    by_instant: dict[datetime, Decimal] = {}
+    for instant, cost in (*lines.tuples(), *settled.tuples()):
+        if instant is None:  # pragma: no cover — both columns are filtered to a value
+            raise ValueError("A dated ceiling cost has no instant.")
+        by_instant[instant] = by_instant.get(instant, Decimal(0)) + Decimal(cost)
+    return CeilingCosts(dated=tuple(sorted(by_instant.items())), unsettled=Decimal(unsettled or 0))
+
+
+def _counted_line(user_id: uuid.UUID, since: datetime) -> ColumnElement[bool]:
+    """A ledger line the ceiling counts: this student's, inside the period, and not paid for by
+    their purchased credits. Needs `CreditLedgerEntry` joined on the line's reservation."""
+    return and_(LedgerLine.user_id == user_id, LedgerLine.occurred_at >= since, _borne_by_eulen())
+
+
+def _counted_action(user_id: uuid.UUID, since: datetime) -> ColumnElement[bool]:
+    """An action whose unlined cost the ceiling counts: settled inside the period, or still open,
+    since an open action can already carry an unknown — a vendor call that never answered."""
+    return and_(
+        CreditLedgerEntry.user_id == user_id,
+        or_(CreditLedgerEntry.settled_at >= since, CreditLedgerEntry.settled_at.is_(None)),
+    )
+
+
+def _unlined_cost() -> ColumnElement[Decimal]:
+    """The cost on an action's row that no line carries: what its unanswered calls could have
+    cost, and an overrun on a purchased-credit action."""
+    return func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + case(
+        (
+            CreditLedgerEntry.from_overage.is_(True),
+            func.coalesce(CreditLedgerEntry.overrun_credits, 0),
+        ),
+        else_=0,
+    )
 
 
 def _borne_by_eulen() -> ColumnElement[bool]:

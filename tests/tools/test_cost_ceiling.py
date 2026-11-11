@@ -1,17 +1,15 @@
-"""`tools.cost_ceiling` and the Stripe price guard (§32.107)."""
+"""`tools.cost_ceiling` (§32.107). The Stripe price guard is held by
+`tests/eulen/billing/test_stripe_gateway.py`, against the configured plan prices."""
 
 from __future__ import annotations
 
 import json
 from decimal import Decimal
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.subscriptions import BillingInterval, Tier
-from eulen.billing.catalogue import StripeCatalogue
+from eulen.accounts.subscriptions import Tier
 from tools import cost_ceiling
 
 
@@ -47,32 +45,3 @@ def test_the_command_prints_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert cost_ceiling.main(["--plus", "10", "--shared-bill", "400"]) == 0
 
     assert set(json.loads(capsys.readouterr().out)) == {"plans", "shared_costs"}
-
-
-class _Gateway:
-    """A catalogue of one plan, at whatever price the test states."""
-
-    is_configured = True
-    catalogue = ("plus-year",)
-
-    def __init__(self, amount: Decimal) -> None:
-        self.amount = amount
-
-    async def price(self, _reference: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            tier=Tier.PLUS,
-            interval=BillingInterval.YEAR,
-            amount_usd=self.amount,
-            currency="USD",
-            daily_equivalent_usd=Decimal("0.55"),
-        )
-
-
-@pytest.mark.parametrize(("amount", "offered"), [(Decimal(89), 1), (Decimal(96), 0)])
-async def test_a_plan_priced_differently_in_stripe_is_withheld(
-    amount: Decimal, offered: int
-) -> None:
-    settings = load_settings(Environment.TEST)
-    catalogue = StripeCatalogue(_Gateway(amount), settings)  # type: ignore[arg-type]
-
-    assert len(await catalogue.offers()) == offered

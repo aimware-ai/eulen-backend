@@ -26,8 +26,10 @@ from typing import Any
 
 import httpx2
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import func, select
 
+from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.institutions import (
     VOLUME_SCHEDULE,
     Institution,
@@ -36,6 +38,7 @@ from eulen.accounts.institutions import (
     hash_key,
 )
 from eulen.accounts.subscriptions import BillingInterval, Tier
+from eulen.billing.admin import UNPRICED_DETAIL
 from eulen.data.engine import Database
 from eulen.security import signed_requests
 from tests.conftest import ADMIN_API_SECRET, admin_signature
@@ -335,6 +338,40 @@ async def test_a_refused_provisioning_leaves_nothing_behind(
     assert institutions == []
 
 
+@pytest.fixture
+def unpriced(api_app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment serving no chat model, so nothing to size a seat's ceiling from."""
+    accounts = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(accounts, AccountsRuntime)
+    metering = accounts.credits
+    monkeypatch.setattr(
+        metering, "_settings", metering.settings.model_copy(update={"inference_model": None})
+    )
+
+
+async def test_provisioning_with_no_priced_model_is_unavailable_and_mints_nothing(
+    api: httpx2.AsyncClient, database: Database, unpriced: None
+) -> None:
+    """The discount limit is computed from the served model's price (§32.107), so with none
+    there is no limit to apply. Refused as unavailable rather than failing as an error or
+    provisioning a seat past the ceiling — and nothing is written."""
+    response = await _provision(api, {"name": "X", "tier": Tier.PLUS.value, "seats": 10})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == UNPRICED_DETAIL
+    async with database.session() as session:
+        assert (await session.execute(select(Institution))).scalars().all() == []
+
+
+async def test_an_idle_order_is_refused_as_idle_even_with_no_priced_model(
+    api: httpx2.AsyncClient, unpriced: None
+) -> None:
+    """Idle needs no price to be refused, so the answer stays the one about Idle."""
+    response = await _provision(api, {"name": "X", "tier": Tier.IDLE.value, "seats": 10})
+
+    assert response.status_code == 422
+
+
 # ------------------------------------------------------------------------ quoting ---
 
 
@@ -366,6 +403,17 @@ async def test_only_the_flagship_band_is_negotiable(api: httpx2.AsyncClient) -> 
     assert top.json()["negotiable"] is True
     assert below.json()["negotiable"] is False
     assert [band.negotiable for band in VOLUME_SCHEDULE].count(True) == 1
+
+
+async def test_a_quote_with_no_priced_model_is_unavailable(
+    api: httpx2.AsyncClient, unpriced: None
+) -> None:
+    """Sales tooling is told why it cannot have the figure, rather than given a band the
+    ceiling has not been checked against."""
+    response = await _quote(api, 50)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == UNPRICED_DETAIL
 
 
 async def test_a_negative_seat_count_is_refused(api: httpx2.AsyncClient) -> None:

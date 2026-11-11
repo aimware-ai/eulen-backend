@@ -447,9 +447,10 @@ class MovementKind(StrEnum):
     refunds and disputes, and a settle's return or overrun. Never refused."""
 
     HOLD = "hold"
-    """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it and
-    is what turns its `credit_ledger` row from `pending` into `reserved` — or into
-    `released`, holding nothing, when it cannot."""
+    """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it — or,
+    where the admission named one, from that ledger alone — and is what turns its
+    `credit_ledger` row from `pending` into `reserved`, or into `released`, holding nothing,
+    when it cannot."""
 
     TOP_UP = "top_up"
     """A stepped action's next step (§18.5). Debits `-amount` from the ledger the action
@@ -536,9 +537,11 @@ class BalanceMovement(Base, UserScopedMixin):
     other (§18.7).
 
     **Null is one kind's answer, not an absence of one.** An owed effect names its ledger:
-    the transaction that authorised it knows which one. An admission's hold does not — §18.7's
-    check order is what picks, taken then and there — so the row says it is yet to be decided
-    and the apply writes the script's answer onto both this row and the action's ledger row.
+    the transaction that authorised it knows which one. An admission's hold usually does not —
+    §18.7's check order is what picks, taken then and there — so the row says it is yet to be
+    decided and the apply writes the script's answer onto both this row and the action's ledger
+    row. The exception is an admission the cost gate refused, which purchased credits alone may
+    pay for (§32.107): it records `true` and draws nothing else.
     Nothing else can be booked in the meantime: the action's row is `pending` until then, and
     a `pending` row is not a hold any refund, settlement or stranded sweep treats as open."""
 

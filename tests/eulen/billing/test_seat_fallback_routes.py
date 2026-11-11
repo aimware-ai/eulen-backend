@@ -58,7 +58,7 @@ from eulen.billing.models import SeatFallbackCharge, SeatFallbackConsent, SeatFa
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import METADATA_PURPOSE, METADATA_USER_ID, PURPOSE_SEAT_FALLBACK
-from eulen.billing.stripe_gateway import Price, PriceRef
+from eulen.billing.stripe_gateway import Cadence, Price, PriceRef
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
@@ -98,6 +98,8 @@ class FallbackGateway(RecordingGateway):
             interval=reference.interval,
             amount_usd=MONTHLY,
             currency="USD",
+            active=True,
+            cadence=Cadence(reference.interval.value),
         )
 
     async def create_customer(
@@ -120,16 +122,29 @@ class FallbackGateway(RecordingGateway):
         return True
 
 
-def _gateway(settings: AppSettings, redis: RedisConnection) -> FallbackGateway:
-    """Configured the way a deployment that sells Plus monthly and annually is."""
+def _gateway(
+    settings: AppSettings, redis: RedisConnection, *, configured: Decimal = MONTHLY
+) -> FallbackGateway:
+    """Configured the way a deployment that sells Plus monthly and annually is, with Stripe
+    charging `MONTHLY` for each; `configured` is the monthly plan price it must charge."""
     return FallbackGateway(
         secret_key="sk_test_unreachable",
         webhook_secret=settings.stripe_webhook_secret,
         cache=Cache(redis),
         cache_ttl=timedelta(minutes=5),
         prices=(
-            PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id=PLUS_MONTH),
-            PriceRef(tier=Tier.PLUS, interval=BillingInterval.YEAR, price_id=PLUS_YEAR),
+            PriceRef(
+                tier=Tier.PLUS,
+                interval=BillingInterval.MONTH,
+                price_id=PLUS_MONTH,
+                amount_usd=configured,
+            ),
+            PriceRef(
+                tier=Tier.PLUS,
+                interval=BillingInterval.YEAR,
+                price_id=PLUS_YEAR,
+                amount_usd=MONTHLY,
+            ),
         ),
         overage_price_id=OVERAGE_PRICE,
         checkout_success_url="https://eulen.ai/billing/done",
@@ -138,16 +153,20 @@ def _gateway(settings: AppSettings, redis: RedisConnection) -> FallbackGateway:
     )
 
 
-@pytest.fixture
-def gateway(api_app: FastAPI) -> FallbackGateway:
-    """Install the recording gateway on the running application."""
+def _install(api_app: FastAPI, *, configured: Decimal = MONTHLY) -> FallbackGateway:
     accounts = getattr(api_app.state, STATE_ATTRIBUTE)
     assert isinstance(accounts, AccountsRuntime)
-    installed = _gateway(accounts.settings, api_app.state.redis)
+    installed = _gateway(accounts.settings, api_app.state.redis, configured=configured)
     runtime = getattr(api_app.state, BILLING_STATE)
     assert isinstance(runtime, BillingRuntime)
     setattr(api_app.state, BILLING_STATE, replace(runtime, gateway=installed, queue=None))
     return installed
+
+
+@pytest.fixture
+def gateway(api_app: FastAPI) -> FallbackGateway:
+    """Install the recording gateway on the running application."""
+    return _install(api_app)
 
 
 @pytest.fixture
@@ -560,6 +579,45 @@ async def test_the_offer_carries_the_exact_wording_and_price(
         "price": "$10.00",
     }
     assert after.json()["consented"] is True
+
+
+async def test_nothing_is_offered_at_a_price_stripe_does_not_bill_as_configured(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    switch: Callable[[bool], None],
+    student: uuid.UUID,
+    keys: Keys,
+) -> None:
+    """§32.107: a student is never asked to agree to a charge the fallback would refuse to
+    make — Stripe charges $10.00 where the plan is configured at $12.00 — and no consent can
+    be recorded against it."""
+    _install(api_app, configured=Decimal("12.00"))
+    switch(True)
+    await _hold(database, (await keys())[0], student)
+
+    offered = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+    agreed = await api.post(
+        "/v1/billing/seat-fallback",
+        headers=bearer(TOKEN),
+        json={"wording_version": SEAT_FALLBACK_CONSENT_VERSION},
+    )
+
+    assert offered.json()["available"] is False
+    assert offered.json()["price"] is None
+    assert agreed.status_code == 403
+    assert _code(agreed) == ErrorCode.NOT_ENTITLED
+    async with database.session() as session:
+        consents = (
+            (
+                await session.execute(
+                    select(SeatFallbackConsent).where(SeatFallbackConsent.user_id == student)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert consents == []
 
 
 async def test_the_wording_is_in_the_students_own_language(

@@ -26,10 +26,13 @@ import logging
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx2
 import pytest
+import stripe
 from fastapi import FastAPI
 from sqlalchemy import select
 
@@ -49,6 +52,7 @@ from eulen.accounts.subscriptions import (
     SubscriptionStatus,
     Tier,
     TransitionReason,
+    plan_price_usd,
     resolve,
     transition,
 )
@@ -68,6 +72,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import contract
+from tests.eulen.billing.test_stripe_gateway import stripe_price
 
 TOKEN = "student-token"
 PLUS_MONTH = "price_plus_month_test"
@@ -77,18 +82,37 @@ CHECKOUT_URL = "https://checkout.stripe.com/c/pay/test"
 PORTAL_URL = "https://billing.stripe.com/p/session/test"
 
 
+class StripePrices:
+    """`client.v1.prices`, answering each price id from what the test says Stripe holds."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+
+    async def retrieve_async(self, price_id: str) -> Any:
+        answer = self.answers[price_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
 class RecordingGateway(StripeGateway):
     """A configured gateway that records its two outbound calls rather than making them.
 
     Everything that decides *whether* a route may proceed — the key, the return URLs, the
-    catalogue — is the real implementation's, so a route that would refuse in production
-    still refuses here. Only the two methods that cross the network are replaced.
+    catalogue, and whether Stripe bills a price as its plan — is the real implementation's,
+    so a route that would refuse in production still refuses here. Only the two methods that
+    cross the network are replaced, and the SDK's price read answers from `stripe_prices`.
     """
 
-    def __init__(self, **arguments: Any) -> None:
+    def __init__(self, *, stripe_prices: dict[str, Any] | None = None, **arguments: Any) -> None:
         super().__init__(**arguments)
         self.checkouts: list[dict[str, Any]] = []
         self.portals: list[str] = []
+        self.stripe_prices: dict[str, Any] = dict(stripe_prices or {})
+        self._client = cast(
+            stripe.StripeClient,
+            SimpleNamespace(v1=SimpleNamespace(prices=StripePrices(self.stripe_prices))),
+        )
 
     async def checkout_session(
         self,
@@ -121,40 +145,78 @@ class RecordingGateway(StripeGateway):
         return PORTAL_URL
 
 
-def recording_gateway(settings: AppSettings, redis: RedisConnection) -> RecordingGateway:
+def plan_ref(
+    settings: AppSettings, tier: Tier, interval: BillingInterval, price_id: str
+) -> PriceRef:
+    """A configured price id, at the configured plan price, as the factory builds one."""
+    return PriceRef(
+        tier=tier,
+        interval=interval,
+        price_id=price_id,
+        amount_usd=plan_price_usd(settings, tier, interval),
+    )
+
+
+def billed(amount: Any, interval: BillingInterval | None) -> SimpleNamespace:
+    """A Stripe price at `amount` dollars: recurring once per `interval`, or one-off."""
+    return stripe_price(
+        amount_minor=int(amount * 100),
+        recurring=interval is not None,
+        interval=interval.value if interval is not None else "month",
+    )
+
+
+def recording_gateway(
+    settings: AppSettings,
+    redis: RedisConnection,
+    *,
+    plus_month: str = PLUS_MONTH,
+    overage: str = OVERAGE_PRICE,
+) -> RecordingGateway:
     """A gateway configured the way a deployment that can sell things is.
 
     Pro has **no** configured price, deliberately: §19.3's catalogue is whatever price
     ids exist, so a tier that has none must be refused honestly rather than sent to a
-    checkout with `None` in it.
+    checkout with `None` in it. Stripe holds each configured price as its plan; a test that
+    needs Stripe to say otherwise names its own ids, because §19.3's cache is keyed on the
+    id and outlives the test.
     """
+    month = plan_ref(settings, Tier.PLUS, BillingInterval.MONTH, plus_month)
+    year = plan_ref(settings, Tier.PLUS, BillingInterval.YEAR, PLUS_YEAR)
     return RecordingGateway(
+        stripe_prices={
+            month.price_id: billed(month.amount_usd, BillingInterval.MONTH),
+            year.price_id: billed(year.amount_usd, BillingInterval.YEAR),
+            overage: billed(5, None),
+        },
         secret_key="sk_test_unreachable",
         webhook_secret=settings.stripe_webhook_secret,
         cache=Cache(redis),
         cache_ttl=timedelta(minutes=5),
-        prices=(
-            PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id=PLUS_MONTH),
-            PriceRef(tier=Tier.PLUS, interval=BillingInterval.YEAR, price_id=PLUS_YEAR),
-        ),
-        overage_price_id=OVERAGE_PRICE,
+        prices=(month, year),
+        overage_price_id=overage,
         checkout_success_url="https://eulen.ai/billing/done",
         checkout_cancel_url="https://eulen.ai/billing/cancelled",
         portal_return_url="https://eulen.ai/settings/billing",
     )
 
 
-@pytest.fixture
-def gateway(api_app: FastAPI) -> RecordingGateway:
-    """Install the recording gateway on the running application."""
+def install(api_app: FastAPI, **arguments: str) -> RecordingGateway:
+    """Install a recording gateway on the running application."""
     accounts = getattr(api_app.state, STATE_ATTRIBUTE)
     assert isinstance(accounts, AccountsRuntime)
-    installed = recording_gateway(accounts.settings, api_app.state.redis)
+    installed = recording_gateway(accounts.settings, api_app.state.redis, **arguments)
 
     runtime = getattr(api_app.state, BILLING_STATE)
     assert isinstance(runtime, BillingRuntime)
     setattr(api_app.state, BILLING_STATE, replace(runtime, gateway=installed, queue=None))
     return installed
+
+
+@pytest.fixture
+def gateway(api_app: FastAPI) -> RecordingGateway:
+    """Install the recording gateway on the running application."""
+    return install(api_app)
 
 
 @pytest.fixture
@@ -426,6 +488,36 @@ async def test_a_plan_with_no_configured_price_refuses_honestly(
     assert gateway.checkouts == []
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        billed(Decimal("10.00"), BillingInterval.MONTH),
+        billed(Decimal("9.00"), BillingInterval.YEAR),
+        stripe.APIConnectionError("unreachable"),  # type: ignore[no-untyped-call]
+    ],
+    ids=["another-amount", "another-interval", "unreadable"],
+)
+async def test_a_plan_stripe_does_not_bill_as_configured_is_not_sold(
+    api_app: FastAPI, api: httpx2.AsyncClient, student: uuid.UUID, answer: object
+) -> None:
+    """§32.107: the windows and the ceiling are sized from the configured price, so a
+    checkout is never opened at another one — not only hidden from the pricing view. A
+    Stripe that cannot be asked cannot vouch for the price either, and nothing is opened."""
+    price_id = f"price_{uuid.uuid4().hex}"
+    installed = install(api_app, plus_month=price_id)
+    installed.stripe_prices[price_id] = answer
+
+    response = await api.post(
+        "/v1/billing/checkout",
+        headers=bearer(TOKEN),
+        json={"tier": Tier.PLUS.value, "interval": BillingInterval.MONTH.value},
+    )
+
+    assert response.status_code == 503
+    assert _code(response) == ErrorCode.BILLING_UNAVAILABLE
+    assert installed.checkouts == []
+
+
 async def test_an_unconfigured_processor_refuses_rather_than_raising(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
@@ -551,6 +643,30 @@ async def test_two_packs_are_one_session(
     await api.post("/v1/billing/overage", headers=bearer(TOKEN))
 
     assert gateway.checkouts[0]["allow_quantity"] is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        billed(Decimal(5), BillingInterval.MONTH),
+        stripe_price(amount_minor=500, recurring=False, currency="eur"),
+    ],
+    ids=["recurring", "not-dollars"],
+)
+async def test_overage_is_not_sold_at_a_price_that_would_never_be_granted(
+    api_app: FastAPI, api: httpx2.AsyncClient, student: uuid.UUID, answer: object
+) -> None:
+    """A grant is computed in dollars from a one-off payment (§18.7): a purchase made any
+    other way would be paid and never turned into credits, so no checkout is opened."""
+    overage = f"price_{uuid.uuid4().hex}"
+    installed = install(api_app, overage=overage)
+    installed.stripe_prices[overage] = answer
+
+    response = await api.post("/v1/billing/overage", headers=bearer(TOKEN))
+
+    assert response.status_code == 503
+    assert _code(response) == ErrorCode.BILLING_UNAVAILABLE
+    assert installed.checkouts == []
 
 
 async def test_a_deployment_that_sells_no_overage_says_so(

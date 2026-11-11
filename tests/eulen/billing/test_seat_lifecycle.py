@@ -56,6 +56,7 @@ from eulen.billing.jobs import CONTEXT_SEATS, SWEEP_INSTITUTIONAL_SEATS, sweep_i
 from eulen.billing.models import SeatFallbackCharge, SeatFallbackState
 from eulen.billing.seats import RETRY_WINDOW, SeatLifecycle, give_consent, withdraw_consent
 from eulen.billing.stripe_gateway import (
+    Cadence,
     FallbackAttempt,
     FallbackOutcome,
     Price,
@@ -80,6 +81,13 @@ FALLBACK = "sub_fallback_test"
 INSTITUTION = "University of Jordan"
 
 
+def plus_monthly(price_id: str, amount: Decimal) -> PriceRef:
+    """Plus monthly, configured at `amount`."""
+    return PriceRef(
+        tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id=price_id, amount_usd=amount
+    )
+
+
 class ScriptedGateway(StripeGateway):
     """A configured gateway whose network calls are answered by the test.
 
@@ -95,7 +103,7 @@ class ScriptedGateway(StripeGateway):
             webhook_secret=None,
             cache=Cache(redis),
             cache_ttl=timedelta(minutes=5),
-            prices=(PriceRef(tier=Tier.PLUS, interval=BillingInterval.MONTH, price_id=PLUS_MONTH),),
+            prices=(plus_monthly(PLUS_MONTH, Decimal("10.00")),),
             overage_price_id=None,
             checkout_success_url="https://eulen.ai/billing/done",
             checkout_cancel_url="https://eulen.ai/billing/cancelled",
@@ -125,7 +133,13 @@ class ScriptedGateway(StripeGateway):
             interval=reference.interval,
             amount_usd=self.amount,
             currency="USD",
+            active=True,
+            cadence=Cadence.MONTH,
         )
+
+    def configure(self, price_id: str, amount: Decimal) -> None:
+        """Change what the deployment is configured to sell Plus monthly as."""
+        self._prices = (plus_monthly(price_id, amount),)
 
     async def default_payment_method(self, customer_id: str) -> str | None:
         if self.card_unreadable:
@@ -256,6 +270,8 @@ async def consented(
                 interval=BillingInterval.MONTH,
                 amount_usd=amount,
                 currency="USD",
+                active=True,
+                cadence=Cadence.MONTH,
             ),
             at=datetime.now(UTC),
         )
@@ -970,6 +986,90 @@ async def test_a_subscription_a_5xx_hid_is_adopted_rather_than_made_twice(
     )
     await sweep.sweep(after(holder))
     gateway.found = charged
+
+    await sweep.sweep(after(holder, timedelta(minutes=15)))
+
+    assert len(gateway.charges) == 1
+    (charge,) = await charges(database, holder.seat_id)
+    assert charge.state is SeatFallbackState.CHARGED
+    assert (await plan(database, holder.user_id))[3] == FALLBACK
+
+
+# ------------------------------------------- a price Stripe bills otherwise (§32.107) ---
+
+
+async def test_a_price_stripe_bills_otherwise_charges_nobody_and_the_seat_pauses(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """Stripe charges $10.00 where Plus is configured at $12.00, so the fallback would sell
+    a plan at a price nobody sized. Nothing is charged, and asking again cannot change that,
+    so the seat pauses at once rather than waiting out the retry window."""
+    holder = await seated(database)
+    await consented(database, holder)
+    gateway.configure(PLUS_MONTH, Decimal("12.00"))
+
+    report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
+
+    assert gateway.charges == []
+    assert report.charged == 0
+    assert (await plan(database, holder.user_id))[1] is SubscriptionStatus.PAUSED
+    assert await charges(database, holder.seat_id) == []
+
+
+async def test_the_notice_tells_of_the_pause_when_stripe_bills_otherwise(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """Not held back as if Stripe were unreachable: the price is known and wrong, so the
+    student is told what will happen — the pause — seven days ahead, with no price in it."""
+    holder = await seated(database, days=3)
+    await consented(database, holder)
+    gateway.configure(PLUS_MONTH, Decimal("12.00"))
+
+    report = await lifecycle(database, gateway, redis, enabled=True).sweep(datetime.now(UTC))
+
+    assert report.notified == 1
+    payload = (await notices(database, holder.user_id))[0].payload
+    assert payload["charge"] is False
+    assert "price" not in payload
+
+
+async def test_a_charge_written_against_a_replaced_price_id_is_not_made_again(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """The first attempt went unanswered under the old price id, and the configuration then
+    moved Plus to a new one. The row and its key belong to the old id, so Stripe is searched
+    for what that attempt made; finding nothing, nothing new is charged and the seat pauses."""
+    holder = await seated(database)
+    await consented(database, holder)
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    charged = gateway.outcome
+    gateway.outcome = FallbackAttempt(outcome=FallbackOutcome.UNAVAILABLE, failure="timeout")
+    await sweep.sweep(after(holder))
+    gateway.outcome = charged
+    gateway.configure("price_plus_month_replacement", Decimal("10.00"))
+
+    await sweep.sweep(after(holder, timedelta(minutes=15)))
+
+    (charge,) = await charges(database, holder.seat_id)
+    assert [call["price_id"] for call in gateway.charges] == [PLUS_MONTH]
+    assert gateway.searches == [str(charge.id)]
+    assert charge.state is SeatFallbackState.ABANDONED
+    assert (await plan(database, holder.user_id))[1] is SubscriptionStatus.PAUSED
+
+
+async def test_what_the_old_price_id_made_is_adopted_after_a_reprice(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """The unanswered attempt had in fact gone through: the search finds it, and the student
+    is moved onto the subscription it made, with no second charge."""
+    holder = await seated(database)
+    await consented(database, holder)
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    charged = gateway.outcome
+    gateway.outcome = FallbackAttempt(outcome=FallbackOutcome.UNAVAILABLE, failure="timeout")
+    await sweep.sweep(after(holder))
+    gateway.found = charged
+    gateway.configure("price_plus_month_replacement", Decimal("10.00"))
 
     await sweep.sweep(after(holder, timedelta(minutes=15)))
 

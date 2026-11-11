@@ -10,8 +10,10 @@ against a resolver's answer.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -144,6 +146,31 @@ async def test_a_transition_writes_the_plan_the_snapshot_and_the_event(
     # snapshot columns' `from_tier`/`to_tier`.
     assert events[0].payload["data"]["previous_plan"] == "idle"
     assert events[0].payload["data"]["new_plan"] == "plus"
+
+
+CONTRACT = Path(__file__).resolve().parents[3] / "docs" / "integration-eulen.md"
+
+
+def test_the_published_plan_names_are_exactly_the_plans_eulen_sends() -> None:
+    """`user.plan_changed` sends `Tier`'s values (§32.111), so the pinned contract Track A
+    reads must list exactly those for both fields — no plan Eulen cannot send, none it
+    sends left out — and `previous_plan` alone may be null, for an account's first plan."""
+    (row,) = [
+        line
+        for line in CONTRACT.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `user.plan_changed` |")
+    ]
+    shape = re.search(r'"previous_plan": (?P<previous>[^,]+), "new_plan": (?P<new>[^}]+)\}', row)
+    assert shape is not None, row
+
+    def plans(union: str) -> set[str]:
+        return set(re.findall(r'"([a-z]+)"', union))
+
+    sent = {tier.value for tier in Tier}
+    assert plans(shape["previous"]) == sent
+    assert plans(shape["new"]) == sent
+    assert "null" in shape["previous"]
+    assert "null" not in shape["new"]
 
 
 async def test_a_redelivered_transition_records_once(

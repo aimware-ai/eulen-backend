@@ -44,6 +44,7 @@ from eulen.accounts.copy import (
     CONFIRMATION_REQUIRED,
     CONTEXT_TOO_LARGE,
     COST_CEILING_REACHED,
+    COST_CEILING_REACHED_WITH_OVERAGE,
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     EMAIL_UNVERIFIED,
     EXCEEDS_WINDOW,
@@ -643,13 +644,30 @@ def too_many_actions() -> ApiError:
     )
 
 
-def cost_ceiling_reached(*, reset_at: datetime | None) -> ApiError:
-    """The rolling 31-day cost ceiling (§32.107). `429`: it lifts by itself, and says when."""
+def cost_ceiling_reached(
+    *,
+    reset_at: datetime | None,
+    overage_available: bool = False,
+    needed_credits: str | None = None,
+) -> ApiError:
+    """The rolling 31-day cost ceiling (§32.107). `429`: it lifts by itself, and says when.
+
+    Purchased credits still pay past it, so it says what a window's block says about them
+    (§18.7): whether more can be bought, and what the action needed — a student who reaches
+    here holding credits held too few. `reset_at` is `null` when the room is held by the
+    student's own running work, which frees it when that work ends. A call refused mid-action
+    (`CostCeilingReachedError`) has no admission to read these from, and reports only the
+    code.
+    """
     return ApiError(
         ErrorCode.COST_CEILING_REACHED,
         status.HTTP_429_TOO_MANY_REQUESTS,
-        copy=COST_CEILING_REACHED,
-        details={"reset_at": None if reset_at is None else reset_at.isoformat()},
+        copy=COST_CEILING_REACHED_WITH_OVERAGE if overage_available else COST_CEILING_REACHED,
+        details={
+            "reset_at": None if reset_at is None else reset_at.isoformat(),
+            "overage_available": overage_available,
+            "needed_credits": needed_credits,
+        },
     )
 
 

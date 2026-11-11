@@ -48,7 +48,8 @@ schedule cannot drift from them.
 Because annual is each plan's lowest revenue, **the windows are sized for it**. A monthly payer leaves
 more margin rather than getting a larger allowance. A plan whose Stripe price differs from the
 configured price is withheld and logged, because its ceiling would have been computed from a price
-nobody is charging.
+nobody is charging: it is left off the pricing view, refused at checkout and never charged as a
+seat fallback (`StripeGateway.sellable_price`, architecture §32.111).
 
 ## 2. The ceiling
 

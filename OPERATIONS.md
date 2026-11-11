@@ -927,7 +927,7 @@ application no longer reads them.
 | Absorbed budget / 5d | n/a | 48 | 48 | 68.7 |
 | Worst 31 days | $0.75 once per account | **$3.62 of $7.42** (48.81%) | **$7.30 of $14.92** (48.93%) | **$14.65 of $29.92** (48.98%) |
 
-Idle is one free session per account, one chat turn with its files, then the paywall, under a $0.75 cap on everything it costs (architecture §32.110). The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Stripe's prices must be exactly $9/$89, $19/$179 and $39/$359**: a plan whose Stripe price differs is withheld and logged.
+Idle is one free session per account, one chat turn with its files, then the paywall, under a $0.75 cap on everything it costs (architecture §32.110). The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Stripe's prices must be exactly $9/$89, $19/$179 and $39/$359**, in US dollars, recurring once a month or once a year as their slot says, and active: a plan whose Stripe price is anything else is withheld from the pricing view, refused at checkout (`billing_unavailable`) and never charged as a seat fallback, and the error log line `A Stripe price is not the plan it is configured as; it is not sold` names the price id and what differs. The overage price must be an active one-off price in US dollars, or overage purchases are refused (`The Stripe overage price cannot be sold`).
 
 **Three things to know operationally.**
 

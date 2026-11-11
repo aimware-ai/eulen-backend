@@ -284,13 +284,14 @@ async def test_a_configured_price_is_published_with_its_daily_equivalent(
         settings.model_copy(update={"stripe_secret_key": "sk_test_unreachable"}),
         api_app.state.redis,
     )
+    # Stripe's terms as the gateway caches them: $89.00, in dollars, active, once a year.
     await Cache(api_app.state.redis).set(
-        PRICE_CACHE_SEGMENT, PLUS_YEAR, value="89.00|USD", ttl=timedelta(minutes=5)
+        PRICE_CACHE_SEGMENT, PLUS_YEAR, value="89.00|USD|1|year", ttl=timedelta(minutes=5)
     )
     setattr(
         api_app.state,
         STATE_ATTRIBUTE,
-        replace(accounts, plans=StripeCatalogue(gateway, accounts.settings)),
+        replace(accounts, plans=StripeCatalogue(gateway)),
     )
 
     body = await _capabilities(api)
