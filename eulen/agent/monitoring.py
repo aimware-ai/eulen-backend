@@ -171,8 +171,9 @@ class MonitoringMeter:
         return not await self._fuse.closed(vendor.value, datetime.now(UTC))
 
     def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
-        # Only confirmed credits are the check's: a check never reaches the hosted browser,
-        # the one rung that files an estimate (§32.110).
+        # Only confirmed credits are the check's to charge. An unanswered scrape attempt is
+        # filed by the ladder as an estimate (§32.110); this path does not yet carry it to the
+        # ledger, because the charge is built in `tasks.py` (`eval/reservations/AUDIT.md` R27).
         if vendor is Vendor.FIRECRAWL and not estimated:
             self.credits += units
 

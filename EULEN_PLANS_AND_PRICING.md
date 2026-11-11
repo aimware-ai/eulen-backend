@@ -1,7 +1,7 @@
 # Eulen plans, prices and the 49% cost ceiling
 
-Founder brief of 2026-11-08, and the closure brief of 2026-11-10. The decision record is
-`EULEN_BACKEND_ARCHITECTURE.md` §32.107 and §32.109; the arithmetic is
+Founder brief of 2026-11-08, the closure brief of 2026-11-10, and the decisions of 2026-11-11. The
+decision record is `EULEN_BACKEND_ARCHITECTURE.md` §32.107, §32.109 and §32.110; the arithmetic is
 `eulen/accounts/cost_ceiling.py`; `uv run --frozen python -m tools.cost_ceiling` prints every figure
 below from the live configuration and price catalog. Taxes are outside these figures entirely, by
 founder decision: revenue here is the price before any tax.
@@ -22,10 +22,11 @@ founder decision: revenue here is the price before any tax.
 The prices are founder decisions and are not derived here. The windows are derived from the
 prices. A credit is $0.001 of cost at DeepSeek's peak rate.
 
-**Pro is the new middle plan.** Today's Pro is Max, unchanged in what it can do. Pro has Plus's
-capabilities with about twice the usage and twice the Deep Research. Which capabilities each plan has
-beyond the prices was not specified; this split keeps every capability that needed a higher price
-on Max, and the entitlement table (`eulen/accounts/entitlements.py`) is the one place to change it.
+**Pro is the new middle plan.** Today's Pro is Max, unchanged in what it can do. **[DECIDED —
+founder, 2026-11-11]** Pro has the same features as Plus, about twice the usage, twice the Deep
+Research (2 runs per 5 days against 1), and no Council, which is Max's alone. Its windows are the
+ones the 49% ceiling sizes, 2.27× Plus's: the founder kept them rather than make them exactly
+double. The entitlement table (`eulen/accounts/entitlements.py`) is the one place to change it.
 
 ### The annual discount schedule
 
@@ -106,14 +107,18 @@ budget is spent, a correction is skipped and the student gets the honest uncited
 
 ## 3. Idle
 
-Idle earns nothing, so 49% of its revenue would be nothing. Its ceiling is its one-time allowance per
-account: **1,000,000 input tokens or 1,000,000 output tokens, whichever comes first**, then the paywall.
-Both thresholds together cost at most **$1.50** at peak.
+Idle earns nothing, so 49% of its revenue would be nothing. **[DECIDED — founder, 2026-11-11]** Each
+account has **one free session**: one chat turn, with the files attached to it and the searches its
+answer makes, then the paywall. It replaces the one-time allowance of 1M input or 1M output tokens.
 
-Idle clears the same per-call gate as every paid plan, with that $1.50 as its ceiling and the whole
-life of the account as its period. No call, whatever is in flight, can take an account past it. A web
-search, an OCR page or a gateway model counts as the input tokens the same money would buy. A failure
-Eulen absorbed still counts: the provider billed those tokens.
+- The session is used when a turn is answered, or stopped once its work has begun. A turn that failed
+  on Eulen's or the provider's side leaves it unused.
+- A second turn cannot start while the first is running.
+- After the session, every action that costs anything meets the paywall. Drafting, flashcard
+  generation and embedding a fact the student wrote are not part of it at all.
+- Everything the session costs, files, searches and failed calls included, is held under one cap:
+  what 500,000 input and 500,000 output tokens cost at DeepSeek's peak rate, **$0.75**. It is the same
+  per-call gate as every paid plan's ceiling, over the whole life of the account.
 
 ## 4. Allocation method
 

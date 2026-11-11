@@ -107,3 +107,46 @@ Found while closing the work on 2026-11-10:
 - **R18. Refused requests kept their bound in the Deep Research workload's budget.** DeepSeek rejects
   `json_schema` at request time, and `structured.py` falls back to `json_object` as designed. The
   harness held the refused call's 96,000-token bound for good and stopped itself. Fixed in the harness.
+
+## Found while accounting for every route, 2026-11-11
+
+The founder directed that every cost a student's action can cause be recorded, with nothing
+exempt (§32.110). Following each billed vendor from the call to the ledger found eight paths where
+an attempt that may have been billed left no line, or one below what it could have cost.
+
+- **R19. A gateway embedding that failed recorded nothing.** OpenRouter says a failed request "may
+  still be charged for the prompt processing cost". Nor did an attempt that was retried before one
+  succeeded. Fixed: each such attempt is filed at its input bound as Eulen's estimate, and an
+  embedding clears the ceiling for every attempt it may make (`client.failed_embedding_calls`,
+  `Embedding.as_model_calls`, `runtime.embedding_attempts`).
+- **R20. A rerank a `5xx` ended was concluded unbilled**, so its exposure left the record. Fixed:
+  it stays at that attempt's bound (`rerank.py`).
+- **R21. The page-embedding query cleared one attempt and retried up to three**, and a failure that
+  may have been billed was dropped. Fixed: it clears for every attempt and files each unanswered one
+  (`visual_embedding.py`, `library.VisualPageSource`).
+- **R22. A web search that failed after reaching the vendor recorded nothing.** Fixed: a `5xx`, a
+  timeout or a lost connection files one request as Eulen's estimate; a refusal and a request never
+  sent file nothing (`websearch.may_have_been_billed`).
+- **R23. A hosted-browser session that failed to open recorded nothing**, unless the failure was a
+  session error with its own minutes. Fixed: it is filed at the session's bound (`fetch.py`).
+- **R24. Transcription was retried inside the SDK, out of sight,** and a failed one recorded
+  nothing. Fixed: three attempts made here, each one a `5xx` or a lost connection ends filed at the
+  recording's own length (`transcribe.py`).
+- **R25. An OCR analysis accepted and never read, or ended by a `5xx`, recorded nothing.** Fixed:
+  each is filed as one page (`azure_ocr.Unconfirmed`).
+- **R26. A Firecrawl scrape was retried inside the SDK, out of sight, and one the client abandoned
+  recorded nothing**, though Firecrawl may finish and bill it. Fixed: three attempts made here, each
+  sent and never answered filed at the scrape's bound, and its pacer hold kept (`firecrawl._retried`,
+  `fetch._rung_two`).
+
+Every new estimate is Eulen's (`Attribution.PLATFORM`, `FAILED_ACTION`): it counts against the
+student's ceiling and is never charged to them.
+
+- **R27. Agent-task monitoring checks drop an unanswered Firecrawl attempt.** `MonitoringMeter`
+  keeps only confirmed credits, so R26's estimate does not reach the ledger on this path. Filing it
+  as Eulen's needs `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing
+  extractor, so any edit means re-measuring the holds. **Open: put to the founder on 2026-11-11.**
+
+Found in the documents while doing so, and corrected: the architecture's §18.1 table still showed the
+windows of 2026-11-08, and OPERATIONS still told an operator to set Stripe to that day's prices and
+named the retired provider's models in its invoice example.

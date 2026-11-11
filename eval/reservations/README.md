@@ -1,6 +1,7 @@
 # Reservations: the evidence
 
-Everything behind `EULEN_BACKEND_ARCHITECTURE.md` §32.108 and §32.109.
+Everything behind `EULEN_BACKEND_ARCHITECTURE.md` §32.108, §32.109 and §32.110. The review of
+Cohere's terms is `COHERE_TERMS.md`.
 
 | Path | What it is | How it is reproduced |
 |---|---|---|

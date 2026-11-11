@@ -758,7 +758,7 @@ the vendors whose spend the dollar total omits.
 | Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
 | Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the work around a turn cost per turn beside the answer, from Tinybird — a share, not a coefficient: it is charged exactly (§18.6). Reports the auxiliary calls (the five purposes §9.4 rule 2 names) and the post-turn work no auxiliary purpose can name (the memory embeddings) as separate figures, and `overhead_share` as their sum |
-| The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
+| The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-flash=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
 | The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
 | Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
@@ -922,12 +922,12 @@ application no longer reads them.
 
 | | Idle | Plus | Pro | Max |
 |---|---|---|---|---|
-| General 5h / 5d | one-time allowance | 88 / 289 | 200 / 653 | 422 / 1,374 |
-| Web search 5h / 5d | one-time allowance | 14 / 48 | 28 / 97 | 54 / 181 |
+| General 5h / 5d | one free session | 88 / 289 | 200 / 653 | 422 / 1,374 |
+| Web search 5h / 5d | one free session | 14 / 48 | 28 / 97 | 54 / 181 |
 | Absorbed budget / 5d | n/a | 48 | 48 | 68.7 |
-| Worst 31 days | $1.50 once per account | **$3.62 of $7.42** (48.81%) | **$7.30 of $14.92** (48.93%) | **$14.65 of $29.92** (48.98%) |
+| Worst 31 days | $0.75 once per account | **$3.62 of $7.42** (48.81%) | **$7.30 of $14.92** (48.93%) | **$14.65 of $29.92** (48.98%) |
 
-Idle is 1M input or 1M output tokens, once per account, then the paywall. The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Set Stripe's prices to exactly $20/$200 and $60/$600**: a plan whose Stripe price differs is withheld and logged.
+Idle is one free session per account, one chat turn with its files, then the paywall, under a $0.75 cap on everything it costs (architecture §32.110). The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Stripe's prices must be exactly $9/$89, $19/$179 and $39/$359**: a plan whose Stripe price differs is withheld and logged.
 
 **Three things to know operationally.**
 
@@ -1266,10 +1266,18 @@ Microsoft Learn *Service quotas and limits* and *Document layout analysis* (Docu
 
 ```
 uv run python -m tools.reconcile_invoice --month 2026-10 \
-    --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --invoice BAAI/bge-m3=3.18 \
+    --invoice deepseek-flash=412.07 --invoice qwen/qwen3-embedding-4b=3.18 \
     --vendor azure_document_intelligence=120.40 --vendor firecrawl=61.20 \
     --vendor brave=18.45 --vendor hosted_browser=4.12
 ```
+
+**DeepSeek's figure is typed in by a person, every month.** Its API has no usage, spend or invoice
+endpoint, only `GET /user/balance`, and a balance moves with top-ups and grants and names no month or
+model; its console refuses automated access. So the invoice cannot be reconciled without someone
+reading it, and nothing partial was built (architecture §32.110). Take the month's total for
+`deepseek-flash` from DeepSeek's invoice and pass it as above. The report lists the
+estimated lines beside it: every attempt a `5xx`, a timeout or a lost connection ended is on the
+ledger at its bound, as Eulen's, so a gap the estimates explain is not spend that escaped metering.
 
 A vendor invoiced above what the ledger recorded is spend that escaped metering — two known
 sources are a Firecrawl scrape a client-side timeout abandoned but the vendor completed, and
@@ -1783,7 +1791,7 @@ The cross-encoder rerank is **off until an endpoint is configured** — the hone
 is measured: a multilingual cross-encoder on the request host's own CPU costs **~2.4 s per candidate**
 (`eval/launch/free_stack_rerank.json`), so the stage is served where GPU inference is warm and cheap
 rather than run in the API process. It is a route on the model gateway, beside the embedders.
-**Every gateway call that carries a student's content sends `provider.data_collection = deny`** (`GATEWAY_DATA_POLICY`, §32.109), so a provider that stores inputs or trains on them is not routed to. A model that stops qualifying answers 404, and its caller degrades. Set the same restriction on the OpenRouter account too, under Settings, Privacy, so that nothing depends on one code path.
+**Every gateway call that carries a student's content sends `provider.data_collection = deny`** (`GATEWAY_DATA_POLICY`, §32.109), so a provider that stores inputs or trains on them is not routed to. A model that stops qualifying answers 404, and its caller degrades. The OpenRouter account's own privacy settings were set by the founder on 2026-11-11, so nothing depends on one code path. Neither Cohere model offers zero data retention; their terms are reviewed in `eval/reservations/COHERE_TERMS.md`, and whether they suit Eulen is a founder decision (architecture §28, §32.110).
 
 **`cohere/rerank-5-fast` is the reranker and `cohere/embed-5-fast` the page embedder (`VISUAL_EMBEDDING_MODEL`), both required in production, activated on 2026-11-10** after measuring them on the gold sets
 and on production-sized requests (architecture §32.109, `eval/reservations/activation/`).
