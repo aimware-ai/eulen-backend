@@ -266,6 +266,9 @@ class VendorUse:
     purpose: Purpose
     occurred_at: datetime
     step_key: str
+    estimated: bool = False
+    """A call that may have been billed but reported nothing, filed at its upper bound
+    (§32.110). `tools.reconcile_invoice` tells these apart from billed units."""
 
 
 HOLD_SETTLE_MARGIN: Final = timedelta(minutes=5)
@@ -1036,6 +1039,7 @@ class CreditService:
                     occurred_at=use.occurred_at,
                     vendor=use.vendor.value,
                     units=use.units,
+                    estimated=use.estimated,
                 )
             )
         return lines

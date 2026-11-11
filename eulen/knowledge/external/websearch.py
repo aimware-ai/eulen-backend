@@ -495,7 +495,9 @@ class BraveSearch:
             timeout=timeout,
         )
         if response.status_code >= 400:
-            raise WebSearchError(self.name, f"HTTP {response.status_code}")
+            raise WebSearchError(
+                self.name, f"HTTP {response.status_code}", status=response.status_code
+            )
         payload = response.json()
         web = payload.get("web") if isinstance(payload, dict) else None
         results = web.get("results") if isinstance(web, dict) else None
@@ -510,9 +512,40 @@ class BraveSearch:
 class WebSearchError(RuntimeError):
     """A discovery call failed. Carries no response body, for `ProviderError`'s reason."""
 
-    def __init__(self, provider: str, detail: str) -> None:
+    def __init__(self, provider: str, detail: str, *, status: int | None = None) -> None:
         self.provider = provider
+        self.status = status
         super().__init__(f"{provider} search failed: {detail}.")
+
+
+SERVER_ERROR: Final = 500
+_NEVER_SENT: Final = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx2.ConnectError,
+    httpx2.ConnectTimeout,
+    httpx2.PoolTimeout,
+)
+
+
+def may_have_been_billed(error: BaseException) -> bool:
+    """Whether a discovery call that raised may still be on the vendor's invoice (§32.110).
+
+    Brave's and Tavily's pages say nothing about failed searches, so one that reached the
+    vendor and ended in a server error, a timeout or a broken connection is taken to have been
+    billed. A refusal (`4xx`) and a request that never left ran nothing.
+    """
+    if isinstance(error, WebSearchError):
+        return error.status is not None and error.status >= SERVER_ERROR
+    if isinstance(error, _NEVER_SENT):
+        return False
+    if isinstance(error, (TimeoutError, asyncio.CancelledError, httpx.HTTPError, httpx2.HTTPError)):
+        response = getattr(error, "response", None)
+        status = getattr(response, "status_code", None)
+        return not isinstance(status, int) or status >= SERVER_ERROR
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return isinstance(status, int) and status >= SERVER_ERROR
 
 
 def _primary_subtag(language: str) -> str | None:
@@ -820,16 +853,23 @@ class WebSearchSource:
         # The instant `search`'s `wait_for` ends this consult, for the rerank (`rerank.bounded`).
         deadline = time.monotonic() + request.deadline_seconds
         query = request.hint.strip() if request.hint else request.query
-        results = await self._provider.search(
-            query,
-            language=request.language,
-            limit=max(MAX_FETCHES, request.wanted),
-            timeout=request.deadline_seconds * DISCOVERY_TIMEOUT_MARGIN,
-        )
+        vendor = billed_as(self._provider.name)
+        try:
+            results = await self._provider.search(
+                query,
+                language=request.language,
+                limit=max(MAX_FETCHES, request.wanted),
+                timeout=request.deadline_seconds * DISCOVERY_TIMEOUT_MARGIN,
+            )
+        except BaseException as error:
+            # A refusal is not an invoice. A search that reached the vendor and ended without
+            # an answer may be one, so it is on the record at its one request (§32.110).
+            if vendor is not None and may_have_been_billed(error):
+                meter.record(vendor, 1, estimated=True)
+            raise
         # Recorded after the provider returns and before anything is read from the result: a
         # search that matched nothing is billed exactly as one that matched ten, so the unit
-        # is the request. A call that raised is not recorded — a refusal is not an invoice.
-        vendor = billed_as(self._provider.name)
+        # is the request.
         if vendor is not None:
             meter.record(vendor, 1)
         if not results:
@@ -1081,7 +1121,7 @@ class SearchMeter:
             return False
         return True
 
-    def record(self, vendor: Vendor, units: int) -> None:
+    def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
         if units > 0:
             self.uses.append(
                 VendorUse(
@@ -1090,6 +1130,7 @@ class SearchMeter:
                     purpose=Purpose.CHAT,
                     occurred_at=datetime.now(UTC),
                     step_key=uuid.uuid4().hex,
+                    estimated=estimated,
                 )
             )
 
