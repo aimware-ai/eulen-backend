@@ -80,7 +80,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Final, Protocol
@@ -561,7 +561,12 @@ class ImpersonatingFetcher:
                     headers = {str(name): str(value) for name, value in response.headers.items()}
                     status = int(response.status_code)
                     cap = self._policy.pdf_max_bytes if _declares_pdf(headers) else None
-                    async for chunk in response.aiter_content():
+                    # curl_cffi 0.17 types `stream()`'s response for the first time (0.16 gave
+                    # `AsyncGenerator` three type arguments, so it read as `Any`), but leaves
+                    # `aiter_content` unannotated. It yields the body as `bytes`.
+                    pieces: AsyncIterator[bytes]
+                    pieces = response.aiter_content()  # type: ignore[no-untyped-call]
+                    async for chunk in pieces:
                         if cap is None:
                             # Decided on the first bytes: a PDF served as `application/octet-stream`
                             # or `text/html` is still a PDF, and is capped as one.

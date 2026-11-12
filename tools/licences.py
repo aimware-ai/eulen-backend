@@ -69,6 +69,7 @@ ALLOWED: Final[frozenset[str]] = frozenset(
         "MIT-CMU",
         "PSF-2.0",
         "TCL",
+        "Zlib",
     }
 )
 """The SPDX identifiers a package may carry with no decision attached.

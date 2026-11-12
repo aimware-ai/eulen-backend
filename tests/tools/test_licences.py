@@ -63,6 +63,11 @@ def _package(
         ("(Apache-2.0 OR MIT) AND BSD-3-Clause", True),
         ("Apache-2.0 WITH LLVM-exception", True),
         ("mit or apache-2.0", True),
+        # torch 2.15.0's own expression: Zlib asks for no more than notice preservation.
+        (
+            "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib",
+            True,
+        ),
     ],
 )
 def test_an_expression_is_met_by_its_choices_and_needs_all_of_its_conjunctions(

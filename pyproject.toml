@@ -295,8 +295,10 @@ dependencies = [
     # `pillow` decodes and re-encodes every page image the ingestion pipeline
     # renders (§10.3.2) and every chart a PDF or DOCX export draws (§16.4.1). It
     # arrives with `weasyprint`, which is why it was never declared; the modules
-    # that import it are Eulen's own. Licence: MIT-CMU.
-    "pillow>=12.3",
+    # that import it are Eulen's own. Licence: MIT-CMU. The floor is the release that
+    # fixes CVE-2026-112403, a Critical heap overflow in the JPEG decoder that every
+    # uploaded page image reaches.
+    "pillow>=13.0",
     # `botocore` is `boto3`'s own core, imported directly by `data/objects.py` for
     # the SigV4 `Config` and for `ClientError`, which is how a storage call's
     # failure is told apart from a transport's. Licence: Apache-2.0.
@@ -658,31 +660,13 @@ constraint-dependencies = [
     "opencv-python-headless==4.10.0.84",
     "opencv-contrib-python==4.10.0.84",
 ]
-# **`pillow` is forced past the ceiling `docling-slim` declares.** 2.140.0 — the newest
-# release — requires `pillow>=10.0.0,<13.0.0` in every extra that carries it, and Eulen takes
-# `docling` whole, so without this the lock cannot move off 12.3.0. That version carries
-# CVE-2026-112403 (a heap buffer overflow in `ImagingJpegDecode`, severity Critical) and eight
-# further High and Moderate advisories, all published 2026-10-20 and all fixed in 13.0.0. Pillow
-# is in the deployed image and decodes every page image an uploaded document renders, so the
-# decoder is reachable from untrusted input — a constraint kept for a parser's comfort is not
-# worth an unsanitised heap overflow there. This is an override rather than a constraint
-# because the incompatibility has to be overruled rather than preferred against.
-#
-# It is a real risk, and it is bounded: 13.0.0 drops Python 3.10 (irrelevant — this project is
-# `>=3.13`), and its other removals (`Image.fromarray`'s type-changing `mode`,
-# `Image.Image.get_child_images`, `Image._show`, two `ImageCms` attributes) touch nothing Eulen
-# calls. What it does not have is Docling's own testing against it, which is why the ingest
-# group's suite runs in CI on every push. Retire this the moment `docling-slim` admits 13 —
-# `uv lock --upgrade-package docling-slim` and delete the block.
-override-dependencies = ["pillow>=13.0.0"]
-#
 # **No `exclude-newer` dependency cooldown, deliberately** (decided 2026-10-28). A cooldown is
 # an established supply-chain control, and uv supports it as a relative value since 0.9.17
 # (CI pins 0.11.21; verified). But it gates every resolution, security fixes included: re-locking
 # this tree with `exclude-newer = "7 days"` downgraded pypdf 6.21.2 -> 6.21.1, brotli 1.2.1 ->
 # 1.2.0 and virtualenv 21.14.13 -> 21.14.12, bringing back six published advisories
 # (GHSA-6c7f-9265-g8fw, GHSA-gmh7-3g9r-mjh5, GHSA-jr96-gvgh-j3r4, GHSA-9v8h-qqgm-4m35,
-# PYSEC-2026-4322, GHSA-cx6f-vjhg-g3cc), and pillow 13.0.0 above shipped the same day as the
+# PYSEC-2026-4322, GHSA-cx6f-vjhg-g3cc), and pillow 13.0.0 shipped the same day as the
 # Critical advisory it fixes. The cooldown lives where it cannot block a fix instead:
 # `.github/dependabot.yml` holds every *version* proposal for seven days, and Dependabot's
 # security updates bypass it by design. A person upgrading by hand applies it per run —
