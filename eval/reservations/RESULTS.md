@@ -14,7 +14,7 @@ were written first (`PROTOCOL.md`). Raw provider responses are in `probe/<run>/j
 | A closed stream is billed in full | **No.** 0% of a full bill across 15 streams | ≤ 20% stops, ≥ 80% full | `probe/42543546485` |
 | An abandoned request is billed in full | **No.** 5.6% across 5, one cent of the balance's resolution | as above | `probe/42543546485` |
 | OpenRouter charges what we catalogue | It charged less: the catalogue is 5.5% above its reported cost, which is the fee-inclusive rate by design | n/a | `probe/42551439087` |
-| A hold's ledger total matches what the account was charged | Yes: $1.094 expected, $1.09 charged | 5% or one cent | `calibration-evidence/42558779244`, here `../economics/holds_deepseek/balances.jsonl` |
+| A hold's ledger total matches what the account was charged | Yes: $1.094 expected, $1.09 charged | 5% or one cent | `calibration-evidence/42558779244` (kept under the tag `archive/2026-11-12-consolidation`), here `../economics/holds_deepseek/balances.jsonl` |
 
 The first disconnect run (`probe/42537274896`) settled nothing, as its own rule required: it read
 the balance before the control's charge had landed. Billing was seen to take up to 9.5 minutes. The
