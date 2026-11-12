@@ -1347,7 +1347,9 @@ the derivation or the check failed — a failed run is evidence of why. A long m
 lost to the organisation's Actions storage quota, which is what an artifact upload is subject to.
 The commit that records a re-measurement carries those bytes; `git show <that branch>:<path>`
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
-it produced is committed here.
+it produced is committed here. Every evidence branch written up to 2026-11-12 is kept under the tag
+`archive/2026-11-12-consolidation`, whose `ARCHIVE.md` lists each run, its tip, and whether its
+files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` retrieves them.
 
 **The measurement in force** is runs `42795630635` and `42803595322`, measured 2026-11-10 at
 `6512872f` and `32d46498`, whose tracked modules and configuration are identical: 144 units and 432
