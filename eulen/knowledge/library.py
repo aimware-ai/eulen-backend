@@ -34,6 +34,7 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
@@ -43,10 +44,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
+from eulen.inference.client import InferenceError, may_have_been_billed
+from eulen.inference.tokens import count_text
 from eulen.inference.visual_embedding import VisualEmbedder
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_config
-from eulen.knowledge.charging import charge_call, charger
+from eulen.knowledge.charging import charge_call, charger, clear_compute, conclude_vendor
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusDocument,
@@ -590,6 +593,7 @@ class VisualPageSource:
         relevance_floor: float,
         query_timeout_seconds: float,
         metering: CreditService,
+        query_attempts: int = 1,
     ) -> None:
         self._delegate = delegate
         self._database = database
@@ -600,6 +604,7 @@ class VisualPageSource:
         self._candidate_limit = candidate_limit
         self._floor = relevance_floor
         self._query_timeout = query_timeout_seconds
+        self._query_attempts = query_attempts
 
     @property
     def kind(self) -> SourceKind:
@@ -707,20 +712,46 @@ class VisualPageSource:
             if (await session.execute(candidates.limit(1))).first() is None:
                 return ()
         started = datetime.now(UTC)
-        result = await self._embedder.embed_query(request.query)
         # The query's embedding is the student's cost — this rung runs because their turn
-        # asked something (§18.9) — so it is charged to their action like every other call.
-        await charge_call(
+        # asked something (§18.9) — so it clears their ceiling and is charged to their action
+        # like every other call.
+        # Cleared for every attempt it may be sent: each one a `5xx` ends is recorded (§32.110).
+        clearance = await clear_compute(
             self._metering,
             request,
-            call=ModelCall(
-                purpose=ComputePurpose.EMBEDDING,
-                model_requested=self._model,
-                model_served=self._model,
-                occurred_at=started,
-                input_tokens=result.input_tokens,
-            ),
+            model=self._model,
+            estimated_input_tokens=count_text(request.query) * self._query_attempts,
+            at=started,
         )
+        if not clearance.allowed:
+            return ()
+        try:
+            result = await self._embedder.embed_query(request.query)
+        except BaseException as error:
+            billed = (
+                not isinstance(error, InferenceError)
+                or may_have_been_billed(error)
+                or error.retried_attempts > 0
+            )
+            await asyncio.shield(conclude_vendor(self._metering, request, clearance, billed=billed))
+            raise
+        answered = ModelCall(
+            purpose=ComputePurpose.EMBEDDING,
+            model_requested=self._model,
+            model_served=self._model,
+            occurred_at=started,
+            input_tokens=result.input_tokens,
+        )
+        await charge_call(self._metering, request, call=answered, clearance=clearance)
+        for _ in range(result.retried_attempts):
+            # The retried attempt sent the same query, so the answer's count is its estimate.
+            await charge_call(
+                self._metering,
+                request,
+                call=replace(
+                    answered, model_served=None, estimated=True, step_key=uuid.uuid4().hex
+                ),
+            )
         silo = Silo(
             university_id=_as_uuid(request.university_id),
             major_id=_as_uuid(request.major_id),
@@ -797,6 +828,7 @@ def book_library_visual(
     visual_query_timeout_seconds: float,
     metering: CreditService,
     rerank_ceiling: int = 0,
+    visual_query_attempts: int = 1,
 ) -> VisualPageSource:
     """Rung 1, wrapped in the confirmed `visual_text` ranking (§33.1 item 5).
 
@@ -828,6 +860,7 @@ def book_library_visual(
         candidate_limit=visual_candidate_limit,
         relevance_floor=visual_relevance_floor,
         query_timeout_seconds=visual_query_timeout_seconds,
+        query_attempts=visual_query_attempts,
         metering=metering,
     )
 

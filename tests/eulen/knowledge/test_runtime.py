@@ -159,7 +159,7 @@ def test_the_grace_and_the_arabic_depth_are_bounded_settings() -> None:
 
 # ------------------------------------------------- the hosted reranker's billing and gate ---
 
-RERANKER = "Qwen/Qwen3-Reranker-0.6B"
+RERANKER = "cohere/rerank-5-fast"
 
 
 class _Register(CostLedgerStream):
@@ -178,10 +178,10 @@ def _billed_route(**changes: object) -> AppSettings:
     return load_settings(Environment.TEST).model_copy(
         update={
             "database_url": None,
-            "inference_provider": "deepinfra",
+            "inference_provider": "deepseek",
             "inference_service_tier": "standard",
-            "inference_api_key": "test-credential-0123456789abcdef",
-            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1/inference",
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": "test-credential-0123456789abcdef",
             "retrieval_reranker_model": RERANKER,
             **changes,
         }
@@ -226,18 +226,19 @@ async def test_a_catalogued_reranker_may_spend_while_the_platform_fuse_is_open(
         assert await reranker.allowed() is None
 
 
-async def test_a_reranker_is_priced_by_its_own_route_not_the_inference_account(
+async def test_a_reranker_is_priced_by_the_gateway_not_the_chat_account(
     redis_url: str,
 ) -> None:
-    """Text models served elsewhere still bill the rerank route's provider, so the gate reads
-    the route — pricing it under `INFERENCE_PROVIDER` would find no entry and stop the stage.
+    """The chat model bills elsewhere; the hosted reranker still bills the gateway, so the gate
+    reads the gateway's key — pricing it under `INFERENCE_PROVIDER` would find no entry and stop
+    the stage.
 
     The deployment is made coherent with itself as well: the fuse refuses a ceiling for an
     account nothing bills under, so a deployment whose inference provider is not the default
     carries that provider's ceiling under its own name (§18.9)."""
     elsewhere = "another-provider"
     ceilings = dict(load_settings(Environment.TEST).spend_ceilings_usd)
-    ceilings[elsewhere] = ceilings.pop("deepinfra")
+    ceilings[elsewhere] = ceilings.pop("deepseek")
     async with httpx2.AsyncClient() as client:
         reranker, _ = await _hosted(
             _billed_route(

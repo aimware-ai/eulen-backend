@@ -1,0 +1,307 @@
+{
+ "deep_research": {
+  "credits_per_run": {
+   "max": 13.11,
+   "n": 22,
+   "p50": 5.56,
+   "p95": 9.59,
+   "p99": 13.11
+  },
+  "largest_input_tokens_of_any_call": 4920,
+  "largest_output_tokens_of_any_call": 6335,
+  "runs": {
+   "ar-stop-001:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 6.85
+   },
+   "ar-stop-002:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 5.8
+   },
+   "ar-stop-003:candidate": {
+    "calls": 3,
+    "credits_at_todays_peak_price": 13.11
+   },
+   "ar-stop-004:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 5.83
+   },
+   "ar-stop-005:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 5.56
+   },
+   "ar-stop-006:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 9.59
+   },
+   "ar-stop-007:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 6.52
+   },
+   "ar-stop-008:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 7.09
+   },
+   "ar-stop-009:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 5.01
+   },
+   "ar-stop-010:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 3.68
+   },
+   "en-stop-001:candidate": {
+    "calls": 3,
+    "credits_at_todays_peak_price": 7.65
+   },
+   "en-stop-002:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 4.82
+   },
+   "en-stop-003:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 4.6
+   },
+   "en-stop-004:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 3.7
+   },
+   "en-stop-005:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 5.12
+   },
+   "en-stop-006:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 6.08
+   },
+   "en-stop-007:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 3.75
+   },
+   "en-stop-008:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 4.83
+   },
+   "en-stop-009:candidate": {
+    "calls": 3,
+    "credits_at_todays_peak_price": 8.58
+   },
+   "en-stop-010:candidate": {
+    "calls": 3,
+    "credits_at_todays_peak_price": 7.55
+   },
+   "en-stop-011:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 4.78
+   },
+   "en-stop-012:candidate": {
+    "calls": 2,
+    "credits_at_todays_peak_price": 4.86
+   }
+  },
+  "scope": "22 runs on a controlled corpus, so no web-search cost is included."
+ },
+ "input_estimator": {
+  "at_the_256k_operating_point": {
+   "max": 0.9811,
+   "n": 240,
+   "p50": 0.98098,
+   "p95": 0.9811,
+   "p99": 0.9811
+  },
+  "exceedances_of_tolerance": 0,
+  "largest_ratio": 1.1977,
+  "provider_over_estimate": {
+   "ar": {
+    "max": 1.1977,
+    "n": 489,
+    "p50": 1.1072,
+    "p95": 1.1704,
+    "p99": 1.1927
+   },
+   "en": {
+    "max": 1.1866,
+    "n": 493,
+    "p50": 0.9871,
+    "p95": 1.1237,
+    "p99": 1.1683
+   }
+  },
+  "rule_of_three_upper_bound_on_exceedance": 0.00305,
+  "tolerance": "1.25",
+  "turns": 982
+ },
+ "note": "Recorded on DeepSeek-V4-Flash-0731 behind the previous provider, priced at the served model's catalogued peak rates. No provider was called to produce this.",
+ "output": {
+  "chat_answer_output_tokens": {
+   "high": {
+    "cap_sent_today": 96000,
+    "largest_as_share_of_cap": 0.2868,
+    "max": 27530,
+    "n": 325,
+    "p50": 3458,
+    "p95": 14173,
+    "p95_interval": [
+     10951,
+     17440
+    ],
+    "p99": 23041
+   },
+   "low": {
+    "cap_sent_today": 16000,
+    "largest_as_share_of_cap": 1.0629,
+    "max": 17007,
+    "n": 108,
+    "p50": 2766,
+    "p95": 6511,
+    "p95_interval": [
+     4862,
+     10700
+    ],
+    "p99": 10810
+   },
+   "max": {
+    "cap_sent_today": 128000,
+    "largest_as_share_of_cap": 0.2762,
+    "max": 35358,
+    "n": 113,
+    "p50": 4801,
+    "p95": 20297,
+    "p95_interval": [
+     17059,
+     32191
+    ],
+    "p99": 35086
+   },
+   "none": {
+    "cap_sent_today": 16000,
+    "largest_as_share_of_cap": 0.1813,
+    "max": 2901,
+    "n": 108,
+    "p50": 884,
+    "p95": 1825,
+    "p95_interval": [
+     1494,
+     2099
+    ],
+    "p99": 2572
+   }
+  },
+  "other_purposes_output_tokens": {
+   "deep_research_plan": {
+    "max": 1827,
+    "n": 22,
+    "p50": 931,
+    "p95": 1523,
+    "p99": 1827
+   },
+   "deep_research_synthesis": {
+    "max": 6335,
+    "n": 26,
+    "p50": 2795,
+    "p95": 4427,
+    "p99": 6335
+   },
+   "memory_lifecycle": {
+    "max": 12442,
+    "n": 328,
+    "p50": 708,
+    "p95": 4179,
+    "p99": 6441
+   },
+   "router": {
+    "max": 4096,
+    "n": 324,
+    "p50": 483,
+    "p95": 1263,
+    "p99": 2610
+   },
+   "title": {
+    "max": 1851,
+    "n": 108,
+    "p50": 529,
+    "p95": 1166,
+    "p99": 1605
+   }
+  },
+  "output_cap_exceeded": {
+   "cap_sent": 16000,
+   "largest_output_tokens": 17007,
+   "tolerance": "1.07",
+   "turns": 1
+  }
+ },
+ "price_per_million": {
+  "cached_input": "0.006",
+  "input": "0.30",
+  "output": "1.20"
+ },
+ "whole_turns": {
+  "calls_by_purpose": {
+   "chat": 345,
+   "memory_lifecycle": 328,
+   "router": 324,
+   "title": 108
+  },
+  "credits_at_todays_peak_price": {
+   "high": {
+    "max": 42.03,
+    "n": 108,
+    "p50": 13.38,
+    "p95": 33.0,
+    "p99": 40.49
+   },
+   "low": {
+    "max": 23.34,
+    "n": 108,
+    "p50": 7.32,
+    "p95": 18.18,
+    "p99": 23.32
+   },
+   "medium": {
+    "max": 47.02,
+    "n": 108,
+    "p50": 11.9,
+    "p95": 32.27,
+    "p99": 42.78
+   }
+  },
+  "generic_worst_case_message_credits": 1074.43,
+  "held_from_primary_tested_on_holdout": {
+   "high": {
+    "hold_from_primary_split_credits": 28.9,
+    "holdout_turns": 36,
+    "holdout_turns_costing_more": 5,
+    "overrun_rate_interval": [
+     0.0608,
+     0.2866
+    ]
+   },
+   "low": {
+    "hold_from_primary_split_credits": 16.74,
+    "holdout_turns": 36,
+    "holdout_turns_costing_more": 5,
+    "overrun_rate_interval": [
+     0.0608,
+     0.2866
+    ]
+   },
+   "medium": {
+    "hold_from_primary_split_credits": 31.91,
+    "holdout_turns": 36,
+    "holdout_turns_costing_more": 4,
+    "overrun_rate_interval": [
+     0.0441,
+     0.2531
+    ]
+   }
+  },
+  "post_turn_credits": {
+   "max": 15.27,
+   "n": 324,
+   "p50": 1.83,
+   "p95": 5.8,
+   "p99": 8.76
+  }
+ }
+}

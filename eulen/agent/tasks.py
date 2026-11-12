@@ -62,9 +62,9 @@ from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import Admission, CreditService, VendorUse, refusal_error
 from eulen.accounts.entitlements import entitlements_for, permits
-from eulen.accounts.ledger import Purpose, Reservation, Settlement
+from eulen.accounts.ledger import ComputePurpose, Purpose, Reservation, Settlement
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.pricing.vendors import Vendor
@@ -90,11 +90,11 @@ from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.context import Moment, clock_message
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import ceiling_bound, request_bound
+from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tokens import count_messages
+from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
 from eulen.knowledge import passages, retrieval
@@ -254,23 +254,6 @@ def _deadline_block(deadline_at: datetime, *, at: datetime, timezone_name: str) 
     return "\n".join((DEADLINE_OPEN, f"{date} ({named}) — {left}.", DEADLINE_CLOSE))
 
 
-TASK_TEMPERATURE: Final = ReasoningTemperature.LOW
-"""The rung a background task's own phrasing call runs at (§9.5, §14).
-
-`Purpose.AGENT_TASK` is **not** one of `UNREASONED_PURPOSES`, so `effort_for` requires a
-dial position and raises without one. These two calls have no student dial to read: they
-run on a schedule, with no turn and no composer behind them, so the rung is fixed here in
-the same way and for the same reason `retention/recap.py` fixes `RECAP_TEMPERATURE` for
-the third call that shares this purpose.
-
-**Low rather than higher**, because both shapes are phrasing over material that has
-already been gathered — a digest of one page excerpt, and an assembly pass over passages
-retrieval has already ranked — rather than reasoning a student is waiting on. It is the
-cheapest rung a student can select, so a task can never cost more per call than the turn
-that scheduled it would have.
-"""
-
-
 class TaskValidationError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -296,7 +279,7 @@ async def create(
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
 
-    Escape-only (§14.1), enforced the same way every other tier gate is: a live
+    Max-only (§14.1), enforced the same way every other tier gate is: a live
     `entitlements_for` check, refused with the typed, honest `not_entitled` response
     rather than a generic one.
     """
@@ -976,6 +959,23 @@ def _charged(settlement: Settlement | None) -> Decimal:
     return settlement.charged_credits if settlement is not None else Decimal(0)
 
 
+def _unconfirmed(meter: monitoring.MonitoringMeter) -> tuple[VendorUse, ...]:
+    """What a check's unanswered scrape attempts may have cost, filed as Eulen's estimate: on
+    the ledger and counted against the ceiling, never charged to the student (§32.110)."""
+    if not meter.unconfirmed:
+        return ()
+    return (
+        VendorUse(
+            vendor=Vendor.FIRECRAWL,
+            units=meter.unconfirmed,
+            purpose=Purpose.AGENT_TASK,
+            occurred_at=datetime.now(UTC),
+            step_key=uuid.uuid4().hex,
+            estimated=True,
+        ),
+    )
+
+
 async def _run_monitoring(
     collaborators: TaskCollaborators,
     *,
@@ -1051,11 +1051,14 @@ async def _run_monitoring(
             meter=meter,
         )
     except BaseException:
-        await _close(collaborators, subscription, scrape, turn=None, vendor=(), failed=True)
+        await _close(
+            collaborators, subscription, scrape, turn=None, vendor=_unconfirmed(meter), failed=True
+        )
         raise
     # What the vendor billed for the hosted reads, whatever they found: a returned document is
     # billed even when it held a block page, and `_close` decides whose cost that is. (The
-    # pacing hold the hosted rung took, and what it gives back, are the ladder's own.)
+    # pacing hold the hosted rung took, and what it gives back, are the ladder's own.) What an
+    # unanswered attempt may have billed rides beside it as Eulen's estimate.
     use = (
         (
             VendorUse(
@@ -1068,7 +1071,7 @@ async def _run_monitoring(
         )
         if result.credits
         else ()
-    )
+    ) + _unconfirmed(meter)
 
     if result.outcome is monitoring.CheckOutcome.BASELINE:
         # The task's first successful check establishes what it is watching (§14.3, founder
@@ -1114,7 +1117,11 @@ async def _run_monitoring(
     # phrases it is charged on the check's own action, topped up by its bound — so a check is
     # one action, settled once, and a failure anywhere before that releases the whole of it.
     request = _digest_request(
-        url=url, excerpt=result.excerpt or "", language=language, skill_body=skill_body
+        url=url,
+        excerpt=result.excerpt or "",
+        language=language,
+        skill_body=skill_body,
+        levels=collaborators.client.levels,
     )
     turn: MeteredTurn | None = None
     text: str | None = None
@@ -1125,7 +1132,7 @@ async def _run_monitoring(
             reservation=scrape,
             amount=hold_credits(
                 usd_of(
-                    request_bound(
+                    request_prediction(
                         collaborators.credits, collaborators.client, request, datetime.now(UTC)
                     )
                 )
@@ -1176,7 +1183,7 @@ async def _run_monitoring(
 
 
 def _digest_request(
-    *, url: str, excerpt: str, language: Language, skill_body: str | None
+    *, url: str, excerpt: str, language: Language, skill_body: str | None, levels: ReasoningLevels
 ) -> InferenceRequest:
     """The one short model call that turns a raw excerpt into §16.4's monitoring digest."""
     return InferenceRequest(
@@ -1195,7 +1202,7 @@ def _digest_request(
             ),
         ),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
+        effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
     )
 
 
@@ -1257,9 +1264,10 @@ async def _run_deadline_prep(
     admission = await _hold(
         collaborators,
         subscription,
-        ceiling_bound(
+        predicted_cost(
             collaborators.credits,
             collaborators.client,
+            purpose=Purpose.AGENT_TASK,
             input_tokens=input_bound(
                 count_messages(
                     serialise(
@@ -1275,7 +1283,11 @@ async def _run_deadline_prep(
                 chunk_characters=collaborators.settings.ingestion_chunk_characters,
                 chunk_overlap_characters=collaborators.settings.ingestion_chunk_overlap_characters,
             ),
-            effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
+            effort=effort_for(
+                Purpose.AGENT_TASK,
+                collaborators.client.levels.internal,
+                collaborators.client.levels,
+            ),
             at=datetime.now(UTC),
         ),
     )
@@ -1292,7 +1304,16 @@ async def _run_deadline_prep(
     # increment they were given, never for one that was lost between the model and the thread.
     try:
         vector: tuple[float, ...] | None = None
-        if collaborators.embed is not None:
+        model = collaborators.credits.settings.embedding_model
+        if collaborators.embed is not None and (
+            model is None
+            or await turn.clear_compute(
+                ComputePurpose.EMBEDDING,
+                model=model,
+                estimated_input_tokens=count_text(instruction),
+                at=datetime.now(UTC),
+            )
+        ):
             # The vector arm a chat turn's retrieval ranks with (§10.5); what it cost is this
             # action's, and no vector is a lexical search, not a failed one (§11.6).
             embedded = await collaborators.embed(instruction)
@@ -1326,7 +1347,11 @@ async def _run_deadline_prep(
         request_msg = InferenceRequest(
             messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
             purpose=Purpose.AGENT_TASK,
-            effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
+            effort=effort_for(
+                Purpose.AGENT_TASK,
+                collaborators.client.levels.internal,
+                collaborators.client.levels,
+            ),
         )
         try:
             completion = await turn.complete(request_msg)

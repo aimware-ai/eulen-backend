@@ -60,7 +60,7 @@ async def _escape(
     token: str = TOKEN,
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, token)
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.MAX)
     return user_id
 
 
@@ -168,7 +168,7 @@ async def test_idle_is_not_entitled_to_deep_research(
     assert response.json()["error"]["code"] == "not_entitled"
 
 
-async def test_mach_starts_a_run_holding_only_its_opening_steps(
+async def test_plus_starts_a_run_holding_only_its_opening_steps(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -176,10 +176,10 @@ async def test_mach_starts_a_run_holding_only_its_opening_steps(
     queue: RecordingQueue,
 ) -> None:
     """A run is metered step by step (§12.5): it opens holding its plan, its first round
-    and its report — never the whole run at a weight — so Mach's 5-hour window, smaller
+    and its report — never the whole run at a weight — so Plus's 5-hour window, smaller
     than a whole run could cost, can start one."""
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     thread_id = await open_thread(api, TOKEN)
     before = await _remaining(api)
 
@@ -193,7 +193,7 @@ async def test_mach_starts_a_run_holding_only_its_opening_steps(
     assert entry.held_credits <= before
 
 
-async def test_mach_gets_one_run_per_rolling_five_days(
+async def test_plus_gets_one_run_per_rolling_five_days(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -201,10 +201,10 @@ async def test_mach_gets_one_run_per_rolling_five_days(
     queue: RecordingQueue,
 ) -> None:
     """§12.4's "limited", decided as one run per rolling 5 days
-    (`deep_research_mach_run_cap_per_5d`). The second is refused before anything is held,
+    (`deep_research_plus_run_cap_per_5d`). The second is refused before anything is held,
     and refused as what it is — not as a spent window, which would be untrue."""
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     thread_id = await open_thread(api, TOKEN)
     first = await _start(api, thread_id, confirmed=True)
     assert first.status_code == status.HTTP_200_OK, first.text
@@ -226,10 +226,10 @@ async def test_a_run_that_failed_on_eulens_side_does_not_consume_the_allowance(
     queue: RecordingQueue,
 ) -> None:
     """§12.4 (founder, 2026-10-13): a run that failed on Eulen's or the provider's side is not
-    a use of the capability, so it does not burn the one run Mach gets per rolling five days —
+    a use of the capability, so it does not burn the one run Plus gets per rolling five days —
     a provider outage or a deploy must not spend a student's whole allowance."""
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     thread_id = await open_thread(api, TOKEN)
     first = await _start(api, thread_id, confirmed=True)
     assert first.status_code == status.HTTP_200_OK, first.text
@@ -274,7 +274,7 @@ async def test_another_students_run_is_not_found_to_read_or_to_cancel(
     thread_id = await open_thread(api, TOKEN)
     run_id = (await _start(api, thread_id, confirmed=True)).json()["id"]
     other_id = await signed_in(api, identity, OTHER)
-    await subscribe(other_id, Tier.ESCAPE)
+    await subscribe(other_id, Tier.MAX)
 
     read = await api.get(f"/v1/deep-research/{run_id}", headers=bearer(OTHER))
     cancel = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(OTHER))
@@ -498,7 +498,7 @@ async def test_a_council_session_is_reserved_and_dispatched(
     assert read.json()["question"] == "Is P equal to NP?"
 
 
-async def test_council_is_escape_only(
+async def test_council_is_pro_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -507,7 +507,7 @@ async def test_council_is_escape_only(
 ) -> None:
     """A product gate, not a cost one (`entitlements.py`), and refused before reserving."""
     user_id = await signed_in(api, identity, TOKEN)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
 
     response = await api.post(
         "/v1/council/sessions", json={"question": "Why?"}, headers=bearer(TOKEN)
@@ -558,6 +558,7 @@ async def test_a_students_council_sessions_are_listed_newest_first(
     await _escape(api, identity, subscribe)
     older = await _council(api)
     await _backdate(agent, older, days=1)
+    await _cancel_and_release(api, older)
     newest = await _council(api)
 
     listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
@@ -630,7 +631,7 @@ async def test_a_downgraded_students_council_history_stays_readable(
     reading `GET /v1/council/sessions/{id}` has always had, and this list is the index of it."""
     user_id = await _escape(api, identity, subscribe)
     session_id = await _council(api)
-    await subscribe(user_id, Tier.MACH, reason=TransitionReason.DOWNGRADE)
+    await subscribe(user_id, Tier.PLUS, reason=TransitionReason.DOWNGRADE)
 
     listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
     read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))

@@ -68,7 +68,7 @@ def test_invalid_shapes_are_refused() -> None:
             name="x",
             purpose="",
             phases=(Phase("p", PhaseKind.OPEN, 1.0, 1.0),),
-            tier_shares={"idle": 0.5, "mach": 0.4},
+            tier_shares={"idle": 0.5, "plus": 0.4},
         )
     with pytest.raises(KeyError, match="known"):
         scenario_named("nope")
@@ -106,20 +106,20 @@ def students(*tiers: str) -> list[Student]:
 
 
 def test_the_pool_is_least_recently_used_and_falls_back() -> None:
-    pool = StudentPool.of(students("idle", "idle", "mach"))
+    pool = StudentPool.of(students("idle", "idle", "plus"))
     first = pool.take("idle")
     second = pool.take("idle")
     assert (first.user_id, second.user_id) == ("0", "1")
     pool.give_back(first)
     assert pool.take("idle").user_id == "0"
-    assert pool.take("idle").tier == "mach"
+    assert pool.take("idle").tier == "plus"
     assert pool.fallbacks == 1
     with pytest.raises(RuntimeError, match="seed more"):
-        pool.take("escape")
+        pool.take("max")
 
 
 def test_tiers_follow_their_shares_exactly() -> None:
-    tiers = tiers_for(100, {"idle": 1 / 3, "mach": 1 / 3, "escape": 1 / 3}, random.Random(0))
+    tiers = tiers_for(100, {"idle": 1 / 3, "plus": 1 / 3, "max": 1 / 3}, random.Random(0))
     counts = {tier.value: tiers.count(tier) for tier in set(tiers)}
     assert sorted(counts.values()) == [33, 33, 34]
 

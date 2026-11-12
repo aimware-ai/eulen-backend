@@ -1,12 +1,12 @@
 """The paired stopping pilot, run end to end through production Deep Research.
 
-`tools.stop_workload.run` stands up a scratch database, loads the development corpus,
-embeds it, and drives every registered question through `deep_research.start`/`execute`
-twice — once with semantic stopping, once without — on the real admission, metering,
-retrieval and reranking. Only the provider is replaced: DeepInfra's chat, embedding and
-rerank routes answer in-process in the wire shapes the recorded pilot
-(`eval/stop/validation/evidence/workload-38659510195-1.jsonl`) shows, and every request
-still passes through the tool's own receipt hooks.
+`tools.stop_workload.run` stands up a scratch database, loads the development corpus, embeds it, and
+drives every registered question through `deep_research.start`/`execute` twice — once with semantic
+stopping, once without — on the real admission, metering, retrieval and reranking. Only the
+providers are replaced: DeepSeek's chat and the gateway's embedding and rerank routes answer
+in-process in the wire shapes the recorded pilot
+(`eval/stop/validation/evidence/workload-38659510195-1.jsonl`) shows, and every request still passes
+through the tool's own receipt hooks.
 
 What this proves is the harness and the billing it reports, not any model's behaviour: each
 run completes, every hold is released only to a priced receipt, and every rerank receipt a run
@@ -55,8 +55,8 @@ def _vector(text: str) -> list[float]:
     return SHARED_VECTOR
 
 
-class _DeepInfra:
-    """DeepInfra's three routes, answering each request in its recorded wire shape.
+class _Providers:
+    """The providers' three routes, answering each request in its recorded wire shape.
 
     The planning call gets a structured plan; a research round's first call searches once and
     its follow-up, after the tool result, ends the round; the report call answers in prose.
@@ -69,7 +69,7 @@ class _DeepInfra:
         body = json.loads(request.content)
         path = request.url.path
         self.routes[path] += 1
-        if path == "/v1/openai/embeddings":
+        if path == "/api/v1/embeddings":
             texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
             assert body["model"] == EMBEDDING
             encoded = body.get("encoding_format") == "base64"
@@ -89,13 +89,17 @@ class _DeepInfra:
                 "data": data,
                 "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
             }
-        if path == f"/v1/inference/{RERANKER}":
+        if path == "/api/v1/rerank":
+            assert body["model"] == RERANKER
             documents = body["documents"]
             return {
-                "scores": [1.0 / (index + 1) for index in range(len(documents))],
-                "input_tokens": sum(len(document.split()) for document in documents) + 8,
+                "results": [
+                    {"index": index, "relevance_score": 1.0 / (index + 1)}
+                    for index in range(len(documents))
+                ],
+                "usage": {"total_tokens": sum(len(document.split()) for document in documents) + 8},
             }
-        assert path == "/v1/openai/chat/completions"
+        assert path == "/chat/completions"
         assert body["model"] == CHAT
         assert not body.get("stream")
         message: dict[str, Any]
@@ -142,14 +146,14 @@ class _DeepInfra:
         }
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, provider: _DeepInfra) -> None:
+def _serve(monkeypatch: pytest.MonkeyPatch, provider: _Providers) -> None:
     """Every client the pilot opens answers from `provider`; its receipt hooks stay its own."""
 
     def sdk(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=provider.answer(request))
 
     def web(request: httpx2.Request) -> httpx2.Response:
-        if request.url.host != "api.deepinfra.com":
+        if request.url.host not in ("api.deepseek.com", "openrouter.ai"):
             raise AssertionError(f"The pilot called {request.url.host}")
         return httpx2.Response(200, json=provider.answer(request))
 
@@ -176,14 +180,16 @@ def registered(api_settings: AppSettings) -> AppSettings:
     """The pilot's registered models and route, on the suite's Postgres and Redis."""
     return harness_settings(api_settings).model_copy(
         update={
-            "inference_provider": "deepinfra",
+            "inference_provider": "deepseek",
             "inference_service_tier": "standard",
-            "inference_base_url": "https://api.deepinfra.com/v1/openai",
+            "inference_base_url": "https://api.deepseek.com",
             "inference_model": CHAT,
             "inference_api_key": API_KEY,
+            "model_gateway_provider": "openrouter",
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": API_KEY,
             "embedding_model": EMBEDDING,
             "retrieval_reranker_model": RERANKER,
-            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1/inference",
             "deep_research_batch_ceiling": 2,
         }
     )
@@ -206,7 +212,7 @@ def test_every_paired_run_completes_and_every_rerank_is_charged_to_its_run_once(
         return real(path, cap, priors, tmp_path / "vectors.jsonl", **options)
 
     monkeypatch.setattr(stop_workload, "Receipts", beside_the_run)
-    provider = _DeepInfra()
+    provider = _Providers()
     _serve(monkeypatch, provider)
     journal = tmp_path / "workload.jsonl"
     argv = ["stop_workload", "--out", str(journal), "--budget-usd", "2", "--sha", SHA]

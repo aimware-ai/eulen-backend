@@ -9,7 +9,7 @@ from __future__ import annotations
 import zlib
 from dataclasses import dataclass
 
-from .actions import cost_table
+from .actions import DEFAULT_MESSAGE, cost_table, default_message_tokens
 from .aggregate import ConcurrencyEstimate, capacity_multiplier_needed, estimate_peak_concurrency
 from .config import EulenEconomicConfig, ProviderName
 from .growth import (
@@ -70,28 +70,28 @@ def scenario_cost_and_capacity(config: EulenEconomicConfig, label: str) -> CostA
 
 
 # ---------------------------------------------------------------------------
-# Scenario 2: provider switch (DeepInfra vs RunPod), same everything else
+# Scenario 2: provider switch (DeepSeek vs RunPod), same everything else
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class ProviderSwitchScenario:
-    deepinfra: CostAndCapacityScenario
+    deepseek: CostAndCapacityScenario
     runpod: CostAndCapacityScenario
-    baseline_cost_ratio_runpod_to_deepinfra: float
+    baseline_cost_ratio_runpod_to_deepseek: float
 
 
 def scenario_provider_switch(config: EulenEconomicConfig) -> ProviderSwitchScenario:
-    di_config = config.with_provider(ProviderName.DEEPINFRA)
+    di_config = config.with_provider(ProviderName.DEEPSEEK)
     rp_config = config.with_provider(ProviderName.RUNPOD)
-    di = scenario_cost_and_capacity(di_config, "deepinfra")
+    di = scenario_cost_and_capacity(di_config, "deepseek")
     rp = scenario_cost_and_capacity(rp_config, "runpod")
     ratio = (
-        rp.cost_table["low_reasoning_message"]["dollar_cost"]
-        / di.cost_table["low_reasoning_message"]["dollar_cost"]
+        rp.cost_table[DEFAULT_MESSAGE.value]["dollar_cost"]
+        / di.cost_table[DEFAULT_MESSAGE.value]["dollar_cost"]
     )
     return ProviderSwitchScenario(
-        deepinfra=di, runpod=rp, baseline_cost_ratio_runpod_to_deepinfra=ratio
+        deepseek=di, runpod=rp, baseline_cost_ratio_runpod_to_deepseek=ratio
     )
 
 
@@ -171,12 +171,22 @@ def scenario_feature_eligibility(
     # the effect would be swamped by simulation noise at DEFAULT_N_USERS.
 
     with_result = run_population_simulation(
-        with_config, tier_name, n_users, simulated_days,
-        profile.distribution, profile.action_mix, seed=1001,
+        with_config,
+        tier_name,
+        n_users,
+        simulated_days,
+        profile.distribution,
+        profile.action_mix,
+        seed=1001,
     )
     without_result = run_population_simulation(
-        without_config, tier_name, n_users, simulated_days,
-        profile.distribution, profile.action_mix, seed=1001,
+        without_config,
+        tier_name,
+        n_users,
+        simulated_days,
+        profile.distribution,
+        profile.action_mix,
+        seed=1001,
     )
 
     margin_delta = without_result.implied_margin - with_result.implied_margin
@@ -204,7 +214,7 @@ class PriceSensitivityScenario:
     """
 
     multipliers: list[float]
-    credits_per_medium_turn: dict[float, float]
+    credits_per_default_turn: dict[float, float]
     turns_per_5d_window: dict[float, dict[str, float]]
     worst_case_monthly_cogs_usd: dict[float, dict[str, float]]
 
@@ -215,7 +225,7 @@ def scenario_price_sensitivity(
 ) -> PriceSensitivityScenario:
     if not multipliers:
         multipliers = [0.25, 0.5, 1.0, 2.0, 4.0]
-    pricing = config.deepinfra_pricing
+    pricing = config.deepseek_pricing
     credits: dict[float, float] = {}
     turns: dict[float, dict[str, float]] = {}
     worst: dict[float, dict[str, float]] = {}
@@ -223,7 +233,7 @@ def scenario_price_sensitivity(
         cached = pricing.cached_input_price_per_million
         swept = config.model_copy(
             update={
-                "deepinfra_pricing": pricing.model_copy(
+                "deepseek_pricing": pricing.model_copy(
                     update={
                         "input_price_per_million": pricing.input_price_per_million * multiplier,
                         "output_price_per_million": pricing.output_price_per_million * multiplier,
@@ -234,7 +244,7 @@ def scenario_price_sensitivity(
                 )
             }
         )
-        per_turn = cost_table(swept)["medium_reasoning_message"]["credit_cost"]
+        per_turn = cost_table(swept)[DEFAULT_MESSAGE.value]["credit_cost"]
         capacities = all_tier_capacities(swept)
         credits[multiplier] = per_turn
         turns[multiplier] = {
@@ -246,7 +256,7 @@ def scenario_price_sensitivity(
         }
     return PriceSensitivityScenario(
         multipliers=list(multipliers),
-        credits_per_medium_turn=credits,
+        credits_per_default_turn=credits,
         turns_per_5d_window=turns,
         worst_case_monthly_cogs_usd=worst,
     )
@@ -288,10 +298,15 @@ def scenario_overage_markup_sweep(
         )
         results[multiplier] = {
             tier_name: run_population_simulation(
-                swept_config, tier_name, n_users, simulated_days,
-                profile.distribution, profile.action_mix, seed=2002,
+                swept_config,
+                tier_name,
+                n_users,
+                simulated_days,
+                profile.distribution,
+                profile.action_mix,
+                seed=2002,
             )
-            for tier_name in ("mach", "escape")
+            for tier_name in ("plus", "pro", "max")
         }
     return OverageMarkupScenario(
         price_multipliers=list(price_multipliers), results_by_multiplier=results
@@ -366,8 +381,7 @@ def scenario_exam_period_concurrency(
     avg_session_duration_seconds: float = 600.0,  # ASSUMED: 10-minute session
     assumed_capacity_tokens_per_second: float | None = None,
 ) -> ConcurrencyScenario:
-    low_tokens = config.actions.low
-    avg_session_total_tokens = float(low_tokens.input_tokens + low_tokens.output_tokens) * 3
+    avg_session_total_tokens = float(default_message_tokens(config)) * 3
     # ASSUMED: ~3 messages per session as a rough session-shape proxy.
 
     estimate = estimate_peak_concurrency(
@@ -416,8 +430,8 @@ def scenario_growth_capacity(
 
 @dataclass
 class InstitutionalDiscountScenario:
-    mach: InstitutionalDiscountSweep
-    escape: InstitutionalDiscountSweep
+    plus: InstitutionalDiscountSweep
+    pro: InstitutionalDiscountSweep
 
 
 def scenario_institutional_discounts(
@@ -427,11 +441,15 @@ def scenario_institutional_discounts(
     margin_floor: float = DEFAULT_MARGIN_FLOOR,
 ) -> InstitutionalDiscountScenario:
     return InstitutionalDiscountScenario(
-        mach=scenario_institutional_discount_sweep(
-            config, "mach", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+        plus=scenario_institutional_discount_sweep(
+            config,
+            "plus",
+            margin_floor=margin_floor,
+            n_users=n_users,
+            simulated_days=simulated_days,
         ),
-        escape=scenario_institutional_discount_sweep(
-            config, "escape", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
+        pro=scenario_institutional_discount_sweep(
+            config, "max", margin_floor=margin_floor, n_users=n_users, simulated_days=simulated_days
         ),
     )
 
@@ -446,9 +464,9 @@ class FullScenarioSuite:
     baseline: CostAndCapacityScenario
     provider_switch: ProviderSwitchScenario
     usage_stress: UsageStressScenarios
-    deep_research_on_mach: TierEligibilityScenario
-    council_on_mach: TierEligibilityScenario
-    council_on_escape: TierEligibilityScenario
+    deep_research_on_plus: TierEligibilityScenario
+    council_on_plus: TierEligibilityScenario
+    council_on_max: TierEligibilityScenario
     price_sensitivity: PriceSensitivityScenario
     overage_markup_sweep: OverageMarkupScenario
     web_search_cap_sweep: WebSearchCapSweep
@@ -464,12 +482,12 @@ class FullScenarioSuite:
 def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenarioSuite:
     cfg = config or default_config()
 
-    baseline = scenario_cost_and_capacity(cfg, "baseline_deepinfra")
+    baseline = scenario_cost_and_capacity(cfg, "baseline_deepseek")
     provider_switch = scenario_provider_switch(cfg)
     usage_stress = scenario_usage_stress(cfg)
-    deep_research_on_mach = scenario_feature_eligibility(cfg, "deep_research", "mach")
-    council_on_mach = scenario_feature_eligibility(cfg, "council", "mach")
-    council_on_escape = scenario_feature_eligibility(cfg, "council", "escape")
+    deep_research_on_plus = scenario_feature_eligibility(cfg, "deep_research", "plus")
+    council_on_plus = scenario_feature_eligibility(cfg, "council", "plus")
+    council_on_max = scenario_feature_eligibility(cfg, "council", "max")
     price_sensitivity = scenario_price_sensitivity(cfg)
     overage_markup_sweep = scenario_overage_markup_sweep(cfg)
     web_search_cap_sweep = scenario_web_search_cap_sweep(cfg)
@@ -481,9 +499,9 @@ def run_all_scenarios(config: EulenEconomicConfig | None = None) -> FullScenario
         baseline=baseline,
         provider_switch=provider_switch,
         usage_stress=usage_stress,
-        deep_research_on_mach=deep_research_on_mach,
-        council_on_mach=council_on_mach,
-        council_on_escape=council_on_escape,
+        deep_research_on_plus=deep_research_on_plus,
+        council_on_plus=council_on_plus,
+        council_on_max=council_on_max,
         price_sensitivity=price_sensitivity,
         overage_markup_sweep=overage_markup_sweep,
         web_search_cap_sweep=web_search_cap_sweep,

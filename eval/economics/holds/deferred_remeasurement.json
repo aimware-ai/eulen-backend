@@ -1,35 +1,38 @@
 {
-  "record": "eulen/accounts/pricing/calibration/deepinfra/standard/deepseek-ai--DeepSeek-V4-Flash-0731.json",
-  "record_sha256": "35ecd9efd91936f7fe93a66dcd4392bf9b21fca3295c639c496494776ab489da",
+  "record": "eulen/accounts/pricing/calibration/deepseek/standard/deepseek-flash.json",
+  "record_sha256": "b33948ad36c2a84bc491a26a01c6dabb3e81302a7cfbe35831ee2dd797482ad5",
   "configuration": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "service_tier": "standard",
+    "reasoning_levels": {
+      "levels": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "internal": "low"
+    },
     "context_budget_tokens": 262144,
-    "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
-    "inference_attachment_byte_budget": 262144,
-    "inference_max_output_tokens_high": 48000,
-    "inference_max_output_tokens_low": 16000,
-    "inference_max_output_tokens_max": 64000,
-    "inference_max_output_tokens_medium": 32000,
+    "inference_max_output_tokens": {
+      "none": 16000,
+      "low": 16000,
+      "high": 96000,
+      "max": 128000
+    },
     "inference_max_output_tokens_router": 4096,
+    "inference_attachment_byte_budget": 262144,
+    "retrieval_top_k": 8,
     "ingestion_chunk_characters": 1400,
     "ingestion_chunk_overlap_characters": 150,
-    "ladder": {
-      "high": "max",
-      "internal": "low",
-      "low": "medium",
-      "medium": "high"
-    },
-    "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "provider": "deepinfra",
-    "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B",
-    "retrieval_top_k": 8,
-    "service_tier": "standard",
-    "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2"
+    "embedding_model": "qwen/qwen3-embedding-4b",
+    "visual_embedding_model": "cohere/embed-5-fast",
+    "retrieval_reranker_model": "cohere/rerank-5-fast"
   },
   "modules": {
-    "eulen/workspace/card_generation.py": "ab6f6afa6ceb69ffa88dcdd79dcf535958f44c1a2ed6696ff5986f532f9e55bc",
-    "eulen/workspace/drafting.py": "441ecac4c82e10358976e636c6be6224412cb0c1510faa8c6f3d3fde5f5f0625"
+    "eulen/agent/tasks.py": "fc2037981e9ad534bee928e99886dd1db642e5db63062dc329e6162af1855252"
   },
-  "reason": "The founder doubled the output caps on 2026-11-05 (Low 32,000 to 64,000, Medium 48,000 to 96,000, High 64,000 to 128,000) and raised the request bound to 1,200 s, so this record's holds were measured under a configuration the product no longer has. Two model-visible modules moved with it: `card_generation.py` raises the claim lease above the longer call bound, and `drafting.py` changes a docstring only. Re-measurement costs provider spend and was deferred by the same decision, so the record stays as measured and visibly stale rather than being re-derived or edited to look current.",
-  "authorized_by": "Founder, 2026-11-05: do not run paid calibration; defer it until explicit authorization.",
-  "voided_by": "any change to the record this file names (or to the record it is replaced with), to the configuration it records, or to the set of modules whose digests differ — after which the check is performed again and fails until the record is re-measured or this deferral is rewritten for the new state."
+  "reason": "Founder brief of 2026-11-11 (§32.110): an agent-task monitoring check's unanswered Firecrawl scrape attempt is filed as Eulen's estimate, which needs `eulen/agent/tasks.py` to pass the check meter's unconfirmed credits to the action's settlement (AUDIT.md R27). The edit changes how a check is billed and nothing a model receives. Re-measuring the holds would cost about $2.02 of DeepSeek at off-peak prices, past the $8 cap that stood at $7.07, so re-measurement is deferred: the record stays as measured on 2026-11-10, visibly stale in this one module, until the next authorized measurement.",
+  "authorized_by": "founder, 2026-11-11"
 }

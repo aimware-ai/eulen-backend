@@ -6,7 +6,7 @@
 through the machine-only administrative surface, and the only thing a student ever
 touches is `redeem` below.
 
-**A seat is a full annual Mach or Escape subscription, not a fourth tier** (§19.6).
+**A seat is a full annual Plus, Pro or Max subscription, not a fourth tier** (§19.6).
 Every entitlement in §18 applies to an institutional student exactly as it does to any
 other student on that tier, which is why `entitlements.py` treats the `institutional`
 status as fully entitled and has no institutional branch at all.
@@ -26,8 +26,8 @@ each fails silently if it is missing:
    endpoint is an offline attack given an online oracle. The limit lives at the route
    (§6.4's Redis-backed limiter), not here.
 
-**The discount schedule is positioning, not cost** (§19.6). The simulation shows Mach
-clearing a 50%-true-margin floor up to a 90% discount and Escape at every level tested,
+**The discount schedule is positioning, not cost** (§19.6). The simulation shows Plus
+clearing a 50%-true-margin floor up to a 90% discount and Max at every level tested,
 so nothing in this schedule is cost-constrained — recorded here so it is never later
 defended as if it were, and so it is re-checked if the underlying cost basis moves,
 since institutional seats are annual and a mid-contract change lands inside a committed
@@ -235,7 +235,7 @@ class Institution(Base):
     name: Mapped[str] = mapped_column(nullable=False)
 
     tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
-    """Mach or Escape — **one tier per institution, not a mix** (§19.6). Idle is
+    """Plus, Pro or Max — **one tier per institution, not a mix** (§19.6). Idle is
     accepted by the type and refused by `create` below, because a free seat is not a
     licence and an institution that bought nothing has nothing to provision."""
 
@@ -470,6 +470,7 @@ async def provision(
     evidence: str,
     at: datetime,
     discount: Decimal | None = None,
+    discount_limit: Decimal | None = None,
     admin_user_id: uuid.UUID | None = None,
     stripe_customer_id: str | None = None,
 ) -> ProvisionedSeats:
@@ -493,15 +494,21 @@ async def provision(
     subscription events vanish into the institution's history.
     """
     if tier is Tier.IDLE:
-        raise ValueError("An institutional seat is a Mach or Escape subscription (§19.6).")
+        raise ValueError("An institutional seat is a Plus, Pro or Max subscription (§19.6).")
     if seats <= 0:
         raise ValueError("An institution must be provisioned at least one seat.")
     if paid_through <= at:
         raise ValueError("A seat must be paid through a date that has not yet passed.")
 
     band = discount_for(seats)
-    applied = band.discount if discount is None else discount
-    if applied < band.discount:
+    floor = band.discount if discount_limit is None else min(band.discount, discount_limit)
+    applied = floor if discount is None else discount
+    if discount_limit is not None and applied > discount_limit:
+        raise ValueError(
+            f"A {tier.value} seat can be discounted by at most {discount_limit:.2%}: it keeps "
+            "its plan's windows whatever it sold for (§32.107)."
+        )
+    if applied < floor:
         raise ValueError(
             f"A {seats}-seat institution qualifies for at least "
             f"{band.discount:.0%}; {applied:.0%} was supplied."
@@ -521,7 +528,7 @@ async def provision(
     institution = Institution(
         name=name,
         tier=tier,
-        # §19.6: a seat is a full **annual** Mach or Escape subscription.
+        # §19.6: a seat is a full **annual** Plus, Pro or Max subscription.
         billing_interval=BillingInterval.YEAR,
         seat_count=seats,
         discount=applied,

@@ -72,6 +72,28 @@ from eulen.security.signed_requests import operator_signature
 
 router = APIRouter(prefix="/internal/v1/admin", tags=["internal"], include_in_schema=False)
 
+UNPRICED_DETAIL = (
+    "No chat model is priced on this deployment, so the cost ceiling that limits a seat's "
+    "discount cannot be computed. Configure INFERENCE_MODEL with a catalogued price and retry; "
+    "nothing was quoted or provisioned."
+)
+"""What an operator is told when the discount limit cannot be computed (`_discount_limit`)."""
+
+
+def _discount_limit(request: Request, tier: Tier) -> Decimal:
+    """The largest discount a seat on `tier` may carry inside the 49% ceiling (§32.107).
+
+    The ceiling is sized from the served chat model's price, so a deployment serving no model,
+    or one with no catalogued price today, cannot say how far a seat may be discounted. That is
+    refused as unavailable (`503`) rather than answered with no limit: a seat sold past the
+    ceiling is what the limit exists to prevent, and an operator can configure the model and
+    retry.
+    """
+    limit = runtime_of(request).credits.seat_discount_limit(tier, datetime.now(UTC))
+    if limit is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=UNPRICED_DETAIL)
+    return limit
+
 
 Operator = Annotated[str, Field(min_length=1, max_length=200)]
 """Who is acting, as the operator's tooling names them. Recorded on the institution's
@@ -89,7 +111,7 @@ class ProvisionRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     tier: Tier
-    """Mach or Escape — one tier per institution, not a mix. Idle is refused."""
+    """Plus, Pro or Max — one tier per institution, not a mix. Idle is refused."""
 
     seats: int = Field(gt=0, le=10_000)
     discount: float | None = Field(default=None, ge=0, lt=1)
@@ -215,6 +237,9 @@ class QuoteResponse(BaseModel):
 
     seats: int
     discount: float
+    limited_by_cost_ceiling: bool
+    """Whether the plan's 49% ceiling held the discount below the schedule's band (§32.107)."""
+
     negotiable: bool
     """Whether the rate is a floor rather than the rate — true only on the 500+ band,
     where §19.6 puts the figure in a negotiation rather than in a table."""
@@ -250,6 +275,11 @@ async def provision_institution(
     seat redeemable and an entitlement resolvable.
     """
     runtime = runtime_of(request)
+    limit = (
+        None
+        if body.tier is Tier.IDLE  # `provision` refuses it; there is no price to limit.
+        else _discount_limit(request, body.tier)
+    )
     async with runtime.database.session() as session:
         try:
             provisioned = await provision(
@@ -262,6 +292,7 @@ async def provision_institution(
                 evidence=body.evidence,
                 at=datetime.now(UTC),
                 discount=None if body.discount is None else _decimal(body.discount),
+                discount_limit=limit,
                 admin_user_id=body.admin_user_id,
                 stripe_customer_id=body.stripe_customer_id,
             )
@@ -286,7 +317,7 @@ async def provision_institution(
     summary="The volume discount for a seat count",
     dependencies=[SignedRequest],
 )
-async def quote(seats: int) -> QuoteResponse:
+async def quote(request: Request, seats: int, tier: Tier) -> QuoteResponse:
     """§19.6's volume-discount schedule, as a lookup.
 
     Exists so sales tooling quotes the same schedule provisioning applies, rather than
@@ -299,8 +330,19 @@ async def quote(seats: int) -> QuoteResponse:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="A seat count cannot be negative.",
         )
+    if tier is Tier.IDLE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idle has no seats to quote.",
+        )
     band = discount_for(seats)
-    return QuoteResponse(seats=seats, discount=float(band.discount), negotiable=band.negotiable)
+    limit = _discount_limit(request, tier)
+    return QuoteResponse(
+        seats=seats,
+        discount=float(min(band.discount, limit)),
+        limited_by_cost_ceiling=band.discount > limit,
+        negotiable=band.negotiable,
+    )
 
 
 @router.get(

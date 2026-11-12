@@ -1,20 +1,27 @@
 # The content version of every catalog entry (eulen/accounts/pricing/catalog.py). Written
 # only by `python -m eulen.accounts.pricing --lock`, which appends and never rewrites a
 # pinned line. A ledger line's `price_version` names one of these.
-80e140d6e827
-846b695ed264
-6dccb4385d8e
-206d1cfb2db3
 dbc079dac7b8
 5c593183011d
 bc06be9c45d9
 24d44147a4a5
 eea4b00d4f32
 6060c3839fe1
-31df1d08766d
 531ea7afdaed
-ee1215bba020
-12f16aff87ba
-5dd6a1a6c3f2
-30cb7079c301
-bad45e594013
+b0d1fca7a408
+470a6038124a
+3f60ca198a57
+e39d8a925dd3
+3277c36072e9
+498a72f26ab5
+beeaf9225178
+5df637d0cfa0
+555c4990e74f
+61cc8b067166
+d830b222ecec
+2dbea963f71b
+9bb5345b45cb
+482851f319ec
+e15a9e40adc6
+6f474f0db260
+736498b77fa5

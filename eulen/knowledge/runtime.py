@@ -52,7 +52,8 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.inference.client import CredentialReference
-from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT
+from eulen.inference.reasoning import reasoning_levels
+from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT
 from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge import library, rerank
 from eulen.knowledge.external import pacing, plans, websearch
@@ -76,6 +77,7 @@ from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.semanticscholar import SemanticScholarProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.external.throttle import HostThrottle
+from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.routing import Router
 from eulen.knowledge.sources import DescentBudget, SourceRegistry
@@ -313,13 +315,11 @@ def build_knowledge_runtime(
     # §10.5's rerank stage, built once per process. The hosted route is the production path:
     # a multilingual cross-encoder on the request host's own CPU measured ~2.4 s per candidate
     # against an eight-second descent (`eval/launch/free_stack_rerank.json`), so the stage is
-    # served where GPU inference is warm and cheap. The credential falls back to the inference
-    # account's own key, making the reranker a second route on one account rather than a second
-    # provider relationship — the same posture `VisualEmbeddingClient` takes. `rerank.build`
-    # returns `NoReranker` when nothing is configured, so the absent case stays a real stage
-    # rather than a branch at each call site (§32.44).
-    # Other hosts can be self-hosted CPU/GPU services without per-token billing. Do not
-    # apply DeepInfra prices to those services merely because they use the same model.
+    # served by the model gateway, over its own credential — the same account the visual and
+    # text embedders use. With no gateway, a configured model runs on the local CPU path and is
+    # billed by nobody (`reranker_key` is then `None`). `rerank.build` returns `NoReranker` when
+    # nothing is configured, so the absent case stays a real stage rather than a branch at each
+    # call site (§32.44).
     rerank_key = reranker_key(settings)
 
     async def record_rerank(call: ModelCall) -> None:
@@ -361,17 +361,17 @@ def build_knowledge_runtime(
                 },
             )
             return "unpriced"
-        if await metering.fuse.closed(metering.spend_account(None), moment):
+        if await metering.fuse.closed(metering.model_account(rerank_key.model), moment):
             return "account_unavailable"
         return None
 
     reranker = rerank.build(
         model=settings.retrieval_reranker_model,
         model_type=settings.retrieval_reranker_type,
-        base_url=settings.retrieval_reranker_base_url,
+        base_url=settings.model_gateway_base_url,
         credential=CredentialReference(
-            entry_point="RETRIEVAL_RERANKER_API_KEY",
-            read=lambda: settings.retrieval_reranker_api_key or settings.inference_api_key,
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.model_gateway_api_key,
         ),
         timeout_seconds=settings.retrieval_reranker_timeout_seconds,
         max_retries=settings.retrieval_reranker_max_retries,
@@ -416,19 +416,19 @@ def build_knowledge_runtime(
     # fails at construction rather than being discovered by the vendor it overloaded.
     for vendor in (*[provider.name for provider in academic], search.name, FIRECRAWL, DATACITE):
         pacer.policy(vendor)
-    # §33.1 item 5's confirmed ranking signal, over the same INFERENCE_API_KEY credential
-    # every other provider call resolves per request — a second route on one account, not
-    # a second provider relationship. Built unconditionally, exactly as `reranker` is: an
+    # §33.1 item 5's ranking signal, over the model gateway's credential, resolved per
+    # request like every other provider call. Built unconditionally, exactly as `reranker` is: an
     # unconfigured visual_embedding_model makes `is_configured` false and
     # `VisualPageSource` degrade to the unwrapped hybrid ranking (§32.44), never an
     # exception a caller here has to branch on.
     visual_embedder = VisualEmbeddingClient(
-        base_url=settings.visual_embedding_base_url,
+        base_url=settings.model_gateway_base_url,
         model=settings.visual_embedding_model,
         credential=CredentialReference(
-            entry_point=CREDENTIAL_ENTRY_POINT,
-            read=lambda: settings.inference_api_key,
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.model_gateway_api_key,
         ),
+        dimensions=VISUAL_EMBEDDING_DIMENSIONS,
         timeout_seconds=settings.visual_embedding_request_timeout_seconds,
         max_retries=settings.visual_embedding_max_retries,
         image_long_side=settings.visual_embedding_image_long_side,
@@ -492,6 +492,7 @@ def build_knowledge_runtime(
             visual_candidate_limit=settings.retrieval_candidate_limit,
             visual_relevance_floor=settings.retrieval_relevance_floor,
             visual_query_timeout_seconds=settings.visual_embedding_query_timeout_seconds,
+            visual_query_attempts=settings.visual_embedding_max_retries + 1,
             metering=metering,
             rerank_ceiling=settings.retrieval_rerank_candidates,
         )
@@ -556,6 +557,7 @@ def build_knowledge_runtime(
             ttl=timedelta(seconds=settings.router_cache_seconds),
             resolver=resolver,
             output_bound=settings.inference_max_output_tokens_router,
+            levels=reasoning_levels(settings),
         ),
         registry=registry,
         reranker=reranker,

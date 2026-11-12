@@ -1,6 +1,6 @@
 """§16.2's Writer over the wire: the document lifecycle, and the gates every write passes.
 
-Idle gets the document canvas only; a spreadsheet or deck is Mach's and Escape's, and one
+Idle gets the document canvas only; a spreadsheet or deck is Plus's and Pro's, and one
 left behind by a downgrade is dormant — readable, never editable (§10.8). The size bound and
 content validation apply to an edit exactly as to a creation. Against the real application
 on real Postgres and Redis.
@@ -129,7 +129,7 @@ async def test_a_sheet_left_by_a_downgrade_is_readable_but_not_editable(
     workspace: WorkspaceRuntime,
     subscribe: Subscribe,
 ) -> None:
-    await subscribe(student, Tier.MACH)
+    await subscribe(student, Tier.PLUS)
     created = await _create(api, "sheet", SHEET)
     assert created.status_code == status.HTTP_201_CREATED, created.text
     document_id = created.json()["id"]

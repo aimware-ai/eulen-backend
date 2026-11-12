@@ -1,8 +1,10 @@
-"""The visual-embedding client, against its native route answered in-process (§29.3).
+"""The visual-embedding client, against the gateway's `/embeddings` route answered in-process
+(§29.3).
 
-What is held: the document and query formulations the confirmed configuration used, the
-retry policy (retryable statuses back off, a rejection does not), each failure typed as the
-rest of the inference layer types it, and a pool closed only by the client that opened it.
+What is held: the document and query formulations, sent as content parts with their retrieval
+role as `input_type`; the requested output size; the retry policy (retryable
+statuses back off, a rejection does not); each failure typed as the rest of the inference layer
+types it; and a pool closed only by the client that opened it.
 """
 
 from __future__ import annotations
@@ -22,19 +24,32 @@ from eulen.inference import visual_embedding
 from eulen.inference.client import (
     CapabilityState,
     CredentialReference,
+    ProviderConnectionLostError,
     ProviderError,
     ProviderRejectedRequestError,
+    ProviderServerError,
     ProviderTimeoutError,
     WireContractViolationError,
+    may_have_been_billed,
 )
 from eulen.inference.visual_embedding import (
     VisualEmbeddingClient,
     VisualEmbeddingNotConfiguredError,
+    served_by,
 )
 from tests.eulen.knowledge.ingestion.conftest import png
 
-BASE_URL = "https://visual.recorded/v1/inference"
+BASE_URL = "https://gateway.recorded/api/v1"
 MODEL = "vendor/visual-embedder"
+DIMENSIONS = 2
+
+
+def _answer(vector: list[object], tokens: object = 812, *, model: str = MODEL) -> dict[str, object]:
+    """The gateway's answer: one item at index 0, and the tokens it billed."""
+    answer: dict[str, object] = {"model": model, "data": [{"index": 0, "embedding": vector}]}
+    if tokens is not None:
+        answer["usage"] = {"prompt_tokens": tokens}
+    return answer
 
 
 class Route:
@@ -61,8 +76,9 @@ def _client(route: Route | None, **overrides: Any) -> VisualEmbeddingClient:
         "base_url": BASE_URL,
         "model": MODEL,
         "credential": CredentialReference(
-            entry_point="VISUAL_EMBEDDING_API_KEY", read=lambda: "visual-recorded-key-0001"
+            entry_point="MODEL_GATEWAY_API_KEY", read=lambda: "visual-recorded-key-0001"
         ),
+        "dimensions": DIMENSIONS,
         "timeout_seconds": 5.0,
         "max_retries": 2,
         "image_long_side": 64,
@@ -87,7 +103,7 @@ def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_a_page_is_embedded_in_the_document_formulation() -> None:
-    route = Route({"embeddings": [[0.5, 0.25]], "input_tokens": 812})
+    route = Route(_answer([0.5, 0.25]))
     client = _client(route)
 
     result = await client.embed_document(image=png(), text="A page with a long caption.")
@@ -95,12 +111,17 @@ async def test_a_page_is_embedded_in_the_document_formulation() -> None:
     assert result.vector == (0.5, 0.25)
     assert result.input_tokens == 812
     request = route.requests[0]
-    assert str(request.url) == f"{BASE_URL}/{MODEL}"
+    assert str(request.url) == f"{BASE_URL}/embeddings"
     assert request.headers["Authorization"] == "Bearer visual-recorded-key-0001"
     assert request.extensions["timeout"]["read"] == 5.0
-    [message] = route.bodies[0]["multimodal_inputs"]
-    assert message["role"] == "document"
-    image, text = message["content"]
+    body = route.bodies[0]
+    assert body["model"] == MODEL
+    assert body["input_type"] == "search_document"
+    assert body["encoding_format"] == "float"
+    assert body["provider"] == {"data_collection": "deny"}, "no provider may keep a student's page"
+    assert body["dimensions"] == DIMENSIONS
+    [entry] = body["input"]
+    image, text = entry["content"]
     assert text == {"type": "text", "text": "A page wit"}
     encoded = image["image_url"]["url"].removeprefix("data:image/jpeg;base64,")
     picture = Image.open(io.BytesIO(base64.b64decode(encoded)))
@@ -109,20 +130,15 @@ async def test_a_page_is_embedded_in_the_document_formulation() -> None:
 
 
 async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() -> None:
-    route = Route(
-        {"embeddings": [[1.0]], "input_tokens": 0}, {"embeddings": [[1.0]], "input_tokens": 7}
-    )
+    route = Route(_answer([1.0, 0.5], 0), _answer([1.0, 0.5], 7))
     client = _client(route)
 
     await client.embed_document(image=png(), text=None)
     query = await client.embed_query("what is mitosis?")
 
-    assert [part["type"] for part in route.bodies[0]["multimodal_inputs"][0]["content"]] == [
-        "image_url"
-    ]
-    assert route.bodies[1]["multimodal_inputs"] == [
-        {"role": "query", "content": [{"type": "text", "text": "what is mitosis?"}]}
-    ]
+    assert [part["type"] for part in route.bodies[0]["input"][0]["content"]] == ["image_url"]
+    assert route.bodies[1]["input"] == [{"content": [{"type": "text", "text": "what is mitosis?"}]}]
+    assert route.bodies[1]["input_type"] == "search_query"
     assert query.input_tokens == 7
 
 
@@ -145,53 +161,24 @@ async def test_the_image_preparation_runs_off_the_event_loop(
         return preparation(image, long_side=long_side, jpeg_quality=jpeg_quality)
 
     monkeypatch.setattr(visual_embedding, "_image_data_uri", observed)
-    route = Route({"embeddings": [[0.5]], "input_tokens": 3})
+    route = Route(_answer([0.5, 0.5], 3))
     caller = threading.current_thread()
 
     result = await _client(route).embed_document(image=png(), text="A page")
 
-    assert result.vector == (0.5,)
+    assert result.vector == (0.5, 0.5)
     assert len(threads) == 1
     assert threads[0].ident != caller.ident
 
 
-@pytest.mark.parametrize(("role", "input_type"), [("query", "query"), ("document", "passage")])
-async def test_deepinfra_uses_content_parts_and_preserves_the_retrieval_role(
-    role: str, input_type: str
-) -> None:
-    route = Route(
-        {
-            "model": MODEL,
-            "data": [{"index": 0, "embedding": [0.5, 0.25]}],
-            "usage": {"prompt_tokens": 812},
-        }
-    )
-    client = _client(route, base_url="https://api.deepinfra.com/v1/inference")
-    result = (
-        await client.embed_query("what is mitosis?")
-        if role == "query"
-        else await client.embed_document(image=png(), text="Mitosis")
-    )
-    assert result.vector == (0.5, 0.25)
-    assert result.input_tokens == 812
-    assert str(route.requests[0].url) == "https://api.deepinfra.com/v1/openai/embeddings"
-    body = route.bodies[0]
-    assert body["model"] == MODEL
-    assert body["input_type"] == input_type
-    assert "multimodal_inputs" not in body
-    [parts] = body["input"]
-    assert [part["type"] for part in parts] == (
-        ["text"] if role == "query" else ["image_url", "text"]
-    )
-
-
 async def test_a_retryable_status_is_retried_and_then_answers() -> None:
-    route = Route(429, 503, {"embeddings": [[0.1]], "input_tokens": 1})
+    route = Route(429, 503, _answer([0.1, 0.2], 1))
 
     result = await _client(route).embed_query("q")
 
-    assert result.vector == (0.1,)
+    assert result.vector == (0.1, 0.2)
     assert len(route.requests) == 3
+    assert result.retried_attempts == 1, "the 503, not the 429, may be on the invoice (§32.110)"
 
 
 async def test_a_rejection_is_not_retried() -> None:
@@ -206,22 +193,35 @@ async def test_a_rejection_is_not_retried() -> None:
 async def test_retries_exhausted_on_a_server_error_is_a_provider_error() -> None:
     route = Route(503)
 
-    with pytest.raises(ProviderError, match="after 3 attempts"):
+    with pytest.raises(ProviderServerError, match="after 3 attempts") as raised:
         await _client(route).embed_query("q")
 
     assert len(route.requests) == 3
+    assert raised.value.retried_attempts == 2
+    assert may_have_been_billed(raised.value)
+
+
+async def test_a_rate_limit_that_never_cleared_is_not_taken_to_be_billed() -> None:
+    with pytest.raises(ProviderError) as raised:
+        await _client(Route(429)).embed_query("q")
+
+    assert not may_have_been_billed(raised.value)
+    assert raised.value.retried_attempts == 0
 
 
 async def test_a_timeout_and_a_transport_failure_are_typed() -> None:
     with pytest.raises(ProviderTimeoutError):
         await _client(Route(httpx2.ReadTimeout("slow"))).embed_query("q")
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as unreached:
         await _client(Route(httpx2.ConnectError("refused"))).embed_query("q")
+    assert not may_have_been_billed(unreached.value), "it never left"
+    with pytest.raises(ProviderConnectionLostError):
+        await _client(Route(httpx2.ReadError("dropped"))).embed_query("q")
 
 
 async def test_an_answer_without_an_embedding_violates_the_wire_contract() -> None:
     with pytest.raises(WireContractViolationError):
-        await _client(Route({"embeddings": []})).embed_query("q")
+        await _client(Route(_answer([]))).embed_query("q")
 
 
 @pytest.mark.parametrize(
@@ -233,16 +233,14 @@ async def test_an_answer_that_cannot_state_its_cost_violates_the_wire_contract(
     """A billed call whose token count is missing cannot be charged exactly, and charging
     nothing would make it free by accident (§18.9) — so it is refused, and every caller
     already degrades on a refused visual call."""
-    answer: dict[str, object] = {"embeddings": [[0.1]]}
-    if reported is not None:
-        answer["input_tokens"] = reported
+    answer = _answer([0.1, 0.2], reported)
 
     with pytest.raises(WireContractViolationError, match="input token count"):
         await _client(Route(answer)).embed_query("q")
 
 
 async def test_an_unconfigured_client_is_absent_and_refuses_to_call() -> None:
-    client = _client(Route({"embeddings": [[1.0]]}), model=None)
+    client = _client(Route(_answer([1.0, 0.5])), model=None)
 
     assert client.capability() is CapabilityState.ABSENT
     assert not client.is_configured
@@ -250,9 +248,11 @@ async def test_an_unconfigured_client_is_absent_and_refuses_to_call() -> None:
         await client.embed_query("q")
 
 
-@pytest.mark.parametrize("vector", [[True], ["0.1"], [0.0], [float("inf")], [None]])
+@pytest.mark.parametrize(
+    "vector", [[True, 0.1], ["0.1", 0.1], [0.0, 0.0], [float("inf"), 0.1], [None, 0.1]]
+)
 async def test_invalid_vectors_do_not_reach_the_ranking_index(vector: list[object]) -> None:
-    response = httpx2.Response(200, content=json.dumps({"embeddings": [vector], "input_tokens": 1}))
+    response = httpx2.Response(200, content=json.dumps(_answer(vector, 1)))
     with pytest.raises(WireContractViolationError, match="invalid vector"):
         await _client(Route(response)).embed_query("q")
 
@@ -292,10 +292,17 @@ async def test_the_client_closes_only_a_pool_it_opened() -> None:
         "wrong-index",
     ],
 )
-async def test_a_deepinfra_answer_outside_its_contract_is_refused(answer: object) -> None:
-    """The OpenAI-compatible route must answer for the model asked, with exactly one item at
-    index 0; anything else could rank a page by another model's vector or the wrong item's."""
+async def test_an_answer_outside_the_gateway_contract_is_refused(answer: object) -> None:
+    """The route must answer for the model asked, with exactly one item at index 0; anything
+    else could rank a page by another model's vector or the wrong item's."""
     route = Route(httpx2.Response(200, json=answer))
-    client = _client(route, base_url="https://api.deepinfra.com/v1/inference")
+    client = _client(route)
     with pytest.raises(WireContractViolationError, match="response is invalid"):
         await client.embed_query("q")
+
+
+def test_the_gateways_name_for_a_model_is_the_same_model_and_another_is_not() -> None:
+    assert served_by("cohere/embed-5-fast", "cohere/embed-5-fast")
+    assert served_by("cohere/embed-5-fast", "embed-v5.0-fast")
+    assert not served_by("cohere/embed-5-fast", "embed-v4.0")
+    assert not served_by("cohere/embed-5-fast", None)

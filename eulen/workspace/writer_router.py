@@ -1,5 +1,5 @@
 """§26.2's Writer routes (§16.2): the document canvas on every tier, the spreadsheet
-and slide sub-editors from Mach up (§10.2 of the blueprint).
+and slide sub-editors from Plus up (§10.2 of the blueprint).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/v1", tags=["writer"])
 
 
 def _require_editor_entitlement(access: WriterAccess, kind: EditorKind) -> None:
-    """Idle gets the document canvas only; Mach and Escape unlock all three (§16.2)."""
+    """Idle gets the document canvas only; Plus, Pro and Max unlock all three (§16.2)."""
     if kind is not EditorKind.DOC and access is WriterAccess.DOCUMENT:
         raise errors.not_entitled()
 

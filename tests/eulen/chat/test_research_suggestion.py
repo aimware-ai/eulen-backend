@@ -87,7 +87,7 @@ async def test_a_high_score_suggests_deep_research(
 ) -> None:
     identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
-    await subscribe(uuid.UUID(response.json()["id"]), Tier.MACH)
+    await subscribe(uuid.UUID(response.json()["id"]), Tier.PLUS)
 
     kinds = await _turn_with_score(api_app, api, 0.95)
 
@@ -103,7 +103,7 @@ async def test_a_low_score_does_not_suggest_deep_research(
 ) -> None:
     identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
-    await subscribe(uuid.UUID(response.json()["id"]), Tier.MACH)
+    await subscribe(uuid.UUID(response.json()["id"]), Tier.PLUS)
 
     kinds = await _turn_with_score(api_app, api, 0.1)
 

@@ -85,6 +85,7 @@ from eulen.billing.stripe_gateway import (
     Price,
     StripeGateway,
     StripeUnavailableError,
+    UnsellablePriceError,
 )
 from eulen.data.engine import Database
 from eulen.services.models import Notification, NotificationCategory
@@ -133,11 +134,16 @@ def minor_units(price: Price) -> int:
 
 async def monthly_price(gateway: StripeGateway, tier: Tier) -> Price | None:
     """The monthly price the fallback would charge for `tier`, or `None` where this
-    deployment sells none or Stripe cannot say what it is."""
+    deployment sells none, Stripe cannot say what it is, or Stripe bills it as something
+    other than the configured plan (`sellable_price`) — so a student is never asked to agree
+    to a charge the fallback would refuse to make."""
     reference = gateway.price_ref_for(tier, BillingInterval.MONTH)
     if reference is None:
         return None
-    return await gateway.price(reference)
+    try:
+        return await gateway.sellable_price(reference)
+    except UnsellablePriceError:
+        return None
 
 
 async def live_consent(session: AsyncSession, user_id: uuid.UUID) -> SeatFallbackConsent | None:
@@ -348,9 +354,12 @@ class SeatLifecycle:
         """The fallback charge this account would get, or `None` where it gets the pause.
 
         `None` for each honest reason: the switch is off, there is no live consent, it names
-        another tier or price, this deployment sells no monthly price for the tier, or there
-        is no card on file. Raises `SeatTransientError` where Stripe could not be read —
-        "Stripe is down" is not "this student has no card".
+        another tier or price, this deployment sells no monthly price for the tier, Stripe
+        bills that price as something other than the configured plan (`sellable_price`), or
+        there is no card on file. Raises `SeatTransientError` where Stripe could not be read —
+        "Stripe is down" is not "this student has no card". A price Stripe bills wrongly is
+        not transient: asking again returns the same price, so the student is told the plan
+        pauses rather than left without a notice while the sweep waits on a person.
         """
         if not self._fallback_enabled or not self._gateway.can_checkout:
             return None
@@ -362,7 +371,10 @@ class SeatLifecycle:
         reference = self._gateway.price_ref_for(tier, BillingInterval.MONTH)
         if reference is None:
             return None
-        price = await self._gateway.price(reference)
+        try:
+            price = await self._gateway.sellable_price(reference)
+        except UnsellablePriceError:
+            return None
         if price is None:
             raise SeatTransientError("the monthly price could not be read")
         if not covers(consent, tier, price):
@@ -477,9 +489,12 @@ class SeatLifecycle:
             return await self._pause(term, now)
 
         attempt: FallbackAttempt | None = None
-        if charge.key_generation > 0:
+        repriced = charge.price_id != plan.price.price_id
+        if charge.key_generation > 0 or repriced:
             # The previous key was answered with Stripe's own error, which can hide a success:
             # ask Stripe for what that attempt made before making anything under a new key.
+            # So too where the configuration has replaced the price id the term's charge was
+            # written against: an earlier attempt under it may have gone through.
             try:
                 attempt = await self._gateway.find_fallback_subscription(
                     customer_id=plan.customer_id,
@@ -489,6 +504,15 @@ class SeatLifecycle:
             except StripeUnavailableError:
                 return _Ended.RETRYING
         if attempt is None:
+            if repriced:
+                # Nothing was made under the old price id, and the row and its key belong to
+                # it: charging it now could take an amount the student's consent does not name,
+                # and only the price just verified may be charged. The pause, with nothing lost.
+                logger.warning(
+                    "A seat fallback's price changed between attempts; the seat pauses",
+                    extra={"charge_id": str(charge.id), "seat_id": str(term.seat_id)},
+                )
+                return await self._pause(term, now)
             attempt = await self._gateway.start_fallback_subscription(
                 customer_id=plan.customer_id,
                 price_id=charge.price_id,

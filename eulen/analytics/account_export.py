@@ -319,6 +319,11 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "owed to an analytics copy, deleted once sent. Operational machinery like `due_work`; "
         "the facts themselves are in `user_memories`, which the archive carries."
     ),
+    "call_exposures": (
+        "The 31-day cost ceiling's record of provider calls still in flight (§32.108): a row "
+        "lives for the length of one call and says only the most that call could cost. What "
+        "the call did cost is the student's record, in `ledger_lines`."
+    ),
     "balance_movements": (
         "§4.4's economic outbox (`eulen.accounts.movements`): the queue that carries an effect "
         "into the live balances, not the record of what was held and charged. That record is "

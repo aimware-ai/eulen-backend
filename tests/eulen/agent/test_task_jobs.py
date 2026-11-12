@@ -134,9 +134,11 @@ class _Firecrawl:
     `test_monitoring.py` uses. Firecrawl is a vendor SDK with its own transport; the
     extraction, fingerprinting and every decision after the fetch are the real code."""
 
-    def __init__(self, page: ScrapedPage | None) -> None:
+    def __init__(self, page: ScrapedPage | None, *, unanswered: int = 0) -> None:
         self.page = page
         self.fetched: list[str] = []
+        self.unanswered = unanswered
+        """Attempts reported as sent and never answered before the page is returned."""
 
     @property
     def is_configured(self) -> bool:
@@ -147,8 +149,16 @@ class _Firecrawl:
         """What a check's hold is sized at: the page and four PDF pages."""
         return 5
 
-    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+    async def scrape(
+        self,
+        url: str,
+        *,
+        track_changes: bool = False,
+        unconfirmed: Callable[[], None] = lambda: None,
+    ) -> ScrapedPage | None:
         self.fetched.append(url)
+        for _ in range(self.unanswered):
+            unconfirmed()
         return self.page
 
 
@@ -341,7 +351,7 @@ async def _student(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
     user_id = await signed_in_fresh(api, identity, TOKEN)
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.MAX)
     return user_id
 
 
@@ -472,7 +482,7 @@ async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking
     occurrence is scheduled exactly as it would have been, so a re-upgrade resumes on time."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
 
     outcome = await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None)))
 
@@ -512,7 +522,7 @@ async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
         deadline_at=deadline.isoformat(),
     )
     preserved = (await _task_row(agent, task_id)).next_run_at
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
 
     outcome = await _run_next(agent, task_id, _collaborators(agent))
 
@@ -530,7 +540,7 @@ async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
         assert rearmed is not None and rearmed.kind == tasks.RUN_SCHEDULED_TASK
 
     # Re-upgrade: the preserved occurrence runs, and a one-shot task then ends.
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.MAX)
     provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
     assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
 
@@ -1633,6 +1643,34 @@ async def test_a_check_that_finds_nothing_new_is_charged_exactly_one_scrape(
     assert established_line.attribution is Attribution.PLATFORM
 
 
+async def test_an_unanswered_scrape_attempt_is_eulens_estimate_beside_the_charge(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+) -> None:
+    """§32.110: Firecrawl may have finished and billed it. It is on the ledger at the scrape's
+    bound, as Eulen's, and the student is charged the answered scrape and nothing more."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    collaborators = _collaborators(
+        agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE), unanswered=1), priced
+    )
+    await _baseline(agent, task_id, collaborators)
+
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    [_, silent] = await _actions(agent, user_id)
+    assert silent.status is LedgerStatus.SETTLED
+    assert silent.charged_credits == _scrape_credits(priced)
+    lines = await _lines(agent, silent.reservation_id)
+    [estimate] = [line for line in lines if line.estimated]
+    assert estimate.attribution is Attribution.PLATFORM
+    assert estimate.cause is AbsorbedCause.FAILED_ACTION
+    assert estimate.credits == _scrape_credits(priced, 5)
+
+
 @pytest.mark.parametrize(
     ("page", "reason"),
     [
@@ -1700,7 +1738,9 @@ async def test_a_check_is_not_run_once_the_absorbed_budget_cannot_cover_it(
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
     exhausted = CreditService(
-        agent.settings.model_copy(update={"absorbed_budget_fraction": 0.0}),
+        agent.settings.model_copy(
+            update={"absorbed_budget_fraction": 0.0, "absorbed_budget_floor_credits": 0.0}
+        ),
         BucketEngine(redis),
         agent.credits.stream,
         database=agent.database,

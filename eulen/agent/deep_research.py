@@ -82,7 +82,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
-from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
+from eulen.accounts.entitlements import (
+    DeepResearchAccess,
+    effective_tier,
+    entitlements_for,
+    permits,
+)
 from eulen.accounts.ledger import (
     ComputePurpose,
     ModelCall,
@@ -92,9 +97,9 @@ from eulen.accounts.ledger import (
     reservation_for,
 )
 from eulen.accounts.metering import AbsorbedCause, Action
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
-from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
 from eulen.agent import research_tools, runs
@@ -132,14 +137,14 @@ from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import (
     HoldExhaustedError,
-    ceiling_bound,
-    request_bound,
+    predicted_cost,
+    request_prediction,
 )
 from eulen.inference.metered import (
     Turn as MeteredTurn,
 )
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
@@ -218,7 +223,14 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
     )
 
 
-async def _mach_runs_in_window(
+def deep_research_run_cap(settings: AppSettings, tier: Tier) -> int:
+    """How many Deep Research runs a `LIMITED` tier may start per rolling 5 days (§12.4)."""
+    if tier is Tier.PRO:
+        return settings.deep_research_pro_run_cap_per_5d
+    return settings.deep_research_plus_run_cap_per_5d
+
+
+async def _plus_runs_in_window(
     session: AsyncSession, user_id: uuid.UUID, *, since: datetime
 ) -> int:
     """How many Deep Research runs this student has started in the trailing window
@@ -228,7 +240,7 @@ async def _mach_runs_in_window(
     2026-10-13). The allowance is for the capability the student actually drew on; a run they
     never received a report from because Eulen could not deliver one — a provider failure, an
     internal error, a hold closed under it, a checkpoint it could not resume from — must not burn
-    their single Mach slot, and excluding it here *is* the refund, atomically: the run's terminal
+    their single Plus slot, and excluding it here *is* the refund, atomically: the run's terminal
     `failed` state and this count are the same row read at different times, so there is no
     separate credit to return and no window in which the two disagree. A run the student
     **cancelled** counts, because that is the student's own choice to have drawn on it (§12.3
@@ -252,7 +264,8 @@ async def _mach_runs_in_window(
 def _planning_request(
     language: Language,
     query: str,
-    dial: ReasoningTemperature,
+    dial: str,
+    levels: ReasoningLevels,
     context: Sequence[WireMessage] = (),
 ) -> InferenceRequest:
     """The plan call, with the thread's conversation ahead of the query where the run carries
@@ -265,28 +278,33 @@ def _planning_request(
             WireMessage.user(PLANNING_INSTRUCTION),
         ),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial, levels),
     )
 
 
 def synthesis_reserve(
     metering: CreditService,
     client: InferenceClient,
-    dial: ReasoningTemperature,
+    dial: str,
     at: datetime,
 ) -> Decimal:
     """What a run keeps aside for its report from the first step (§12.3).
 
-    The synthesis at its hard bound: its whole input at the context budget and its full
-    output cap. A real synthesis reads the run's transcript and the passages it gathered —
-    at most `deep_research_search_result_budget` of them — so the budget is a ceiling it
-    never approaches, and the difference is refunded when the run settles.
+    The prediction of a report (§32.108): what syntheses have measurably read and written. Its
+    prompt does not exist yet, so its size is the measured one, and only where nothing was
+    measured the context budget — a ceiling a real synthesis never approaches, since it reads
+    at most `deep_research_search_result_budget` passages. Refunded when the run settles.
     """
-    return ceiling_bound(
+    effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels)
+    measured = metering.predicted_input(Purpose.DEEP_RESEARCH_SYNTHESIS.value, effort, at)
+    return predicted_cost(
         metering,
         client,
-        input_tokens=metering.settings.context_budget_tokens,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+        input_tokens=(
+            measured if measured is not None else metering.settings.context_budget_tokens
+        ),
+        purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
+        effort=effort,
         at=at,
     )
 
@@ -297,7 +315,7 @@ def opening_hold(
     *,
     language: Language,
     query: str,
-    dial: ReasoningTemperature,
+    dial: str,
     at: datetime,
     context: Sequence[WireMessage] = (),
 ) -> Decimal:
@@ -309,7 +327,9 @@ def opening_hold(
     thread's conversation, where one travels with the run, is part of what the plan reads and
     so part of what the hold must cover.
     """
-    plan = request_bound(metering, client, _planning_request(language, query, dial, context), at)
+    plan = request_prediction(
+        metering, client, _planning_request(language, query, dial, client.levels, context), at
+    )
     return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
 
 
@@ -332,7 +352,7 @@ async def start(
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
 
     Refuses in this order, each a distinct honest reason (§26.3): unconfirmed, then
-    not entitled, then Mach's own rolling allowance, then the general pool's own
+    not entitled, then Plus's own rolling allowance, then the general pool's own
     admission. Nothing expensive happens before the last of these — the hold is the
     first thing that can cost anything.
 
@@ -356,7 +376,7 @@ async def start(
         # The student's own row, locked before the key is looked up, so two retries that arrive
         # at once serialise: the second waits for the first's run to commit and finds it, rather
         # than both missing it and racing the unique constraint to a `500`. The same lock the
-        # Mach allowance takes below; re-taking it in one transaction is free.
+        # Plus allowance takes below; re-taking it in one transaction is free.
         await lock_account(session, user.id)
         existing = await session.scalar(
             select(DeepResearchRun).where(
@@ -373,7 +393,7 @@ async def start(
         raise errors.not_entitled()
 
     if entitlements.deep_research is DeepResearchAccess.LIMITED:
-        # Serialise this student's Mach admissions for the rest of the transaction, so the
+        # Serialise this student's Plus admissions for the rest of the transaction, so the
         # count and the insert it permits are one decision: two concurrent starts would
         # otherwise both read room for the single run and both take it. This is the caller's
         # own transaction, and the row it locks is the student's — the admission itself
@@ -381,10 +401,9 @@ async def start(
         # hold the row a caller's transaction is already waiting to commit.
         await lock_account(session, user.id)
         window_start = moment - timedelta(days=5)
-        if (
-            await _mach_runs_in_window(session, user.id, since=window_start)
-            >= settings.deep_research_mach_run_cap_per_5d
-        ):
+        if await _plus_runs_in_window(
+            session, user.id, since=window_start
+        ) >= deep_research_run_cap(settings, effective_tier(subscription)):
             raise errors.deep_research_allowance_exhausted()
 
     # The thread's own recent messages, region C and nothing else — part of what the plan reads
@@ -403,7 +422,7 @@ async def start(
             client,
             language=user.preferred_language,
             query=query,
-            dial=user.reasoning_default,
+            dial=client.levels.resolve(user.reasoning_default),
             at=moment,
             context=context,
         ),
@@ -420,7 +439,7 @@ async def start(
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
         checkpoint=RunCheckpoint(
-            dial=user.reasoning_default.value,
+            dial=client.levels.resolve(user.reasoning_default),
             language=user.preferred_language.value,
             context=list(context),
             origin=origin,
@@ -530,7 +549,7 @@ class _Claimed:
     language: Language
     university_id: uuid.UUID | None
     major_id: uuid.UUID | None
-    dial: ReasoningTemperature
+    dial: str
     shared: bool
     subscription: Subscription
     reservation: Reservation
@@ -613,7 +632,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             run.status = DeepResearchStatus.RUNNING
             run.started_at = run.started_at or now
             if checkpoint.dial is None:
-                checkpoint.dial = user.reasoning_default.value
+                checkpoint.dial = collaborators.client.levels.resolve(user.reasoning_default)
                 checkpoint.language = user.preferred_language.value
                 run.checkpoint = checkpoint.to_json()
             thread = await session.get(Thread, run.thread_id)
@@ -627,7 +646,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 language=Language(checkpoint.language or user.preferred_language.value),
                 university_id=user.university_id,
                 major_id=user.major_id,
-                dial=ReasoningTemperature(checkpoint.dial),
+                dial=collaborators.client.levels.resolve(checkpoint.dial),
                 # Read as the run starts rather than when it was requested: a report lands
                 # where the thread is *now*, so a thread shared since the request is a
                 # group's report (§16.5).
@@ -912,7 +931,11 @@ class _Execution:
     async def _plan_run(self) -> None:
         await self.guard.check()
         request = _planning_request(
-            self.claimed.language, self.claimed.query, self.dial, self.checkpoint.context
+            self.claimed.language,
+            self.claimed.query,
+            self.dial,
+            self.c.client.levels,
+            self.checkpoint.context,
         )
         try:
             planned = await self.turn.parse(request, DeepResearchPlan)
@@ -1095,7 +1118,7 @@ class _Execution:
                     self.turn,
                     messages=(*self.prefix, *checkpoint.transcript, instruction),
                     purpose=Purpose.DEEP_RESEARCH_ROUND,
-                    effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial),
+                    effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial, self.c.client.levels),
                     tools=self.tools,
                     call_ceiling=self.budget.calls_remaining,
                     default_timeout_seconds=self.settings.tool_call_timeout_seconds,
@@ -1184,7 +1207,7 @@ class _Execution:
             else SYNTHESIS_INSTRUCTION
         )
         base = (*self.prefix, WireMessage.user(f"{body}\n\n{instruction}"))
-        effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial)
+        effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial, self.c.client.levels)
 
         if checkpoint.draft is None:
             await self.guard.check()
@@ -1318,6 +1341,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
                 message_id = message.id
@@ -1378,6 +1402,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
                 report_back = await _report_origin(session, self.checkpoint.origin, "failed", None)

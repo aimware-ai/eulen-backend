@@ -25,13 +25,14 @@ import logging
 from datetime import UTC, datetime
 from zoneinfo import available_timezones
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from eulen.accounts import errors
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.entitlements import permits_reasoning
 from eulen.accounts.models import Language, Role, User
+from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.schemas import (
     MeResponse,
     PreferencesPatch,
@@ -69,7 +70,7 @@ def is_known_timezone(name: str) -> bool:
     return name in available_timezones()
 
 
-async def _me(database: Database, user: User) -> MeResponse:
+async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResponse:
     """Render one account in its own language.
 
     The reference names are read here rather than carried on the user object, because
@@ -96,7 +97,7 @@ async def _me(database: Database, user: User) -> MeResponse:
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
-        reasoning_default=user.reasoning_default,
+        reasoning_default=levels.resolve(user.reasoning_default),
         timezone=user.timezone,
         created_at=user.created_at,
     )
@@ -128,7 +129,8 @@ async def read_me(request: Request, principal: PrincipalDep) -> MeResponse:
     is driven by absence, not by a server-side completion flag, because the product has
     no such concept (§32.24).
     """
-    return await _me(runtime_of(request).database, principal.user)
+    runtime = runtime_of(request)
+    return await _me(runtime.database, principal.user, reasoning_levels(runtime.settings))
 
 
 @router.patch("/me/profile", summary="Update the optional profile")
@@ -156,7 +158,8 @@ async def update_profile(
     signals: tuple[SignalResponse, ...] = ()
     if signal is not None:
         signals = (SignalResponse(name=CONTEXT_CHANGED_SIGNAL, message=signal),)
-    return ProfileResponse(me=await _me(database, merged), signals=signals)
+    levels = reasoning_levels(runtime_of(request).settings)
+    return ProfileResponse(me=await _me(database, merged, levels), signals=signals)
 
 
 @router.patch("/me/preferences", summary="Update preferences")
@@ -166,14 +169,15 @@ async def update_preferences(
     """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, and
     §10.9's web-search toggle.
 
-    **The reasoning gate is enforced here, not rendered here.** On Idle, High is visible
-    but locked (§9.5): `GET /v1/capabilities` publishes the ceiling so a client can show
-    the lock honestly, and this route refuses the parameter if it arrives anyway —
-    because a gate a client is trusted to apply is not a gate (§5.3).
+    **The reasoning gate is enforced here, not rendered here.** On Idle, the most intensive
+    level is visible but locked (§9.5): `GET /v1/capabilities` publishes the permitted levels so
+    a client can show the lock honestly, and this route refuses the parameter if it arrives
+    anyway — because a gate a client is trusted to apply is not a gate (§5.3). A level the
+    served model does not accept is refused as invalid before the tier is asked.
 
-    Refused rather than silently downgraded to Medium. A student who asked for High and
-    was quietly given something else would have a setting that lies to them, which is a
-    worse outcome than a refusal that names the reason.
+    Refused rather than silently downgraded. A student who asked for one level and was quietly
+    given another would have a setting that lies to them, which is a worse outcome than a
+    refusal that names the reason.
 
     **`web_search_enabled` is checked against nothing, and that is correct.** Web search is
     on every tier (`EULEN_UX_BLUEPRINT.md` §10.2); §18.2's separate quota is what differs,
@@ -182,10 +186,19 @@ async def update_preferences(
     refusing it because their quota is spent would make a preference expire — a setting that
     silently reverts is the same lie as one that is silently downgraded.
     """
-    if patch.reasoning_default is not None and not permits_reasoning(
-        principal.entitlements.capabilities, patch.reasoning_default
-    ):
-        raise errors.not_entitled()
+    levels = reasoning_levels(runtime_of(request).settings)
+    if patch.reasoning_default is not None:
+        if patch.reasoning_default not in levels.levels:
+            # Not a level the served model accepts: refused as the request's own validation
+            # failure, never mapped onto a neighbour (`accounts.reasoning`).
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"reasoning_default must be one of {list(levels.levels)}.",
+            )
+        if not permits_reasoning(
+            principal.entitlements.capabilities, patch.reasoning_default, levels
+        ):
+            raise errors.not_entitled()
     if patch.timezone is not None and not is_known_timezone(patch.timezone):
         raise errors.invalid_scope(f"{patch.timezone!r} is not a known IANA timezone.")
 
@@ -202,7 +215,7 @@ async def update_preferences(
         )
         session.expunge(merged)
 
-    return await _me(database, merged)
+    return await _me(database, merged, levels)
 
 
 @router.delete(

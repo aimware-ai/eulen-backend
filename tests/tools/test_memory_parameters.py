@@ -62,13 +62,22 @@ def test_no_stale_fact_is_left_for_the_judge_to_retire() -> None:
     assert not hasattr(service, "NAMED_LIMIT") and not hasattr(service, "named")
 
 
+AUTHORIZED_EMBEDDING_REPLACEMENT = {"Qwen/Qwen3-Embedding-0.6B": "qwen/qwen3-embedding-4b"}
+"""The embedding model the memory decision measured, and the one the founder put in its place
+(2026-11-07): the measured model is not served by the model gateway. The decision record does not
+cover the replacement — its re-measurement is owed — and any other change still fails."""
+
+
 def test_the_configured_embedding_model_is_the_one_decided() -> None:
-    """The committed serving configuration names the shipped model, called as it was measured:
-    plain text on both sides, so no query instruction exists anywhere in the product."""
+    """The committed serving configuration names the shipped model (or its one authorized
+    replacement), called as it was measured: plain text on both sides, so no query instruction
+    exists anywhere in the product."""
     shipped = DECISIONS["embedding"]["shipped"]
     declared = economics_calibration.declared_configuration()
 
-    assert declared["embedding_model"] == shipped["model"]
+    assert declared["embedding_model"] == shipped["model"] or (
+        AUTHORIZED_EMBEDDING_REPLACEMENT.get(shipped["model"]) == declared["embedding_model"]
+    )
     assert shipped["query_prefix"] == "" and shipped["document_prefix"] == ""
     assert DECISIONS["embedding"]["dimensions"] == EMBEDDING_DIMENSIONS
     assert DECISIONS["corpus"]["regression"] is False

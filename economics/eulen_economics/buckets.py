@@ -78,9 +78,7 @@ class TokenBucket:
         elapsed = now - self._last_refill
         if elapsed <= 0:
             return
-        self._balance = min(
-            self.capacity, self._balance + elapsed * self.refill_rate_per_second
-        )
+        self._balance = min(self.capacity, self._balance + elapsed * self.refill_rate_per_second)
         self._last_refill = now
 
     def can_afford(self, cost: float) -> bool:
@@ -184,9 +182,7 @@ class UserBucketAccount:
     def pool(self, pool: Pool) -> PoolBuckets:
         return self.web_search if pool is Pool.WEB_SEARCH else self.general
 
-    def try_spend(
-        self, now: float, cost: float, pool: Pool = Pool.GENERAL
-    ) -> SpendResult:
+    def try_spend(self, now: float, cost: float, pool: Pool = Pool.GENERAL) -> SpendResult:
         buckets = self.pool(pool)
         buckets.refill(now)
 

@@ -13,6 +13,11 @@ written by `tools.economics_calibration derive`). Holds are priced from it at th
 they are taken, so a price change moves every hold with no re-measurement — and a *model*
 change, whose token behaviour is genuinely different, needs a new record.
 
+**A hold is not a bound, and the 31-day ceiling never reads one** (§32.108). What a call can
+cost at worst is checked as it leaves, on its real prompt (`CreditService.open_call`). So every
+hold here can be a prediction, including the calls that hold no calibration of a whole turn:
+`predicted_output` reads what calls of the same purpose and level have written.
+
 **A model with no calibration is not refused; it is held conservatively.** Pricing is what
 the product cannot run without (`eulen.accounts.pricing.readiness`); a calibration only makes holds
 tighter. Without one, a turn holds the sum of every call it can make at its hard bound
@@ -22,12 +27,12 @@ small balance from starting a turn they could afford. The process therefore says
 starts beside such a model (`eulen.accounts.credits`), because nothing else would: a hold at its
 hard bound never overruns, so §25.3's overrun rate cannot notice it.
 
-**A record belongs to a configuration, not only to a model.** What a turn costs is decided by
-more than the model's name: the context budget, the output bounds, the ladder, the retrieval
-models and the modules that author or size what is sent. A record therefore carries the
-`inputs` it was measured under — `serving_configuration`'s settings and a digest of every
-declared model-visible module — and a change to any of them makes the record a description of
-a turn the product no longer sends. Three things read that:
+**A record belongs to a configuration, not only to a model.** What a turn costs is decided by more
+than the model's name: the context budget, the output bounds, the reasoning levels, the retrieval
+models and the modules that author or size what is sent. A record therefore carries the `inputs` it
+was measured under — `serving_configuration`'s settings and a digest of every declared model-visible
+module — and a change to any of them makes the record a description of a turn the product no longer
+sends. Three things read that:
 
 - `tools.economics_calibration measure` records the inputs it ran under, and `derive` copies
   them into the record, so the evidence names its own configuration (`revision` in `measure.json`).
@@ -51,13 +56,15 @@ from pathlib import Path
 from typing import Any, Final
 
 from config.base import AppSettings
-from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice
 from eulen.accounts.pricing.units import charge_credits, hold_credits
-from eulen.accounts.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
+from eulen.accounts.reasoning import reasoning_levels
 
 CALIBRATION_DIRECTORY: Final = Path(__file__).with_name("calibration")
+CALL_SHAPES_DIRECTORY: Final = Path(__file__).with_name("call_shapes")
+"""What each kind of call measured, for the predictions that have no whole-turn record to read
+(§32.108): one file per model, written by `tools.reservation_evidence derive`."""
 
 CALIBRATION_SCHEMA: Final = 1
 """The record's format.
@@ -75,10 +82,7 @@ and this is not one.
 
 COST_SETTINGS: Final[tuple[str, ...]] = (
     "context_budget_tokens",
-    "inference_max_output_tokens_low",
-    "inference_max_output_tokens_medium",
-    "inference_max_output_tokens_high",
-    "inference_max_output_tokens_max",
+    "inference_max_output_tokens",
     "inference_max_output_tokens_router",
     "inference_attachment_byte_budget",
     "retrieval_top_k",
@@ -105,13 +109,22 @@ exists on `AppSettings`, so a rename fails the build instead of quietly dropping
 of the comparison.
 """
 
-HOLD_QUANTILE: Final = Decimal("0.95")
-"""The share of measured turns a hold covers without an overrun."""
+HOLD_QUANTILE: Final = Decimal("0.97")
+"""The share of measured work a hold is drawn at, so that no more than one turn in twenty the
+hold has not seen costs more than it (§32.109).
+
+**Measured, not assumed.** Holding out each of 18 scenarios in turn, 0.95 and 0.96 each left a level
+at 5.56% of its turns over the hold, and 0.97 left every level at 2.78%
+(`eval/reservations/hold_validation.json`). The rank is the conformal one (`held_quantile`), because
+a sample's nearest-rank percentile is exceeded by more than its share of what comes after it."""
+
+CHAT_PURPOSE: Final = "chat"
+"""The purpose whose measurements stand in for one no record measured (§32.108)."""
 
 TURN_AUXILIARY_CALLS: Final = 3
-"""The internal-rung calls one turn can make besides its answer when no calibration says
+"""The internal-level calls one turn can make besides its answer when no calibration says
 otherwise: the router before it, the memory judge and the title after it (§11.3, §9.5).
-Compaction runs at the student's dial and is bounded with the answer."""
+Compaction runs at the student's level and is bounded with the answer."""
 
 POST_TURN_CALLS: Final = 4
 """The calls a turn's retention covers (§11.3): the memory judge, the title, the message
@@ -167,9 +180,10 @@ class Calibration:
     `divergences` against a running deployment, and by the suite against this product.
     """
 
-    turns: Mapping[ReasoningTemperature, tuple[TokenShape, ...]]
+    turns: Mapping[str, tuple[TokenShape, ...]]
     """Every call a turn made — answer, router, memory judge, title, memory embeddings —
-    summed per turn."""
+    summed per turn, keyed by the reasoning level the turn was sent at. A level the record
+    did not measure has no entry, and a turn at it is held at its hard bounds."""
 
     post_turn: tuple[TokenShape, ...]
     """The work each turn's retention pays for — the memory judge, the title and the memory
@@ -221,12 +235,9 @@ def parse_calibration(document: Mapping[str, object]) -> Calibration:
     if not all(isinstance(value, str) and value for value in (provider, model, tier)):
         raise CalibrationError("A calibration record names its provider, model and tier.")
     turns_raw = document.get("turns")
-    if not isinstance(turns_raw, dict):
-        raise CalibrationError("A calibration record carries `turns` by dial.")
-    turns = {
-        dial: _shapes(turns_raw.get(dial.value), f"turns.{dial.value}")
-        for dial in ReasoningTemperature
-    }
+    if not isinstance(turns_raw, dict) or not turns_raw:
+        raise CalibrationError("A calibration record carries `turns` by reasoning level.")
+    turns = {str(level): _shapes(shapes, f"turns.{level}") for level, shapes in turns_raw.items()}
     measured_on, evidence = document.get("measured_on"), document.get("evidence")
     if not isinstance(measured_on, str) or not isinstance(evidence, str):
         raise CalibrationError("A calibration record states when and from what it was measured.")
@@ -252,9 +263,7 @@ def parse_calibration(document: Mapping[str, object]) -> Calibration:
     )
 
 
-@cache
-def calibration_for(key: ModelKey) -> Calibration | None:
-    """`key`'s shipped calibration, or `None` where it has none."""
+def _read_record(key: ModelKey) -> Calibration | None:
     path = calibration_path(key)
     if not path.exists():
         return None
@@ -264,16 +273,121 @@ def calibration_for(key: ModelKey) -> Calibration | None:
     return calibration
 
 
-def _ladder() -> tuple[str, Mapping[ReasoningTemperature, str]]:
-    """The internal rung's wire effort, and each dial's (§9.5, §32.34).
+@cache
+def calibration_for(key: ModelKey) -> Calibration | None:
+    """`key`'s shipped calibration, or `None`."""
+    return _read_record(key)
 
-    Read from `eulen.accounts.reasoning`, the one home of the founder-decided mapping,
-    rather than restated here: a second table would be a second place the mapping lives,
-    and the day the two disagree is the day a student's setting means something other than
-    what the ladder says. The *strings* are what this returns because a calibration record
-    fingerprints the wire values.
+
+@dataclass(frozen=True, slots=True)
+class CallShapes:
+    """One model's measured calls, by purpose and reasoning level (§32.108).
+
+    Tokens, never dollars, for `Calibration`'s reason. `*` under a purpose is every level
+    pooled: a purpose whose calls were not recorded with their level, or that is only ever
+    sent at one.
     """
-    return INTERNAL_EFFORT.value, {dial: effort.value for dial, effort in WIRE_EFFORT.items()}
+
+    key: ModelKey
+    measured_on: str
+    evidence: tuple[str, ...]
+    output_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
+    input_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
+    sessions: Mapping[str, Mapping[str, tuple[TokenShape, ...]]]
+    """Whole runs of a multi-call action, by action and level: what its calls read and wrote
+    together. One 95th percentile of the whole is a prediction; a sum of each call's own 95th
+    percentile is what no session has ever cost, since its calls do not all run long at once."""
+
+
+def _session_table(raw: object, where: str) -> dict[str, dict[str, tuple[TokenShape, ...]]]:
+    if not isinstance(raw, dict):
+        raise CalibrationError(f"{where} must map an action to its levels.")
+    table: dict[str, dict[str, tuple[TokenShape, ...]]] = {}
+    for action, levels in raw.items():
+        if not isinstance(levels, dict) or not levels:
+            raise CalibrationError(f"{where}.{action} must map a level to its sessions.")
+        table[str(action)] = {
+            str(level): _shapes(sessions, f"{where}.{action}.{level}")
+            for level, sessions in levels.items()
+        }
+    return table
+
+
+def _token_table(raw: object, where: str) -> dict[str, dict[str, tuple[int, ...]]]:
+    if not isinstance(raw, dict):
+        raise CalibrationError(f"{where} must map a purpose to its levels.")
+    table: dict[str, dict[str, tuple[int, ...]]] = {}
+    for purpose, levels in raw.items():
+        if not isinstance(levels, dict):
+            raise CalibrationError(f"{where}.{purpose} must map a level to its token counts.")
+        table[str(purpose)] = {}
+        for level, counts in levels.items():
+            if (
+                not isinstance(counts, list)
+                or not counts
+                or not all(isinstance(count, int) and count >= 0 for count in counts)
+            ):
+                raise CalibrationError(f"{where}.{purpose}.{level} must be non-empty counts.")
+            table[str(purpose)][str(level)] = tuple(counts)
+    return table
+
+
+def parse_call_shapes(document: Mapping[str, object]) -> CallShapes:
+    if document.get("schema") != CALIBRATION_SCHEMA:
+        raise CalibrationError(f"Call shapes schema {document.get('schema')!r} is not supported.")
+    evidence = document.get("evidence")
+    measured_on = document.get("measured_on")
+    if not isinstance(measured_on, str) or not isinstance(evidence, list):
+        raise CalibrationError("A call-shape record states when and from what it was measured.")
+    return CallShapes(
+        key=ModelKey(
+            provider=str(document.get("provider")),
+            model=str(document.get("model")),
+            service_tier=str(document.get("service_tier")),
+        ),
+        measured_on=measured_on,
+        evidence=tuple(str(item) for item in evidence),
+        output_tokens=_token_table(document.get("output_tokens"), "output_tokens"),
+        input_tokens=_token_table(document.get("input_tokens"), "input_tokens"),
+        sessions=_session_table(document.get("sessions", {}), "sessions"),
+    )
+
+
+def call_shapes_path(key: ModelKey) -> Path:
+    """Where `key`'s measured calls live, named as its calibration record is."""
+    return (
+        CALL_SHAPES_DIRECTORY
+        / key.provider
+        / key.service_tier
+        / f"{key.model.replace('/', '--')}.json"
+    )
+
+
+def _read_call_shapes(key: ModelKey) -> CallShapes | None:
+    path = call_shapes_path(key)
+    if not path.exists():
+        return None
+    shapes = parse_call_shapes(json.loads(path.read_text(encoding="utf-8")))
+    if shapes.key != key:
+        raise CalibrationError(f"{path} describes {shapes.key}, not {key}.")
+    return shapes
+
+
+@cache
+def call_shapes_for(key: ModelKey) -> CallShapes | None:
+    """`key`'s measured calls, or `None`."""
+    return _read_call_shapes(key)
+
+
+def _shape(
+    table: Mapping[str, Mapping[str, tuple[int, ...]]], purpose: str, level: str
+) -> tuple[int, ...] | None:
+    levels = table.get(purpose)
+    return None if levels is None else levels.get(level, levels.get("*"))
+
+
+def _token_quantile(counts: Sequence[int]) -> int:
+    return int(held_quantile([Decimal(count) for count in counts]))
 
 
 def serving_configuration(settings: AppSettings) -> dict[str, Any]:
@@ -287,12 +401,12 @@ def serving_configuration(settings: AppSettings) -> dict[str, Any]:
     Key order is fixed by this function and preserved by `json.dumps`, so two runs of the
     same configuration serialise to the same bytes.
     """
-    internal, wire = _ladder()
+    levels = reasoning_levels(settings)
     return {
         "provider": settings.inference_provider,
         "model": settings.inference_model,
         "service_tier": settings.inference_service_tier,
-        "ladder": {"internal": internal, **{dial.value: effort for dial, effort in wire.items()}},
+        "reasoning_levels": {"levels": list(levels.levels), "internal": levels.internal},
         **{name: getattr(settings, name) for name in COST_SETTINGS},
     }
 
@@ -341,26 +455,40 @@ def quantile(values: Sequence[Decimal], share: Decimal) -> Decimal:
     return ordered[max(rank, 1) - 1]
 
 
+def held_quantile(values: Sequence[Decimal], share: Decimal = HOLD_QUANTILE) -> Decimal:
+    """The value a prediction from `values` should hold to cover `share` of what comes next.
+
+    The `(n + 1) * share`-th smallest, the rank that gives at least `share` coverage of one more
+    draw from the same distribution. A sample too small to have that rank holds its largest.
+    """
+    if not values:
+        raise ValueError("A quantile of nothing is undefined.")
+    ordered = sorted(values)
+    rank = math.ceil((len(ordered) + 1) * share)
+    return ordered[min(rank, len(ordered)) - 1]
+
+
 class HoldPolicy:
     """Holds, priced at the instant they are taken (§18.5)."""
 
     def __init__(self, settings: AppSettings) -> None:
         self._settings = settings
 
-    def turn_usd(
-        self, price: ModelPrice, dial: ReasoningTemperature, calibration: Calibration | None
-    ) -> Decimal:
-        """The predicted cost a turn at `dial` holds, in dollars."""
-        if calibration is not None:
-            return quantile(
-                [shape.cost_usd(price) for shape in calibration.turns[dial]], HOLD_QUANTILE
-            )
-        internal, wire = _ladder()
+    def turn_usd(self, price: ModelPrice, level: str, calibration: Calibration | None) -> Decimal:
+        """The predicted cost a turn at reasoning `level` holds, in dollars.
+
+        A record that measured `level` predicts it; otherwise the turn holds every call it can
+        make at its hard bound — including when the record is for this model but measured a
+        different set of levels, because a level it never saw has no measurement to stand on.
+        """
+        if calibration is not None and level in calibration.turns:
+            return held_quantile([shape.cost_usd(price) for shape in calibration.turns[level]])
+        internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens
         answer = call_bound_usd(
             price,
             estimated_input_tokens=budget,
-            max_output_tokens=output_cap(self._settings, wire[dial]),
+            max_output_tokens=output_cap(self._settings, level),
         )
         auxiliary = call_bound_usd(
             price,
@@ -372,10 +500,8 @@ class HoldPolicy:
     def retention_usd(self, price: ModelPrice, calibration: Calibration | None) -> Decimal:
         """What a settled turn keeps back for its post-turn work, in dollars."""
         if calibration is not None:
-            return quantile(
-                [shape.cost_usd(price) for shape in calibration.post_turn], HOLD_QUANTILE
-            )
-        internal, _ = _ladder()
+            return held_quantile([shape.cost_usd(price) for shape in calibration.post_turn])
+        internal = reasoning_levels(self._settings).internal
         return (
             call_bound_usd(
                 price,
@@ -385,38 +511,76 @@ class HoldPolicy:
             * POST_TURN_CALLS
         )
 
-    def turn(self, price: ModelPrice, dial: ReasoningTemperature) -> Decimal:
+    def turn(self, price: ModelPrice, level: str) -> Decimal:
         """A turn's hold in whole credits."""
-        return hold_credits(self.turn_usd(price, dial, calibration_for(price.key)))
+        return hold_credits(self.turn_usd(price, level, calibration_for(price.key)))
 
     def retention(self, price: ModelPrice) -> Decimal:
         """A turn's post-turn retention in whole credits."""
         return hold_credits(self.retention_usd(price, calibration_for(price.key)))
 
-    def typical_turn(self, price: ModelPrice, dial: ReasoningTemperature) -> Decimal | None:
-        """The median measured turn at `dial`, in credits — what a student is told a turn
-        usually costs (§18.8) — or `None` where the model has no calibration to say."""
+    def predicted_output(self, price: ModelPrice, purpose: str, level: str, *, cap: int) -> int:
+        """The output a `purpose` call at `level` is predicted to write: the 95th percentile of
+        those measured, never above the `cap` it is sent with (§32.108).
+
+        A purpose no record measured is predicted from a chat answer at the same level, the
+        nearest thing that was. A model with no record at all holds its `cap`: larger, and
+        refunded all the same, as a turn with no calibration is held at its hard bounds.
+        """
+        shapes = call_shapes_for(price.key)
+        if shapes is None:
+            return cap
+        counts = _shape(shapes.output_tokens, purpose, level)
+        if counts is None:
+            counts = _shape(shapes.output_tokens, CHAT_PURPOSE, level)
+        return cap if counts is None else min(cap, _token_quantile(counts))
+
+    def predicted_input(self, price: ModelPrice, purpose: str, level: str) -> int | None:
+        """The prompt a `purpose` call is predicted to send, for a call whose prompt does not
+        exist yet — a report's synthesis, at the moment its run opens — or `None`."""
+        shapes = call_shapes_for(price.key)
+        counts = None if shapes is None else _shape(shapes.input_tokens, purpose, level)
+        return None if counts is None else _token_quantile(counts)
+
+    def predicted_session(self, price: ModelPrice, action: str, level: str) -> Decimal | None:
+        """What a whole `action` session at `level` is predicted to cost, in dollars: the 95th
+        percentile of those measured, or `None` where none was measured at that level."""
+        shapes = call_shapes_for(price.key)
+        sessions = None if shapes is None else shapes.sessions.get(action, {}).get(level)
+        if sessions is None:
+            return None
+        return held_quantile([shape.cost_usd(price) for shape in sessions])
+
+    def typical_turn(self, price: ModelPrice, level: str) -> Decimal | None:
+        """The median measured turn at `level`, in credits — what a student is told a turn
+        usually costs (§18.8) — or `None` where no calibration measured that level."""
         calibration = calibration_for(price.key)
-        if calibration is None:
+        if calibration is None or level not in calibration.turns:
             return None
         return charge_credits(
-            quantile([shape.cost_usd(price) for shape in calibration.turns[dial]], Decimal("0.5"))
+            quantile([shape.cost_usd(price) for shape in calibration.turns[level]], Decimal("0.5"))
         )
 
 
 __all__ = [
     "CALIBRATION_DIRECTORY",
+    "CALL_SHAPES_DIRECTORY",
     "COST_SETTINGS",
     "HOLD_QUANTILE",
     "Calibration",
     "CalibrationError",
+    "CallShapes",
     "HoldPolicy",
     "TokenShape",
     "calibration_for",
     "calibration_path",
+    "call_shapes_for",
+    "call_shapes_path",
     "committed_records",
     "divergences",
+    "held_quantile",
     "parse_calibration",
+    "parse_call_shapes",
     "quantile",
     "serving_configuration",
 ]

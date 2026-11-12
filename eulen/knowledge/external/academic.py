@@ -112,10 +112,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.pricing.vendors import billed_as
 from eulen.data.engine import Database
-from eulen.knowledge.charging import charge_vendor, charger
+from eulen.knowledge.charging import charge_vendor, charger, clear_vendor, conclude_vendor
 from eulen.knowledge.external import candidate_ranking, plans, query
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fusion import fuse
@@ -799,52 +799,87 @@ class AcademicSource:
     ) -> tuple[tuple[ExternalCandidate, ...], _ProviderOutcome]:
         """One pass through the gate and, if admitted, one call."""
         started = time.monotonic()
-        async with self._pacer.reserve(
-            provider.name,
-            timeout_seconds=budget,
-            background=request.background,
-            authenticated=provider.name in self._authenticated,
-        ) as decision:
-            timing.wait_ms = (timing.wait_ms or 0) + elapsed_ms(started, time.monotonic())
-            if not decision.allowed:
-                return (), _ProviderOutcome(
-                    source=policy.source,
-                    disposition=_Disposition.PACED_OUT,
-                    wait_ms=timing.wait_ms,
-                    refusal=decision.refusal,
-                )
-            called = time.monotonic()
-            try:
-                candidates = await asyncio.wait_for(
-                    provider.search(
-                        plan,
-                        policy=policy,
-                        language=request.language,
-                        limit=self._candidate_limit,
-                        timeout=budget,
-                    ),
-                    timeout=budget,
-                )
-            except TimeoutError as error:
-                # Converted inside the context manager so it is classified as Eulen's own
-                # failure rather than as a cancellation, which would neither count towards
-                # the threshold nor clear it.
-                raise _ProviderTimeoutError(provider.name, budget) from error
-            finally:
-                # Closed before the spend write below, so `call_ms` is the vendor's time and
-                # nothing of Eulen's — and set on the exception paths too, because a provider
-                # that took four seconds to fail is a slow vendor as much as one that answered.
-                timing.call_ms = (timing.call_ms or 0) + elapsed_ms(called, time.monotonic())
-            await self._record_vendor_call(provider.name, request)
-            return candidates, _ProviderOutcome(
+        clearance = await self._clearance(provider.name, request)
+        if not clearance.allowed:
+            return (), _ProviderOutcome(
                 source=policy.source,
-                disposition=_Disposition.ANSWERED,
-                wait_ms=timing.wait_ms,
-                call_ms=timing.call_ms,
+                disposition=_Disposition.PACED_OUT,
+                refusal=PacingRefusal.COST_CEILING,
             )
+        try:
+            async with self._pacer.reserve(
+                provider.name,
+                timeout_seconds=budget,
+                background=request.background,
+                authenticated=provider.name in self._authenticated,
+            ) as decision:
+                timing.wait_ms = (timing.wait_ms or 0) + elapsed_ms(started, time.monotonic())
+                if not decision.allowed:
+                    await conclude_vendor(self._credits, request, clearance, billed=False)
+                    return (), _ProviderOutcome(
+                        source=policy.source,
+                        disposition=_Disposition.PACED_OUT,
+                        wait_ms=timing.wait_ms,
+                        refusal=decision.refusal,
+                    )
+                called = time.monotonic()
+                try:
+                    candidates = await asyncio.wait_for(
+                        provider.search(
+                            plan,
+                            policy=policy,
+                            language=request.language,
+                            limit=self._candidate_limit,
+                            timeout=budget,
+                        ),
+                        timeout=budget,
+                    )
+                except TimeoutError as error:
+                    # Converted inside the context manager so it is classified as Eulen's own
+                    # failure rather than as a cancellation, which would neither count towards
+                    # the threshold nor clear it.
+                    raise _ProviderTimeoutError(provider.name, budget) from error
+                finally:
+                    # Closed before the spend write below, so `call_ms` is the vendor's time and
+                    # nothing of Eulen's — and set on the exception paths too, because a provider
+                    # that took four seconds to fail is a slow vendor as much as one that answered.
+                    timing.call_ms = (timing.call_ms or 0) + elapsed_ms(called, time.monotonic())
+                await self._record_vendor_call(provider.name, request, clearance=clearance)
+                return candidates, _ProviderOutcome(
+                    source=policy.source,
+                    disposition=_Disposition.ANSWERED,
+                    wait_ms=timing.wait_ms,
+                    call_ms=timing.call_ms,
+                )
+        except BaseException as failure:
+            # A vendor that refused a call did not bill it. Anything else, including a call
+            # abandoned mid-flight, may have been, and the student's ceiling is not told otherwise.
+            await asyncio.shield(
+                conclude_vendor(
+                    self._credits,
+                    request,
+                    clearance,
+                    billed=not isinstance(failure, ProviderRateLimitedError),
+                )
+            )
+            raise
+
+    async def _clearance(self, provider_name: str, request: SourceRequest) -> CallClearance:
+        """Whether this provider's call may leave: one it bills for is checked first (§32.108)."""
+        vendor = billed_as(provider_name)
+        if vendor is None:
+            return CallClearance(allowed=True)
+        return await clear_vendor(
+            self._credits, request, vendor=vendor, units=1, at=datetime.now(UTC)
+        )
 
     async def _record_vendor_call(
-        self, provider_name: str, request: SourceRequest, *, units: int = 1
+        self,
+        provider_name: str,
+        request: SourceRequest,
+        *,
+        units: int = 1,
+        clearance: CallClearance | None = None,
     ) -> None:
         """File a vendor's invoice line for a call that reached it (§18.9 Groups C, F).
 
@@ -872,6 +907,7 @@ class AcademicSource:
             units=units,
             at=datetime.now(UTC),
             step_key=uuid.uuid4().hex,
+            clearance=clearance,
         )
 
     async def _rank(

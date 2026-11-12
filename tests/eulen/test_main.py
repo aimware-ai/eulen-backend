@@ -209,7 +209,7 @@ def test_no_endpoint_discloses_the_model_or_the_provider(client: TestClient) -> 
     """§1, §26.3: one model, no selector, and no "powered by" line anywhere."""
     document = client.get("/openapi.json").text.lower()
 
-    for term in ("deepseek", "deepinfra", "supabase", "openai"):
+    for term in ("deepseek", "openrouter", "supabase", "openai"):
         assert term not in document
 
 

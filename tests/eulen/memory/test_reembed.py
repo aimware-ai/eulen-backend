@@ -262,7 +262,7 @@ class _Inference:
 
 def _wire_run(monkeypatch: pytest.MonkeyPatch, database: Database, embedder: Any) -> None:
     monkeypatch.setattr(reembed, "Database", lambda _settings: _Shared(database))
-    monkeypatch.setattr(reembed, "build_inference_client", lambda _settings: _Inference())
+    monkeypatch.setattr(reembed, "build_gateway_client", lambda _settings: _Inference())
     monkeypatch.setattr(reembed, "build_embedder", lambda _inference, _model: embedder)
     monkeypatch.setattr(reembed, "CreditService", _Metering)
     monkeypatch.setattr(reembed, "BucketEngine", lambda _redis: None)

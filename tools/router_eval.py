@@ -23,7 +23,7 @@ founder's follow-up (2026-10-21) measures the decision on three sets:
 
 **It drives the shipping call.** As `tools.free_stack_router` does: `TurnRunner.prepare` for the
 turn, then `TurnRunner.classify` inside the metered turn a real message opens, against a scratch
-database and the real inference route. The student is a fresh Escape account per interface
+database and the real inference route. The student is a fresh Pro account per interface
 language, so the escalation clause is sent. Each case gets a thread of its own, and a seeded
 exchange is written into it before the turn, so the router sees the history it would see in the
 product.
@@ -61,7 +61,7 @@ from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
-from eulen.accounts.metering import MESSAGE_ACTION
+from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing import catalog
 from eulen.accounts.pricing.holds import serving_configuration
@@ -164,7 +164,7 @@ async def _classify(
 ) -> dict[str, Any]:
     """One case through `prepare` and the metered `classify`, and what it cost.
 
-    **Each case is asked by a fresh Escape student of its own**, in the case's language, so
+    **Each case is asked by a fresh Pro student of its own**, in the case's language, so
     the escalation clause is sent. One student per language, asked eight cases at once,
     meets §6.4's per-account action limit (`too_many_actions`) within a minute. That would
     measure the rate limit rather than the router, and a first message from a new student
@@ -179,9 +179,7 @@ async def _classify(
         session.add(user)
         await session.flush()
         user_id = user.id
-        session.add(
-            Subscription(user_id=user_id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
-        )
+        session.add(Subscription(user_id=user_id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE))
         await session.flush()
         thread = await chat_service.create_thread(session, user_id)
         parent = None
@@ -207,7 +205,9 @@ async def _classify(
         parent=parent,
         idempotency_key=None,
     )
-    async with inference.metered.turn(subscription, action=MESSAGE_ACTION[prepared.dial]) as turn:
+    async with inference.metered.turn(
+        subscription, action=Action.REASONING_MESSAGE, reasoning_level=prepared.dial
+    ) as turn:
         started = time.monotonic()
         decision = await runner.classify(turn, prepared, subscription, _no_queue)
         latency_ms = int((time.monotonic() - started) * 1000)

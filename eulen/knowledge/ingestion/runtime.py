@@ -39,6 +39,7 @@ import httpx2
 from config.base import AppSettings
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.client import CredentialReference
+from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT
 from eulen.knowledge.ingestion.azure_ocr import (
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
     AzureDocumentIntelligenceEngine,
@@ -46,9 +47,7 @@ from eulen.knowledge.ingestion.azure_ocr import (
 from eulen.knowledge.ingestion.candidates import (
     EASYOCR_ENGINE,
     PADDLEOCR_ENGINE,
-    PADDLEOCR_VL_ENGINE,
     EasyOcrEngine,
-    HostedVlmEngine,
     PaddleOcrEngine,
 )
 from eulen.knowledge.ingestion.grobid import GrobidClient
@@ -76,7 +75,6 @@ OCR_ENGINES: Final[frozenset[str]] = frozenset(
         RAPIDOCR_ENGINE,
         EASYOCR_ENGINE,
         PADDLEOCR_ENGINE,
-        PADDLEOCR_VL_ENGINE,
     }
 )
 """Every OCR engine name this build implements (§10.3.4).
@@ -98,8 +96,8 @@ BILLED_OCR_ENGINES: Final[Mapping[str, Vendor]] = MappingProxyType(
 )
 """The OCR engines that bill per page, and the vendor each one bills as (§18.9 Group C).
 
-**One of the five, and that asymmetry is the whole reason this mapping exists.** The other
-four run on hardware the ingestion image already pays for, so their marginal cost is
+**One of the four, and that asymmetry is the whole reason this mapping exists.** The other
+three run on hardware the ingestion image already pays for, so their marginal cost is
 CPU-seconds rather than an invoice — `eval/ocr/README.md` prices them at a measured zero and
 says so. Azure Document Intelligence is the exception §10.3.4's acceptance gate deliberately
 accepted: a hosted service, billed per page, and the item §18.9 Group C calls the largest
@@ -218,15 +216,6 @@ def build_ocr_engine(settings: AppSettings) -> OcrEngine | None:
         return EasyOcrEngine(handwriting_accepted=accepted)
     if name == PADDLEOCR_ENGINE:
         return PaddleOcrEngine(handwriting_accepted=accepted)
-    if name == PADDLEOCR_VL_ENGINE:
-        return HostedVlmEngine(
-            base_url=settings.inference_base_url,
-            credential=CredentialReference(
-                entry_point="INFERENCE_API_KEY", read=lambda: settings.inference_api_key
-            ),
-            timeout_seconds=settings.inference_request_timeout_seconds,
-            handwriting_accepted=accepted,
-        )
     return RapidOcrEngine(handwriting_accepted=accepted)
 
 
@@ -260,10 +249,10 @@ def build_parsers(
         parsers[IngestionRoute.IMAGE] = OcrParser(ocr)
 
     transcription = TranscriptionEngine(
-        base_url=settings.inference_base_url,
+        base_url=settings.model_gateway_base_url,
         model=settings.transcription_model,
         credential=CredentialReference(
-            entry_point="INFERENCE_API_KEY", read=lambda: settings.inference_api_key
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT, read=lambda: settings.model_gateway_api_key
         ),
         timeout_seconds=settings.inference_request_timeout_seconds,
     )

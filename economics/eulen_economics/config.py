@@ -32,10 +32,12 @@ from pydantic import BaseModel, ConfigDict, model_validator
 class ProviderName(str, Enum):
     """Inference providers Eulen can be configured to use.
 
-    DEEPINFRA is the founder-decided, standing provider (AIMWARE_CONCEPT.md
-    Sec 4.2.1). RUNPOD is a self-hosted comparison option, NOT an active
-    plan -- Eulen does not self-host, on the strength of this package's own
-    finding that self-hosting runs ~16x more expensive per message. It
+    DEEPSEEK is the active provider: the founder retired the previous one on
+    2026-11-07 and moved the chat model to DeepSeek directly. RUNPOD is a
+    self-hosted comparison option, NOT an active plan -- Eulen does not
+    self-host, a decision made when this package found self-hosting ~16x more
+    expensive per message at the previous provider's price (at DeepSeek's peak
+    price it now computes about 3x; see the generated report). It
     remains configurable purely as general infrastructure flexibility, in
     case the provider or model is ever reevaluated for ordinary vendor
     reasons. Both must remain
@@ -44,7 +46,7 @@ class ProviderName(str, Enum):
     instance and one more enum member, not restructuring anything downstream.
     """
 
-    DEEPINFRA = "deepinfra"
+    DEEPSEEK = "deepseek"
     RUNPOD = "runpod"
 
 
@@ -94,9 +96,7 @@ class SelfHostedGpuEconomics(BaseModel):
         cost_per_token = self.gpu_hourly_cost_usd / tokens_per_hour
         return cost_per_token * 1_000_000.0
 
-    def to_provider_pricing(
-        self, model_name: str, context_window_tokens: int
-    ) -> ProviderPricing:
+    def to_provider_pricing(self, model_name: str, context_window_tokens: int) -> ProviderPricing:
         """Derive a ProviderPricing so RunPod can be compared/simulated using
         exactly the same downstream cost logic as a metered API provider.
 
@@ -117,19 +117,21 @@ class SelfHostedGpuEconomics(BaseModel):
             output_price_per_million=price,
             context_window_tokens=context_window_tokens,
             source_note=(
-                self.source_note
-                + " -- derived effective $/M-token rate; blended input=output "
+                self.source_note + " -- derived effective $/M-token rate; blended input=output "
                 "rate is a documented simplification, see method docstring."
             ),
         )
 
 
 class ReasoningTierTokens(BaseModel):
-    """Assumed input/output token counts for one reasoning-effort level."""
+    """The tokens one call (or one turn's worth of calls) carries: uncached input,
+    cached input and output. Cached tokens are priced at the provider's cached rate, or
+    at the input rate where it states none."""
 
     model_config = ConfigDict(frozen=True)
 
     input_tokens: int
+    cached_input_tokens: int = 0
     output_tokens: int
 
 
@@ -144,9 +146,15 @@ class ActionAssumptions(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    # One shape per reasoning level the served model accepts (config/base.py's
+    # `inference_reasoning_levels`), least to most intensive.
+    none: ReasoningTierTokens
     low: ReasoningTierTokens
-    medium: ReasoningTierTokens
     high: ReasoningTierTokens
+    max: ReasoningTierTokens
+    auxiliary_per_message: ReasoningTierTokens
+    """The router, memory and title work every message causes, charged to the message
+    (`measured.py`)."""
 
     web_search_cost_usd: float
     attachment_cost_per_page_usd: float
@@ -154,7 +162,7 @@ class ActionAssumptions(BaseModel):
 
     deep_research_cost_usd: float
     council_agent_count: int
-    council_reasoning_tier: Literal["low", "medium", "high"]
+    council_reasoning_level: Literal["none", "low", "high", "max"]
 
 
 class TierEconomics(BaseModel):
@@ -163,7 +171,9 @@ class TierEconomics(BaseModel):
     `target_monthly_cogs_ceiling_usd` is a **capacity-sizing constant, derived from
     the founder-decided capacities** rather than chosen (see `providers.py`): the
     monthly spend that reproduces `config/base.py`'s `credits_{tier}_{window}` at the
-    credit's fixed dollar value, i.e. what one fully-exhausting student costs. It is
+    credit's fixed dollar value. It is **not** the worst case either: it counts a month
+    as 1/0.24375 = 4.1 five-day windows, while a student who exhausts every window draws
+    6.2 in a 31-day month (`tests/config/test_worst_case.py` holds the exact bound). It is
     stored as a resolved dollar figure so downstream code never has to know how it was
     produced. **It is not Aimware's per-user budget** -- that is the average, and it
     lives in `eval/economics/REPORT.md` Sec 13.
@@ -188,7 +198,9 @@ class TierEconomics(BaseModel):
     web_search_bucket_5h_fraction_of_5d: float
     allow_deep_research: bool
     allow_council: bool
-    reasoning_ceiling: Literal["medium", "high"]
+    reasoning_ceiling: Literal["below_highest", "all"]
+    """`eulen.accounts.entitlements.ReasoningCeiling`: every level except the most
+    intensive, or all of them."""
 
     @model_validator(mode="after")
     def _web_search_fraction_is_a_share(self) -> "TierEconomics":
@@ -219,7 +231,7 @@ class OveragePricing(BaseModel):
     DECIDED (founder, this session): 1.4x, a modest markup within the
     founder-approved 1.3x-1.5x range -- see `providers.py`'s
     `default_overage_pricing()` for the simulated reasoning (it closes the
-    Deep-Research-on-Mach heavy-usage margin gap cleanly). Still fully
+    Deep-Research-on-Plus heavy-usage margin gap cleanly). Still fully
     configurable -- pass a different `OveragePricing` to test any other
     value.
     """
@@ -234,7 +246,7 @@ class EulenEconomicConfig(BaseModel):
 
     Every downstream module (actions, tiers, buckets, simulate) reads from
     an instance of this class. To run a "what if we switched providers" or
-    "what if Deep Research were Escape-only" scenario, construct a modified
+    "what if Deep Research were Pro-only" scenario, construct a modified
     copy via `.model_copy(update={...})` -- never edit values in place in
     downstream code.
     """
@@ -242,7 +254,7 @@ class EulenEconomicConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     active_provider: ProviderName
-    deepinfra_pricing: ProviderPricing
+    deepseek_pricing: ProviderPricing
     runpod_economics: SelfHostedGpuEconomics
     runpod_model_name: str
     runpod_context_window_tokens: int
@@ -268,8 +280,8 @@ class EulenEconomicConfig(BaseModel):
         """The pricing actually in effect for this config -- this is the one
         method every cost calculation in this package calls, which is what
         makes provider switching flow through automatically."""
-        if self.active_provider == ProviderName.DEEPINFRA:
-            return self.deepinfra_pricing
+        if self.active_provider == ProviderName.DEEPSEEK:
+            return self.deepseek_pricing
         return self.runpod_economics.to_provider_pricing(
             model_name=self.runpod_model_name,
             context_window_tokens=self.runpod_context_window_tokens,
@@ -283,8 +295,8 @@ class EulenEconomicConfig(BaseModel):
 
     def with_tier_update(self, tier_name: str, **updates: object) -> "EulenEconomicConfig":
         """Return a copy of this config with one tier's economics/entitlements
-        changed -- e.g. `.with_tier_update("mach", allow_deep_research=True)`
-        to test moving Deep Research eligibility onto Mach.
+        changed -- e.g. `.with_tier_update("plus", allow_deep_research=True)`
+        to test moving Deep Research eligibility onto Plus.
 
         The updated tier is **reconstructed, not `model_copy`d**. Pydantic's
         `model_copy(update=...)` skips validation by design, which for a

@@ -585,10 +585,10 @@ DEEP_RESEARCH_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
         "ولا يتأثر استخدامك للرسائل العادية."
     ),
 )
-"""Mach's own "limited" allowance (§12.4) — one run per rolling 5 days — refused
+"""Plus's own "limited" allowance (§12.4) — one run per rolling 5 days — refused
 distinctly from `window_exhausted`: the general credit pool may well still afford the run,
 so this is a *different* ceiling with a different remedy (wait for the rolling count to
-clear, or upgrade to Escape) and must not be told to a student as though their ordinary
+clear, or upgrade to Max) and must not be told to a student as though their ordinary
 message budget had run out."""
 
 TOO_MANY_ACTIONS: Final = LocalisedText(
@@ -597,6 +597,32 @@ TOO_MANY_ACTIONS: Final = LocalisedText(
 )
 """§18.5's concurrency limit, reached. Says what to do and that nothing is lost; says nothing
 about budgets, because the student's budget is not what refused them."""
+
+COST_CEILING_REACHED: Final = LocalisedText(
+    en="You've used this month's limit for your plan. It opens up again on its own.",
+    ar="لقد استخدمت حد خطتك لهذا الشهر. سيُفتح مجدداً من تلقاء نفسه.",
+)
+"""The rolling 31-day ceiling, reached. Says what happened and that it passes; the response
+carries when."""
+
+COST_CEILING_REACHED_WITH_OVERAGE: Final = LocalisedText(
+    en=(
+        "You've used this month's limit for your plan. It opens up again on its own — "
+        "or add credits if you can't wait that long."
+    ),
+    ar=(
+        "لقد استخدمت حد خطتك لهذا الشهر. سيُفتح مجدداً من تلقاء نفسه — "
+        "أو يمكنك إضافة رصيد إن لم تستطع الانتظار."
+    ),
+)
+"""The ceiling reached where purchased credits can be bought: they still pay past it (§32.107),
+so the remedy is offered at the block and nowhere else (§18.7), in the window block's words."""
+
+FREE_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
+    en="You've used all of your free allowance. Upgrade to keep going.",
+    ar="لقد استخدمت كامل رصيدك المجاني. قم بالترقية للمتابعة.",
+)
+"""Idle's one free session used, or its dollar cap reached (§32.110): the paywall."""
 
 ATTACHMENT_REJECTED: Final = LocalisedText(
     en="I can't read that kind of file. Try a document, an image, or a recording.",

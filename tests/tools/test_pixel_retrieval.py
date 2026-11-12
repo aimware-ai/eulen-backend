@@ -10,6 +10,7 @@ a provider, and they are the parts a wrong result would come through.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,7 @@ import httpx
 import numpy as np
 import pytest
 
+from tools import pixel_retrieval
 from tools.pixel_retrieval import (
     RANKING_DEPTH,
     VISUAL_MODEL,
@@ -65,8 +67,11 @@ async def test_visual_experiment_uses_current_contract_and_never_invents_usage(
             with pytest.raises(ValueError, match="usage receipts"):
                 await client.embed(message)
             spend.record.assert_not_awaited()
-    assert str(requests[0].url) == "https://api.deepinfra.com/v1/openai/embeddings"
-    assert json.loads(requests[0].content)["input_type"] == "query"
+    assert str(requests[0].url) == "https://openrouter.ai/api/v1/embeddings"
+    sent = json.loads(requests[0].content)
+    assert sent["input_type"] == "search_query"
+    assert sent["input"] == [{"content": message["content"]}]
+    assert sent["dimensions"] == 2048
 
 
 # ----------------------------------------------------------------------- the metrics ---
@@ -513,3 +518,52 @@ def test_a_cached_extraction_carries_back_what_the_run_reads_from_it() -> None:
     assert restored.chunks[0].page == 1
     assert restored.chunks[0].bbox == original.chunks[0].bbox
     assert restored.chunks[0].flag_values == original.chunks[0].flag_values
+
+
+def test_only_the_registered_corpus_is_scored() -> None:
+    documents = [
+        pixel_retrieval.Document("kept", "en", "t", "book", Path("a.pdf"), "x", 3),
+        pixel_retrieval.Document("rebuilt", "en", "t", "book", Path("b.pdf"), "y", 3),
+    ]
+    queries = [
+        pixel_retrieval.Query("q1", "en", "text", (), {("kept", 1): 1}, "vidore"),
+        pixel_retrieval.Query("q2", "en", "text", (), {("rebuilt", 1): 1}, "vidore"),
+    ]
+
+    kept, asked = pixel_retrieval.restricted_to(
+        documents, queries, {"documents": [{"id": "kept"}], "queries": [{"id": "q1"}]}
+    )
+
+    assert [document.id for document in kept] == ["kept"]
+    assert [query.id for query in asked] == ["q1"]
+
+
+def test_a_query_whose_answer_was_skipped_is_not_scored() -> None:
+    queries = [
+        pixel_retrieval.Query("q1", "en", "text", (), {("kept", 1): 1}, "vidore"),
+        pixel_retrieval.Query("q2", "en", "text", (), {("gone", 1): 1}, "vidore"),
+    ]
+
+    assert [query.id for query in pixel_retrieval.answerable_in(queries, {"kept"})] == ["q1"]
+
+
+def test_a_query_answered_on_an_unread_page_is_not_scored() -> None:
+    queries = [
+        pixel_retrieval.Query("q1", "en", "text", (), {("kept", 1): 1}, "vidore"),
+        pixel_retrieval.Query("q2", "en", "text", (), {("kept", 2): 1}, "vidore"),
+    ]
+
+    scored = pixel_retrieval.scoreable_queries(queries, {("kept", 2)})
+
+    assert [query.id for query in scored] == ["q1"]
+
+
+def test_no_engine_leaves_a_scanned_page_empty_and_in_place() -> None:
+    from types import SimpleNamespace
+
+    images = [SimpleNamespace(number=3), SimpleNamespace(number=7)]
+
+    document = pixel_retrieval.NoReadingOcr().recognise(images)
+
+    assert [page.number for page in document.pages] == [3, 7]
+    assert all(page.blocks == () for page in document.pages)

@@ -2,7 +2,7 @@
 
 ```
 uv run python -m tools.reconcile_invoice --month 2026-10 \\
-    --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --invoice BAAI/bge-m3=3.18 \\
+    --invoice deepseek-flash=412.07 --invoice qwen/qwen3-embedding-4b=3.18 \\
     --vendor firecrawl=61.20 --vendor brave=18.45 --vendor hosted_browser=4.12
 ```
 

@@ -102,7 +102,7 @@ def subscription(status: str = "active", *, items: bool = True) -> SimpleNamespa
 async def start(built: StripeGateway) -> Any:
     return await built.start_fallback_subscription(
         customer_id="cus_student",
-        price_id="price_mach_month",
+        price_id="price_plus_month",
         payment_method_id="pm_saved",
         metadata={"eulen_user_id": "user-1", "eulen_purpose": "seat_fallback"},
         idempotency_key="eulen-seat-fallback:row-1",
@@ -123,7 +123,7 @@ async def test_the_fallback_is_an_off_session_charge_that_fails_rather_than_ling
     parameters, options = subscriptions.calls[0]
     assert parameters == {
         "customer": "cus_student",
-        "items": [{"price": "price_mach_month"}],
+        "items": [{"price": "price_plus_month"}],
         "default_payment_method": "pm_saved",
         "off_session": True,
         "payment_behavior": "error_if_incomplete",

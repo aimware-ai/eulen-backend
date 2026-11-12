@@ -40,15 +40,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+import uuid
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, Final
 
 import httpx
 import openai
+from instructor.core.exceptions import InstructorRetryException
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.completion_usage import CompletionUsage
@@ -56,7 +61,8 @@ from openai.types.completion_usage import CompletionUsage
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import FailureCause
-from eulen.inference.reasoning import ReasoningEffort
+from eulen.accounts.pricing.bounds import input_bound
+from eulen.accounts.reasoning import NONE, ReasoningLevels
 from eulen.inference.tokens import count_messages
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, serialise
@@ -90,6 +96,12 @@ TRANSPORT_TIMEOUT_MARGIN_SECONDS: Final = 30.0
 
 class InferenceError(RuntimeError):
     """Anything that stopped a model call from producing an answer."""
+
+    retried_attempts: int = 0
+    """Earlier attempts of the same call that a `5xx` ended and that were sent again (§32.110).
+
+    Each may be on the provider's invoice, so a caller that records this call records them too
+    (`failed_embedding_calls`)."""
 
 
 class InferenceNotConfiguredError(InferenceError):
@@ -148,20 +160,18 @@ class ProviderRefusal(StrEnum):
     """402 — the provider will not spend more on this account.
 
     Classified by **status**, not by wording: 402 has exactly one meaning in this family of
-    routes, and a phrase match would be a guess where the status is a fact. The body wording
-    DeepInfra returns here was not observable from the development environment (§3.1 U1), so
-    the status is also the only part of this that could be verified."""
+    routes, and a phrase match would be a guess where the status is a fact. DeepSeek documents
+    402 as "Insufficient Balance" and states no body wording for it, so the status is also the
+    only part of this that is a stated contract."""
 
     CONTEXT_WINDOW_EXCEEDED = "context_window_exceeded"
     """The request carried more than the model's window can hold.
 
-    **Measured on the served route, 2026-10-17** (`eval/inference/route_window.json`): a
-    1,155,530-token prompt against the declared 1,048,576 answers `400` with a top-level
-    envelope — `{"message": "Input too long: …", "type": "invalid_request_error",
-    "code": "context_length_exceeded"}` — and an `x-request-id` header. So the provider both
-    declares the overflow in a field and describes it in prose; `_refusal_of` reads the field
-    and the measured count rather than the prose, which is why the classification no longer
-    depends on wording nobody guarantees.
+    `_refusal_of` reads, in order, what this process measured the request to cost against the
+    configured window, an envelope `code`/`type` from `_CONTEXT_WINDOW_CODES`, and only then
+    the prose — so the classification does not depend on wording nobody guarantees. DeepSeek
+    documents no error-body format (`eval/launch/deepseek_pricing.json`), which is why the
+    measured count comes first.
 
     §8.4's floor is Eulen's own check and fires before any call is made; this is what the
     provider says when the two disagree. An estimator that drifted, or a serving window
@@ -201,13 +211,12 @@ _CONTEXT_WINDOW_MARKERS: Final = (
 )
 """Phrasings that mean "this did not fit", matched against the provider's own error envelope.
 
-**The last resort, and deliberately not the rule.** No vendor's message text is contractual:
-the wording DeepInfra returns for an overflow was never observable from a development
-environment (§3.1 U1). So a phrase match can refine a cause and never establish the refusal —
-a miss still classifies as `INVALID_REQUEST`, still logs the status and the body's own code, and
-is still refused without a retry. The two signals read before it are facts rather than
-phrasing: what this process measured the request to cost against the configured window, and
-what the provider declared in `code`/`type` (`_CONTEXT_WINDOW_CODES`)."""
+**The last resort, and deliberately not the rule.** No vendor's message text is contractual, and
+DeepSeek documents no error-body format at all. So a phrase match can refine a cause and never
+establish the refusal — a miss still classifies as `INVALID_REQUEST`, still logs the status and the
+body's own code, and is still refused without a retry. The two signals read before it are facts
+rather than phrasing: what this process measured the request to cost against the configured window,
+and what the provider declared in `code`/`type` (`_CONTEXT_WINDOW_CODES`)."""
 
 REQUEST_ID_HEADERS: Final = ("x-request-id", "x-amzn-requestid", "request-id")
 """Where a provider puts the identifier this backend logs next to a failure (§20.5).
@@ -365,6 +374,16 @@ class ProviderTimeoutError(ProviderError):
     """The provider did not answer inside the configured timeout."""
 
 
+class ProviderConnectionLostError(ProviderError):
+    """The connection ended after the request had left (§32.108).
+
+    **The provider may have generated and billed this call**, exactly as with a timeout: the
+    request was delivered and nobody saw how it ended. So it is never retried, and it is
+    recorded at its bound rather than at nothing. A connection that could not be opened at
+    all is the plain `ProviderError`: that request was never sent.
+    """
+
+
 class ProviderServerError(ProviderError):
     """The provider answered `5xx`, or the SDK failed the call with no status to read.
 
@@ -378,10 +397,10 @@ class ProviderBusyError(ProviderError):
     """The provider refused the call as busy — a `429` (§20.2).
 
     Still a transient failure for the caller: the turn fails honestly, the hold is released.
-    But **not an outage**, so it does not count toward §20.5's breaker: DeepInfra documents
-    `429` both above its 200-request limit and "when a model becomes very busy, even if
-    you're under the limit", and a breaker that read five of those as a dead provider closed
-    all admission for its whole cooldown — the capacity simulation saw throughput fall to a
+    But **not an outage**, so it does not count toward §20.5's breaker: DeepSeek documents
+    `429` both above its account concurrency limit and for "sending requests too quickly", and
+    a breaker that read five of those as a dead provider closed all admission for its whole
+    cooldown — the capacity simulation saw throughput fall to a
     fifteenth of capacity that way (`eval/launch/capacity_sim/REPORT.md`, hardening).
 
     Carries the provider's own request id and any `Retry-After` it sent, for the log: a
@@ -410,6 +429,46 @@ class WireContractViolationError(ProviderError):
     `usage` has stopped being usable, and every turn against it is a turn whose cost
     cannot be settled.
     """
+
+
+def _declared_levels(model: Any) -> tuple[str, ...] | None:
+    """The reasoning levels a catalogue entry declares (`effort.supported_levels`), or
+    `None` where it declares none — a metadata field the provider may omit."""
+    extra = getattr(model, "model_extra", None)
+    effort = extra.get("effort") if isinstance(extra, dict) else None
+    levels = effort.get("supported_levels") if isinstance(effort, dict) else None
+    if not isinstance(levels, list) or not all(isinstance(level, str) for level in levels):
+        return None
+    return tuple(levels)
+
+
+class HoldExhaustedError(InferenceError):
+    """A stepped action's next step could not be held: the source it draws cannot afford
+    that step's bound (§18.5). The action ends its steps there — never mid-call."""
+
+
+class CostCeilingReachedError(HoldExhaustedError):
+    """A call was not made: its worst case does not fit the student's 31-day ceiling (§32.108).
+
+    A `HoldExhaustedError` so that a stepped action ends its steps the way it does when a
+    window runs out, and writes its report from what it has.
+    """
+
+
+class FreeAllowanceSpentError(CostCeilingReachedError):
+    """As `CostCeilingReachedError`, for Idle: the ceiling is its dollar cap (§32.110)."""
+
+
+class ReasoningLevelsNotServedError(InferenceError):
+    """The configured reasoning levels name one the served model does not declare (§9.5)."""
+
+    def __init__(self, model: str, unsupported: Sequence[str], declared: Sequence[str]) -> None:
+        self.unsupported = tuple(unsupported)
+        self.declared = tuple(declared)
+        super().__init__(
+            f"The served model declares reasoning levels {list(declared)}, not "
+            f"{list(unsupported)}; set INFERENCE_REASONING_LEVELS to what it supports."
+        )
 
 
 class ModelNotServedError(InferenceError):
@@ -521,6 +580,7 @@ class Usage:
         model_requested: str,
         occurred_at: datetime,
         provider_request_id: str | None = None,
+        reasoning_level: str | None = None,
     ) -> ModelCall:
         """This call's contribution to the ledger (§25.2), priced at `occurred_at`."""
         return ModelCall(
@@ -529,6 +589,7 @@ class Usage:
             model_served=self.model_served,
             occurred_at=occurred_at,
             provider_request_id=provider_request_id,
+            reasoning_level=reasoning_level,
             input_tokens=self.input_tokens,
             cached_input_tokens=self.cached_input_tokens,
             output_tokens=self.output_tokens,
@@ -581,12 +642,12 @@ class InferenceRequest:
 
     messages: tuple[Message, ...]
     purpose: Purpose
-    effort: ReasoningEffort
-    """The wire effort, already mapped from the dial by `reasoning.effort_for`.
+    effort: str
+    """The reasoning level the call is sent at, already decided by `reasoning.effort_for`.
 
-    A wire value rather than a dial position, so this type cannot be constructed with a
-    student-facing setting the provider has never heard of — and so the asymmetric
-    mapping (§32.34) happens exactly once, where it is documented.
+    The level is the literal `reasoning_effort` value: the served model's own vocabulary,
+    which is also the student's (`accounts.reasoning`), so nothing between the choice and the
+    wire can map it onto something else.
     """
 
     tools: tuple[ToolDefinition, ...] = ()
@@ -616,7 +677,7 @@ class InferenceRequest:
     """
 
     max_output_tokens: int | None = None
-    """A tighter output bound than the effort's cap, or `None` for the effort's cap.
+    """A tighter output bound than the level's cap, or `None` for the level's cap.
 
     For a purpose whose answer is known to be short: the router, whose rung's cap is sized for
     the memory judge and titling as well (founder decision, 2026-10-22). It only ever tightens.
@@ -659,6 +720,8 @@ class Embedding:
     vectors: tuple[list[float], ...]
     usage: Usage
     model_requested: str
+    retried_attempts: int = 0
+    """Attempts a `5xx` ended before this one answered (§32.110)."""
 
     def as_model_call(
         self, purpose: ComputePurpose, *, occurred_at: datetime, step_key: str | None = None
@@ -668,6 +731,76 @@ class Embedding:
             purpose, model_requested=self.model_requested, occurred_at=occurred_at
         )
         return call if step_key is None else replace(call, step_key=step_key)
+
+    def as_model_calls(
+        self, purpose: ComputePurpose, *, occurred_at: datetime
+    ) -> tuple[ModelCall, ...]:
+        """This call's line, and an estimated line for each attempt a `5xx` ended before it.
+
+        A retried attempt sent the same input, so the answered attempt's count is its estimate.
+        """
+        call = self.as_model_call(purpose, occurred_at=occurred_at)
+        retried = tuple(
+            replace(
+                call,
+                estimated=True,
+                model_served=None,
+                provider_request_id=None,
+                step_key=uuid.uuid4().hex,
+            )
+            for _ in range(self.retried_attempts)
+        )
+        return (call, *retried)
+
+
+def may_have_been_billed(error: BaseException) -> bool:
+    """Whether a failed call may still be on the provider's invoice (§32.110).
+
+    It reached the provider and ended without a usage report: a `5xx`, a timeout, a connection
+    lost after the request left, or an answer that broke the contract. A refusal (`4xx`, `429`)
+    and a request that never left ran nothing.
+    """
+    return isinstance(
+        error,
+        (
+            ProviderServerError,
+            ProviderTimeoutError,
+            ProviderConnectionLostError,
+            WireContractViolationError,
+        ),
+    )
+
+
+def _after(failure: InferenceError, retried: int) -> InferenceError:
+    """`failure`, carrying the attempts a `5xx` ended before it (§32.110)."""
+    failure.retried_attempts = retried
+    return failure
+
+
+def failed_embedding_calls(
+    error: BaseException,
+    *,
+    model: str,
+    estimated_input_tokens: int,
+    purpose: ComputePurpose,
+    occurred_at: datetime,
+) -> tuple[ModelCall, ...]:
+    """What a failed embedding may have cost, at its upper bound and flagged `estimated`.
+
+    One line for the failure if it may have been billed, and one for each earlier attempt a
+    `5xx` ended (§32.110). Nothing for a refusal.
+    """
+    count = getattr(error, "retried_attempts", 0) + (1 if may_have_been_billed(error) else 0)
+    return tuple(
+        ModelCall(
+            purpose=purpose,
+            model_requested=model,
+            occurred_at=occurred_at,
+            input_tokens=input_bound(estimated_input_tokens),
+            estimated=True,
+        )
+        for _ in range(count)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -837,6 +970,75 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+_NEVER_SENT: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+"""The transport failures that happen before a request exists on the wire."""
+
+_RETRY_BASE_SECONDS: Final = 0.5
+_RETRY_CEILING_SECONDS: Final = 8.0
+_RETRY_AFTER_CEILING_SECONDS: Final = 60.0
+"""The SDK's own schedule (`openai._constants`): the retries that used to be left to it."""
+
+
+def _root_failure(error: BaseException) -> BaseException:
+    """The provider error beneath `instructor`'s wrapper, or `error` itself."""
+    cause = error.__cause__
+    return cause if isinstance(error, InstructorRetryException) and cause is not None else error
+
+
+GATEWAY_DATA_POLICY: Final[Mapping[str, str]] = MappingProxyType({"data_collection": "deny"})
+"""Sent as `provider` on every model-gateway call that carries a student's content (§32.109).
+
+The gateway's default admits providers that store inputs or train on them. Measured on each route
+(`eval/reservations/probe/42825727336/`): the field is validated, and all three embedding and
+reranking models still answer with it set. If one stops qualifying its calls are refused, which
+every caller already degrades on, rather than the content going somewhere it should not."""
+
+attempt_failed: Final[ContextVar[Callable[[], None] | None]] = ContextVar(
+    "attempt_failed", default=None
+)
+"""Told each time a call is sent again after a `5xx`, by whoever keeps that call's ledger (§32.109).
+
+A context variable because the retry happens below every caller's view of the call, and each of
+them, the structured path included, reaches it through `InferenceClient.attempts`."""
+
+
+def may_retry(error: BaseException) -> bool:
+    """Whether a failed attempt can be sent again without a second bill for a full answer (§32.108).
+
+    **A retry is only safe when the first attempt can have produced nothing to pay for.** A `429`
+    or a connection that could not be opened ran nothing. A `5xx` ended without a completion, and
+    what the provider bills is the usage it returns, so it is free as far as anyone can show; the
+    one thing not ruled out is a charge for its input, which `attempt_failed` puts on the ledger
+    (§32.109). A connection lost after the request left is different: the provider may have
+    generated the answer and billed it, and a second copy would be a second bill the ledger could
+    never name. The SDK's own retry could not tell the two apart, which is why this replaced it.
+    """
+    root = _root_failure(error)
+    if isinstance(root, openai.APITimeoutError):
+        return False
+    if isinstance(root, openai.APIConnectionError):
+        return isinstance(root.__cause__, _NEVER_SENT)
+    if isinstance(root, openai.APIStatusError):
+        return root.status_code in (408, 409, 429) or root.status_code >= 500
+    return False
+
+
+def _answered_server_error(error: BaseException) -> bool:
+    root = _root_failure(error)
+    return isinstance(root, openai.APIStatusError) and root.status_code >= 500
+
+
+def _retry_delay(attempt: int, error: BaseException) -> float:
+    root = _root_failure(error)
+    if isinstance(root, openai.APIStatusError):
+        after = _retry_after_seconds(root)
+        if after is not None and 0 < after <= _RETRY_AFTER_CEILING_SECONDS:
+            return float(after)
+    # `random` is right here: this spreads retries out, and decides nothing about security.
+    jitter = 1 - 0.25 * random.random()
+    return float(min(_RETRY_BASE_SECONDS * 2**attempt, _RETRY_CEILING_SECONDS) * jitter)
+
+
 def translate(
     error: Exception,
     *,
@@ -875,7 +1077,9 @@ def translate(
     if isinstance(error, openai.APITimeoutError):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
     if isinstance(error, openai.APIConnectionError):
-        return ProviderError("The provider endpoint could not be reached.")
+        if isinstance(error.__cause__, _NEVER_SENT):
+            return ProviderError("The provider endpoint could not be reached.")
+        return ProviderConnectionLostError("The connection ended before the provider answered.")
     if isinstance(error, openai.APIStatusError):
         status = error.status_code
         request_id = _request_id_of(error)
@@ -914,7 +1118,9 @@ def translate(
     if isinstance(error, httpx.TimeoutException):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
     if isinstance(error, httpx.HTTPError):
-        return ProviderError("The provider connection failed before the response was complete.")
+        return ProviderConnectionLostError(
+            "The provider connection failed before the response was complete."
+        )
     return ProviderServerError("The provider call failed.")
 
 
@@ -945,6 +1151,8 @@ def failure_of(failure: InferenceError) -> tuple[ErrorCode, FailureCause]:
         (InferenceNotConfiguredError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.NOT_CONFIGURED),
         (CredentialError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CREDENTIAL),
         (EmptyResponseError, ErrorCode.EMPTY_RESPONSE, FailureCause.EMPTY_RESPONSE),
+        (FreeAllowanceSpentError, ErrorCode.FREE_ALLOWANCE_EXHAUSTED, FailureCause.COST_CEILING),
+        (CostCeilingReachedError, ErrorCode.COST_CEILING_REACHED, FailureCause.COST_CEILING),
         (ProviderTimeoutError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.TIMEOUT),
         (ProviderBusyError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.BUSY),
         (ProviderRejectedRequestError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.REJECTED),
@@ -1010,12 +1218,14 @@ class InferenceClient:
         credential: CredentialReference,
         timeout_seconds: float,
         stream_deadline_seconds: float | None = None,
-        stream_deadlines: Mapping[ReasoningEffort, float] | None = None,
+        stream_deadlines: Mapping[str, float] | None = None,
         max_retries: int,
         attachment_byte_budget: int,
         max_output_tokens: Mapping[str, int],
         context_window_tokens: int,
         http_client: httpx.AsyncClient | None = None,
+        levels: ReasoningLevels | None = None,
+        data_policy: Mapping[str, str] | None = None,
     ) -> None:
         """`http_client` is the seam §29.3's recorded fixtures reach this client through.
 
@@ -1025,20 +1235,30 @@ class InferenceClient:
         rather than the bytes. Left unset, the SDK builds and owns its own pool, which is
         what every deployment does.
 
-        `stream_deadlines` is `{wire effort: seconds}` for the rungs with a deadline of
-        their own; `stream_deadline_seconds` is the fallback for every other, and for a
-        client built with neither a stream simply has no total bound (`stream_deadline`).
+        `stream_deadlines` is `{level: seconds}` for the levels with a deadline of their
+        own; `stream_deadline_seconds` is the fallback for every other, and for a client built
+        with neither a stream simply has no total bound (`stream_deadline`).
+
+        `levels` are the reasoning levels this client may send (`accounts.reasoning`). Every
+        one needs an output cap, and `probe` compares them with the levels the provider declares
+        for the model; a client that sends no reasoning effort at all — the gateway's embedding
+        client — passes none.
+
+        `data_policy` is the gateway's `GATEWAY_DATA_POLICY`, sent with each embedding.
         """
         self._base_url = base_url
+        self._max_retries = max_retries
+        self._data_policy = data_policy
         self._model = model
         self._credential = credential
         self._timeout = timeout_seconds
         self._attachment_byte_budget = attachment_byte_budget
         self._stream_deadline = stream_deadline_seconds
         self._stream_deadlines = dict(stream_deadlines or {})
-        missing = set(ReasoningEffort) - set(max_output_tokens)
+        self._levels = levels
+        missing = set(levels.levels if levels is not None else ()) - set(max_output_tokens)
         if missing:
-            raise ValueError(f"No output cap for efforts {sorted(missing)}.")
+            raise ValueError(f"No output cap for reasoning levels {sorted(missing)}.")
         self._max_output_tokens = dict(max_output_tokens)
         self._context_window = context_window_tokens
         """The served window, for classifying an oversized refusal (§20.5).
@@ -1057,7 +1277,9 @@ class InferenceClient:
                 # holds.
                 api_key=self._resolve_async,
                 timeout=timeout_seconds,
-                max_retries=max_retries,
+                # Retried by `attempts`, which can tell a call that cost nothing from one
+                # that may have been billed.
+                max_retries=0,
                 http_client=http_client,
             )
 
@@ -1079,6 +1301,14 @@ class InferenceClient:
         return self._client
 
     @property
+    def levels(self) -> ReasoningLevels:
+        """The reasoning levels this client sends, for the request builders that choose one
+        (`inference.reasoning.effort_for`). Only the chat client has them."""
+        if self._levels is None:
+            raise InferenceNotConfiguredError
+        return self._levels
+
+    @property
     def request_timeout(self) -> float:
         """How long one non-streamed call may take, its transient retries included (§20.5)."""
         return self._timeout
@@ -1090,7 +1320,7 @@ class InferenceClient:
 
         **A timed-out request is never retried.** The SDK retries a timeout like any other
         transient failure, and a non-streamed request the client gave up on may still be
-        generating on the provider's side, counted against its 200-request limit: retrying it
+        generating on the provider's side, counted against its concurrency limit: retrying it
         put a second copy beside the first, past the limit Eulen's admission had granted, and
         every request arriving at the edge was then refused as over the limit
         (`eval/launch/capacity_sim/REPORT.md`, hardening). Bounded from outside instead, a
@@ -1132,9 +1362,9 @@ class InferenceClient:
                 request.messages, attachment_byte_budget=self._attachment_byte_budget
             ),
             # The parameter goes through `extra_body` because the SDK types it as its
-            # own literal, which is neither this route's vocabulary nor Eulen's ladder.
+            # own literal, which is not the served model's vocabulary.
             # The wire vocabulary is this backend's responsibility, not the SDK's (§9.2).
-            "extra_body": {"reasoning_effort": request.effort.value},
+            "extra_body": {"reasoning_effort": request.effort},
             "extra_headers": self.request_headers(request.purpose),
             # The hard output bound every call carries (§18.5): what makes every call's cost,
             # and every hold, a number known before the call is made. Reasoning tokens count
@@ -1150,12 +1380,14 @@ class InferenceClient:
         return body
 
     def max_output_tokens(self, effort: str) -> int:
-        """The `max_tokens` a call at wire effort `effort` carries
+        """The `max_tokens` a call at reasoning level `effort` carries
         (`eulen.accounts.pricing.bounds`)."""
         try:
             return self._max_output_tokens[effort]
         except KeyError:
-            raise ValueError(f"No output cap is configured for wire effort {effort!r}.") from None
+            raise ValueError(
+                f"No output cap is configured for reasoning level {effort!r}."
+            ) from None
 
     def output_bound(self, request: InferenceRequest) -> int:
         """The `max_tokens` `request` is sent with: its effort's cap, or the request's own
@@ -1183,6 +1415,20 @@ class InferenceClient:
         self._credential.resolve()
         return self.payload(request)
 
+    async def attempts[T](self, send: Callable[[], Awaitable[T]]) -> T:
+        """Make one provider call, sending it again only where `may_retry` says that is free."""
+        attempt = 0
+        while True:
+            try:
+                return await send()
+            except (openai.OpenAIError, InstructorRetryException) as error:
+                if attempt >= self._max_retries or not may_retry(error):
+                    raise
+                if _answered_server_error(error) and (file := attempt_failed.get()) is not None:
+                    file()
+                await asyncio.sleep(_retry_delay(attempt, error))
+                attempt += 1
+
     async def complete(self, request: InferenceRequest) -> Completion:
         """One non-streamed call.
 
@@ -1193,8 +1439,10 @@ class InferenceClient:
         body = self.prepare(request)
         try:
             async with asyncio.timeout(self._timeout):
-                response: ChatCompletion = await self.sdk.chat.completions.create(
-                    stream=False, timeout=self.transport_timeout, **body
+                response: ChatCompletion = await self.attempts(
+                    lambda: self.sdk.chat.completions.create(
+                        stream=False, timeout=self.transport_timeout, **body
+                    )
                 )
         except TimeoutError as expired:
             raise ProviderTimeoutError(
@@ -1281,9 +1529,12 @@ class InferenceClient:
             # that never ends fails as a timeout rather than never failing at all.
             try:
                 async with asyncio.timeout_at(deadline):
-                    chunks = await self.sdk.chat.completions.create(
-                        stream=True, stream_options={"include_usage": True}, **body
+                    opened: AsyncStream[ChatCompletionChunk] = await self.attempts(
+                        lambda: self.sdk.chat.completions.create(
+                            stream=True, stream_options={"include_usage": True}, **body
+                        )
                     )
+                chunks = opened
             except TimeoutError as expired:
                 raise ProviderTimeoutError(
                     "The provider did not answer within the configured deadline."
@@ -1397,7 +1648,9 @@ class InferenceClient:
                     state.arguments += call.function.arguments
         return events
 
-    async def embed(self, texts: Sequence[str], *, model: str) -> Embedding:
+    async def embed(
+        self, texts: Sequence[str], *, model: str, dimensions: int | None = None
+    ) -> Embedding:
         """Embed one or more strings (§11.2's secondary ranking arm, §32.14).
 
         On this client rather than in the memory layer, because everything §9.3 requires
@@ -1410,8 +1663,14 @@ class InferenceClient:
         and the embedding model are two separate configuration values (§30.3), and a
         client that carried one would invite the other to be hardcoded beside it.
 
+        `dimensions`, where given, is requested from the provider — the stored column's width,
+        for a model whose output size is selectable. What comes back is not checked here: every
+        caller checks each vector against its column before storing it
+        (`knowledge.corpus.storable_embedding`) and still charges the call, which a raise here
+        would lose.
+
         **The `usage` block is required, exactly as a chat call's is.** An embedding is a
-        billed call like any other — DeepInfra prices it per input token — and it is charged
+        billed call like any other — the gateway prices it per input token — and it is charged
         to whatever caused it: the turn whose query it embeds, the upload whose chunks it
         embeds, the fact a turn remembered (§18.9). Without the provider's count it could not
         be charged, so a response without one is a contract violation, which every embedding
@@ -1420,14 +1679,31 @@ class InferenceClient:
         if self._client is None:
             raise InferenceNotConfiguredError
         self._credential.resolve()
+        options: dict[str, Any] = {} if dimensions is None else {"dimensions": dimensions}
+        if self._data_policy is not None:
+            options["extra_body"] = {"provider": dict(self._data_policy)}
+        retried = 0
+
+        def count_retry() -> None:
+            nonlocal retried
+            retried += 1
+
+        token = attempt_failed.set(count_retry)
         try:
-            response = await self.sdk.embeddings.create(model=model, input=list(texts))
+            response = await self.attempts(
+                lambda: self.sdk.embeddings.create(model=model, input=list(texts), **options)
+            )
         except (openai.OpenAIError, httpx.HTTPError) as error:
-            raise translate(error) from error
+            raise _after(translate(error), retried) from error
+        finally:
+            attempt_failed.reset(token)
         if response.usage is None:
-            raise WireContractViolationError(
-                "The provider returned no usage block for an embedding, so it cannot be "
-                "charged (§18.9)."
+            raise _after(
+                WireContractViolationError(
+                    "The provider returned no usage block for an embedding, so it cannot be "
+                    "charged (§18.9)."
+                ),
+                retried,
             )
         return Embedding(
             vectors=tuple(item.embedding for item in response.data),
@@ -1438,29 +1714,39 @@ class InferenceClient:
                 model_served=response.model or None,
             ),
             model_requested=model,
+            retried_attempts=retried,
         )
 
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).
 
-        **Reads the provider's model catalogue rather than one model's record.** The served
-        route answers `GET /models` with its whole catalogue — 180 entries on 2026-10-17, this
-        deployment's model among them with its declared `context_length` — and answers
-        `GET /models/{id}` with `404` when the identifier contains the provider's own namespace
-        separator (`deepseek-ai/...`). The first version asked for the single record, so every
-        readiness check on a healthy deployment reported the provider as failing. The catalogue
-        read has the same properties it was chosen for: the real credential, no tokens, and the
-        *configured model* confirmed rather than only the host.
+        **Reads the provider's model catalogue** — `GET /models`, which DeepSeek answers with
+        every model it serves and its declared `context_window`, `max_output_tokens` and
+        `effort` — with the real credential and no tokens, and confirms the *configured model*
+        rather than only that the host answers. A model that is not in the catalogue raises
+        `ModelNotServedError`: a reachable endpoint and a well-formed credential still cannot
+        serve an identifier the provider does not offer.
 
-        A model that is not in the catalogue raises `ModelNotServedError`: a reachable endpoint
-        and a well-formed credential still cannot serve an identifier the provider does not
-        offer, and readiness reporting that as a failing dependency is the honest state.
+        **And the configured reasoning levels against the model's own.** Where the catalogue
+        declares `effort.supported_levels`, every level this client may send must be one of them,
+        `none` excepted — it switches thinking off rather than naming an effort, and the provider
+        lists it apart (`accounts.reasoning.NONE`). A level the model does not declare is one it
+        would silently treat as another, which is the aliasing the provider-driven set exists to
+        rule out, so readiness reports it as failing (`ReasoningLevelsNotServedError`).
         """
         if self._client is None:
             raise InferenceNotConfiguredError
         page = await self.sdk.models.list()
-        if not any(model.id == self.model for model in page.data):
+        served = next((model for model in page.data if model.id == self.model), None)
+        if served is None:
             raise ModelNotServedError(self.model)
+        declared = _declared_levels(served)
+        if declared is not None and self._levels is not None:
+            unsupported = [
+                level for level in self._levels.levels if level != NONE and level not in declared
+            ]
+            if unsupported:
+                raise ReasoningLevelsNotServedError(self.model, unsupported, declared)
 
     async def aclose(self) -> None:
         """Release the SDK's connection pool at shutdown."""
@@ -1492,6 +1778,7 @@ __all__ = [
     "ProviderServerError",
     "ProviderTimeoutError",
     "ReasoningDelta",
+    "ReasoningLevelsNotServedError",
     "StreamEvent",
     "TruncatedCompletionError",
     "Usage",

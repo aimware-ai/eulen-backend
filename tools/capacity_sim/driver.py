@@ -53,8 +53,8 @@ ARRIVAL_SPREAD_SECONDS: Final = 30.0
 """New closed-phase sessions start uniformly within this window of their phase's start."""
 TURN_CEILING_SECONDS: Final = 6400.0
 """The longest the driver follows one turn before recording it as abandoned. Twice the longest
-stream deadline a rung carries (`inference_stream_deadline_seconds_max`, 3,200 s), so the
-backend's own bound always fires first; a turn reaching this is itself a finding."""
+stream deadline a level carries (`inference_stream_deadline_seconds_by_level`, 3,200 s at `max`), so
+the backend's own bound always fires first; a turn reaching this is itself a finding."""
 PLATFORM_REQUEST_LIMIT_SECONDS: Final = 900.0
 """Railway's ceiling on one HTTP request that keeps sending bytes (`OPERATIONS.md`, Vendor plans).
 Not enforced here — loopback has no such limit — but every turn that would have crossed it is
@@ -169,7 +169,7 @@ class StudentPool:
         queue = self.idle.get(tier)
         if queue:
             return queue.popleft()
-        for other in ("escape", "mach", "idle"):
+        for other in ("max", "pro", "plus", "idle"):
             if self.idle.get(other):
                 self.fallbacks += 1
                 return self.idle[other].popleft()
@@ -371,7 +371,7 @@ class Driver:
     async def _session(self, *, turns: int, slot: Slot | None) -> None:
         mix: Mix = self.phase.mix
         large = self.rng.random() < mix.large_context_share
-        student = self.pool.take("escape" if large else self._tier())
+        student = self.pool.take("max" if large else self._tier())
         number = next(self.sessions)
         self.active_sessions += 1
         opened = False

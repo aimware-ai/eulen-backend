@@ -205,27 +205,35 @@ class StructuredOutput:
             # Bounded from outside, as `InferenceClient.complete` is, so a timed-out request
             # is never re-sent while the provider may still be generating it.
             async with asyncio.timeout(self._client.request_timeout):
-                value, completion = await self._patched().chat.completions.create_with_completion(
-                    response_model=response_model,
-                    max_retries=0,
-                    timeout=self._client.transport_timeout,
-                    **body,
+                value, completion = await self._client.attempts(
+                    lambda: self._patched().chat.completions.create_with_completion(
+                        response_model=response_model,
+                        max_retries=0,
+                        timeout=self._client.transport_timeout,
+                        **body,
+                    )
                 )
         except TimeoutError as expired:
             raise ProviderTimeoutError(
                 "The provider did not answer within the request timeout."
             ) from expired
-        except openai.BadRequestError:
-            # §32.10's documented failure: the route refuses `json_schema` at request
-            # time. Nothing was generated, so nothing was spent.
-            logger.info(
-                "Route rejected json_schema mode; retrying in JSON-object mode",
-                extra={"model_purpose": request.purpose.value},
-            )
-            return await self._retry(
-                request, response_model, discarded=(), on_discarded=on_discarded
-            )
         except InstructorRetryException as invalid:
+            # `instructor` wraps a provider failure in the same exception as an answer that
+            # did not validate, and neither is that. A rejected mode is §32.10's documented
+            # failure: nothing was generated, so nothing was spent, and the JSON-object call
+            # that follows is the call itself rather than a retry anyone has to afford.
+            if isinstance(invalid.__cause__, openai.BadRequestError):
+                logger.info(
+                    "Route rejected json_schema mode; retrying in JSON-object mode",
+                    extra={"model_purpose": request.purpose.value},
+                )
+                return await self._retry(
+                    request, response_model, discarded=(), on_discarded=on_discarded
+                )
+            # Any other provider failure is not an attempt that was thrown away: nothing came
+            # back to discard, and the caller degrades on what it really is.
+            if isinstance(invalid.__cause__, openai.OpenAIError):
+                raise translate(invalid.__cause__) from invalid
             # The route accepted the mode and the answer did not validate. That attempt's
             # tokens were spent and thrown away — platform cost, not the student's.
             discarded = _discarded_usage(invalid)

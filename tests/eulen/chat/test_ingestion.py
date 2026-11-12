@@ -562,7 +562,7 @@ async def test_a_file_larger_than_the_window_is_refused_before_anything_is_bille
     billed engine — nothing that cannot be charged is spent."""
     from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
 
-    document = imageless_pdf(40)  # 400 credits of pages against Idle's 123-credit window
+    document = imageless_pdf(160)  # 1,600 credits of pages against Idle's 1,500-credit window
     identifier, key = await _attachment(database, student, document)
     pipeline = _billed_pipeline()
     ingestor = _ingestor(database, FakeStorage({key: document}), metering, pipeline=pipeline)

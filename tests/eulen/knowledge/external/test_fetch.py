@@ -155,9 +155,19 @@ class StubFirecrawl:
         return 5
 
     fails: bool = False
+    unanswered: int = 0
+    """Attempts the client reports as sent and never answered, before it answers or fails."""
 
-    async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
+    async def scrape(
+        self,
+        url: str,
+        *,
+        track_changes: bool = False,
+        unconfirmed: Callable[[], None] = lambda: None,
+    ) -> ScrapedPage | None:
         self.calls.append(url)
+        for _ in range(self.unanswered):
+            unconfirmed()
         if self.fails:
             raise ConnectionError("the hosted API went away")
         return self.page
@@ -197,13 +207,14 @@ class RecordingMeter:
     approves: bool = True
     asked: list[tuple[Vendor, int]] = field(default_factory=list)
     used: list[tuple[Vendor, int]] = field(default_factory=list)
+    estimated: list[tuple[Vendor, int]] = field(default_factory=list)
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         self.asked.append((vendor, bound))
         return self.approves
 
-    def record(self, vendor: Vendor, units: int) -> None:
-        self.used.append((vendor, units))
+    def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
+        (self.estimated if estimated else self.used).append((vendor, units))
 
 
 @dataclass
@@ -342,6 +353,27 @@ async def test_a_scrape_that_raised_keeps_its_hold() -> None:
     await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
     assert len(pacer.reserved) == 1
+    assert pacer.refunded == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_scrape_attempt_never_answered_is_recorded_at_its_bound_as_an_estimate(
+    fails: bool,
+) -> None:
+    """§32.110: Firecrawl may have finished it, and billed it, without the answer arriving.
+    Recorded as Eulen's estimate whether the scrape then answers or fails, and its hold stays."""
+    firecrawl = StubFirecrawl(
+        page=ScrapedPage(url="https://example.org/p", html=ARTICLE, credits=1),
+        fails=fails,
+        unanswered=2,
+    )
+    pacer = StubPacer()
+    meter = RecordingMeter()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
+
+    await walk.fetch("https://example.org/p", meter=meter)
+
+    assert meter.estimated == [(Vendor.FIRECRAWL, 5), (Vendor.FIRECRAWL, 5)]
     assert pacer.refunded == []
 
 
@@ -579,11 +611,14 @@ async def test_a_failing_browser_leaves_the_best_response_the_ladder_got() -> No
     browser = StubBrowser(configured=True, fails=True)
     walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
 
-    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+    meter = RecordingMeter()
+    result = await walk.fetch("https://example.org/p", meter=meter)
 
     assert browser.calls == ["https://example.org/p"]
     assert result.rung == Rung.FIRECRAWL.value
     assert result.body == SHELL
+    # A session that failed to open may still be billed: filed at its bound (§32.110).
+    assert meter.estimated == [(Vendor.HOSTED_BROWSER, walk.browser_bound)]
 
 
 # ------------------------------------------------------------ what the rungs cost ---

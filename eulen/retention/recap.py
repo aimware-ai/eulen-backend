@@ -26,9 +26,9 @@ from the same content the student already has.
 runs through `MeteredInference.platform`, reaching §25.2's per-call stream with a
 `purpose` and no student, and moving no bucket.
 
-**Tier-gated to Mach and Escape** (§17.3, §10.2's matrix), and the monitoring half to
-Escape alone — because Mach has no agent tasks to report on, so a "what your tasks found"
-section for a Mach student would be a heading with nothing honest under it.
+**Tier-gated to Plus, Pro and Max** (§17.3, §10.2's matrix), and the monitoring half to
+Max alone — because Plus has no agent tasks to report on, so a "what your tasks found"
+section for a Plus student would be a heading with nothing honest under it.
 
 ## Model Experience
 
@@ -66,11 +66,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import Language, ReasoningTemperature
+from eulen.accounts.models import Language
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention.streak import active_days, as_of, milestones_reached
 from eulen.services.labels import label
@@ -87,10 +87,7 @@ and a student with thirty threads in a week does not want the thirty back.
 """
 
 MAX_TASK_RESULTS: Final = 5
-"""Surfaced monitoring results carried into the recap (Escape only)."""
-
-RECAP_TEMPERATURE: Final = ReasoningTemperature.LOW
-"""The rung §17.3's phrasing call runs at. See `build_request` for why it is fixed."""
+"""Surfaced monitoring results carried into the recap (Max only)."""
 
 MAX_SUMMARY_CHARACTERS: Final = 1_200
 """Ceiling on the phrased paragraph.
@@ -147,7 +144,7 @@ class Facts:
     """
 
     task_results: tuple[str, ...]
-    """What recurring-monitoring tasks surfaced, Escape only (§17.3, §14.3).
+    """What recurring-monitoring tasks surfaced, Pro only (§17.3, §14.3).
 
     Only runs that actually surfaced something. A monitoring run that found nothing is
     not a result, and a degraded run is reported through its own notification (§14.3)
@@ -192,7 +189,7 @@ async def collect(
     describing, and a student who did not has nothing that could be said about it without
     inventing something (§17.3).
 
-    `include_tasks` is §17.3's Escape-only clause, resolved by the caller from the tier
+    `include_tasks` is §17.3's Max-only clause, resolved by the caller from the tier
     rather than re-derived here — entitlement lives in `accounts/entitlements.py` and a
     second copy of a tier rule is a second answer to it.
     """
@@ -336,7 +333,7 @@ def request_messages(facts: Facts, language: Language) -> tuple[WireMessage, ...
     return (WireMessage.user("\n".join(lines)),)
 
 
-def build_request(facts: Facts, language: Language) -> InferenceRequest:
+def build_request(facts: Facts, language: Language, levels: ReasoningLevels) -> InferenceRequest:
     """The phrasing call (§17.3, §18.9 Group A).
 
     `purpose = agent_task`, and the choice is forced rather than convenient. §9.4's enum is
@@ -356,7 +353,7 @@ def build_request(facts: Facts, language: Language) -> InferenceRequest:
     return InferenceRequest(
         messages=request_messages(facts, language),
         purpose=Purpose.AGENT_TASK,
-        effort=effort_for(Purpose.AGENT_TASK, RECAP_TEMPERATURE),
+        effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
     )
 
 

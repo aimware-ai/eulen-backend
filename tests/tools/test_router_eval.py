@@ -12,9 +12,7 @@ from tools import router_eval
 
 
 def _price() -> catalog.ModelPrice:
-    key = catalog.ModelKey(
-        provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"
-    )
+    key = catalog.ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
     return catalog.default_catalog().model_price(key, datetime.now(UTC))
 
 

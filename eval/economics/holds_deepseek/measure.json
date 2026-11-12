@@ -1,0 +1,184 @@
+{
+  "wrote": [
+    "eval/economics/holds_deepseek/calls.jsonl",
+    "eval/economics/holds_deepseek/turns.jsonl"
+  ],
+  "split": "all",
+  "dials": [
+    "none",
+    "low",
+    "high",
+    "max"
+  ],
+  "languages": [
+    "en",
+    "ar"
+  ],
+  "scenarios": 18,
+  "units": 144,
+  "turns_indexed": 432,
+  "calls_collected": 2589,
+  "calls_refused": 0,
+  "seed": 20260921,
+  "concurrency": 10,
+  "provider": "deepseek",
+  "service_tier": "standard",
+  "model": "deepseek-flash",
+  "revision": {
+    "commit": "6512872f9a260dd9352ab911188626d7591f5907",
+    "dirty": true
+  },
+  "run": "42795630635",
+  "inputs": {
+    "configuration": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "service_tier": "standard",
+      "reasoning_levels": {
+        "levels": [
+          "none",
+          "low",
+          "high",
+          "max"
+        ],
+        "internal": "low"
+      },
+      "context_budget_tokens": 262144,
+      "inference_max_output_tokens": {
+        "none": 16000,
+        "low": 16000,
+        "high": 96000,
+        "max": 128000
+      },
+      "inference_max_output_tokens_router": 4096,
+      "inference_attachment_byte_budget": 262144,
+      "retrieval_top_k": 8,
+      "ingestion_chunk_characters": 1400,
+      "ingestion_chunk_overlap_characters": 150,
+      "embedding_model": "qwen/qwen3-embedding-4b",
+      "visual_embedding_model": "cohere/embed-5-fast",
+      "retrieval_reranker_model": "cohere/rerank-5-fast"
+    },
+    "modules": [
+      {
+        "path": "eulen/agent/council.py",
+        "sha256": "bb47d5487bcf006a6a1f96d2c4962ced86df4b509a7efd0a483da5d8552a1a37"
+      },
+      {
+        "path": "eulen/agent/deep_research.py",
+        "sha256": "3e876b442b56f243b2c358c762fae7392b6e0fe4bb92974c5f702fd474f88c2e"
+      },
+      {
+        "path": "eulen/agent/research_tools.py",
+        "sha256": "df62ab985a45cb79536572c73f12f54cd5ad2e6fb1da81ef7d7fa77538e2c851"
+      },
+      {
+        "path": "eulen/agent/skills.py",
+        "sha256": "82cbbb3fab04739d8634c0c26d830a70d7f71f4456dd59653784fcde35ac7830"
+      },
+      {
+        "path": "eulen/agent/tasks.py",
+        "sha256": "fc2037981e9ad534bee928e99886dd1db642e5db63062dc329e6162af1855252"
+      },
+      {
+        "path": "eulen/agent/toolloop.py",
+        "sha256": "3248dea48f3759ec39fd43efcdb01891f5e4c0814732babad69bab464c8d3cab"
+      },
+      {
+        "path": "eulen/chat/attachment_context.py",
+        "sha256": "23862d8dff010cf23c068bb16b7e0a4f7d43a0bed4be4c47fd2717834aca0c9d"
+      },
+      {
+        "path": "eulen/chat/compaction.py",
+        "sha256": "14197f1a206a433b059bcd401cbd025ff6a290fe389854ad013635f80ca9f9a7"
+      },
+      {
+        "path": "eulen/chat/titles.py",
+        "sha256": "dd31a3d13d89bff5ce3080021876e23e785d77f2b96bae538b17be10f3936a4d"
+      },
+      {
+        "path": "eulen/inference/context.py",
+        "sha256": "76c887e360922f125cc1bff37f132af316f47dab013996d27d030d072698f758"
+      },
+      {
+        "path": "eulen/inference/prompt.py",
+        "sha256": "db53360ef29436bb58d95957b4bd60addf5128fac734b82ae467dec0a7c9d255"
+      },
+      {
+        "path": "eulen/inference/structured.py",
+        "sha256": "d8b7eeebe7bd12bc15cb00d371e25eeb7639b62c1a13d38208bfc5c881683e16"
+      },
+      {
+        "path": "eulen/inference/tools.py",
+        "sha256": "f1d935e68e83697e2d23bd412339b5b32a9d56d736c07f5121aa09d8beab21ef"
+      },
+      {
+        "path": "eulen/inference/wire.py",
+        "sha256": "67d884806efaf0520f433311539f463dd6bc119cf178cb99d16d02aae3fa359a"
+      },
+      {
+        "path": "eulen/knowledge/citations.py",
+        "sha256": "554d978f78a375b646711cf1fddce9d42a9e2a77c7160ef28d2f113ce37240d4"
+      },
+      {
+        "path": "eulen/knowledge/external/boundary.py",
+        "sha256": "31e6f61418158841e13eb61f6d603a483618a28f463b958800ba09ef89b59f8e"
+      },
+      {
+        "path": "eulen/knowledge/ingestion/chunking.py",
+        "sha256": "1aad49b8002603045f74dac443ad8fedc3284a62b9cbd073cb833a547cf99fd1"
+      },
+      {
+        "path": "eulen/knowledge/ingestion/source.py",
+        "sha256": "7f9d7a8aa91e7ca0ef112c966d25cd034a42fb19c65322d0f77e327db8ed6c64"
+      },
+      {
+        "path": "eulen/knowledge/passages.py",
+        "sha256": "375566cf167c337e94090495fa57016db15389f4102ebe21e71294f43f3951f7"
+      },
+      {
+        "path": "eulen/knowledge/routing.py",
+        "sha256": "0a9a7f3762917f3782efa9b75741b9fd9ede5714e91d05265c8dec7739bfafa2"
+      },
+      {
+        "path": "eulen/memory/lifecycle.py",
+        "sha256": "fe1dd18c744624f453025376c3e1723ffb687a3b33801059a0ece1d15ba7120e"
+      },
+      {
+        "path": "eulen/retention/recap.py",
+        "sha256": "ba6f8ee1dca01f008c10b77cab79e51aa45d0930253760a544c3aaaed6246c44"
+      },
+      {
+        "path": "eulen/workspace/card_generation.py",
+        "sha256": "8c50f2a71a09cfbb3d53b1146d60d1f6233d8bd3c67ba1b582c400fbfc8ef253"
+      },
+      {
+        "path": "eulen/workspace/drafting.py",
+        "sha256": "1583e85455a264de29843dbeaee1e1d158a9255cfd55fdf341ceb33aab0b457b"
+      }
+    ]
+  },
+  "failures": [],
+  "completed_by": {
+    "run": "42803595322",
+    "commit": "32d464989cfc6f0300cec37b0895e209df009967",
+    "units": [
+      "the 13 units the first run did not finish: 12 refused by the plan windows the harness then ran under, and one truncated answer. Same modules and configuration."
+    ]
+  },
+  "first_run_failures": [
+    "epi-covid-periodicity|ar|low turn 1: output_truncated",
+    "math-linalg-normal|ar|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "crit-flawed-abstract|ar|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "chem-diprotic-titration|ar|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "method-rct-design|ar|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "math-uniform-convergence|ar|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "math-uniform-convergence|en|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "phys-thermo-finite-reservoir|ar|high: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "chem-diprotic-titration|en|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "chem-buffer-capacity|ar|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "crit-flawed-abstract|en|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "method-rct-design|ar|high: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)",
+    "stat-multiple-testing|en|max: ApiError('window_exhausted') (at eulen/inference/metered.py:1168 in turn)"
+  ]
+}

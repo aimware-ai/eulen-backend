@@ -17,7 +17,6 @@ import httpx2
 import pytest
 from fastapi import status
 
-from eulen.accounts.models import DEFAULT_REASONING_TEMPERATURE, ReasoningTemperature
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from tests.conftest import StubIdentityProvider, bearer
 
@@ -50,28 +49,28 @@ async def test_a_new_account_starts_at_the_decided_default(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
     """No account is ever without a setting: every turn is generated at some intensity."""
-    assert (await _me(api))["reasoning_default"] == DEFAULT_REASONING_TEMPERATURE.value
+    assert (await _me(api))["reasoning_default"] == "high"
 
 
 async def test_a_student_may_move_the_dial_within_their_tier(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
-    response = await _preferences(api, reasoning_default=ReasoningTemperature.LOW.value)
+    response = await _preferences(api, reasoning_default="low")
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["reasoning_default"] == "low"
 
 
-async def test_idle_is_refused_high_rather_than_quietly_downgraded(
+async def test_idle_is_refused_the_top_level_rather_than_quietly_downgraded(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
     """§9.5's server-side refusal.
 
-    Refused rather than silently set to Medium: a student who asked for High and was
+    Refused rather than silently set to another level: a student who asked for one and was
     quietly given something else would have a setting that lies to them, which is a worse
     outcome than a refusal naming the reason.
     """
-    response = await _preferences(api, reasoning_default=ReasoningTemperature.HIGH.value)
+    response = await _preferences(api, reasoning_default="max")
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json()["error"]["code"] == "not_entitled"
@@ -81,20 +80,33 @@ async def test_a_refused_dial_change_stores_nothing(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
     """A refusal that half-applied would be worse than one that did not apply at all."""
-    await _preferences(api, reasoning_default=ReasoningTemperature.HIGH.value)
+    await _preferences(api, reasoning_default="max")
 
-    assert (await _me(api))["reasoning_default"] == DEFAULT_REASONING_TEMPERATURE.value
+    assert (await _me(api))["reasoning_default"] == "high"
 
 
-async def test_a_paid_tier_may_select_high(
+async def test_a_paid_tier_may_select_the_top_level(
     api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
 ) -> None:
-    await subscribe(student, Tier.MACH)
+    await subscribe(student, Tier.PLUS)
 
-    response = await _preferences(api, reasoning_default=ReasoningTemperature.HIGH.value)
+    response = await _preferences(api, reasoning_default="max")
 
     assert response.status_code == status.HTTP_200_OK
-    assert response.json()["reasoning_default"] == "high"
+    assert response.json()["reasoning_default"] == "max"
+
+
+async def test_a_level_the_served_model_does_not_offer_is_invalid_not_aliased(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
+) -> None:
+    """`medium` is what the previous ladder sent, and DeepSeek silently runs it as `high`: it
+    is refused as invalid at every tier rather than stored or mapped onto a neighbour."""
+    await subscribe(student, Tier.MAX)
+
+    response = await _preferences(api, reasoning_default="medium")
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert (await _me(api))["reasoning_default"] == "high"
 
 
 async def test_a_paused_subscriber_is_gated_at_idles_ceiling(
@@ -106,14 +118,14 @@ async def test_a_paused_subscriber_is_gated_at_idles_ceiling(
     resume restores exactly what the student had. What changes is the answer the gate
     gives while the plan is paused.
     """
-    await subscribe(student, Tier.MACH)
-    await _preferences(api, reasoning_default=ReasoningTemperature.HIGH.value)
-    await subscribe(student, Tier.MACH, SubscriptionStatus.PAUSED)
+    await subscribe(student, Tier.PLUS)
+    await _preferences(api, reasoning_default="max")
+    await subscribe(student, Tier.PLUS, SubscriptionStatus.PAUSED)
 
     stored = await _me(api)
-    refused = await _preferences(api, reasoning_default=ReasoningTemperature.HIGH.value)
+    refused = await _preferences(api, reasoning_default="max")
 
-    assert stored["reasoning_default"] == "high", "nothing is rewritten on a pause"
+    assert stored["reasoning_default"] == "max", "nothing is rewritten on a pause"
     assert refused.status_code == status.HTTP_403_FORBIDDEN
 
 
@@ -124,15 +136,18 @@ async def test_the_capabilities_endpoint_publishes_the_ceiling_the_server_enforc
     response = await api.get("/v1/capabilities", headers=bearer(TOKEN))
 
     body = response.json()
-    assert body["capabilities"]["reasoning_ceiling"] == "medium"
-    assert body["tiers"]["mach"]["reasoning_ceiling"] == "high"
+    assert body["capabilities"]["reasoning_ceiling"] == "below_highest"
+    assert body["capabilities"]["reasoning_levels"] == ["none", "low", "high"]
+    assert body["tiers"]["plus"]["reasoning_ceiling"] == "all"
+    assert body["tiers"]["plus"]["reasoning_levels"] == ["none", "low", "high", "max"]
+    assert body["reasoning"] == {"levels": ["none", "low", "high", "max"], "default": "high"}
 
 
 async def test_each_preference_is_independently_optional(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
     """A student changing their language does not restate their reasoning setting."""
-    await _preferences(api, reasoning_default=ReasoningTemperature.LOW.value)
+    await _preferences(api, reasoning_default="low")
 
     response = await _preferences(api, preferred_language="ar")
 
@@ -148,7 +163,7 @@ async def test_an_empty_preference_patch_changes_nothing(
     response = await _preferences(api)
 
     assert response.status_code == status.HTTP_200_OK
-    assert response.json()["reasoning_default"] == DEFAULT_REASONING_TEMPERATURE.value
+    assert response.json()["reasoning_default"] == "high"
     assert response.json()["preferred_language"] == "en"
 
 

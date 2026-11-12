@@ -1,10 +1,10 @@
 """The network clients the evaluation tools build, built in one place.
 
-Every measurement harness here talks to the same two kinds of endpoint: vendor HTTP APIs
-through `httpx2`, and the inference route through the OpenAI-compatible SDK on the
-deployment's own base URL and key. Each tool used to construct both inline, which repeated
-the route's credentials in a dozen places and left no way to run a tool's network half
-against anything but the live vendors.
+Every measurement harness here talks to two kinds of endpoint: vendor HTTP APIs through `httpx2`,
+and the model accounts — the chat model's and the gateway's — through the OpenAI-compatible SDK on
+the deployment's own base URLs and keys. Each tool used to construct both inline, which repeated the
+route's credentials in a dozen places and left no way to run a tool's network half against anything
+but the live vendors.
 
 These two functions are the only place a tool constructs either, so the tests can answer
 every request a tool makes from recorded vendor responses (§29.3's transport-level
@@ -37,10 +37,20 @@ def web(**options: Any) -> httpx2.AsyncClient:
 
 
 def model(settings: AppSettings) -> AsyncOpenAI:
-    """The inference route's client, on the deployment's configured base URL and key, retrying
-    a transient failure `EVALUATION_MAX_RETRIES` times."""
+    """The chat model's client, on the deployment's configured base URL and key, retrying a
+    transient failure `EVALUATION_MAX_RETRIES` times."""
     return AsyncOpenAI(
         api_key=settings.inference_api_key,
         base_url=settings.inference_base_url,
+        max_retries=EVALUATION_MAX_RETRIES,
+    )
+
+
+def gateway(settings: AppSettings) -> AsyncOpenAI:
+    """The model gateway's client — every model that is not the served chat model, the
+    evaluation judges among them — with the same retry policy as `model`."""
+    return AsyncOpenAI(
+        api_key=settings.model_gateway_api_key,
+        base_url=settings.model_gateway_base_url,
         max_retries=EVALUATION_MAX_RETRIES,
     )

@@ -195,7 +195,16 @@ class TestTheUploadPath:
 
 def upload_extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
     """An upload's `Extraction`, with a document that billed no audio."""
-    document = type("Document", (), {"billed_model": None, "billed_audio_seconds": 0})()
+    document = type(
+        "Document",
+        (),
+        {
+            "billed_model": None,
+            "billed_audio_seconds": 0,
+            "estimated_audio_seconds": 0,
+            "estimated_ocr_pages": 0,
+        },
+    )()
     return Extraction(
         document=cast("ParsedDocument", document),
         chunks=(),

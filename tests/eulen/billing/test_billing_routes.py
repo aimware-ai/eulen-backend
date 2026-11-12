@@ -26,10 +26,13 @@ import logging
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx2
 import pytest
+import stripe
 from fastapi import FastAPI
 from sqlalchemy import select
 
@@ -49,6 +52,7 @@ from eulen.accounts.subscriptions import (
     SubscriptionStatus,
     Tier,
     TransitionReason,
+    plan_price_usd,
     resolve,
     transition,
 )
@@ -68,27 +72,47 @@ from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import contract
+from tests.eulen.billing.test_stripe_gateway import stripe_price
 
 TOKEN = "student-token"
-MACH_MONTH = "price_mach_month_test"
-MACH_YEAR = "price_mach_year_test"
+PLUS_MONTH = "price_plus_month_test"
+PLUS_YEAR = "price_plus_year_test"
 OVERAGE_PRICE = "price_overage_test"
 CHECKOUT_URL = "https://checkout.stripe.com/c/pay/test"
 PORTAL_URL = "https://billing.stripe.com/p/session/test"
+
+
+class StripePrices:
+    """`client.v1.prices`, answering each price id from what the test says Stripe holds."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+
+    async def retrieve_async(self, price_id: str) -> Any:
+        answer = self.answers[price_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 class RecordingGateway(StripeGateway):
     """A configured gateway that records its two outbound calls rather than making them.
 
     Everything that decides *whether* a route may proceed — the key, the return URLs, the
-    catalogue — is the real implementation's, so a route that would refuse in production
-    still refuses here. Only the two methods that cross the network are replaced.
+    catalogue, and whether Stripe bills a price as its plan — is the real implementation's,
+    so a route that would refuse in production still refuses here. Only the two methods that
+    cross the network are replaced, and the SDK's price read answers from `stripe_prices`.
     """
 
-    def __init__(self, **arguments: Any) -> None:
+    def __init__(self, *, stripe_prices: dict[str, Any] | None = None, **arguments: Any) -> None:
         super().__init__(**arguments)
         self.checkouts: list[dict[str, Any]] = []
         self.portals: list[str] = []
+        self.stripe_prices: dict[str, Any] = dict(stripe_prices or {})
+        self._client = cast(
+            stripe.StripeClient,
+            SimpleNamespace(v1=SimpleNamespace(prices=StripePrices(self.stripe_prices))),
+        )
 
     async def checkout_session(
         self,
@@ -121,40 +145,78 @@ class RecordingGateway(StripeGateway):
         return PORTAL_URL
 
 
-def recording_gateway(settings: AppSettings, redis: RedisConnection) -> RecordingGateway:
+def plan_ref(
+    settings: AppSettings, tier: Tier, interval: BillingInterval, price_id: str
+) -> PriceRef:
+    """A configured price id, at the configured plan price, as the factory builds one."""
+    return PriceRef(
+        tier=tier,
+        interval=interval,
+        price_id=price_id,
+        amount_usd=plan_price_usd(settings, tier, interval),
+    )
+
+
+def billed(amount: Any, interval: BillingInterval | None) -> SimpleNamespace:
+    """A Stripe price at `amount` dollars: recurring once per `interval`, or one-off."""
+    return stripe_price(
+        amount_minor=int(amount * 100),
+        recurring=interval is not None,
+        interval=interval.value if interval is not None else "month",
+    )
+
+
+def recording_gateway(
+    settings: AppSettings,
+    redis: RedisConnection,
+    *,
+    plus_month: str = PLUS_MONTH,
+    overage: str = OVERAGE_PRICE,
+) -> RecordingGateway:
     """A gateway configured the way a deployment that can sell things is.
 
-    Escape has **no** configured price, deliberately: §19.3's catalogue is whatever price
+    Pro has **no** configured price, deliberately: §19.3's catalogue is whatever price
     ids exist, so a tier that has none must be refused honestly rather than sent to a
-    checkout with `None` in it.
+    checkout with `None` in it. Stripe holds each configured price as its plan; a test that
+    needs Stripe to say otherwise names its own ids, because §19.3's cache is keyed on the
+    id and outlives the test.
     """
+    month = plan_ref(settings, Tier.PLUS, BillingInterval.MONTH, plus_month)
+    year = plan_ref(settings, Tier.PLUS, BillingInterval.YEAR, PLUS_YEAR)
     return RecordingGateway(
+        stripe_prices={
+            month.price_id: billed(month.amount_usd, BillingInterval.MONTH),
+            year.price_id: billed(year.amount_usd, BillingInterval.YEAR),
+            overage: billed(5, None),
+        },
         secret_key="sk_test_unreachable",
         webhook_secret=settings.stripe_webhook_secret,
         cache=Cache(redis),
         cache_ttl=timedelta(minutes=5),
-        prices=(
-            PriceRef(tier=Tier.MACH, interval=BillingInterval.MONTH, price_id=MACH_MONTH),
-            PriceRef(tier=Tier.MACH, interval=BillingInterval.YEAR, price_id=MACH_YEAR),
-        ),
-        overage_price_id=OVERAGE_PRICE,
+        prices=(month, year),
+        overage_price_id=overage,
         checkout_success_url="https://eulen.ai/billing/done",
         checkout_cancel_url="https://eulen.ai/billing/cancelled",
         portal_return_url="https://eulen.ai/settings/billing",
     )
 
 
-@pytest.fixture
-def gateway(api_app: FastAPI) -> RecordingGateway:
-    """Install the recording gateway on the running application."""
+def install(api_app: FastAPI, **arguments: str) -> RecordingGateway:
+    """Install a recording gateway on the running application."""
     accounts = getattr(api_app.state, STATE_ATTRIBUTE)
     assert isinstance(accounts, AccountsRuntime)
-    installed = recording_gateway(accounts.settings, api_app.state.redis)
+    installed = recording_gateway(accounts.settings, api_app.state.redis, **arguments)
 
     runtime = getattr(api_app.state, BILLING_STATE)
     assert isinstance(runtime, BillingRuntime)
     setattr(api_app.state, BILLING_STATE, replace(runtime, gateway=installed, queue=None))
     return installed
+
+
+@pytest.fixture
+def gateway(api_app: FastAPI) -> RecordingGateway:
+    """Install the recording gateway on the running application."""
+    return install(api_app)
 
 
 @pytest.fixture
@@ -214,16 +276,16 @@ def _from(host: int, token: str = TOKEN) -> dict[str, str]:
 async def test_checkout_opens_a_session_for_the_requested_plan(
     api: httpx2.AsyncClient, gateway: RecordingGateway, student: uuid.UUID
 ) -> None:
-    """The ordinary path: a student picks Mach monthly and is sent somewhere to pay."""
+    """The ordinary path: a student picks Plus monthly and is sent somewhere to pay."""
     response = await api.post(
         "/v1/billing/checkout",
         headers=bearer(TOKEN),
-        json={"tier": Tier.MACH.value, "interval": BillingInterval.MONTH.value},
+        json={"tier": Tier.PLUS.value, "interval": BillingInterval.MONTH.value},
     )
 
     assert response.status_code == 200
     assert response.json()["checkout_url"] == CHECKOUT_URL
-    assert gateway.checkouts[0]["price_id"] == MACH_MONTH
+    assert gateway.checkouts[0]["price_id"] == PLUS_MONTH
     assert gateway.checkouts[0]["mode"] == "subscription"
 
 
@@ -238,7 +300,7 @@ async def test_the_session_carries_what_the_webhook_will_need(
     await api.post(
         "/v1/billing/checkout",
         headers=bearer(TOKEN),
-        json={"tier": Tier.MACH.value, "interval": BillingInterval.YEAR.value},
+        json={"tier": Tier.PLUS.value, "interval": BillingInterval.YEAR.value},
     )
 
     opened = gateway.checkouts[0]
@@ -246,7 +308,7 @@ async def test_the_session_carries_what_the_webhook_will_need(
     assert opened["metadata"] == {
         METADATA_USER_ID: str(student),
         METADATA_PURPOSE: PURPOSE_SUBSCRIPTION,
-        METADATA_TIER: Tier.MACH.value,
+        METADATA_TIER: Tier.PLUS.value,
         METADATA_INTERVAL: BillingInterval.YEAR.value,
     }
 
@@ -257,11 +319,11 @@ async def test_an_omitted_interval_is_the_annual_default(
     """§19.3: annual is the toggle's default position, so a client that sends nothing
     gets the plan the pricing page had selected — not a monthly one it never showed."""
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PLUS.value}
     )
 
     assert response.status_code == 200
-    assert gateway.checkouts[0]["price_id"] == MACH_YEAR
+    assert gateway.checkouts[0]["price_id"] == PLUS_YEAR
     assert gateway.checkouts[0]["metadata"][METADATA_INTERVAL] == BillingInterval.YEAR.value
 
 
@@ -276,7 +338,7 @@ async def test_an_idempotency_key_is_passed_to_the_processor(
     await api.post(
         "/v1/billing/checkout",
         headers={**bearer(TOKEN), "Idempotency-Key": "idem-123"},
-        json={"tier": Tier.MACH.value},
+        json={"tier": Tier.PLUS.value},
     )
 
     assert gateway.checkouts[0]["idempotency_key"] == "idem-123"
@@ -294,14 +356,14 @@ async def test_a_returning_customer_is_not_a_second_customer(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
             stripe_customer_id="cus_existing",
         )
 
-    await api.post("/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value})
+    await api.post("/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PLUS.value})
 
     assert gateway.checkouts[0]["customer_id"] == "cus_existing"
 
@@ -323,7 +385,7 @@ async def test_a_live_subscription_refuses_a_second_checkout(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -332,7 +394,7 @@ async def test_a_live_subscription_refuses_a_second_checkout(
         )
 
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PLUS.value}
     )
 
     assert response.status_code == 409
@@ -353,7 +415,7 @@ async def test_a_paused_student_can_subscribe_again(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.PAUSED,
             reason=TransitionReason.CANCELLED,
             at=datetime.now(UTC),
@@ -362,7 +424,7 @@ async def test_a_paused_student_can_subscribe_again(
         )
 
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PLUS.value}
     )
 
     assert response.status_code == 200
@@ -381,14 +443,14 @@ async def test_a_seat_holder_may_buy_a_personal_plan(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.INSTITUTIONAL,
             reason=TransitionReason.SEAT_REDEEMED,
             at=datetime.now(UTC),
         )
 
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PLUS.value}
     )
 
     assert response.status_code == 200
@@ -415,15 +477,45 @@ async def test_a_plan_with_no_configured_price_refuses_honestly(
     api: httpx2.AsyncClient, gateway: RecordingGateway, student: uuid.UUID
 ) -> None:
     """§19.3 and §32.44: the catalogue is whatever price ids exist. A deployment that has
-    not created an Escape price cannot sell one, and says so rather than opening a
+    not created a Pro price cannot sell one, and says so rather than opening a
     session against a missing price."""
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.ESCAPE.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MAX.value}
     )
 
     assert response.status_code == 503
     assert _code(response) == ErrorCode.BILLING_UNAVAILABLE
     assert gateway.checkouts == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        billed(Decimal("10.00"), BillingInterval.MONTH),
+        billed(Decimal("9.00"), BillingInterval.YEAR),
+        stripe.APIConnectionError("unreachable"),  # type: ignore[no-untyped-call]
+    ],
+    ids=["another-amount", "another-interval", "unreadable"],
+)
+async def test_a_plan_stripe_does_not_bill_as_configured_is_not_sold(
+    api_app: FastAPI, api: httpx2.AsyncClient, student: uuid.UUID, answer: object
+) -> None:
+    """§32.107: the windows and the ceiling are sized from the configured price, so a
+    checkout is never opened at another one — not only hidden from the pricing view. A
+    Stripe that cannot be asked cannot vouch for the price either, and nothing is opened."""
+    price_id = f"price_{uuid.uuid4().hex}"
+    installed = install(api_app, plus_month=price_id)
+    installed.stripe_prices[price_id] = answer
+
+    response = await api.post(
+        "/v1/billing/checkout",
+        headers=bearer(TOKEN),
+        json={"tier": Tier.PLUS.value, "interval": BillingInterval.MONTH.value},
+    )
+
+    assert response.status_code == 503
+    assert _code(response) == ErrorCode.BILLING_UNAVAILABLE
+    assert installed.checkouts == []
 
 
 async def test_an_unconfigured_processor_refuses_rather_than_raising(
@@ -433,7 +525,7 @@ async def test_an_unconfigured_processor_refuses_rather_than_raising(
     answers `503` — nothing is broken about the request — rather than letting an SDK
     error reach a student as a five-hundred."""
     response = await api.post(
-        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.PLUS.value}
     )
 
     assert response.status_code == 503
@@ -444,7 +536,7 @@ async def test_checkout_needs_authentication(
     api: httpx2.AsyncClient, gateway: RecordingGateway
 ) -> None:
     """§5.3: every `/v1` route but the webhook is inside the authorization boundary."""
-    response = await api.post("/v1/billing/checkout", json={"tier": Tier.MACH.value})
+    response = await api.post("/v1/billing/checkout", json={"tier": Tier.PLUS.value})
 
     assert response.status_code == 401
     assert gateway.checkouts == []
@@ -466,7 +558,7 @@ async def test_the_portal_opens_for_a_student_who_has_a_customer(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -496,7 +588,7 @@ async def test_an_institutional_seat_reaches_the_same_portal(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.INSTITUTIONAL,
             reason=TransitionReason.SEAT_REDEEMED,
             at=datetime.now(UTC),
@@ -553,6 +645,30 @@ async def test_two_packs_are_one_session(
     assert gateway.checkouts[0]["allow_quantity"] is True
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        billed(Decimal(5), BillingInterval.MONTH),
+        stripe_price(amount_minor=500, recurring=False, currency="eur"),
+    ],
+    ids=["recurring", "not-dollars"],
+)
+async def test_overage_is_not_sold_at_a_price_that_would_never_be_granted(
+    api_app: FastAPI, api: httpx2.AsyncClient, student: uuid.UUID, answer: object
+) -> None:
+    """A grant is computed in dollars from a one-off payment (§18.7): a purchase made any
+    other way would be paid and never turned into credits, so no checkout is opened."""
+    overage = f"price_{uuid.uuid4().hex}"
+    installed = install(api_app, overage=overage)
+    installed.stripe_prices[overage] = answer
+
+    response = await api.post("/v1/billing/overage", headers=bearer(TOKEN))
+
+    assert response.status_code == 503
+    assert _code(response) == ErrorCode.BILLING_UNAVAILABLE
+    assert installed.checkouts == []
+
+
 async def test_a_deployment_that_sells_no_overage_says_so(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
@@ -575,7 +691,7 @@ async def keys(database: Database) -> tuple[uuid.UUID, tuple[str, ...]]:
             session,
             **contract(),
             name="Jordan University of Science and Technology",
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=2,
         )
         return provisioned.institution.id, provisioned.keys
@@ -587,7 +703,7 @@ async def test_a_valid_key_becomes_a_full_subscription(
     student: uuid.UUID,
     keys: tuple[uuid.UUID, tuple[str, ...]],
 ) -> None:
-    """§19.6: the seat is "a full annual Mach or Escape subscription", with exactly the
+    """§19.6: the seat is "a full annual Plus or Pro subscription", with exactly the
     entitlements any other student on that tier has — and the status records who is
     paying without changing what the student may do."""
     _, minted = keys
@@ -595,12 +711,12 @@ async def test_a_valid_key_becomes_a_full_subscription(
     response = await api.post("/v1/billing/redeem-key", headers=_from(1), json={"key": minted[0]})
 
     assert response.status_code == 200
-    assert response.json()["tier"] == Tier.MACH
+    assert response.json()["tier"] == Tier.PLUS
     assert response.json()["institution_name"] == "Jordan University of Science and Technology"
 
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
     assert subscription.status is SubscriptionStatus.INSTITUTIONAL
     assert subscription.billing_interval is BillingInterval.YEAR
     assert subscription.institution_seat_id is not None
@@ -663,7 +779,7 @@ async def test_an_activation_is_reported_to_track_a(
     # the two seats provisioned, not the one this redemption claimed.
     assert events[0].payload["data"]["institution_id"] == str(institution_id)
     assert events[0].payload["data"]["user_id"] == str(student)
-    assert events[0].payload["data"]["tier"] == Tier.MACH.value
+    assert events[0].payload["data"]["tier"] == Tier.PLUS.value
     assert events[0].payload["data"]["seats"] == 2
 
 
@@ -847,7 +963,7 @@ async def test_a_paying_student_cannot_take_a_seat(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -919,7 +1035,7 @@ async def test_a_lapsed_card_subscription_does_not_block_a_seat(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.PAUSED,
             reason=TransitionReason.CANCELLED,
             at=datetime.now(UTC),

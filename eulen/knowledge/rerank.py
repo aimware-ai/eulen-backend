@@ -6,16 +6,16 @@ in this backend that makes an answer both better and cheaper, which is why §10.
 after every cheap signal rather than instead of one.
 
 **Charged to the action that caused it** (§18.9, §32.83). Where the
-deployment reranks on a priced provider account, each provider receipt is charged once with
-the reranking purpose: to the student's turn or run through the caller's `charge`, or to
-Eulen through the deployment's `record` when no action asked (an evaluation, a sweep). A
-self-hosted route with no per-token price charges nobody. Unknown usage is reported as
-unverified, never as free.
+deployment reranks on the model gateway, each provider receipt is charged once with the
+reranking purpose: to the student's turn or run through the caller's `charge`, or to Eulen
+through the deployment's `record` when no action asked (an evaluation, a sweep). The local CPU
+path is billed by nobody and charges nobody. Unknown usage is reported as unverified, never as
+free.
 
 **The model is configuration, and its absence is a state rather than a failure** (§32.44).
 `:func:`build`` returns a real implementation either way: a configured `retrieval_reranker_model`
-with a `retrieval_reranker_base_url` produces the hosted GPU route below, a model without a
-route produces the local in-process cross-encoder, and a completely unset stage produces
+with the model gateway configured produces the hosted route below, a model without a gateway
+produces the local in-process cross-encoder, and a completely unset stage produces
 `NoReranker`. The hybrid arms and the silo boost still rank in every one of those cases, so an
 unconfigured reranker degrades ordering rather than removing grounding — the same
 "configuration is not availability" honesty the provider client, the embedding model and every
@@ -23,12 +23,11 @@ retrieval source already follow.
 
 **Two transports, because the hosting model is a deployment choice (§30.3).**
 
-- `HostedReranker` reaches a GPU-backed rerank route over HTTP. It is the production path: a
-  multilingual cross-encoder on the request host's own CPU measured ~2.4 s per candidate
-  (`eval/launch/free_stack_rerank.json`), against an eight-second descent, so the stage is
-  served where GPU inference is cheap and warm. The route is provider-agnostic — Eulen's own
-  inference account, a self-hosted HuggingFace TEI server, a dedicated or serverless GPU host —
-  because the endpoint is a variable, never a vendored client.
+- `HostedReranker` reaches the model gateway's `POST /rerank` route over HTTP. It is the
+  production path: a multilingual cross-encoder on the request host's own CPU measured ~2.4 s
+  per candidate (`eval/launch/free_stack_rerank.json`), against an eight-second descent, so the
+  stage is served where inference is cheap and warm. The endpoint is a variable, never a
+  vendored client.
 - `CrossEncoderReranker` runs the model in-process through the `rerankers` library for a
   deployment that has a transformer runtime on the host and hardware that can finish inside the
   budget. It is the escape hatch, not the default.
@@ -50,12 +49,14 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
 
+from eulen.accounts.credits import CallClearance
 from eulen.accounts.ledger import ComputePurpose, ModelCall
-from eulen.inference.client import CredentialReference
+from eulen.inference.client import GATEWAY_DATA_POLICY, CredentialReference
+from eulen.inference.tokens import count_text
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import elapsed_ms
 
@@ -63,7 +64,32 @@ Charge = Callable[[ModelCall], Awaitable[None]]
 """Where one billed rerank receipt is charged: the requesting action's ledger, normally
 `eulen.knowledge.charging.charge_call` bound to the request."""
 
+
+SERVER_ERROR: Final = 500
+"""The first status a provider may still have billed for (§32.110)."""
+
+
+@runtime_checkable
+class ClearingCharge(Protocol):
+    """A `Charge` that also clears each request against the student's ceiling first (§32.108)."""
+
+    async def __call__(self, call: ModelCall) -> None: ...
+
+    async def clear(
+        self, *, model: str, estimated_input_tokens: int, at: datetime
+    ) -> CallClearance: ...
+
+    async def conclude(self, clearance: CallClearance, *, billed: bool) -> None: ...
+
+
 logger = logging.getLogger(__name__)
+
+
+class _Ceiling:
+    """The answer of a rerank that the student's ceiling would not let leave."""
+
+
+CEILING: Final = _Ceiling()
 
 RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
 """Transient rerank statuses worth a retry — `VisualEmbeddingClient`'s own set, because it is
@@ -185,7 +211,7 @@ def _log(
 
 @dataclass(slots=True)
 class HostedReranker:
-    """§10.5's rerank stage, served by a GPU-backed rerank route (§10.5, §18.9).
+    """§10.5's rerank stage, served by the model gateway's rerank route (§10.5, §18.9).
 
     The production transport. One instance per process, holding the shared `httpx2.AsyncClient`
     every other rung's HTTP traffic uses where one is supplied — the same seam
@@ -193,13 +219,12 @@ class HostedReranker:
     testing needs a transport it can intercept, and a deployment builds and owns its own
     connection pool otherwise.
 
-    **The request contract is the account's native rerank shape.** A single query is broadcast
-    across the candidate documents — `{"queries": [query], "documents": [text, ...]}` — and the
-    route answers relevance scores in the same order, which the client maps back **by index**
-    rather than by text (two chunks of one page can share a sentence). Responses that carry an
-    explicit `results: [{index, relevance_score}]` list instead are understood too, so a
-    self-hosted TEI or a third-party reranker that speaks that shape works against the same
-    configuration.
+    **The request contract is the gateway's** (https://openrouter.ai/docs — Rerank):
+    `POST {base_url}/rerank` with `{"model", "query", "documents": [text, ...], "top_n"}`,
+    answered by `{"results": [{"index", "relevance_score"}, ...], "usage": {"total_tokens",
+    "search_units"}}`. `top_n` is the whole candidate set, so every candidate comes back scored;
+    the client maps each back **by index** rather than by text (two chunks of one page can share
+    a sentence).
     """
 
     base_url: str
@@ -282,6 +307,9 @@ class HostedReranker:
         if scores is None:
             self._record(len(passages), started, "degraded:contract")
             return tuple(passages)
+        if isinstance(scores, _Ceiling):
+            self._record(len(passages), started, "degraded:ceiling")
+            return tuple(passages)
         ordered, input_tokens = scores
         self._record(len(passages), started, "reordered", input_tokens=input_tokens)
         return ordered
@@ -300,41 +328,75 @@ class HostedReranker:
 
     async def _score(
         self, query: str, passages: Sequence[Passage], charge: Charge | None, *, timeout: float
-    ) -> tuple[tuple[Passage, ...], int | None] | None:
-        """The scores, mapped back onto `passages`, or `None` where the body is unusable.
+    ) -> tuple[tuple[Passage, ...], int | None] | _Ceiling | None:
+        """The scores, mapped back onto `passages`, or `None` where the body is unusable, or
+        `CEILING` where the call would not fit the student's ceiling and was never made.
 
         `None` rather than an exception for a well-formed-HTTP-but-wrong-body response, so the
         caller records it as a contract failure rather than a transport one.
         """
         key = self.credential.resolve()
-        route = f"{self.base_url.rstrip('/')}/{self.model}"
+        route = f"{self.base_url.rstrip('/')}/rerank"
         body: dict[str, Any] = {
-            "queries": [query],
+            "model": self.model,
+            "query": query,
             "documents": [passage.text for passage in passages],
+            "top_n": len(passages),
+            "provider": dict(GATEWAY_DATA_POLICY),
         }
         assert self.http_client is not None  # narrowed by __post_init__
         # `record` is set only where this route bills per token; an unbilled route charges
         # nobody, whoever asked.
         recorder = None if self.record is None else (charge or self.record)
 
+        clearing = charge if isinstance(charge, ClearingCharge) and self.record else None
+        # A hedged attempt can be billed twice, so that is what each one is cleared for.
+        sends = 2 if self.hedge_seconds is not None and self.hedge_seconds < timeout else 1
+        estimate = sends * (count_text(query) + sum(count_text(p.text) for p in passages))
+
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
             if attempt > 1 and self.allowed is not None and await self.allowed() is not None:
                 return None
             occurred_at = datetime.now(UTC)
+            clearance = (
+                None
+                if clearing is None
+                else await clearing.clear(
+                    model=self.model, estimated_input_tokens=estimate, at=occurred_at
+                )
+            )
+            if clearance is not None and not clearance.allowed:
+                return CEILING
             try:
                 response, also_completed = await self._post(
                     route, {"Authorization": f"Bearer {key}"}, body, timeout
                 )
-            except httpx2.TimeoutException as error:
-                raise TimeoutError from error
-            except httpx2.HTTPError as error:
-                raise RuntimeError(f"The hosted rerank call failed: {error}") from error
+            except BaseException as error:
+                # It may have been answered and billed with nobody left to read the receipt.
+                if clearing is not None and clearance is not None:
+                    await asyncio.shield(clearing.conclude(clearance, billed=True))
+                if isinstance(error, httpx2.TimeoutException):
+                    raise TimeoutError from error
+                if isinstance(error, httpx2.HTTPError):
+                    raise RuntimeError(f"The hosted rerank call failed: {error}") from error
+                raise
 
             # Every response that completed was billed, the one used and any duplicate that
             # finished beside it, so each receipt is charged.
-            for completed in (response, *also_completed):
+            receipts = [
                 await self._charge(completed, recorder, occurred_at)
+                for completed in (response, *also_completed)
+            ]
+            if clearing is not None and clearance is not None:
+                await clearing.conclude(
+                    clearance,
+                    # A refusal ran nothing. A `5xx` may still be billed for the prompt (the
+                    # gateway says so), and an answer that hid its bill may have been: both stay
+                    # on the record at this attempt's bound (§32.110).
+                    billed=response.status_code >= SERVER_ERROR
+                    or (response.status_code == 200 and not all(receipts)),
+                )
 
             if response.status_code == 200:
                 return _ordered(response.json(), passages)
@@ -412,19 +474,20 @@ class HostedReranker:
         response: httpx2.Response,
         recorder: Callable[[ModelCall], Awaitable[None]] | None,
         occurred_at: datetime,
-    ) -> None:
-        """Charge one response's billed receipt to `recorder`, if this route bills.
+    ) -> bool:
+        """Charge one response's billed receipt to `recorder`, if this route bills. Returns
+        whether its bill was known.
 
         Shielded once started: a receipt the provider returned is a cost Eulen incurred, and a
         cancellation arriving mid-write must not leave it unrecorded.
         """
         if recorder is None:
-            return
+            return True
         try:
             receipt = response.json()
         except ValueError:
             receipt = None
-        tokens = receipt.get("input_tokens") if isinstance(receipt, dict) else None
+        tokens = _billed_tokens(receipt)
         if type(tokens) is int and tokens >= 0:
             recording = asyncio.ensure_future(
                 recorder(
@@ -441,11 +504,12 @@ class HostedReranker:
             except asyncio.CancelledError:
                 await recording
                 raise
-        else:
-            logger.warning(
-                "Hosted rerank cost unverified: provider usage unavailable",
-                extra={"reranker_model": self.model, "reranker_status": response.status_code},
-            )
+            return True
+        logger.warning(
+            "Hosted rerank cost unverified: provider usage unavailable",
+            extra={"reranker_model": self.model, "reranker_status": response.status_code},
+        )
+        return False
 
     async def aclose(self) -> None:
         """Release the connection pool this client opened for itself, if any.
@@ -457,50 +521,45 @@ class HostedReranker:
             await self.http_client.aclose()
 
 
+def _billed_tokens(payload: Any) -> int | None:
+    """The input tokens a rerank response says were billed (`usage.total_tokens`), or `None`
+    where it does not say."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+    return tokens if type(tokens) is int and tokens >= 0 else None
+
+
 def _ordered(
     payload: Any, passages: Sequence[Passage]
 ) -> tuple[tuple[Passage, ...], int | None] | None:
     """A rerank response body, mapped onto `passages`, or `None` where it is unusable.
 
-    Two shapes are accepted, because the hosting model is configuration: a positional
-    `{"scores": [...]}` aligned to the input documents (the account's own route), and an indexed
-    `{"results": [{"index": i, "relevance_score": s}, ...]}` (Cohere/Jina/TEI). Anything else —
-    a missing list, a count that does not match the candidate set, an out-of-range index — is
-    `None`, which the caller turns into a degradation rather than a guess.
+    The gateway's shape: an indexed `{"results": [{"index": i, "relevance_score": s}, ...]}`.
+    Anything else — a missing list, a count that does not match the candidate set, an
+    out-of-range or repeated index — is `None`, which the caller turns into a degradation
+    rather than a guess.
     """
     if not isinstance(payload, dict):
         return None
-    input_tokens = payload.get("input_tokens")
-    tokens = input_tokens if type(input_tokens) is int and input_tokens >= 0 else None
-
-    indexed: list[tuple[int, float]]
-    if isinstance(payload.get("scores"), list):
-        scores = payload["scores"]
-        if len(scores) != len(passages):
-            logger.info(
-                "Hosted rerank returned a different number of scores; keeping the produced order"
-            )
-            return None
-        indexed = [(index, _number(value)) for index, value in enumerate(scores)]
-    elif isinstance(payload.get("results"), list):
-        results = payload["results"]
-        if len(results) != len(passages):
-            logger.info(
-                "Hosted rerank returned a different number of results; keeping the produced order"
-            )
-            return None
-        indexed = []
-        seen: set[int] = set()
-        for entry in results:
-            if not isinstance(entry, dict):
-                return None
-            rank = entry.get("index")
-            if type(rank) is not int or not 0 <= rank < len(passages) or rank in seen:
-                return None
-            seen.add(rank)
-            indexed.append((rank, _number(entry.get("relevance_score"))))
-    else:
+    tokens = _billed_tokens(payload)
+    results = payload.get("results")
+    if not isinstance(results, list):
         return None
+    if len(results) != len(passages):
+        logger.info(
+            "Hosted rerank returned a different number of results; keeping the produced order"
+        )
+        return None
+    indexed: list[tuple[int, float]] = []
+    seen: set[int] = set()
+    for entry in results:
+        if not isinstance(entry, dict):
+            return None
+        rank = entry.get("index")
+        if type(rank) is not int or not 0 <= rank < len(passages) or rank in seen:
+            return None
+        seen.add(rank)
+        indexed.append((rank, _number(entry.get("relevance_score"))))
 
     ordered: list[Passage] = []
     for index, score in sorted(indexed, key=lambda entry: -entry[1]):
@@ -528,7 +587,7 @@ class CrossEncoderReranker:
 
     **The escape hatch rather than the default.** This path needs a transformer runtime on
     the request host and, on CPU, the ~2.4 s per candidate the module docstring records; a
-    deployment is better served by pointing `retrieval_reranker_base_url` at a GPU host.
+    deployment is better served by the hosted route on the model gateway.
     It exists because "a model without an endpoint" is a real configuration, not a mistake.
     """
 
@@ -688,7 +747,7 @@ def build(
     Selection is by configuration, in the order that keeps a hosted deployment from silently
     falling back to CPU inference:
 
-    1. `base_url` **and** `model` **and** `credential` → the hosted GPU route.
+    1. `base_url` **and** `model` **and** `credential` → the hosted route on the gateway.
     2. `model` alone → the local in-process cross-encoder through `rerankers`.
     3. neither → `NoReranker`, the honest absent state.
     """
@@ -716,11 +775,13 @@ def build(
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
+    "CEILING",
     "DEADLINE_MARGIN_SECONDS",
     "MINIMUM_RERANK_SECONDS",
     "ORDERED_OUTCOMES",
     "RETRYABLE_STATUSES",
     "Charge",
+    "ClearingCharge",
     "CrossEncoderReranker",
     "HostedReranker",
     "NoReranker",

@@ -312,8 +312,9 @@ async def test_a_page_is_embedded_as_a_passage_in_the_document_formulation() -> 
     assert request.headers["Authorization"] == "Bearer visual-recorded-key"
     assert route.bodies[0] == {
         "model": pixel_retrieval.VISUAL_MODEL,
-        "input": [message["content"]],
-        "input_type": "passage",
+        "input": [{"content": message["content"]}],
+        "input_type": "search_document",
+        "dimensions": 2048,
         "encoding_format": "float",
     }
 
@@ -368,8 +369,9 @@ async def test_every_page_is_rendered_and_embedded_through_the_variant_cache(
     assert sorted(vectors) == [(document.id, 1), (document.id, 2)]
     assert len(route.bodies) == 2
     for body in route.bodies:
-        assert body["input_type"] == "passage"
-        [parts] = body["input"]
+        assert body["input_type"] == "search_document"
+        [page] = body["input"]
+        parts = page["content"]
         # Image-only: the pages' text is not sent in this variant.
         assert [part["type"] for part in parts] == ["image_url"]
 
@@ -392,7 +394,7 @@ async def test_the_text_arm_sends_the_pages_own_text_beside_the_image(tmp_path: 
         [document], {document.id: extraction}, tmp_path, route.client(_Spend()), with_text=True
     )
 
-    [parts] = [body["input"][0] for body in route.bodies]
+    [parts] = [body["input"][0]["content"] for body in route.bodies]
     assert parts[1] == {"type": "text", "text": "the page's own OCR text"}
 
 
@@ -414,7 +416,7 @@ class _Inference:
         self.requests: list[tuple[str, ...]] = []
         self.closed = False
 
-    async def embed(self, texts: Any, *, model: str) -> Embedding:
+    async def embed(self, texts: Any, *, model: str, dimensions: int | None = None) -> Embedding:
         self.requests.append(tuple(texts))
         return Embedding(
             vectors=tuple(_one_hot(text) for text in texts),
@@ -499,6 +501,8 @@ async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks
             "inference_base_url": "https://inference.recorded/v1",
             "inference_model": "recorded-chat",
             "inference_api_key": "recorded-embedding-key",
+            "model_gateway_base_url": "https://inference.recorded/v1",
+            "model_gateway_api_key": "recorded-gateway-key",
             "embedding_model": "recorded-embedder",
             "retrieval_reranker_model": None,
         }
@@ -674,8 +678,13 @@ async def test_a_run_reports_what_it_measured(
     settings = database_settings.model_copy(
         update={
             "inference_api_key": SecretStr("recorded-key"),
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": "recorded-gateway-key",
             "embedding_model": "recorded-embedder",
             "retrieval_reranker_model": None,
+            # One short page against itself: the floor is sized for real passages, and a text
+            # arm that returned nothing would now, rightly, stop the run.
+            "retrieval_relevance_floor": 0.0,
         }
     )
     inference = _Inference()

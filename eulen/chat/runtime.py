@@ -16,18 +16,21 @@ thread its name or a fact its extraction, never a student their turn (§11.3).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 from arq import ArqRedis
 from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.ledger import ComputePurpose
+from eulen.accounts.pricing.bounds import EMBEDDING_SEGMENT_CHARACTERS, EMBEDDING_SEGMENT_TOKENS
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import (
     GenerationStream,
@@ -39,11 +42,13 @@ from eulen.chat.turn import EmbedFn, TurnRunner
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, RedisConnection
-from eulen.inference.client import InferenceError
+from eulen.inference.client import InferenceError, failed_embedding_calls
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
+from eulen.inference.tokens import count_text
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.memory.service import Lexing
 
@@ -252,6 +257,29 @@ def memory_lexing(settings: AppSettings) -> Lexing:
     )
 
 
+def embedding_segments(text: str) -> tuple[str, ...]:
+    """`text`, cut only where it must be so the embedder can read every word of it.
+
+    Halved at a word boundary in the middle of the text, and again if a half is still too long.
+    """
+    if len(text) <= EMBEDDING_SEGMENT_CHARACTERS and count_text(text) <= EMBEDDING_SEGMENT_TOKENS:
+        return (text,)
+    middle = len(text) // 2
+    boundary = max(text.rfind(" ", middle // 2, middle), text.rfind("\n", middle // 2, middle))
+    cut = boundary if boundary > 0 else middle
+    return (*embedding_segments(text[:cut]), *embedding_segments(text[cut:]))
+
+
+def pooled_vector(vectors: Sequence[Sequence[float]], weights: Sequence[int]) -> list[float]:
+    """One unit vector standing for several: their mean, each weighted by how much text it read."""
+    summed = [
+        sum(vector[index] * weight for vector, weight in zip(vectors, weights, strict=True))
+        for index in range(len(vectors[0]))
+    ]
+    length = math.sqrt(sum(value * value for value in summed))
+    return [value / length for value in summed] if length > 0 else summed
+
+
 def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedFn | None:
     """How a string becomes a vector, or `None` where nothing can make one (§11.2).
 
@@ -263,19 +291,58 @@ def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedF
     **The call it made comes back with the vector**, because the provider billed it and the
     caller knows whose it was: a turn's query, a Deep Research search, a remembered fact
     are each charged to the student action that caused them (§18.9).
+
+    **A text longer than the embedder's context is read whole.** Each piece is embedded on its
+    own and the vectors pooled, so a long paste ranks on everything in it rather than on its
+    opening or on nothing.
     """
     model = settings.embedding_model
-    if model is None or not inference.metered.client.is_configured:
+    if model is None or not inference.gateway.is_configured:
         return None
 
+    async def one(segment: str) -> Any:
+        return await inference.gateway.embed(
+            (segment,), model=model, dimensions=EMBEDDING_DIMENSIONS
+        )
+
     async def embed(text: str) -> Embedded:
+        segments = embedding_segments(text)
         started = datetime.now(UTC)
-        try:
-            answered = await inference.metered.client.embed((text,), model=model)
-        except InferenceError:
+        answers = await asyncio.gather(
+            *(one(segment) for segment in segments), return_exceptions=True
+        )
+        answered = [answer for answer in answers if not isinstance(answer, BaseException)]
+        for failure in answers:
+            if isinstance(failure, BaseException) and not isinstance(failure, InferenceError):
+                raise failure
+        # A piece that failed may still have been billed for its input (§32.110), so it is on
+        # the record at its upper bound beside every piece that answered.
+        calls = tuple(
+            call
+            for segment, answer in zip(segments, answers, strict=True)
+            for call in (
+                failed_embedding_calls(
+                    answer,
+                    model=model,
+                    estimated_input_tokens=count_text(segment),
+                    purpose=ComputePurpose.EMBEDDING,
+                    occurred_at=started,
+                )
+                if isinstance(answer, BaseException)
+                else answer.as_model_calls(ComputePurpose.EMBEDDING, occurred_at=started)
+            )
+        )
+        if len(answered) < len(segments):
             logger.warning("Embedding unavailable; ranking without the vector arm")
-            return Embedded(vectors=None, calls=())
-        call = answered.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started)
-        return Embedded(vectors=answered.vectors or None, calls=(call,))
+            return Embedded(vectors=None, calls=calls)
+        if len(segments) == 1:
+            return Embedded(vectors=answered[0].vectors or None, calls=calls)
+        if not all(answer.vectors for answer in answered):
+            return Embedded(vectors=None, calls=calls)
+        pooled = pooled_vector(
+            [answer.vectors[0] for answer in answered],
+            [count_text(segment) for segment in segments],
+        )
+        return Embedded(vectors=(pooled,), calls=calls)
 
     return embed

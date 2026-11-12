@@ -45,7 +45,7 @@ async def test_cost_stream_records_locally_without_claiming_publication(tmp_path
         purpose="reranking",
         measure=TokenMeasure(input_tokens=100, cached_input_tokens=0, output_tokens=0),
         real_cost_usd=Decimal("0.000001"),
-        provider="deepinfra",
+        provider="deepseek",
         model=RERANKER,
         price_version="test-price",
     )
@@ -64,7 +64,7 @@ async def test_provider_receipts_release_only_the_measured_cost(tmp_path: Path, 
     body: dict[str, Any] = {"model": model}
     reply: dict[str, Any]
     if model == CHAT:
-        route = "/v1/openai/chat/completions"
+        route = "https://api.deepseek.com/chat/completions"
         body.update(max_tokens=100, messages=[{"role": "user", "content": "question"}])
         reply = {
             "model": model,
@@ -74,31 +74,32 @@ async def test_provider_receipts_release_only_the_measured_cost(tmp_path: Path, 
                 "completion_tokens": 10,
             },
         }
-        expected = Decimal("0.0000069")
+        # 80 uncached at $0.30, 20 cached at $0.006 and 10 out at $1.20 per million.
+        expected = Decimal("0.00003612")
     elif model == EMBEDDING:
-        route = "/v1/openai/embeddings"
+        route = "https://openrouter.ai/api/v1/embeddings"
         body["input"] = ["question"]
         reply = {"model": model, "usage": {"prompt_tokens": 100}, "data": []}
-        expected = Decimal("0.000001")
+        expected = Decimal("0.00000211")
     else:
-        route = f"/v1/inference/{RERANKER}"
-        body = {"queries": ["question"], "documents": ["document"]}
-        reply = {"input_tokens": 100, "scores": [0.9]}
-        expected = Decimal("0.000001")
+        route = "https://openrouter.ai/api/v1/rerank"
+        body = {"model": RERANKER, "query": "question", "documents": ["document"]}
+        reply = {"usage": {"total_tokens": 100}, "results": [{"index": 0, "relevance_score": 0.9}]}
+        expected = Decimal("0.00000211")
     # Both native and SDK clients must support the hook and retain the response body.
     if model == RERANKER:
         async with httpx2.AsyncClient(
             transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=reply)),
             event_hooks={"request": [receipts.request], "response": [receipts.response]},
         ) as client:
-            response = await client.post(f"https://api.deepinfra.com{route}", json=body)
+            response = await client.post(route, json=body)
             assert response.json() == reply
     else:
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply)),
             event_hooks={"request": [receipts.request], "response": [receipts.response]},
         ) as sdk:
-            sdk_response = await sdk.post(f"https://api.deepinfra.com{route}", json=body)
+            sdk_response = await sdk.post(route, json=body)
             assert sdk_response.json() == reply
     assert receipts.reserved == expected
     assert prior_spend([receipts.path]) == expected
@@ -108,14 +109,14 @@ async def test_provider_receipts_release_only_the_measured_cost(tmp_path: Path, 
 
 
 async def test_parallel_calls_cannot_exceed_the_aggregate_hold(tmp_path: Path) -> None:
-    receipts = Receipts(tmp_path / "calls.jsonl", Decimal("0.07"), [])
+    # One hold is the whole 1,048,576-token context at $0.30 plus 100 out at $1.20 per million
+    # ($0.3146928), so the cap holds one call and not two.
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal("0.50"), [])
     body = {"model": CHAT, "max_tokens": 100, "messages": []}
     outcomes = await asyncio.gather(
         *(
             receipts.request(
-                httpx.Request(
-                    "POST", "https://api.deepinfra.com/v1/openai/chat/completions", json=body
-                )
+                httpx.Request("POST", "https://api.deepseek.com/chat/completions", json=body)
             )
             for _ in range(2)
         ),
@@ -133,12 +134,12 @@ async def test_unverified_work_keeps_its_full_hold(
     receipts = Receipts(tmp_path / "calls.jsonl", Decimal(1), [])
     request = httpx2.Request(
         "POST",
-        f"https://api.deepinfra.com/v1/inference/{RERANKER}",
-        json={"queries": ["query"], "documents": ["source"]},
+        "https://openrouter.ai/api/v1/rerank",
+        json={"model": RERANKER, "query": "query", "documents": ["source"]},
     )
     await receipts.request(request)
     bound = receipts.reserved
-    response = httpx2.Response(status, request=request, json={"input_tokens": tokens})
+    response = httpx2.Response(status, request=request, json={"usage": {"total_tokens": tokens}})
     if status == 200:
         with pytest.raises(ValueError, match="unverified"):
             await receipts.response(response)
@@ -152,9 +153,10 @@ async def test_unverified_work_keeps_its_full_hold(
 @pytest.mark.parametrize(
     "route",
     [
-        "http://api.deepinfra.com/v1/openai/embeddings",
-        "https://evil.example/v1/openai/embeddings",
-        "https://api.deepinfra.com/v1/openai/images/generations",
+        "http://openrouter.ai/api/v1/embeddings",
+        "https://evil.example/api/v1/embeddings",
+        "https://openrouter.ai/api/v1/images/generations",
+        "https://api.deepseek.com/api/v1/embeddings",
     ],
 )
 async def test_unregistered_routes_never_authorize_spend(tmp_path: Path, route: str) -> None:
@@ -176,7 +178,7 @@ async def test_visual_diagnostic_and_workload_spending_are_separate(
         await receipts.request(
             httpx2.Request(
                 "POST",
-                "https://api.deepinfra.com/v1/openai/embeddings",
+                "https://openrouter.ai/api/v1/embeddings",
                 json={"model": model, "input": [[{"type": "text", "text": "question"}]]},
             )
         )
@@ -184,14 +186,14 @@ async def test_visual_diagnostic_and_workload_spending_are_separate(
 
 
 async def test_visual_receipt_is_counted_against_its_own_cap(tmp_path: Path) -> None:
-    receipts = Receipts(tmp_path / "calls.jsonl", Decimal("0.01"), [], visual_only=True)
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal("0.06"), [], visual_only=True)
     request = httpx2.Request(
         "POST",
-        "https://api.deepinfra.com/v1/openai/embeddings",
+        "https://openrouter.ai/api/v1/embeddings",
         json={"model": VISUAL, "input": [[{"type": "text", "text": "question"}]]},
     )
     await receipts.request(request)
-    assert receipts.reserved == Decimal("0.0001024")
+    assert receipts.reserved == Decimal("0.054016")  # 128,000 tokens at $0.422 per million
     await receipts.response(
         httpx2.Response(
             200,
@@ -203,7 +205,7 @@ async def test_visual_receipt_is_counted_against_its_own_cap(tmp_path: Path) -> 
             },
         )
     )
-    assert receipts.reserved == prior_spend([receipts.path]) == Decimal("0.000001")
+    assert receipts.reserved == prior_spend([receipts.path]) == Decimal("0.0000422")
 
 
 def test_the_pilot_scope_is_fixed_and_development_only() -> None:
@@ -244,14 +246,17 @@ async def test_each_priced_receipt_reaches_the_register_once(
     if model == RERANKER:
         request = httpx2.Request(
             "POST",
-            f"https://api.deepinfra.com/v1/inference/{RERANKER}",
-            json={"queries": ["q"], "documents": ["d"]},
+            "https://openrouter.ai/api/v1/rerank",
+            json={"model": RERANKER, "query": "q", "documents": ["d"]},
         )
-        reply: dict[str, Any] = {"input_tokens": 100, "scores": [0.9]}
+        reply: dict[str, Any] = {
+            "usage": {"total_tokens": 100},
+            "results": [{"index": 0, "relevance_score": 0.9}],
+        }
     elif model == CHAT:
         request = httpx2.Request(
             "POST",
-            "https://api.deepinfra.com/v1/openai/chat/completions",
+            "https://api.deepseek.com/chat/completions",
             json={"model": CHAT, "max_tokens": 10, "messages": []},
         )
         reply = {
@@ -265,7 +270,7 @@ async def test_each_priced_receipt_reaches_the_register_once(
     else:
         request = httpx2.Request(
             "POST",
-            "https://api.deepinfra.com/v1/openai/embeddings",
+            "https://openrouter.ai/api/v1/embeddings",
             json={"model": EMBEDDING, "input": ["q"]},
         )
         reply = {"model": EMBEDDING, "usage": {"prompt_tokens": 100}, "data": []}
@@ -291,13 +296,28 @@ async def test_a_rejected_call_files_nothing_in_the_register(tmp_path: Path) -> 
     receipts.spend = cast("DevelopmentSpend", register)
     request = httpx2.Request(
         "POST",
-        f"https://api.deepinfra.com/v1/inference/{RERANKER}",
-        json={"queries": ["q"], "documents": ["d"]},
+        "https://openrouter.ai/api/v1/rerank",
+        json={"model": RERANKER, "query": "q", "documents": ["d"]},
     )
     await receipts.request(request)
     await receipts.response(httpx2.Response(405, request=request, json={"error": "refused"}))
 
     assert register.filed == []
+
+
+async def test_a_request_refused_before_any_work_gives_its_bound_back(tmp_path: Path) -> None:
+    receipts = Receipts(tmp_path / "pilot.jsonl", Decimal(1), [])
+    request = httpx2.Request(
+        "POST",
+        "https://openrouter.ai/api/v1/rerank",
+        json={"model": RERANKER, "query": "q", "documents": ["d"]},
+    )
+    await receipts.request(request)
+    assert receipts.reserved > 0
+
+    await receipts.response(httpx2.Response(400, request=request, json={"error": "refused"}))
+
+    assert receipts.reserved == 0
 
 
 @pytest.mark.parametrize("sha", ["", "abc123", "A" * 40, "g" * 40, "0" * 39])
@@ -344,9 +364,9 @@ def test_earlier_attempts_beyond_the_cap_stop_the_pilot(tmp_path: Path) -> None:
         Receipts(tmp_path / "calls.jsonl", Decimal(1), [earlier])
 
 
-CHAT_ROUTE = "https://api.deepinfra.com/v1/openai/chat/completions"
-EMBEDDING_ROUTE = "https://api.deepinfra.com/v1/openai/embeddings"
-RERANK_ROUTE = f"https://api.deepinfra.com/v1/inference/{RERANKER}"
+CHAT_ROUTE = "https://api.deepseek.com/chat/completions"
+EMBEDDING_ROUTE = "https://openrouter.ai/api/v1/embeddings"
+RERANK_ROUTE = "https://openrouter.ai/api/v1/rerank"
 
 
 @pytest.mark.parametrize(
@@ -360,7 +380,7 @@ RERANK_ROUTE = f"https://api.deepinfra.com/v1/inference/{RERANKER}"
         (CHAT_ROUTE, {"model": CHAT, "max_tokens": 10.5}, "unregistered generation"),
         (EMBEDDING_ROUTE, {"model": CHAT, "input": ["q"]}, "unregistered embedding"),
         (EMBEDDING_ROUTE, {"model": EMBEDDING, "input": []}, "unregistered embedding"),
-        (RERANK_ROUTE, {"queries": ["q"], "documents": []}, "Empty reranking"),
+        (RERANK_ROUTE, {"model": RERANKER, "query": "q", "documents": []}, "Empty reranking"),
     ],
 )
 async def test_a_request_outside_the_registration_cannot_spend(

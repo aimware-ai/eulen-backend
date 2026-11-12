@@ -3,7 +3,7 @@
 **This module is the one place in the suite that reaches a provider.** §29.3 exercises the
 inference provider against recorded fixtures in CI and against a live sandbox in staging,
 and §32.10 requires one thing that a fixture cannot give: *"reproduce the documented
-`json_schema`-rejection failure against the real DeepInfra route before relying on default
+`json_schema`-rejection failure against the real route before relying on default
 mode selection."* A recorded fixture answers whatever it was recorded to answer, so it can
 prove the fallback works and cannot prove which path the real route takes.
 
@@ -51,7 +51,7 @@ from eulen.inference.client import (
     failure_facts,
     translate,
 )
-from eulen.inference.reasoning import INTERNAL_EFFORT, LADDER, ReasoningEffort
+from eulen.inference.reasoning import reasoning_levels
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import RECONCILIATION_TOLERANCE, count_messages
 from eulen.inference.wire import Message, serialise
@@ -80,7 +80,7 @@ deliberately discards provider text so a message that echoed a key could never p
 more precise signal: `402 Payment Required` means exactly "this account cannot pay".
 
 The distinction it draws matters. An unfunded account is a **provisioning** state — Phase
-5's listed provisioning is a DeepInfra account *and* the funds behind it — whereas a
+5's listed provisioning is a provider account *and* the funds behind it — whereas a
 rejected parameter or a malformed request is a defect in this backend. Collapsing the two
 would let a real bug hide behind a billing message, so everything that is not a 402 still
 fails.
@@ -148,7 +148,7 @@ class Classification(BaseModel):
     confidence: float
 
 
-def _request(*, effort: ReasoningEffort = INTERNAL_EFFORT) -> InferenceRequest:
+def _request(*, effort: str = "low") -> InferenceRequest:
     return InferenceRequest(
         messages=(
             Message.system("You classify study questions. Answer only in the required shape."),
@@ -159,19 +159,23 @@ def _request(*, effort: ReasoningEffort = INTERNAL_EFFORT) -> InferenceRequest:
     )
 
 
-@pytest.mark.parametrize("effort", sorted({effort.value for effort in LADDER.values()}))
-async def test_every_effort_the_ladder_can_emit_is_one_the_route_accepts(
+LEVELS = reasoning_levels(load_settings(Environment.TEST))
+"""The configured reasoning levels — exactly the values the product can send."""
+
+
+@pytest.mark.parametrize("effort", LEVELS.levels)
+async def test_every_configured_level_is_one_the_route_accepts(
     live_client: InferenceClient, effort: str
 ) -> None:
-    """§9.5's ladder is only correct if the route validates every value it can emit.
+    """The levels are only correct if the route accepts every value the product can send.
 
-    Parameter validation runs **before** the balance check on this route, so a rejected
-    value returns `422` while an accepted one gets as far as generation. That ordering is
-    what makes this checkable independently of funding, and it is what caught the
-    architecture's original `off` literal.
+    A rejected value answers `400` or `422` (DeepSeek documents both for an invalid
+    parameter), while an accepted one gets as far as generation. Whether DeepSeek validates
+    parameters before checking the balance has not been measured, so an unfunded account
+    skips rather than passes.
 
-    Parametrised over `LADDER` rather than a written-out list, so adding a rung without
-    checking it against the route is not something this suite can be quiet about.
+    Parametrised over the configured set rather than a written-out list, so adding a level
+    without checking it against the route is not something this suite can be quiet about.
     """
     try:
         response = await live_client.sdk.post(
@@ -185,8 +189,8 @@ async def test_every_effort_the_ladder_can_emit_is_one_the_route_accepts(
             cast_to=httpx.Response,
         )
     except openai.APIStatusError as rejected:
-        assert rejected.status_code != 422, (
-            f"the route rejects {effort!r}, which §9.5's ladder can emit: {rejected}"
+        assert rejected.status_code not in (400, 422), (
+            f"the route rejects {effort!r}, which the configured levels can send: {rejected}"
         )
         _skip_if_unfunded(translate(rejected))
         raise
@@ -196,16 +200,15 @@ async def test_every_effort_the_ladder_can_emit_is_one_the_route_accepts(
     assert response is not None
 
 
-async def test_the_route_still_rejects_the_literal_the_architecture_first_recorded(
+async def test_the_route_refuses_a_level_outside_its_vocabulary(
     live_client: InferenceClient,
 ) -> None:
-    """The measurement that corrected §9.3, pinned so it cannot quietly drift back.
+    """A value outside the documented vocabulary is refused as a parameter error.
 
-    §9.3 originally recorded the vocabulary as `off | low | high | max` on the evidence of
-    DeepSeek's published integration. This route rejects `off` outright and names what it
-    accepts. The value is a claim about a third party, so it is a test rather than a
-    sentence: if the route ever starts accepting `off`, the correction in §32.34 deserves
-    re-reading rather than silently becoming wrong in the other direction.
+    DeepSeek documents `none | low | high | max` (and silently maps `medium` and `xhigh` onto
+    `high`, which is why neither is configured). `off` is in none of those, so the route must
+    refuse it rather than run it as something else — the claim about a third party this
+    suite exists to keep checked rather than assumed.
     """
     try:
         with pytest.raises(openai.APIStatusError) as raised:
@@ -222,11 +225,7 @@ async def test_the_route_still_rejects_the_literal_the_architecture_first_record
     finally:
         await live_client.aclose()
 
-    assert raised.value.status_code == 422, "parameter validation, not a balance refusal"
-    message = str(raised.value)
-    assert "reasoning_effort" in message
-    for accepted in ("none", "low", "medium", "high", "max"):
-        assert accepted in message
+    assert raised.value.status_code in (400, 422), "parameter validation, not a balance refusal"
 
 
 async def test_the_route_answers_a_structured_call_one_way_or_the_other(
@@ -272,7 +271,7 @@ async def test_a_streamed_call_returns_usage_before_it_finishes(
             InferenceRequest(
                 messages=(Message.user("Reply with the single word: ready."),),
                 purpose=Purpose.CHAT,
-                effort=ReasoningEffort.LOW,
+                effort="low",
             )
         ):
             events.append(event)
@@ -292,7 +291,7 @@ async def test_a_streamed_call_returns_usage_before_it_finishes(
 
 
 CACHE_THRESHOLD_TOKENS = 1024
-"""The block size this route caches in, measured 2026-08-25.
+"""A prefix long enough for the route's cache to engage, measured 2026-08-25.
 
 A prefix shorter than this reports **zero** cached input however many times it is
 replayed, which is not the same fact as "the route does not report cached input" — the
@@ -326,7 +325,7 @@ async def test_an_identical_prefix_is_reported_as_cached_input(
             Message.user("Reply with one word: ok."),
         ),
         purpose=Purpose.ROUTER,
-        effort=INTERNAL_EFFORT,
+        effort=LEVELS.internal,
     )
     try:
         first = await live_client.complete(request)
@@ -342,9 +341,7 @@ async def test_an_identical_prefix_is_reported_as_cached_input(
 
     assert total(first) == total(second), "identical requests consume identical prompts"
     assert total(first) > CACHE_THRESHOLD_TOKENS, "the prefix must be past the cache block"
-    assert second.usage.cached_input_tokens % CACHE_THRESHOLD_TOKENS == 0, (
-        "the route reports cached input in whole blocks"
-    )
+    assert second.usage.cached_input_tokens <= total(second), "cached input is inside the total"
     print(  # noqa: T201
         "[§33.1 item 4] cached input on an identical prefix: "
         f"{first.usage.cached_input_tokens} then {second.usage.cached_input_tokens} "
@@ -383,7 +380,7 @@ async def test_the_route_does_not_count_a_reasoning_trace_it_was_sent(
                 "model": AMBIENT_ENVIRONMENT["INFERENCE_MODEL"],
                 "messages": messages,
                 "max_tokens": 1,
-                "reasoning_effort": ReasoningEffort.LOW.value,
+                "reasoning_effort": "low",
             },
             cast_to=httpx.Response,
         )
@@ -422,16 +419,16 @@ already gives every assembled request rather than a number chosen for this test.
 """
 
 WINDOW_FIELDS: Final = (
+    "context_window",
     "context_length",
     "max_context_window",
     "max_context_tokens",
-    "context_window",
 )
 """What a model catalogue entry may call its window.
 
-Read from `metadata` first — the served route nests it there (`metadata.context_length`, with
-`max_tokens` beside it; `eval/inference/route_window.json` is the measurement) — and from the
-entry's top level as a fallback, because that is where an OpenAI-shaped record would put it.
+DeepSeek's `GET /models` states it at the entry's top level as `context_window`
+(`eval/launch/deepseek_pricing.json`); a route that nests it under `metadata` is read there
+first, which is where the previous provider put it.
 """
 
 
@@ -472,7 +469,7 @@ async def _provider_count(client: InferenceClient, text: str) -> int:
             "model": AMBIENT_ENVIRONMENT["INFERENCE_MODEL"],
             "messages": [{"role": "user", "content": text}],
             "max_tokens": 1,
-            "reasoning_effort": INTERNAL_EFFORT.value,
+            "reasoning_effort": "low",
         },
         cast_to=httpx.Response,
     )
@@ -510,9 +507,9 @@ async def test_the_route_declares_the_window_this_deployment_configures(
 
     The overflow classification compares the prompt this process counted against
     `inference_context_window_tokens`, so that number has to be the window the route enforces.
-    The catalogue states it — `metadata.context_length` on the served route, measured on
-    2026-10-17 and recorded with the refusal below in `eval/inference/route_window.json` — and a
-    drift on either side is a red test rather than a cause that is quietly wrong.
+    The catalogue states it — `context_window` on DeepSeek's `GET /models`
+    (`eval/launch/deepseek_pricing.json`) — and a drift on either side is a red test rather than
+    a cause that is quietly wrong.
     """
     try:
         entry = await _catalogue(live_client)
@@ -539,11 +536,12 @@ async def test_the_route_refuses_a_prompt_past_its_window(
 ) -> None:
     """§20.5's overflow, measured against the route rather than inferred from its wording.
 
-    **What the route does, measured on 2026-10-17** (`eval/inference/route_window.json`): a
-    prompt of 1,155,530 tokens against the declared 1,048,576 answers `400` with a *top-level*
-    envelope carrying `code: "context_length_exceeded"` and an `x-request-id` — and an
-    over-window `max_tokens` alone is accepted, so the window is enforced on the prompt. That
-    is exactly what `_refusal_of` reads, and this asserts the whole chain against it: our own
+    **What the previous route did, measured on 2026-10-17** (`eval/inference/route_window.json`):
+    an over-window prompt answered `400` with a *top-level* envelope carrying
+    `code: "context_length_exceeded"` and an `x-request-id`. DeepSeek documents no error-body
+    format, so this has **not yet been measured on the served route**: the first run against
+    DeepSeek either confirms the chain or fails here, naming what the route actually returned.
+    It is what `_refusal_of` reads, and this asserts the whole chain against it: our own
     count classifies the refusal, the provider's declared code classifies it *without* our
     count, the status is kept, the request id survives to the log, and the provider's wording
     does not reach the exception (§21.1).
@@ -579,7 +577,7 @@ async def test_the_route_refuses_a_prompt_past_its_window(
                     "model": model,
                     "messages": messages,
                     "max_tokens": 1,
-                    "reasoning_effort": INTERNAL_EFFORT.value,
+                    "reasoning_effort": "low",
                 },
                 cast_to=httpx.Response,
             )

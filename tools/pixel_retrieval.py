@@ -5,9 +5,10 @@ documents in both languages (§33.1, §22.1, `EULEN_REPO_RESEARCH_SYNTHESIS.md` 
 uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1
 ```
 
-`--env-file` because this reads `DATABASE_URL`, `INFERENCE_API_KEY`, `EMBEDDING_MODEL` and the
-OCR settings, and §21.1 has the settings layer read the environment and never a file on disk —
-so putting `.env` *into* the environment is the operator's job, not the application's.
+`--env-file` because this reads `DATABASE_URL`, `MODEL_GATEWAY_BASE_URL`, `MODEL_GATEWAY_API_KEY`,
+`EMBEDDING_MODEL` and the OCR settings, and §21.1 has the settings layer read the environment and
+never a file on disk — so putting `.env` *into* the environment is the operator's job, not the
+application's.
 
 **What is compared.** Every arm ranks the *pages* of the whole corpus — every document, both
 languages together, as the book library holds them — for a query a person wrote, and is
@@ -20,10 +21,13 @@ scored against the pages that answer it (`tools/pixel_corpus.py`).
   turn consults, with the deployment's candidate limit, relevance floor and reranker. A passage
   ranking becomes a page ranking in the order its pages first appear.
 - **`visual` — pixels ranked by a visual embedder.** Every page is rendered by the same
-  `render_pages` the pipeline uses, at the same 200 DPI, and embedded by
-  `nvidia/llama-nemotron-embed-vl-1b-v2` as a `document`; the query is embedded as a `query`.
-  The model's chat template adds `passage: ` and `query: ` by role, and a `user` message gets
-  neither — so the role is not a detail (`eval/launch/pixel_retrieval.json`).
+  `render_pages` the pipeline uses, at the same 200 DPI, and embedded on the model gateway by
+  `cohere/embed-5-fast` as a `search_document`; the query is embedded as a `search_query`, the
+  retrieval role the gateway's route takes (`eulen.inference.visual_embedding`). The committed
+  result (`eval/launch/pixel_retrieval.json`) was measured with
+  `nvidia/llama-nemotron-embed-vl-1b-v2` on the previous provider; the page embedder was
+  replaced on 2026-11-07 and selected by desk evaluation, so a run now is the re-evaluation that
+  selection requires before the stage is enabled.
 - **`visual+text` — the model's recommended document form**: the page image and the page's
   own extracted text, embedded together. It is still a visual arm; it simply does not throw
   away the text the pipeline already has.
@@ -57,7 +61,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -70,27 +74,30 @@ import numpy as np
 from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.inference.visual_embedding import provider_input_type
+from eulen.inference.visual_embedding import provider_input_type, served_by
 from eulen.knowledge.corpus import Embedded, EmbedManyFn, build_embedder
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS, VISUAL_EMBEDDING_DIMENSIONS
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
 
-VISUAL_MODEL: Final = "nvidia/llama-nemotron-embed-vl-1b-v2"
-VISUAL_ROUTE: Final = "https://api.deepinfra.com/v1/openai/embeddings"
+VISUAL_MODEL: Final = "cohere/embed-5-fast"
+VISUAL_USD_PER_TOKEN: Final = Decimal("0.422") / Decimal(1_000_000)
+VISUAL_ROUTE: Final = "https://openrouter.ai/api/v1/embeddings"
+"""The gateway's embeddings route, which takes a page as one multimodal input."""
 
 IMAGE_LONG_SIDE: Final = 1536
-"""The largest side a page is sent at. The model tiles an image into at most six 512-pixel
-tiles plus a thumbnail, so detail beyond this is discarded by the model itself — sending it
-would be bandwidth, not signal."""
+"""The largest side a page is sent at, as the committed result sent it: the previous model
+tiled an image into at most six 512-pixel tiles plus a thumbnail, so detail beyond this was
+discarded by the model itself. Kept so a re-run is comparable with that result."""
 
 JPEG_QUALITY: Final = 90
 PAGE_TEXT_CHARACTERS: Final = 8_000
-"""Page text sent beside the image in `visual+text`. The model's context is 10,240 tokens and
-an image costs about 1,800; a dense page rarely exceeds this, and it keeps the input inside
-the context for the longest Arabic pages."""
+"""Page text sent beside the image in `visual+text`, as the committed result sent it: sized
+for the previous model's 10,240-token context. The current page embedder's context is 128,000
+tokens, so this bound is a comparability choice now rather than a ceiling."""
 
 CONCURRENCY: Final = 8
 RENDER_BATCH: Final = 16
@@ -355,9 +362,16 @@ def load_extraction(stored: dict[str, Any]) -> Any:
     )
 
 
-def extract(documents: Sequence[Document], directory: Path, pipeline: Any) -> dict[str, Any]:
+def extract(
+    documents: Sequence[Document],
+    directory: Path,
+    pipeline: Any,
+    *,
+    skip_needing_ocr: bool = False,
+) -> dict[str, Any]:
     """Each PDF through the production pipeline, once; cached by content digest."""
     from eulen.knowledge.ingestion.batch import PDF_MIME
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
 
     extractions: dict[str, Any] = {}
     for document in documents:
@@ -366,9 +380,15 @@ def extract(documents: Sequence[Document], directory: Path, pipeline: Any) -> di
             extractions[document.id] = load_extraction(json.loads(path.read_text(encoding="utf-8")))
             continue
         started = time.monotonic()
-        extraction = pipeline.extract(
-            document.pdf.read_bytes(), declared_mime=PDF_MIME, language=document.language
-        )
+        try:
+            extraction = pipeline.extract(
+                document.pdf.read_bytes(), declared_mime=PDF_MIME, language=document.language
+            )
+        except DocumentParseError as failure:
+            if not skip_needing_ocr:
+                raise
+            sys.stdout.write(f"skipped {document.id}: {type(failure).__name__}: {failure}\n")
+            continue
         path.write_text(
             json.dumps(dump_extraction(extraction), ensure_ascii=False), encoding="utf-8"
         )
@@ -539,6 +559,39 @@ class CachedOcr:
         )
 
 
+class NoReadingOcr:
+    """Stands where no OCR engine is configured: a page with no text layer stays unread.
+
+    So the pipeline can process a document some of whose pages are scanned. Those pages keep
+    their place in the corpus, which is fair to no arm's advantage: the text arm cannot find them
+    and a visual arm can only be distracted by them. A query answered on such a page is not
+    scored (`scoreable_queries`), because the text arm would have no way to answer it.
+    """
+
+    name = "none"
+
+    def available(self) -> bool:
+        return True
+
+    def handles_handwriting(self) -> bool:
+        return False
+
+    def recognise(self, images: Sequence[Any], *, language: str | None = None) -> Any:
+        from eulen.knowledge.ingestion.parsers import ParsedDocument, ParsedPage
+
+        return ParsedDocument(
+            pages=tuple(ParsedPage(number=image.number) for image in images),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+        )
+
+
+def scoreable_queries(queries: Sequence[Query], unread: Collection[PageKey]) -> list[Query]:
+    """The queries none of whose relevant pages went unread."""
+    return [query for query in queries if not any(page in unread for page in query.relevant)]
+
+
 def with_cached_ocr(pipeline: Any, directory: Path) -> Any:
     """Put the page cache in front of a pipeline's OCR engine, once."""
     engine = getattr(pipeline, "_ocr", None)
@@ -588,7 +641,7 @@ async def text_rankings(
     from eulen.data.engine import Database
     from eulen.data.objects import ObjectStorage
     from eulen.inference.client import CredentialReference, InferenceClient
-    from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, output_caps
+    from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT
     from eulen.knowledge import library, rerank
     from eulen.knowledge.ingestion.batch import BookLibraryIngestor
     from eulen.knowledge.ingestion.manifest import ManifestEntry
@@ -608,11 +661,12 @@ async def text_rankings(
             )
 
     client = InferenceClient(
-        base_url=settings.inference_base_url,
-        model=settings.inference_model,
-        max_output_tokens=output_caps(settings),
+        base_url=settings.model_gateway_base_url,
+        model=settings.embedding_model,
+        max_output_tokens={},
         credential=CredentialReference(
-            entry_point=CREDENTIAL_ENTRY_POINT, read=lambda: settings.inference_api_key
+            entry_point=GATEWAY_CREDENTIAL_ENTRY_POINT,
+            read=lambda: settings.model_gateway_api_key,
         ),
         timeout_seconds=settings.inference_request_timeout_seconds,
         max_retries=settings.inference_max_retries,
@@ -659,10 +713,7 @@ async def text_rankings(
             # hosted rerank route the shipped pipeline may configure (§33.1 item 5's confirmatory
             # pre-registration: "do not silently substitute a materially different retrieval
             # method"), so it builds only the local/absent forms of the stage.
-            reranker=rerank.build(
-                model=settings.retrieval_reranker_model,
-                model_type=settings.retrieval_reranker_type,
-            ),
+            reranker=rerank.build(model=None),
             embedding_model=settings.embedding_model,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
@@ -675,7 +726,13 @@ async def text_rankings(
         full: dict[str, list[PageKey]] = {}
         product: dict[str, list[PageKey]] = {}
         for query in queries:
-            vector = (await client.embed([query.text], model=settings.embedding_model)).vectors[0]
+            vector = (
+                await client.embed(
+                    [query.text],
+                    model=settings.embedding_model,
+                    dimensions=EMBEDDING_DIMENSIONS,
+                )
+            ).vectors[0]
             outcome = await rung.search(
                 SourceRequest(
                     query=query.text,
@@ -688,6 +745,8 @@ async def text_rankings(
             passages = [(by_uuid[p.document_id], p.page) for p in outcome.passages]
             full[query.id] = pages_in_order(passages)
             product[query.id] = pages_in_order(passages[:PRODUCT_PASSAGES])
+        if not any(full.values()):
+            raise RuntimeError("The text arm retrieved nothing for any query; it did not run.")
         return full, product
     finally:
         await database.dispose()
@@ -730,6 +789,8 @@ class VisualClient:
     tally: Tally = field(default_factory=Tally)
     latencies: list[float] = field(default_factory=list)
     gate: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(CONCURRENCY))
+    budget_usd: Decimal | None = None
+    billed_tokens: int = 0
 
     async def embed(self, message: dict[str, Any], *, attempts: int = 4) -> np.ndarray:
         from tools.spend import Usage as SpendUsage
@@ -742,8 +803,9 @@ class VisualClient:
                     headers={"Authorization": f"Bearer {self.key}"},
                     json={
                         "model": VISUAL_MODEL,
-                        "input": [message["content"]],
+                        "input": [{"content": message["content"]}],
                         "input_type": provider_input_type(message["role"]),
+                        "dimensions": VISUAL_EMBEDDING_DIMENSIONS,
                         "encoding_format": "float",
                     },
                 )
@@ -752,7 +814,11 @@ class VisualClient:
                     self.latencies.append(time.monotonic() - started)
                     usage = body.get("usage")
                     tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-                    if type(tokens) is not int or tokens < 0 or body.get("model") != VISUAL_MODEL:
+                    if (
+                        type(tokens) is not int
+                        or tokens < 0
+                        or not served_by(VISUAL_MODEL, body.get("model"))
+                    ):
                         raise ValueError(
                             "Visual evaluation requires exact model and usage receipts."
                         )
@@ -762,6 +828,10 @@ class VisualClient:
                         purpose=ComputePurpose.EMBEDDING,
                         model=VISUAL_MODEL,
                     )
+                    self.billed_tokens += tokens
+                    spent = VISUAL_USD_PER_TOKEN * self.billed_tokens
+                    if self.budget_usd is not None and spent > self.budget_usd:
+                        raise RuntimeError(f"Spent ${spent}, past the ${self.budget_usd} cap.")
                     [item] = body["data"]
                     if type(item.get("index")) is not int or item["index"] != 0:
                         raise ValueError("Visual evaluation requires the original input index.")
@@ -911,32 +981,65 @@ def decide(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def run(directory: Path) -> tuple[int, dict[str, Any]]:
+def restricted_to(
+    documents: Sequence[Document],
+    queries: Sequence[Query],
+    registered: Mapping[str, Any],
+) -> tuple[list[Document], list[Query]]:
+    """Only the documents and queries a registered manifest named, whatever was rebuilt beside
+    them: a confirmatory comparison is of the corpus it was registered on."""
+    named_documents = {item["id"] for item in registered["documents"]}
+    named_queries = {item["id"] for item in registered["queries"]}
+    return (
+        [document for document in documents if document.id in named_documents],
+        [query for query in queries if query.id in named_queries],
+    )
+
+
+def answerable_in(queries: Sequence[Query], documents: Collection[str]) -> list[Query]:
+    """The queries whose relevant pages are all in `documents`."""
+    return [
+        query for query in queries if all(document in documents for document, _ in query.relevant)
+    ]
+
+
+async def run(
+    directory: Path,
+    budget_usd: Decimal | None = None,
+    *,
+    registered: Path | None = None,
+    skip_needing_ocr: bool = False,
+) -> tuple[int, dict[str, Any]]:
     from config import Environment, load_settings
     from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 
     settings = load_settings(Environment.LOCAL)
     if (
         settings.database_url is None
-        or settings.inference_api_key is None
+        or settings.model_gateway_base_url is None
+        or settings.model_gateway_api_key is None
         or settings.embedding_model is None
     ):
         return EXIT_UNRUNNABLE, {
-            "error": "DATABASE_URL, INFERENCE_API_KEY and EMBEDDING_MODEL are required."
+            "error": "DATABASE_URL, MODEL_GATEWAY_BASE_URL, MODEL_GATEWAY_API_KEY and "
+            "EMBEDDING_MODEL are required."
         }
     documents, queries, manifest = load_corpus(directory)
+    if registered is not None:
+        documents, queries = restricted_to(
+            documents, queries, json.loads(registered.read_text(encoding="utf-8"))
+        )
 
     import httpx2
 
     from eulen.accounts.events.activity import Activity
     from eulen.accounts.events.tinybird import build_cost_ledger_stream
-    from eulen.accounts.pricing.readiness import meter_for
-    from tools.spend import DevelopmentSpend
+    from tools.spend import DevelopmentSpend, evaluation_meter
 
     key = (
-        settings.inference_api_key.get_secret_value()
-        if hasattr(settings.inference_api_key, "get_secret_value")
-        else str(settings.inference_api_key)
+        settings.model_gateway_api_key.get_secret_value()
+        if hasattr(settings.model_gateway_api_key, "get_secret_value")
+        else str(settings.model_gateway_api_key)
     )
     async with httpx2.AsyncClient() as client:
         # §18.9 Group D, `activity = pixel_retrieval_experiment` (§32.72). Every call names
@@ -944,19 +1047,34 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
         # rather than the chat model's.
         spend = DevelopmentSpend(
             build_cost_ledger_stream(settings, client),
-            meter_for(settings, default_catalog()),
+            evaluation_meter(settings),
             activity=Activity.PIXEL_RETRIEVAL_EXPERIMENT,
             model=settings.embedding_model,
         )
         pipeline = with_cached_ocr(build_ingestion_runtime(settings, client).pipeline, directory)
-        extractions = await asyncio.to_thread(extract, documents, directory, pipeline)
+        if skip_needing_ocr and not settings.ingestion_ocr_endpoint:
+            pipeline._ocr = NoReadingOcr()
+            pipeline._resumable = None  # the streaming path reads through the engine above
+        extractions = await asyncio.to_thread(
+            extract, documents, directory, pipeline, skip_needing_ocr=skip_needing_ocr
+        )
+        needed_ocr = sorted(document.id for document in documents if document.id not in extractions)
+        documents = [document for document in documents if document.id in extractions]
+        unread = {
+            (document_id, page)
+            for document_id, extraction in extractions.items()
+            for page in extraction.ocr_pages
+        }
+        queries = scoreable_queries(
+            answerable_in(queries, {document.id for document in documents}), unread
+        )
         text_tally = Tally()
         full_text, product_text = await text_rankings(
             documents, queries, extractions, directory, settings, text_tally, spend, pipeline
         )
 
         async with httpx.AsyncClient(timeout=240) as http:
-            visual = VisualClient(http=http, key=key, spend=spend)
+            visual = VisualClient(http=http, key=key, spend=spend, budget_usd=budget_usd)
             pages_image = await page_vectors(
                 documents, extractions, directory, visual, with_text=False
             )
@@ -1019,6 +1137,8 @@ async def run(directory: Path) -> tuple[int, dict[str, Any]]:
             "name": manifest["name"],
             "fingerprint": manifest["fingerprint"],
             "documents": len(documents),
+            "documents_skipped_for_needing_ocr": needed_ocr,
+            "pages_left_unread_for_want_of_ocr": len(unread),
             "pages": sum(d.pages for d in documents),
             "queries": {name: len(members) for name, members in slices.items()},
         },
@@ -1064,8 +1184,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="§33.1 item 5's pixel-retrieval experiment.")
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--budget-usd", type=Decimal, default=None)
+    parser.add_argument(
+        "--registered", type=Path, default=None, help="A manifest naming the corpus to score."
+    )
+    parser.add_argument("--skip-documents-needing-ocr", action="store_true")
     arguments = parser.parse_args(argv)
-    status, report = asyncio.run(run(arguments.corpus))
+    status, report = asyncio.run(
+        run(
+            arguments.corpus,
+            arguments.budget_usd,
+            registered=arguments.registered,
+            skip_needing_ocr=arguments.skip_documents_needing_ocr,
+        )
+    )
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     out = arguments.out or arguments.corpus / "report.json"
     out.write_text(rendered + "\n", encoding="utf-8")

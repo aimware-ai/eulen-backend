@@ -49,7 +49,7 @@ from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from eulen.inference.runtime import build_inference_client
+from eulen.inference.runtime import build_gateway_client
 from eulen.knowledge.corpus import EmbedManyFn, build_embedder
 from eulen.knowledge.reembed import PAGE, RecordFn, reembed_corpus
 from eulen.memory import service as memory_service
@@ -125,11 +125,11 @@ async def run(settings: AppSettings) -> ReembedReport:
         return ReembedReport()
     database = Database(settings)
     client = httpx2.AsyncClient()
-    inference = build_inference_client(settings)
+    inference = build_gateway_client(settings)
     try:
         embed = build_embedder(inference, model)
         if embed is None:
-            logger.info("The inference provider is not configured; nothing was re-embedded")
+            logger.info("The model gateway is not configured; nothing was re-embedded")
             return ReembedReport()
         metering = CreditService(
             settings,

@@ -342,34 +342,34 @@ class AppSettings(BaseSettings):
     """Model identifier sent on the wire. One model, no selector, and never disclosed
     through the API (§1, §26.3)."""
 
-    inference_provider: str = "deepinfra"
-    """Who serves `inference_model`, `embedding_model` and `visual_embedding_model` — the
-    provider half of every price key in `eulen/accounts/pricing/catalog.toml` (§18.3).
+    inference_provider: str = "deepseek"
+    """Who serves `inference_model` — the provider half of its price key in
+    `eulen/accounts/pricing/catalog.toml` (§18.3), and the spend-fuse account its calls count
+    against (`spend_ceilings_usd`).
 
     Named rather than inferred from `inference_base_url`, because a price belongs to a
     contract and a hostname is not one. **The application refuses to start** where the
     configured model has no catalogued price under this provider
     (`eulen.accounts.pricing.readiness`), so a mismatch here is a failed deploy rather than a
-    student charged at a guess."""
+    student charged at a guess. The models the gateway account serves price under
+    `model_gateway_provider` instead."""
 
     inference_service_tier: str = "standard"
-    """The provider tier every call is billed at, and the tier half of every price key.
+    """The tier half of every price key, for both provider accounts.
 
-    Nothing requests another tier on the wire, and DeepInfra bills its `priority` tier at
-    1.5x this one (`eval/launch/deepinfra_cached_pricing.json`) — which is exactly why the
-    tier is part of the key: a tier changed here without a catalogued price for it fails at
-    startup instead of repricing every call silently."""
+    Neither account offers a tier on the wire, so nothing requests one. It stays part of the
+    key so that a tier a future contract introduces, changed here without a catalogued price
+    for it, fails at startup instead of repricing every call silently."""
 
     inference_context_window_tokens: int = Field(default=1_048_576, gt=0)
     """The prompt + output window `inference_model` is served with (§8, §20.5).
 
     **Configuration because the model is configuration** (§9.1): the identifier on the wire
     changes with the provider's catalogue, and a window that stayed behind would be a number
-    about a model nobody is calling. The default is the served model's **measured** declaration
-    — the provider's catalogue states `metadata.context_length: 1048576` and
-    `metadata.max_tokens: 1048576` for it, and an over-window prompt is refused with
-    `code: "context_length_exceeded"` (`eval/inference/route_window.json`, 2026-10-17) — against
-    a 262,144-token budget, so Eulen's own assembly is nowhere near it.
+    about a model nobody is calling. The default is the served model's published declaration —
+    DeepSeek's `GET /models` states `context_window: 1048576` for `deepseek-flash`
+    (`eval/launch/deepseek_pricing.json`) — against a 262,144-token budget, so Eulen's own
+    assembly is nowhere near it.
 
     **What reads it is a *refusal's* classification, not a budget.** A 4xx whose request this
     process measured as larger than this window is an overflow whatever the provider's wording
@@ -378,65 +378,76 @@ class AppSettings(BaseSettings):
     checks this number against the catalogue's own declaration, so a window that drifts on
     either side is a red test rather than a silently wrong cause in a log."""
 
-    inference_max_output_tokens_low: int = Field(default=16_000, gt=0)
-    """The hard output bound on a call at wire effort `low` — the internal rung the router,
-    the memory judge and titling run on (§9.5, §18.5). **[DECIDED — 2026-09-27]**
+    # -- Reasoning levels: what the served model supports (§9.5) ------------------------
+
+    inference_reasoning_levels: list[str] = Field(
+        default_factory=lambda: ["none", "low", "high", "max"]
+    )
+    """The thinking levels the served model accepts, least to most intensive — exactly the
+    set a student can choose from, and exactly the values sent as `reasoning_effort`.
+    **[DECIDED — founder, 2026-11-07]**
+
+    **The provider decides the set, not a fixed Eulen ladder.** Models change quickly, and a
+    ladder written for one model either sends values the next one silently aliases or hides
+    levels it supports. DeepSeek's `deepseek-flash` accepts `none`, `low`, `high` and `max`
+    and quietly runs `medium` and `xhigh` as `high`, so neither is listed: an option that
+    behaves like another one would be a dial that lies. A model change is a change to this
+    list, and nothing else in the product names a level.
+
+    Order matters: it is how a tier's ceiling (`entitlements.ReasoningCeiling`) and the
+    capabilities endpoint read "more intensive". Readiness compares the set with the
+    provider's own `GET /models` `effort.supported_levels` (`InferenceClient.probe`), which
+    does not list `none` because `none` is how thinking is switched off rather than an
+    effort, so `none` is exempt from that comparison."""
+
+    inference_default_reasoning_level: str = "high"
+    """The level a student starts at, and the one a stored level the served model no longer
+    supports resolves to (§9.5). `high` is DeepSeek's own `effort.default_level` for
+    `deepseek-flash`. **[DECIDED — founder, 2026-11-07]**"""
+
+    inference_internal_reasoning_level: str = "low"
+    """The level Eulen's own calls run at — the router, the memory judge and titling, which
+    no student chooses (§9.5, §32.34), and the background work a student caused but does not
+    set a level for: agent tasks, the weekly recap, card generation and drafting.
+
+    `low` is the least intensive level that still thinks, which is what these calls ran at on
+    the wire before the ladder became provider-driven."""
+
+    inference_max_output_tokens: dict[str, int] = Field(
+        default_factory=lambda: {"none": 16_000, "low": 16_000, "high": 96_000, "max": 128_000}
+    )
+    """The hard output bound a call at each reasoning level carries as `max_tokens` (§9.5,
+    §18.5). Every listed level needs one; startup refuses a level without it.
 
     Every call carries `max_tokens`, so every call's cost has a ceiling and every hold a
-    bound. Sized from the largest output measured on this rung (router 5,685; memory judge
-    3,125; title 1,679 — `eval/economics/calls.jsonl`) with room left for the tail those
-    samples cannot see.
+    bound (`eulen/accounts/pricing/bounds.py`; §18.1, §18.5).
 
-    **The route reports reasoning inside `completion_tokens`, and it does not always hold
-    the total inside `max_tokens`.** The breakdown is a *part of* the reported total rather
-    than an addition to it, so nothing about a settled cost changes when the route reports
-    it — but the total is not bounded by the number sent:
-    `eval/thinking/runs/primary.jsonl` holds one `low` turn that reported 17,007 output
-    tokens (16,099 of them reasoning) against the 16,000 this cap sends, with an answer
-    that ends normally, so the model was not cut off by the bound — it went past it. Every
-    other turn in the three `eval/thinking/runs/*.jsonl` files, 1,090 at every effort the
-    route accepts, stayed inside its cap, which is what makes the bound worth carrying and
-    the exception worth naming rather than silently absorbing. What the cap is for is the
-    arithmetic that needs a ceiling rather than a promise: it sizes the hold and the
-    worst-case call bound (`eulen/accounts/pricing/bounds.py`; §18.1, §18.5). And the
-    exception is recorded rather than absorbed: an overrun is logged with both numbers
-    where the turn closes (`TurnRunner._finish`), the generation row keeps the provider's
-    own count, and how far the charge exceeded the hold is `credit_ledger.overrun_credits`
-    (`eulen/accounts/ledger.py`)."""
+    - `low` **16,000 [DECIDED — 2026-09-27]**, sized from the largest internal outputs
+      measured (router 5,685; memory judge 3,125; title 1,679 — `eval/economics/calls.jsonl`).
+    - `high` **96,000** and `max` **128,000 [DECIDED — founder, 2026-11-05]**, the bounds the
+      same wire efforts carried before (largest measured 26,788 and 35,358,
+      `eval/thinking/`).
+    - `none` **16,000 [DECIDED — founder, 2026-11-07]**: without thinking the output is the
+      answer alone, so the internal rung's bound is generous for it.
 
-    inference_max_output_tokens_medium: int = Field(default=64_000, gt=0)
-    """The output bound at wire effort `medium` — a student's Low dial (§9.5, §18.5).
-    Largest measured: 17,475 output tokens (`eval/economics/`, `eval/thinking/`).
+    **The route reports reasoning inside `completion_tokens`, and it does not always hold the
+    total inside `max_tokens`** (`eval/thinking/runs/primary.jsonl` holds one turn that went
+    past its cap with an answer that ends normally). An overrun is logged with both numbers
+    where the turn closes (`TurnRunner._finish`), the generation row keeps the provider's own
+    count, and how far the charge exceeded the hold is `credit_ledger.overrun_credits`. A
+    generation the route stops for room ends with `finish_reason = "length"`, and the turn is
+    then `truncated`, never `complete` (`eulen/chat/models.py`), with the student charged
+    exactly what was generated (§18.5).
 
-    **Doubled from 32,000 on 2026-11-05 [DECIDED — founder]**, with the two rungs above it.
-    The measured maxima are unchanged, so the bound now sits at 3.7 times the largest
-    output this product has ever measured on the rung rather than 1.8. Each rung's bound
-    is paired with a stream deadline sized to it (`inference_stream_deadline_seconds_*`),
-    so a longer answer cannot run past the clock that bounds it."""
-
-    inference_max_output_tokens_high: int = Field(default=96_000, gt=0)
-    """The output bound at wire effort `high` — a student's Medium dial, the default.
-    Largest measured: 26,788. **Doubled from 48,000 on 2026-11-05 [DECIDED — founder]**,
-    for the reason the rung below records."""
-
-    inference_max_output_tokens_max: int = Field(default=128_000, gt=0)
-    """The output bound at wire effort `max` — a student's High dial. Largest measured:
-    35,358. **Doubled from 64,000 on 2026-11-05 [DECIDED — founder]**, for the reason the
-    rung two below records. A generation the route stops for room ends with
-    `finish_reason = "length"` —
-    the provider's own statement that the model ran out of space rather than choosing to
-    stop — and the turn is then `truncated`, never `complete` (`eulen/chat/models.py`),
-    with the client told so by `output_truncated` on the existing terminal event
-    (`eulen/accounts/errors.py`). The answer it did produce is kept, and the student is
-    charged exactly what was generated (§18.5): that was their dial's choice, and it is
-    the same exact charge every other turn carries."""
+    Measured on the previous provider's route; DeepSeek's own maxima have not been measured
+    yet, and its documented ceiling is 393,216."""
 
     inference_max_output_tokens_router: int = Field(default=4_096, gt=0)
-    """The router's own output bound (§10.2), tighter than its rung's
-    `inference_max_output_tokens_low`. **[DECIDED — founder, 2026-10-22]**
+    """The router's own output bound (§10.2), tighter than its level's entry in
+    `inference_max_output_tokens`. **[DECIDED — founder, 2026-10-22]**
 
-    The router shares the `low` rung with the memory judge and titling, whose cap is 16,000.
-    The router's answer is a short JSON object. Across the 811 cases `tools.router_eval`
+    The router shares the internal level with the memory judge and titling, whose cap is
+    16,000. The router's answer is a short JSON object. Across the 811 cases `tools.router_eval`
     measured after the 2026-10-22 instruction revision, the longest was 1,199 tokens. Before
     that revision, about 1 router call in 125 ran away: 9 of 1,157 recorded calls generated
     to 16,000 tokens, and the turn waited 160 to 415 s before falling back to unclassified
@@ -445,8 +456,31 @@ class AppSettings(BaseSettings):
     about 40 to 100 s rather than minutes. It still falls back, as before. The memory judge
     and titling keep 16,000."""
 
+    # -- The model gateway: every model that is not the served chat model (§9.1) --------
+
+    model_gateway_base_url: str | None = None
+    """The OpenAI-compatible root of the account that serves every model besides
+    `inference_model` — text embeddings, transcription, the visual embedder and the reranker:
+    `https://openrouter.ai/api/v1`. **[DECIDED — founder, 2026-11-06]**
+
+    A second account rather than a second path on the first, because the chat model is
+    served by its own lab directly and that lab serves nothing else Eulen needs. Configuration,
+    never hardcoded (§9.1); absent means none of those models is reachable, and each one's
+    stage reports itself not configured (§32.44)."""
+
+    model_gateway_api_key: str | None = None
+    """The gateway's credential, resolved per request from this reference and never named in
+    an error (§9.3, §21.1)."""
+
+    model_gateway_provider: str = "openrouter"
+    """Who bills the gateway's models: the provider half of their price keys in
+    `eulen/accounts/pricing/catalog.toml` and the spend-fuse account they count against
+    (§18.3, §18.9). Named rather than inferred, for the reason `inference_provider` is."""
+
     embedding_model: str | None = None
-    """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
+    """The gateway-served text embedding model, dimension ceiling 2000 (§32.14):
+    `qwen/qwen3-embedding-4b`, requested at the schema's 1,024 dimensions.
+    **[DECIDED — founder, 2026-11-06]**"""
 
     inference_request_timeout_seconds: float = Field(default=1_200.0, gt=0.0)
     """How long one provider call may take before it is a timeout (§20.5).
@@ -486,10 +520,10 @@ class AppSettings(BaseSettings):
     """Provider-side retries on a transient failure, before the turn fails (§20.5).
 
     §18.9's Group B classifies the retry as **platform cost**: a student is not charged
-    for Eulen retrying its own provider. A rejected or dropped attempt returns no
-    `usage` block, so there is nothing to record against it — the cost is real on the
-    provider's side and unmeasurable on this one, which is why the register lists it
-    rather than the ledger."""
+    for Eulen retrying its own provider. Only an attempt that certainly cost nothing is
+    retried — a `429`, a `5xx`, a connection that could not be opened (`client.may_retry`).
+    One whose connection was lost after the request left may have been billed, so it ends
+    the call and is recorded at its bound (§32.108)."""
 
     inference_stream_deadline_seconds: float = Field(default=1_800.0, gt=0.0)
     """A total bound on one streamed generation (§20.5), which nothing else provides.
@@ -506,71 +540,51 @@ class AppSettings(BaseSettings):
     arrives and never fails.
 
     **This is the fallback, and what it falls back for.** 1,800 seconds
-    **[DECIDED — founder, 2026-11-05]**, from 900. It bounds a streamed call whose wire
-    effort has no rung of its own — today only `low`, the internal rung, whose 16,000-token
-    bound needs 356 s at the rate below, so the fallback is a bound on a stall rather than
-    on that rung's length. The three rungs a student's dial reaches carry their own
-    deadline (`inference_stream_deadline_seconds_medium`, `_high`, `_max`), and those take
-    precedence; `InferenceClient.stream_deadline` is where the two are resolved.
+    **[DECIDED — founder, 2026-11-05]**, from 900. It bounds a streamed call whose level has
+    no deadline of its own in `inference_stream_deadline_seconds_by_level` — today `none` and
+    `low`, whose 16,000-token bounds need 356 s at the rate below, so the fallback is a bound
+    on a stall rather than on their length. `InferenceClient.stream_deadline` is where the two
+    are resolved.
 
-    **Why a rung gets its own number.** The bound exists to fail a generation the product
-    would not have finished, not to fail one it would have. One value cannot do that once
-    the output bounds differ by 8×: at 900 s the High dial's slowest measured turn finished
-    **26 seconds** inside it (wire `max`, worst 874 s, `eval/thinking/` §3.5), so the
-    longest honest answer that dial makes was one provider hiccup from being cut off. Each
-    rung's deadline is derived from its own bound at **45 output tokens a second** — the
-    slow end of the 45 to 60 that sweep measured — with a **12.5% margin**, rounded up to
-    the nearest 100 seconds: 64,000 → 1,600, 96,000 → 2,400, 128,000 → 3,200. So a rung's
-    bound can always be filled before its deadline fires.
+    **Why a level gets its own number.** The bound exists to fail a generation the product
+    would not have finished, not to fail one it would have. One value cannot do that once the
+    output bounds differ by 8×: at 900 s the slowest measured `max` turn finished **26
+    seconds** inside it (worst 874 s, `eval/thinking/` §3.5), so the longest honest answer at
+    that level was one provider hiccup from being cut off. Each level's deadline is derived
+    from its own bound at **45 output tokens a second** — the slow end of the 45 to 60 that
+    sweep measured — with a **12.5% margin**, rounded up to the nearest 100 seconds: 96,000 →
+    2,400, 128,000 → 3,200. So a level's bound can always be filled before its deadline fires.
 
-    A turn that exceeds its rung's deadline fails as `ProviderTimeoutError`: §20.5's
-    retryable state, the reservation released, the student charged nothing. That is the
-    outcome `EULEN_COMPETITIVE_LANDSCAPE.md` says students forgive; a silent stall is the
-    one they do not."""
+    A turn that exceeds its deadline fails as `ProviderTimeoutError`: §20.5's retryable state,
+    the reservation released, the student charged nothing. That is the outcome
+    `EULEN_COMPETITIVE_LANDSCAPE.md` says students forgive; a silent stall is the one they do
+    not."""
 
-    inference_stream_deadline_seconds_medium: float = Field(default=1_600.0, gt=0.0)
-    """The streamed bound at wire effort `medium` — a student's Low dial: **1,600 seconds**.
+    inference_stream_deadline_seconds_by_level: dict[str, float] = Field(
+        default_factory=lambda: {"high": 2_400.0, "max": 3_200.0}
+    )
+    """The streamed bound for each reasoning level that carries one of its own, in seconds
+    (§20.5). **[DECIDED — founder, 2026-11-05]** for `high` and `max`, from their output
+    bounds on the arithmetic `inference_stream_deadline_seconds` records. Every key must be a
+    level in `inference_reasoning_levels`; a level absent here takes the fallback.
 
-    Derived from that rung's 64,000-token output bound at 45 tokens a second with the
-    12.5% margin `inference_stream_deadline_seconds` records, so the longest answer the
-    bound allows has room to arrive rather than being cut off by the clock that bounds it.
-    **[DECIDED — founder, 2026-11-05]**"""
+    The 45-tokens-a-second rate was measured on the previous provider's route. DeepSeek's own
+    throughput has not been measured yet."""
 
-    inference_stream_deadline_seconds_high: float = Field(default=2_400.0, gt=0.0)
-    """The streamed bound at wire effort `high` — a student's Medium dial, the default:
-    **2,400 seconds**, from 96,000 tokens on the same arithmetic.
-    **[DECIDED — founder, 2026-11-05]**"""
+    inference_max_concurrency: int = Field(default=400, ge=1)
+    """§20.2's bounded concurrency semaphore. **400 [DECIDED — founder, 2026-11-07]**.
 
-    inference_stream_deadline_seconds_max: float = Field(default=3_200.0, gt=0.0)
-    """The streamed bound at wire effort `max` — a student's High dial: **3,200 seconds**,
-    from 128,000 tokens on the same arithmetic. **[DECIDED — founder, 2026-11-05]**"""
-
-    inference_max_concurrency: int = Field(default=200, ge=1)
-    """§20.2's bounded concurrency semaphore, sized to confirmed provider capacity.
-
-    200, which is DeepInfra's documented default of **200 concurrent requests per
-    model**; Eulen serves one model with no selector (§1), so the per-model figure is
-    the account figure here. **[DECIDED — founder, 2026-08-24, from DeepInfra's
-    published rate limits; §20.4 records the capacity as founder-confirmed but no figure
-    reached `INFERENCE_PROVIDER_COMPARISON.md`]**
+    DeepSeek counts concurrency per account, whichever key is used, and documents
+    **2,500** concurrent requests for `deepseek-flash`; a request counts from when it is sent
+    until its response completes, and one over the limit is answered `429`
+    (`eval/launch/deepseek_pricing.json`). 400 doubles the previous bound while staying well
+    inside that limit, and inside what Eulen's own workers, connection pools and database
+    are sized for — the provider's number is a ceiling, not an operating point.
 
     Enforced in Redis rather than per process, because the bound belongs to the provider
     and `api` scales horizontally (§30.1): a per-process semaphore under N replicas is
     an N-times-larger bound that changes whenever the platform scales, which is not a
-    bound. Load beyond it is **absorbed by queueing, never a hard failure** (§20.1).
-
-    **The figure is the provider's documented limit, adopted directly — not an operating
-    point owed a measurement.** DeepInfra's published rate limits state a default of **200
-    concurrent requests per model**, so 200 is the account's ceiling; the semaphore is set
-    to it deliberately rather than to a fraction of it, and load beyond it queues (§20.1).
-    `GET /v1/me/rate_limit` on the production key confirms it (`rate_limit` 200, read
-    2026-10-06) and also returns `tpm_rate_limit` 1,100,000, a per-model tokens-per-minute limit
-    DeepInfra's OpenAPI describes and its docs do not. Prompt tokens are not what it counts: the
-    256K load test sent about 8.2 million prompt tokens a minute with no `429`. At 200 streams
-    the production-path evidence puts total tokens near 0.6 million a minute, under it. A
-    raise is a request to `POST /v1/me/rate_limit/request`.
-    §33.1 item 3's 2026-09-30 run measured the separate 256K input-point question and is not
-    a semaphore measurement — nor was one owed."""
+    bound. Load beyond it is **absorbed by queueing, never a hard failure** (§20.1)."""
 
     inference_admission_aging_seconds: float = Field(default=30.0, gt=0.0)
     """§32.59's wait-time aging, as the one number the mechanism needs.
@@ -578,9 +592,9 @@ class AppSettings(BaseSettings):
     Admission orders waiting requests by a **virtual deadline** — arrival instant plus a
     per-class offset — so a Standard-class request's effective priority rises with wait
     time by construction rather than by a timer that could be forgotten. This value is
-    Standard's offset and the ceiling it buys: an Idle request outranks any Escape
-    request arriving more than 30 seconds after it, and any Mach request arriving more
-    than 15 seconds after it (Mach takes half the offset, Escape none).
+    Standard's offset and the ceiling it buys: an Idle request outranks any Max
+    request arriving more than 30 seconds after it, and any Plus request arriving more
+    than 15 seconds after it (Plus takes half the offset, Pro none).
 
     **[DECIDED — founder, 2026-08-24]** Without aging, "priority queue" degrades into
     "Idle does not work during exam week", which is a different product from the one
@@ -708,58 +722,32 @@ class AppSettings(BaseSettings):
     retrieval_reranker_model: str | None = None
     """The cross-encoder §10.5's rerank stage runs, or absent (§32.44).
 
-    **Unset means no rerank endpoint is configured, and the stage does not run** — the same
-    "configuration is not availability" state every optional collaborator in this file keeps.
-    The four stages in front of it have already produced a real ordering — the two hybrid
-    arms, the silo boost and §10.7's credibility refinement — so an absent reranker degrades
-    ordering rather than removing grounding, and the turn records that it did not run.
+    **Unset means the stage does not run** — the same "configuration is not availability"
+    state every optional collaborator in this file keeps. The four stages in front of it have
+    already produced a real ordering — the two hybrid arms, the silo boost and §10.7's
+    credibility refinement — so an absent reranker degrades ordering rather than removing
+    grounding, and the turn records that it did not run.
 
-    **It was disabled for a measured reason, and that reason no longer binds.** A multilingual
-    cross-encoder on the request host's own CPU costs about **2 400 ms per candidate**
-    (`eval/launch/free_stack_rerank.json`): ~25 s at ten candidates and **~93 s at this file's
-    forty**, against the eight-second descent the rung runs inside — a cost paid in full and a
-    benefit never collected, because `rerank.py` degrades to the pre-rerank order when the rung
-    times out. The stage therefore ships as a **hosted, GPU-backed rerank route**
-    (`retrieval_reranker_base_url`) on the same provider account the text and visual embedders
-    already use, reached over that account's native `/v1/inference/{model}` rerank contract
-    exactly as `VisualEmbeddingClient` reaches its own: a second route on one account, not a
-    second provider relationship. Measured on that route, forty documents take 1.3 s at the
-    median and up to 4.8 s (`eval/launch/rerank_latency.json`) — inside the budget, and bounded
-    by what each rung has left (`retrieval_reranker_timeout_seconds`).
+    **Hosted, on the model gateway.** A multilingual cross-encoder on the request host's own
+    CPU costs about **2 400 ms per candidate** (`eval/launch/free_stack_rerank.json`): ~25 s at
+    ten candidates and **~93 s at this file's forty**, against the eight-second descent the rung
+    runs inside. With `model_gateway_base_url` set, the stage posts to the gateway's
+    `/rerank` route (`rerank.HostedReranker`); without it, a configured model runs on the
+    local CPU path (`retrieval_reranker_type`).
 
-    **When it is set, use a multilingual reranker.** `Qwen/Qwen3-Reranker-0.6B` is served on that
-    account at the same $0.01 per million input tokens the embedders cost, and the Qwen3 reranker
-    family is trained across the languages this rung serves. An English-only cross-encoder scoring
+    **The selected model is `cohere/rerank-5-fast`** [selected 2026-11-07, desk evaluation]:
+    multilingual with Arabic named among its focus languages, a 32,768-token context, and billed
+    per input token at $0.02 per million — the same billing shape the stage was built for. The
+    Qwen3 reranker the stage used before is not served on the gateway at its size, and the
+    gateway's 8B Qwen3 reranker costs ten times as much. An English-only cross-encoder scoring
     Arabic pairs would score noise, which is worse than the fused order it replaced because it
-    would look like a ranking.
+    would look like a ranking. **Activated 2026-11-10 (§32.109).** On the 211-pair gold set it
+    raised nDCG@10 by 0.048 pooled and 0.100 in Arabic and left English unchanged (-0.004, interval
+    -0.045 to +0.039), and forty documents answered in 0.56 s at worst, well inside
+    `retrieval_reranker_timeout_seconds` (`eval/reservations/activation/`).
 
     A billed rerank is charged to the action that asked for it, with the `reranking` compute
     purpose; one with no triggering action is Eulen's (§18.9, §32.83)."""
-
-    retrieval_reranker_base_url: str | None = None
-    """The hosted reranker's own route root, or absent (§9.1, §30.3).
-
-    **The endpoint is configuration, never hardcoded** — the rule `inference_base_url` and
-    `visual_embedding_base_url` already follow. The client posts to
-    `{base_url}/{retrieval_reranker_model}`, so this is the route *root*: the inference account's
-    `https://api.deepinfra.com/v1/inference`, a self-hosted HuggingFace TEI server, a dedicated or
-    serverless GPU host, or any endpoint exposing the same
-    `{"queries": [...], "documents": [...]} -> {"scores": [...]}` contract. Because the route is a
-    variable, the hosting model — Eulen's own inference account, a self-hosted GPU, or a third-party
-    reranker — is a deployment choice rather than a code change (§30.3).
-
-    Absent, together with `retrieval_reranker_model`, means the stage does not run. A route with no
-    model is the same state, because there is nothing to name in the URL."""
-
-    retrieval_reranker_api_key: str | None = None
-    """The credential for `retrieval_reranker_base_url`, falling back to `inference_api_key`.
-
-    **A separate variable with a documented fallback, because the reranker may sit on a different
-    account than generation.** The intended deployment points it at the same account the embedders
-    use, where `inference_api_key` is already the right credential and this stays unset; a
-    deployment that routes reranking to its own GPU host or a third-party reranker sets only this.
-    Resolved per request from a reference rather than read as a literal (§9.3, §21.1), and named in
-    an error only as its variable name."""
 
     retrieval_reranker_timeout_seconds: float = Field(default=5.0, gt=0.0)
     """The longest one rerank call may take before the stage keeps the produced order — a
@@ -814,45 +802,35 @@ class AppSettings(BaseSettings):
     retrieval_reranker_type: str | None = None
     """Which `rerankers` backend loads `retrieval_reranker_model` on the **local** CPU path.
 
-    Consulted only when `retrieval_reranker_base_url` is unset and a model is configured:
+    Consulted only when `model_gateway_base_url` is unset and a model is configured:
     `rerank.build` then constructs the in-process `CrossEncoderReranker` through the `rerankers`
-    library, which needs a transformer runtime on the request host and, per the measurement above,
-    hardware that can finish inside the budget. A deployment with a GPU host that would rather run
-    the model itself points `retrieval_reranker_base_url` at it instead; this is the escape hatch
-    for one with no separate endpoint. Absent lets the library infer the backend from the
-    identifier."""
+    library, which needs a transformer runtime on the request host and, per the measurement
+    above, hardware that can finish inside the budget. Absent lets the library infer the backend
+    from the identifier."""
 
     # ------------------------------------------- book-library visual ranking (§10.5) ---
     # §33.1 item 5: confirmed on an independent corpus
     # (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`) after first appearing on the
-    # discovery corpus (`eval/pixel/books-v1/report.json`). See
+    # discovery corpus (`eval/pixel/books-v1/report.json`), with the previous model. See
     # `eulen/knowledge/library.py`'s `VisualPageSource` for how this degrades to the
     # existing hybrid ranking when unconfigured or unavailable.
 
-    visual_embedding_base_url: str | None = None
-    """The visual embedder's own native route, distinct from `inference_base_url`
-    (§9.1, §33.1 item 5).
-
-    **A separate endpoint, not the same one with a different path appended.** The
-    confirmed model answers on DeepInfra's native `/v1/inference/{model}` route, not the
-    OpenAI-compatible route `inference_base_url` and `embedding_model` use — the two were
-    tried against each other and the OpenAI-compatible route refused the request
-    (`eval/launch/pixel_retrieval.json`'s `model_capability_verified`:
-    `shapes_that_do_not_work`). Configuration rather than derived from
-    `inference_base_url` by string substitution, because that would assume a URL shape
-    this settings surface does not otherwise commit to (§30.3's provider-agnostic naming)."""
-
     visual_embedding_model: str | None = None
-    """The vision-language document embedder for book-library page ranking, or absent.
+    """The vision-language document embedder for book-library page ranking, or absent. Served
+    on the model gateway's `/embeddings` route (`VisualEmbeddingClient`).
 
     **Absent means the book library ranks exactly as it did before this feature existed**
     — the same "configuration is not availability" honesty §32.44 applies to the reranker
-    and the text embedding model. `nvidia/llama-nemotron-embed-vl-1b-v2` is the only
-    production-viable candidate on the served provider, confirmed by an exhaustive
-    catalogue re-survey rather than assumed (`eval/launch/pixel_embedding_catalogue_survey.json`,
-    2026-09-17) — every other embeddings-type model on DeepInfra is either text-only, a
-    general-photo CLIP encoder, or a reranker rather than an embedder. §28's licensing
-    register carries this model's terms."""
+    and the text embedding model.
+
+    **The selected model is `cohere/embed-5-fast`** [selected 2026-11-07, desk evaluation]: it
+    embeds text, images and interleaved page image and text in one space, is built for PDF
+    pages, covers 100+ languages with Arabic among them, and returns the 2,048 dimensions the
+    page-vector column already holds (`knowledge.models.VISUAL_EMBEDDING_DIMENSIONS`). The model
+    the feature was first confirmed with is served on the gateway only as a free variant, with a
+    free tier's rate limits and no production terms. **Activated 2026-11-10 (§32.109)** after
+    `eval/pixel/confirmatory-v1/` was re-run on this model (`eval/reservations/activation/`).
+    §28's licensing register carries the model's terms."""
 
     visual_embedding_image_long_side: int = Field(default=1536, gt=0)
     """The largest side a rendered page is sent at, in pixels — unchanged from the
@@ -934,18 +912,24 @@ class AppSettings(BaseSettings):
     """Signing secret for `stripe.Webhook.construct_event`. Required in production: an
     unverified webhook is an unauthenticated write to entitlement state (§19.2)."""
 
-    stripe_price_mach_month: str | None = None
-    """Stripe price id — Mach, monthly (§19.2)."""
+    stripe_price_plus_month: str | None = None
+    """Stripe price id — Plus, monthly (§19.2)."""
 
-    stripe_price_mach_year: str | None = None
-    """Stripe price id — Mach, annual. Annual ships at launch and is the default toggle
+    stripe_price_plus_year: str | None = None
+    """Stripe price id — Plus, annual. Annual ships at launch and is the default toggle
     position (§19.2)."""
 
-    stripe_price_escape_month: str | None = None
-    """Stripe price id — Escape, monthly (§19.2)."""
+    stripe_price_pro_month: str | None = None
+    """Stripe price id — Pro, monthly (§19.2)."""
 
-    stripe_price_escape_year: str | None = None
-    """Stripe price id — Escape, annual (§19.2)."""
+    stripe_price_pro_year: str | None = None
+    """Stripe price id — Pro, annual (§19.2)."""
+
+    stripe_price_max_month: str | None = None
+    """Stripe price id — Max, monthly (§19.2)."""
+
+    stripe_price_max_year: str | None = None
+    """Stripe price id — Max, annual (§19.2)."""
 
     stripe_price_overage_credits: str | None = None
     """Stripe price id for an overage credit purchase (§18.7)."""
@@ -986,35 +970,89 @@ class AppSettings(BaseSettings):
 
     # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
     #
-    # **[DECIDED — founder, 2026-09-27]** A paid tier's worst case — a student who exhausts
-    # every window in a 31-day month — costs at most **50% of its price**, including the web
-    # search pool and the company-absorbed budget below. With a fixed-dollar credit that cost
-    # is exact: a 31-day month refills 6.2 five-day windows, so the bound is
-    # `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Mach: $4.99 of $10.
-    # Escape: $14.95 of $30. Idle keeps the delivered turns it had (it earns no revenue, so
-    # its bound is a cost of acquisition, not a margin). Each 5-hour capacity is the 5-day
-    # one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md` §10.3's decided ratio).
+    # **[DECIDED — founder, 2026-11-08, §32.107]** Emptying every window of a 31-day period
+    # that began with them full costs at most what a paid plan's 49% ceiling leaves for usage,
+    # at its lowest revenue: `7.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Each
+    # 5-hour capacity is the 5-day one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md`
+    # §10.3's decided ratio). The windows shape use; `eulen.accounts.cost_ceiling`'s gate is the
+    # guarantee.
 
-    credits_idle_5h: float = Field(default=123.0, ge=0.0)
-    """Idle's 5-hour general-pool capacity, in credits (§18.1). [DECIDED]
+    # -- What each plan sells for, and what it may cost (§32.107) ------------------------
 
-    $0.123 of cost: about 79–85 default-dial turns at the measured $0.00146–$0.00156 a turn,
-    which is the number of turns Idle has delivered since 2026-09-22."""
+    plan_price_plus_month_usd: float = Field(default=9.0, gt=0.0)
+    """Plus, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
 
-    credits_idle_5d: float = Field(default=400.0, ge=0.0)
-    """Idle's 5-day general-pool capacity (§18.1). [DECIDED] $0.40 of cost."""
+    plan_price_plus_year_usd: float = Field(default=89.0, gt=0.0)
+    """Plus, billed yearly. The windows are sized for each plan's annual price, its lowest
+    revenue. **[DECIDED — founder, 2026-11-08]**"""
 
-    credits_mach_5h: float = Field(default=203.0, ge=0.0)
-    """Mach's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+    plan_price_pro_month_usd: float = Field(default=19.0, gt=0.0)
+    """Pro, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
 
-    credits_mach_5d: float = Field(default=660.0, ge=0.0)
-    """Mach's 5-day general-pool capacity (§18.1). [DECIDED] $0.66 of cost."""
+    plan_price_pro_year_usd: float = Field(default=179.0, gt=0.0)
+    """Pro, billed yearly. **[DECIDED — founder, 2026-11-08]**"""
 
-    credits_escape_5h: float = Field(default=627.0, ge=0.0)
-    """Escape's 5-hour general-pool capacity (§18.1). [DECIDED]"""
+    plan_price_max_month_usd: float = Field(default=39.0, gt=0.0)
+    """Max, billed monthly. **[DECIDED — founder, 2026-11-08]**"""
 
-    credits_escape_5d: float = Field(default=2040.0, ge=0.0)
-    """Escape's 5-day general-pool capacity (§18.1). [DECIDED] $2.04 of cost.
+    plan_price_max_year_usd: float = Field(default=359.0, gt=0.0)
+    """Max, billed yearly. **[DECIDED — founder, 2026-11-08]**"""
+
+    cost_ceiling_fraction: float = Field(default=0.49, gt=0.0, le=0.49)
+    """The share of a plan's lowest monthly revenue that one student may cost, over any 31 days,
+    everything included (`eulen.accounts.cost_ceiling`). **[DECIDED — founder, 2026-11-08]**
+    Bounded at 0.49 here, so no environment can raise it."""
+
+    shared_cost_contribution_fraction: float = Field(default=0.05, ge=0.0, le=0.2)
+    """The share of revenue set aside toward the bills every student shares: Firecrawl, the
+    hosted browser, Tinybird, Railway, Postgres, Redis, storage, email and error tracking.
+
+    A contribution, not a recovery: Eulen absorbs the rest, so it depends on no subscriber
+    count, and students never carry the whole bill (founder, 2026-11-08). Adjustable because
+    the bills and the student count move; `tools.cost_ceiling` reports what share of the bill
+    it recovers at a given number of subscribers, which is the number to watch."""
+
+    payment_fee_fraction: float = Field(default=0.044, ge=0.0, le=0.2)
+    """The card processor's percentage: Stripe's 2.9% plus its 1.5% for a card issued abroad,
+    which is what a student in Jordan, Palestine or Iraq pays with."""
+
+    payment_fee_fixed_usd: float = Field(default=0.30, ge=0.0)
+    """The card processor's fixed fee per successful charge."""
+
+    idle_lifetime_input_tokens: int = Field(default=500_000, gt=0)
+    """Half of what sets Idle's dollar cap: the cap is what this many input tokens and
+    `idle_lifetime_output_tokens` output tokens cost together at the catalogued chat price,
+    $0.75 at DeepSeek's peak rate. Every cost of the account's one free session counts
+    against it, whatever it was spent on (§32.110). **[DECIDED — founder, 2026-11-11]**"""
+
+    idle_lifetime_output_tokens: int = Field(default=500_000, gt=0)
+    """The other half of Idle's dollar cap (`idle_lifetime_input_tokens`)."""
+
+    credits_idle_5h: float = Field(default=1500.0, ge=0.0)
+    """Not Idle's limit, and set where it can never be one: Idle is one free session under a
+    dollar cap (`idle_lifetime_*`, §32.110), and the cap is 750 credits. The windows remain
+    because every action holds against one."""
+
+    credits_idle_5d: float = Field(default=1500.0, ge=0.0)
+    """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""
+
+    credits_plus_5h: float = Field(default=88.0, ge=0.0)
+    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+
+    credits_plus_5d: float = Field(default=289.0, ge=0.0)
+    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.289 of cost."""
+
+    credits_pro_5h: float = Field(default=200.0, ge=0.0)
+    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+
+    credits_pro_5d: float = Field(default=653.0, ge=0.0)
+    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.653 of cost."""
+
+    credits_max_5h: float = Field(default=422.0, ge=0.0)
+    """Max's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+
+    credits_max_5d: float = Field(default=1374.0, ge=0.0)
+    """Max's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $1.374 of cost.
 
     The 5-day:5-hour ratio is 3.25x across every tier, deliberately widened from a
     first-pass 2.222x so a realistic multi-day exam-period pattern fits without granting
@@ -1026,23 +1064,29 @@ class AppSettings(BaseSettings):
     # capacities keep the number of calls each tier bought when a call was costed at $0.006
     # (`EULEN_UNIT_ECONOMICS.md` §2.2), rounded down to whole credits.
 
-    web_search_credits_idle_5h: float = Field(default=13.0, ge=0.0)
+    web_search_credits_idle_5h: float = Field(default=300.0, ge=0.0)
     """Idle's 5-hour web-search capacity, in credits (§18.2)."""
 
-    web_search_credits_idle_5d: float = Field(default=45.0, ge=0.0)
+    web_search_credits_idle_5d: float = Field(default=300.0, ge=0.0)
     """Idle's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_mach_5h: float = Field(default=34.0, ge=0.0)
-    """Mach's 5-hour web-search capacity (§18.2)."""
+    web_search_credits_plus_5h: float = Field(default=14.0, ge=0.0)
+    """Plus's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_mach_5d: float = Field(default=112.0, ge=0.0)
-    """Mach's 5-day web-search capacity (§18.2)."""
+    web_search_credits_plus_5d: float = Field(default=48.0, ge=0.0)
+    """Plus's 5-day web-search capacity (§18.2)."""
 
-    web_search_credits_escape_5h: float = Field(default=83.0, ge=0.0)
-    """Escape's 5-hour web-search capacity (§18.2)."""
+    web_search_credits_pro_5h: float = Field(default=28.0, ge=0.0)
+    """Pro's 5-hour web-search capacity (§18.2)."""
 
-    web_search_credits_escape_5d: float = Field(default=270.0, ge=0.0)
-    """Escape's 5-day web-search capacity (§18.2)."""
+    web_search_credits_pro_5d: float = Field(default=97.0, ge=0.0)
+    """Pro's 5-day web-search capacity (§18.2)."""
+
+    web_search_credits_max_5h: float = Field(default=54.0, ge=0.0)
+    """Max's 5-hour web-search capacity (§18.2)."""
+
+    web_search_credits_max_5d: float = Field(default=181.0, ge=0.0)
+    """Max's 5-day web-search capacity (§18.2)."""
 
     # -- What Eulen absorbs, and how much of it (§18.9) --------------------------------
 
@@ -1054,13 +1098,21 @@ class AppSettings(BaseSettings):
     structured-output attempt, the work of a turn that failed on Eulen's side — and every
     item on it is bounded per event. This bounds their sum per student: once it is spent,
     the optional items are skipped and the product degrades honestly (§10.12's uncited
-    answer) rather than absorbing without limit. Idle 20, Mach 33, Escape 102 credits."""
+    answer) rather than absorbing without limit."""
+
+    absorbed_budget_floor_credits: float = Field(default=48.0, ge=0.0)
+    """The least any plan's absorbed budget is, per rolling 5 days (§18.9, §32.107).
+
+    One citation correction at the most expensive reasoning level: the measured hold of a turn
+    there. Five percent of Plus's window would be about 14 credits, under what a correction at the
+    default level is predicted to cost, so the budget would refuse the one thing it exists for."""
 
     # -- The company-wide spend fuse (§18.9, `eulen.accounts.fuse`) --------------------
 
     spend_ceilings_usd: dict[str, float] = Field(
         default_factory=lambda: {
-            "deepinfra": 150.0,
+            "deepseek": 150.0,
+            "openrouter": 25.0,
             "azure_document_intelligence": 50.0,
             "firecrawl": 20.0,
             "hosted_browser": 10.0,
@@ -1070,7 +1122,8 @@ class AppSettings(BaseSettings):
         }
     )
     """Each billing account's daily dollar ceiling, across every student and every platform
-    job (§18.9). **[DECIDED — 2026-09-27]** When an account's UTC day reaches it, Eulen
+    job (§18.9). **[DECIDED — 2026-09-27; the `deepseek` and `openrouter` rows, founder,
+    2026-11-07]** When an account's UTC day reaches it, Eulen
     stops calling that account until the day turns, and the capabilities it serves degrade
     exactly as an absent one does (`eulen.accounts.fuse`). Half and four-fifths of it alert.
 
@@ -1081,7 +1134,8 @@ class AppSettings(BaseSettings):
 
     | account | $/day | what a day buys | against |
     |---|---|---|---|
-    | `deepinfra` | 150 | ~310 Escape students at their worst ($0.48 a day) | PAYG; raise with use |
+    | `deepseek` | 150 | the chat model; the previous chat account's figure | prepaid balance |
+    | `openrouter` | 25 | embeddings, transcription, page embeddings, reranking | prepaid credits |
     | `azure_document_intelligence` | 50 | 5,000 pages | book runs: raise for a run |
     | `firecrawl` | 20 | 4,000 credits at $5 per 1,000 | Standard, $99 a month |
     | `hosted_browser` | 10 | 5,000 minutes | $20 a month; no vendor cap |
@@ -1647,12 +1701,13 @@ class AppSettings(BaseSettings):
     transcription_model: str | None = None
     """The model that transcribes audio attachments (§7.6, §7.7).
 
-    Reached over `INFERENCE_BASE_URL` with the same credential, so audio adds **no new
-    vendor and no new cost line** -- the same reasoning §32.70 applied to diagrams. Unset
-    removes audio from the accepted-type registry (§32.44).
+    Reached over the model gateway (`model_gateway_base_url`, its own credential) at its
+    OpenAI-compatible `/audio/transcriptions` route: `openai/whisper-large-v3-turbo`, billed per
+    second of audio. Unset, or with no gateway configured, removes audio from the
+    accepted-type registry (§32.44).
 
-    Not `INFERENCE_MODEL`: transcription and chat are different model families on the same
-    endpoint, and one variable naming both would make changing either change the other."""
+    Not `INFERENCE_MODEL`: transcription and chat are different model families on different
+    accounts, and one variable naming both would make changing either change the other."""
 
     ingestion_manifest_key: str = "ingest/manifest.jsonl"
     """The object-storage key of the book-library manifest the batch pipeline consumes
@@ -1750,14 +1805,14 @@ class AppSettings(BaseSettings):
     deep_research_stop_weight_saturation: float = Field(default=0.3, ge=0.0, le=1.0)
     """The saturation term's weight in §12.3's stop-condition formula."""
 
-    deep_research_mach_run_cap_per_5d: int = Field(default=1, ge=0)
-    """Mach's "limited" Deep Research allowance, as a run count per rolling 5 days
+    deep_research_plus_run_cap_per_5d: int = Field(default=1, ge=0)
+    """Plus's "limited" Deep Research allowance, as a run count per rolling 5 days
     (§12.4). **[DECIDED — founder, 2026-09-27; closes §33.2 item 2]**
 
     One run per rolling 5 days. What a run costs is no longer a weight: it is metered
     step by step at the catalogued price of every call it makes, holding only what its next
     step needs plus its report's synthesis, which is held from the start so a run always
-    delivers what it researched (`eulen.agent.deep_research`). A Mach student's windows
+    delivers what it researched (`eulen.agent.deep_research`). A Plus student's windows
     therefore pay for the run exactly, and this count is what "limited" means beside them.
     Counted independently of the general pool's own admission check; a run must pass both.
 
@@ -1766,7 +1821,11 @@ class AppSettings(BaseSettings):
     student never received a report from because Eulen could not deliver one must not burn
     their single slot. Only runs that reached a terminal state that was not Eulen's fault —
     completed, or cancelled by the student — count against it
-    (`eulen.agent.deep_research._mach_runs_in_window`)."""
+    (`eulen.agent.deep_research._plus_runs_in_window`)."""
+
+    deep_research_pro_run_cap_per_5d: int = Field(default=2, ge=0)
+    """Pro's "limited" Deep Research allowance: twice Plus's, as its windows are about twice as
+    large (§12.4). Counted exactly as Plus's is, with the same rule for a run that failed."""
 
     deep_research_suggest_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     """The `deep_research_score` at or above which Eulen surfaces the auto-suggested door
@@ -1940,11 +1999,18 @@ class AppSettings(BaseSettings):
     """How long a started turn may wait for a worker to pick it up before it is closed as
     failed — the case of a dispatch the broker lost, which no heartbeat can report."""
 
-    interactive_worker_max_jobs: int = Field(default=200, gt=0)
-    """How many turns one interactive worker runs at once (§24.2).
+    interactive_worker_max_jobs: int = Field(default=100, gt=0)
+    """How many turns one interactive worker runs at once (§24.2, §32.105).
 
-    A turn is I/O the whole way through, and the provider bound is §20.2's admission
-    control in Redis, not this; the number bounds one process's memory, not throughput."""
+    The provider bound is §20.2's admission control in Redis, not this. What this bounds is
+    one process's event loop: a turn holds a provider slot for nearly its whole life, and the
+    capacity simulation measured an interactive worker at 85–95% of a core while carrying
+    about 100 concurrent streams (`eval/launch/capacity_sim/REPORT.md` §4.2, §11.2). Past
+    that, admitted calls wait on their own event loop with a lease held and nothing at the
+    provider — the "leased but idle" failure §4.2 measured. At 100 a process stays inside the
+    envelope that was measured, and a turn beyond it waits in the broker for whichever worker
+    frees first. `INFERENCE_MAX_CONCURRENCY` ÷ this, plus one, is the replica count
+    (`OPERATIONS.md`)."""
 
     interactive_worker_poll_delay_seconds: float = Field(default=0.05, gt=0)
     """How often an idle interactive worker looks for a started turn — the most a student
@@ -2090,6 +2156,65 @@ class AppSettings(BaseSettings):
                     f"{name} is {limit}, above the {ceiling} requests an hour the per-minute "
                     "limit already admits — the global limiter would refuse first"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _gateway_models_have_a_gateway(self) -> AppSettings:
+        """Refuse a gateway-served model configured with no gateway to serve it (§9.1).
+
+        The text embedder, transcription and the page embedder are reached only through the
+        model gateway, so naming one without `model_gateway_base_url` is a half-configuration
+        that would boot and then leave the stage silently absent. The reranker is not among
+        them: with no gateway it runs in-process by design (`rerank.build`).
+        """
+        if self.model_gateway_base_url is not None:
+            return self
+        named = {
+            name: getattr(self, name)
+            for name in ("embedding_model", "transcription_model", "visual_embedding_model")
+            if getattr(self, name) is not None
+        }
+        if named:
+            raise ValueError(
+                f"{', '.join(sorted(named))} is served by the model gateway, but "
+                "model_gateway_base_url is not set"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _reasoning_levels_are_complete(self) -> AppSettings:
+        """Refuse a reasoning-level configuration some call could not be sent under (§9.5).
+
+        Every level a student may choose, and the internal one, needs an output bound,
+        because every call carries `max_tokens` and every hold is sized from it (§18.5). A
+        default or internal level outside the set would send a value the served model was
+        never declared to accept, and a deadline for an unlisted level is a number about a
+        level nothing sends.
+        """
+        levels = self.inference_reasoning_levels
+        if not levels:
+            raise ValueError("inference_reasoning_levels lists no level")
+        if len(set(levels)) != len(levels):
+            raise ValueError(f"inference_reasoning_levels repeats a level: {levels}")
+        for name in ("inference_default_reasoning_level", "inference_internal_reasoning_level"):
+            if getattr(self, name) not in levels:
+                raise ValueError(
+                    f"{name} is {getattr(self, name)!r}, which is not in "
+                    f"inference_reasoning_levels {levels}"
+                )
+        if missing := [level for level in levels if level not in self.inference_max_output_tokens]:
+            raise ValueError(f"inference_max_output_tokens has no bound for {missing}")
+        if invalid := {k: v for k, v in self.inference_max_output_tokens.items() if v <= 0}:
+            raise ValueError(f"inference_max_output_tokens must be positive: {invalid}")
+        deadlines = self.inference_stream_deadline_seconds_by_level
+        if unknown := sorted(set(deadlines) - set(levels)):
+            raise ValueError(
+                f"inference_stream_deadline_seconds_by_level names unlisted levels {unknown}"
+            )
+        if invalid_deadlines := {k: v for k, v in deadlines.items() if v <= 0}:
+            raise ValueError(
+                f"inference_stream_deadline_seconds_by_level must be positive: {invalid_deadlines}"
+            )
         return self
 
     # ------------------------------------------------------ analytics (§23) — P12 ---

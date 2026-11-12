@@ -15,7 +15,7 @@ everything back up exactly where it was.
 
 **Dormancy is computed at use time, never materialised** (§32.58). No job here deletes
 or rewrites a student's scheduled tasks, skills or Council access on downgrade. A paused
-Escape subscriber's agent tasks stay in the database untouched; what changes is that
+Max subscriber's agent tasks stay in the database untouched; what changes is that
 `entitlements.py` resolves them as dormant when something asks. That is what makes a
 resume exact rather than approximately restored, and it is why `pause` below writes one
 column and one append-only row and nothing else.
@@ -40,6 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from config.base import AppSettings
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
@@ -50,17 +51,18 @@ class Tier(StrEnum):
     """§19.2's three plans.
 
     **Compare tiers with `rank`, never with `<` and `>`.** This is a
-    `StrEnum`, so the inherited comparison operators compare the *strings* — and
-    alphabetically `escape < idle < mach`, which is the tier ladder in neither direction
-    and would silently entitle an Idle account above an Escape one. The operators are
+    `StrEnum`, so the inherited comparison operators compare the *strings*. That
+    `idle < plus < pro` happens to match the ladder is an accident of three names, and a
+    fourth plan would silently break it. The operators are
     deliberately not overridden: overriding `__lt__` alone leaves `>` inherited and
     wrong, and a comparison that is correct in one direction is worse than one that is
     obviously absent in both.
     """
 
     IDLE = "idle"
-    MACH = "mach"
-    ESCAPE = "escape"
+    PLUS = "plus"
+    PRO = "pro"
+    MAX = "max"
 
     @property
     def rank(self) -> int:
@@ -68,7 +70,7 @@ class Tier(StrEnum):
         return _TIER_ORDER.index(self)
 
 
-_TIER_ORDER: tuple[Tier, ...] = (Tier.IDLE, Tier.MACH, Tier.ESCAPE)
+_TIER_ORDER: tuple[Tier, ...] = (Tier.IDLE, Tier.PLUS, Tier.PRO, Tier.MAX)
 """The ladder, least entitled first. Declared after the enum because `rank` reads it."""
 
 DEFAULT_TIER = Tier.IDLE
@@ -88,6 +90,25 @@ class BillingInterval(StrEnum):
 
     MONTH = "month"
     YEAR = "year"
+
+
+def plan_price_usd(settings: AppSettings, tier: Tier, interval: BillingInterval) -> Decimal:
+    """What `tier` costs per billing `interval`, in dollars."""
+    prices = {
+        (Tier.PLUS, BillingInterval.MONTH): settings.plan_price_plus_month_usd,
+        (Tier.PLUS, BillingInterval.YEAR): settings.plan_price_plus_year_usd,
+        (Tier.PRO, BillingInterval.MONTH): settings.plan_price_pro_month_usd,
+        (Tier.PRO, BillingInterval.YEAR): settings.plan_price_pro_year_usd,
+        (Tier.MAX, BillingInterval.MONTH): settings.plan_price_max_month_usd,
+        (Tier.MAX, BillingInterval.YEAR): settings.plan_price_max_year_usd,
+    }
+    return Decimal(str(prices[(tier, interval)]))
+
+
+def annual_discount(settings: AppSettings, tier: Tier) -> Decimal:
+    """What paying yearly saves against twelve monthly payments, as a fraction of those."""
+    twelve_months = plan_price_usd(settings, tier, BillingInterval.MONTH) * 12
+    return (twelve_months - plan_price_usd(settings, tier, BillingInterval.YEAR)) / twelve_months
 
 
 class SubscriptionStatus(StrEnum):
@@ -278,8 +299,8 @@ class EntitlementSnapshot(Base, UserScopedMixin):
         native_enum(SubscriptionStatus, "subscription_status"), nullable=False
     )
     """Not in §4.2's column list, and not an addition to the model either: §19.5's pause
-    is a *status* change that frequently leaves the tier alone — a past-due Mach
-    subscriber is still on Mach — so a snapshot recording only tiers would show nothing
+    is a *status* change that frequently leaves the tier alone — a past-due Plus
+    subscriber is still on Plus — so a snapshot recording only tiers would show nothing
     happened on the transition the section is actually about."""
 
     reason: Mapped[TransitionReason] = mapped_column(
@@ -476,7 +497,7 @@ async def transition(
 
     **Idempotent on the resulting state.** A webhook delivered twice arrives here twice
     (§19.2 assumes at-least-once), and the second call must not write a second snapshot
-    saying the plan changed from Mach to Mach. The comparison is on the pair, not on the
+    saying the plan changed from Plus to Plus. The comparison is on the pair, not on the
     tier alone, so a status-only move — which is exactly what §19.5's pause is — still
     records.
 

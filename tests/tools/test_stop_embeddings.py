@@ -31,7 +31,7 @@ def test_invalid_legacy_vectors_are_not_silently_accepted() -> None:
 
 def test_paid_development_plan_names_the_actual_production_model_and_full_context_bound() -> None:
     registered = plan()
-    assert registered["model"] == "Qwen/Qwen3-Embedding-0.6B"
+    assert registered["model"] == "qwen/qwen3-embedding-4b"
     assert registered["count"] == 636
     assert registered["calls"] == 20
     assert registered["texts_sha256"] == (
@@ -44,9 +44,11 @@ def test_paid_development_plan_names_the_actual_production_model_and_full_contex
 # ---------------------------------------------------------------------- emit, end to end ---
 
 REGISTERED = {
-    "inference_provider": "deepinfra",
+    "inference_provider": "deepseek",
     "inference_service_tier": "standard",
-    "inference_base_url": "https://api.deepinfra.com/v1/openai",
+    "inference_base_url": "https://api.deepseek.com",
+    "model_gateway_provider": "openrouter",
+    "model_gateway_base_url": "https://openrouter.ai/api/v1",
     "embedding_model": MODEL,
 }
 
@@ -58,7 +60,7 @@ def _vector(text: str, width: int) -> list[float]:
 
 
 class _Provider:
-    """DeepInfra's OpenAI-compatible embeddings route, answering through the production client."""
+    """The gateway's OpenAI-compatible embeddings route, answering through the production client."""
 
     def __init__(self, *, served: str = MODEL, width: int = 1024) -> None:
         self.served = served
@@ -66,7 +68,8 @@ class _Provider:
         self.batches: list[list[str]] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/openai/embeddings"
+        assert request.url.host == "openrouter.ai"
+        assert request.url.path == "/api/v1/embeddings"
         body = json.loads(request.content)
         assert body["model"] == MODEL
         texts: list[str] = body["input"]
@@ -105,10 +108,10 @@ def _route(
     def build(chosen: AppSettings) -> Any:
         assert chosen.inference_max_retries == 0
         return build_client(
-            provider.answer, base_url=chosen.inference_base_url, model=chosen.inference_model
+            provider.answer, base_url=chosen.model_gateway_base_url, model=chosen.inference_model
         )
 
-    monkeypatch.setattr(stop_embeddings, "build_inference_client", build)
+    monkeypatch.setattr(stop_embeddings, "build_gateway_client", build)
 
 
 def _events(path: Path) -> list[dict[str, Any]]:
@@ -192,7 +195,7 @@ async def test_only_the_production_embedding_model_is_collected(
     monkeypatch: pytest.MonkeyPatch, settings: AppSettings, tmp_path: Path
 ) -> None:
     _route(monkeypatch, settings, _Provider(), embedding_model="BAAI/bge-m3")
-    with pytest.raises(ValueError, match="production Qwen model"):
+    with pytest.raises(ValueError, match="production embedding model"):
         await stop_embeddings.emit(
             tmp_path / "vectors.json", tmp_path / "journal.jsonl", Decimal("1"), []
         )

@@ -19,6 +19,7 @@ import httpx
 import openai
 import pytest
 
+from config import Environment, load_settings
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import (
     PURPOSE_HEADER,
@@ -35,9 +36,11 @@ from eulen.inference.client import (
     InferenceRequest,
     ModelNotServedError,
     ProviderBusyError,
+    ProviderConnectionLostError,
     ProviderError,
     ProviderRefusal,
     ProviderRejectedRequestError,
+    ProviderServerError,
     ProviderTimeoutError,
     ReasoningDelta,
     TruncatedCompletionError,
@@ -48,7 +51,7 @@ from eulen.inference.client import (
     failure_facts,
     translate,
 )
-from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.runtime import build_gateway_client
 from eulen.inference.wire import Attachment, Message, ToolCall
 from tests.eulen.inference.conftest import (
     API_KEY,
@@ -69,7 +72,7 @@ from tests.eulen.inference.conftest import (
 def chat(
     *messages: Message,
     purpose: Purpose = Purpose.CHAT,
-    effort: ReasoningEffort = ReasoningEffort.HIGH,
+    effort: str = "high",
 ) -> InferenceRequest:
     return InferenceRequest(
         messages=messages or (Message.user("question"),), purpose=purpose, effort=effort
@@ -365,19 +368,19 @@ async def test_a_stream_inside_the_deadline_is_untouched() -> None:
 def test_a_rungs_own_deadline_takes_precedence_over_the_fallback() -> None:
     client = build_client(
         stream_deadline_seconds=30.0,
-        stream_deadlines={ReasoningEffort.HIGH: 2_400.0},
+        stream_deadlines={"high": 2_400.0},
     )
 
-    assert client.stream_deadline(chat(effort=ReasoningEffort.HIGH)) == 2_400.0
+    assert client.stream_deadline(chat(effort="high")) == 2_400.0
 
 
 def test_a_rung_with_no_deadline_of_its_own_takes_the_fallback() -> None:
     client = build_client(
         stream_deadline_seconds=1_800.0,
-        stream_deadlines={ReasoningEffort.HIGH: 2_400.0},
+        stream_deadlines={"high": 2_400.0},
     )
 
-    assert client.stream_deadline(chat(effort=ReasoningEffort.LOW)) == 1_800.0
+    assert client.stream_deadline(chat(effort="low")) == 1_800.0
 
 
 def test_a_client_with_neither_bound_has_no_stream_deadline() -> None:
@@ -398,10 +401,10 @@ async def test_a_rung_bounded_by_its_own_deadline_outlives_the_fallback() -> Non
             ]
         ),
         stream_deadline_seconds=0.01,
-        stream_deadlines={ReasoningEffort.HIGH: 30.0},
+        stream_deadlines={"high": 30.0},
     )
 
-    events = [event async for event in client.stream(chat(effort=ReasoningEffort.HIGH))]
+    events = [event async for event in client.stream(chat(effort="high"))]
 
     assert any(isinstance(event, Finished) for event in events)
 
@@ -412,11 +415,11 @@ async def test_a_rung_with_no_deadline_of_its_own_is_still_bounded_by_the_fallba
             200, headers={"content-type": "text/event-stream"}, stream=_OpenBody(b"")
         ),
         stream_deadline_seconds=0.2,
-        stream_deadlines={ReasoningEffort.HIGH: 30.0},
+        stream_deadlines={"high": 30.0},
     )
 
     with pytest.raises(ProviderTimeoutError):
-        async for _ in client.stream(chat(effort=ReasoningEffort.LOW)):
+        async for _ in client.stream(chat(effort="low")):
             pass
 
 
@@ -659,7 +662,7 @@ async def test_the_reasoning_effort_reaches_the_wire_in_the_providers_vocabulary
         lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
     )
 
-    await client.complete(chat(effort=ReasoningEffort.MAX))
+    await client.complete(chat(effort="max"))
 
     assert recorder.body()["reasoning_effort"] == "max"
 
@@ -1000,17 +1003,25 @@ def _status(code: int) -> openai.APIStatusError:
     )
 
 
+def _connection_failure(cause: Exception) -> openai.APIConnectionError:
+    """As the SDK raises it: a connection error from the transport failure beneath it."""
+    error = openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    error.__cause__ = cause
+    return error
+
+
 @pytest.mark.parametrize(
     ("error", "expected", "rejected"),
     [
-        (openai.APIConnectionError(request=httpx.Request("POST", "http://x")), "reached", False),
+        (_connection_failure(httpx.ConnectError("refused")), "reached", False),
+        (_connection_failure(httpx.ReadError("reset")), "ended", False),
         (_status(403), "INFERENCE_API_KEY", True),
         (_status(404), "status 404", True),
         (_status(502), "status 502", False),
         (openai.APIError("odd", httpx.Request("POST", "http://x"), body=None), "failed", False),
         (RuntimeError("not the SDK's"), "failed", False),
     ],
-    ids=["unreachable", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
+    ids=["unreachable", "lost", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
 )
 def test_every_failure_lands_on_one_side_of_the_transient_split(
     error: Exception, expected: str, rejected: bool
@@ -1224,11 +1235,11 @@ async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None
 
 async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure() -> None:
     with pytest.raises(InferenceNotConfiguredError):
-        await build_client(base_url=None, model=None).embed(("a",), model="bge-m3")
+        await build_client(base_url=None, model=None).embed(("a",), model="qwen/qwen3-embedding-4b")
 
     refusing = build_client(lambda _: httpx.Response(422, json={"detail": "too many"}))
     with pytest.raises(ProviderRejectedRequestError, match="status 422"):
-        await refusing.embed(("a",), model="bge-m3")
+        await refusing.embed(("a",), model="qwen/qwen3-embedding-4b")
 
 
 # ------------------------------------- a timed-out request is never sent twice (§20.2) ---
@@ -1288,6 +1299,53 @@ async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> N
     assert isinstance(raised.value, ProviderError), "still a transient failure to its caller"
 
 
+async def test_a_connection_that_never_opened_is_retried() -> None:
+    """Nothing reached the provider, so a second attempt cannot be a second bill."""
+    outcomes = iter([httpx.ConnectError("refused"), None])
+
+    async def flaky(_request: httpx.Request) -> httpx.Response:
+        failure = next(outcomes)
+        if failure is not None:
+            raise failure
+        return httpx.Response(200, json=completion_payload())
+
+    client, seen = _counted(flaky, timeout=5.0, retries=2)
+
+    await client.complete(chat())
+
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    "lost", [httpx.ReadError("reset"), httpx.RemoteProtocolError("closed mid-response")]
+)
+async def test_a_connection_lost_after_sending_is_never_sent_again(lost: Exception) -> None:
+    """The provider may have generated and billed it. A second copy would be a bill the ledger
+    could never name (§32.108)."""
+
+    async def dropped(_request: httpx.Request) -> httpx.Response:
+        raise lost
+
+    client, seen = _counted(dropped, timeout=5.0, retries=2)
+
+    with pytest.raises(ProviderConnectionLostError):
+        await client.complete(chat())
+
+    assert len(seen) == 1
+
+
+async def test_a_server_error_is_retried_and_then_reported() -> None:
+    async def failing(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": "down"}, headers={"retry-after-ms": "1"})
+
+    client, seen = _counted(failing, timeout=5.0, retries=2)
+
+    with pytest.raises(ProviderServerError):
+        await client.complete(chat())
+
+    assert len(seen) == 3
+
+
 def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:
     client = build_client()
     assert client.transport_timeout > client.request_timeout
@@ -1297,13 +1355,44 @@ def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None
     """The router's own bound (founder decision, 2026-10-22) is sent as `max_tokens`, and a
     request can never widen what its effort's cap allows."""
     client = build_client()
-    cap = client.max_output_tokens(ReasoningEffort.LOW)
-    request = InferenceRequest(
-        messages=(Message.user("hi"),), purpose=Purpose.ROUTER, effort=ReasoningEffort.LOW
-    )
+    cap = client.max_output_tokens("low")
+    request = InferenceRequest(messages=(Message.user("hi"),), purpose=Purpose.ROUTER, effort="low")
 
     assert client.output_bound(request) == cap
     tighter = dataclasses.replace(request, max_output_tokens=cap // 4)
     assert client.output_bound(tighter) == cap // 4
     assert client.payload(tighter)["max_tokens"] == cap // 4
     assert client.output_bound(dataclasses.replace(request, max_output_tokens=cap * 2)) == cap
+
+
+async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> None:
+    """§32.109: a student's text goes through this route, and the gateway's default allows a
+    provider to store it and train on it."""
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "a-model",
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                "usage": {"prompt_tokens": 3, "total_tokens": 3},
+            },
+        )
+
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "model_gateway_base_url": BASE_URL,
+            "model_gateway_api_key": API_KEY,
+            "embedding_model": "a-model",
+        }
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        await build_gateway_client(settings, http_client=http).embed(
+            ["a sentence"], model="a-model", dimensions=2
+        )
+
+    assert sent[0]["provider"] == {"data_collection": "deny"}
+    assert sent[0]["dimensions"] == 2

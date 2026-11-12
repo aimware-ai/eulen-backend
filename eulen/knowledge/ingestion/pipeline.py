@@ -56,7 +56,6 @@ from __future__ import annotations
 
 import io
 import logging
-import math
 import threading
 from collections import deque
 from collections.abc import Generator, Iterator, Mapping, Sequence
@@ -99,6 +98,7 @@ from eulen.knowledge.ingestion.registry import (
 from eulen.knowledge.ingestion.render import render_pages
 from eulen.knowledge.ingestion.sniff import Sniffed, sniff
 from eulen.knowledge.ingestion.source import syntax_for
+from eulen.knowledge.ingestion.transcribe import recording_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +238,16 @@ class Extraction:
     def audio_seconds(self) -> int:
         """Seconds of audio the transcription was billed for (§7.6); zero for any other route."""
         return self.document.billed_audio_seconds
+
+    @property
+    def ocr_estimated(self) -> int:
+        """Page analyses the OCR service may have billed without a result (§32.110)."""
+        return self.document.estimated_ocr_pages
+
+    @property
+    def estimated_audio_seconds(self) -> int:
+        """Seconds of audio failed attempts may have been billed for (§32.110)."""
+        return self.document.estimated_audio_seconds
 
     @property
     def parse_confidence(self) -> float | None:
@@ -381,13 +391,7 @@ class Pipeline:
         if route is IngestionRoute.IMAGE:
             return BillingBound(ocr_pages=1, audio_seconds=0)
         if route is IngestionRoute.AUDIO:
-            import mutagen
-
-            recording = mutagen.File(io.BytesIO(data))
-            length = getattr(getattr(recording, "info", None), "length", None)
-            if not isinstance(length, (int, float)) or length <= 0:
-                raise DocumentParseError("audio", "the recording's duration could not be read")
-            return BillingBound(ocr_pages=0, audio_seconds=math.ceil(length))
+            return BillingBound(ocr_pages=0, audio_seconds=recording_seconds(data))
         return BillingBound(ocr_pages=0, audio_seconds=0)
 
     def extract(
@@ -573,11 +577,15 @@ class Pipeline:
                 self.ocr_engine_name or structural.engine,
                 f"pages {_numbered(lost)} could not be read by either engine",
                 billed_units=billed,
+                estimated_units=recognised.estimated_ocr_pages,
             )
 
         self._raise_if_cancelled(cancel, billed=billed)
         return self._finish(
-            _merge(structural, recognised, scanned=frozenset(recover)),
+            replace(
+                _merge(structural, recognised, scanned=frozenset(recover)),
+                estimated_ocr_pages=recognised.estimated_ocr_pages,
+            ),
             entry=sniffed.entry,
             source=source,
             language=language,
@@ -761,6 +769,7 @@ class Pipeline:
             born_digital=False,
             page_count=len(scanned),
             warnings=tuple(dict.fromkeys(warnings)),
+            estimated_ocr_pages=recognised.estimated_ocr_pages,
         )
         return document, tuple(reading.kept), len(recognised.pages)
 

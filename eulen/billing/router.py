@@ -84,7 +84,12 @@ from eulen.billing.service import (
     PURPOSE_SEAT_FALLBACK,
     PURPOSE_SUBSCRIPTION,
 )
-from eulen.billing.stripe_gateway import SIGNATURE_HEADER, Price, StripeUnavailableError
+from eulen.billing.stripe_gateway import (
+    SIGNATURE_HEADER,
+    Price,
+    StripeUnavailableError,
+    UnsellablePriceError,
+)
 from eulen.security.abuse import attributable_address
 
 logger = logging.getLogger(__name__)
@@ -252,8 +257,17 @@ async def start_checkout(
     if personal_plan_in_force(subscription):
         raise errors.already_subscribed()
 
+    # The same answer the pricing view gave: a plan Stripe does not bill as configured is
+    # never sold, whichever surface asks (§32.107). Nothing is opened, so nothing is charged.
+    try:
+        price = await runtime.gateway.sellable_price(reference)
+    except UnsellablePriceError:
+        raise errors.billing_unavailable() from None
+    if price is None:
+        raise errors.billing_unavailable()
+
     url = await runtime.gateway.checkout_session(
-        price_id=reference.price_id,
+        price_id=price.price_id,
         mode="subscription",
         client_reference_id=str(principal.user_id),
         customer_id=subscription.stripe_customer_id,
@@ -320,6 +334,9 @@ async def buy_overage(
     async with runtime_of(request).database.session() as session:
         if await overage_purchases_blocked(session, principal.user_id):
             raise errors.overage_unavailable()
+    # A price that is not a one-off dollar charge would be paid and never granted.
+    if not await runtime.gateway.can_sell_overage():
+        raise errors.billing_unavailable()
 
     subscription = principal.entitlements.subscription
     url = await runtime.gateway.checkout_session(
@@ -348,7 +365,7 @@ async def redeem_key(
 
     **Possessing a valid key is the proof of eligibility** — there is no separate
     university-email verification layered on top, by founder decision. The key is
-    redeemed atomically and is single-use; the seat becomes a full annual Mach or Escape
+    redeemed atomically and is single-use; the seat becomes a full annual Plus, Pro or Max
     subscription with exactly the entitlements any other student on that tier has.
 
     **A valid key is necessary and not sufficient: the account must have nothing to

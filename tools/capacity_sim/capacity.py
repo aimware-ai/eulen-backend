@@ -1,11 +1,11 @@
-"""The analytic half: does the repository's own expected demand fit in 200 provider slots?
+"""The analytic half: does the repository's own expected demand fit in Eulen's 400 slots?
 
 ```
 uv run --frozen python -m tools.capacity_sim.capacity --out <dir> [--measured <analysis.json>...]
 ```
 
-**Little's law, nothing more exotic.** The provider admits at most `C` requests of one model at a
-time. A turn holds a slot for the seconds its calls run — router, answer, then the post-turn
+**Little's law, nothing more exotic.** At most `C` requests of the chat model are in flight at
+once. A turn holds a slot for the seconds its calls run — router, answer, then the post-turn
 memory judge and (on a thread's first turn) the title — so with `λ` turns per second arriving,
 the mean number of slots demanded is `λ × W`, where `W` is a turn's mean slot-seconds. Demand
 above `C` cannot be served at that rate; it queues (§20.1) and the queue grows for as long as the
@@ -13,8 +13,9 @@ excess lasts.
 
 **Every input is the repository's own, and labelled as what it is:**
 
-- `C`, slots per model: **200** — `docs.deepinfra.com/account/rate-limits` and
-  `INFERENCE_MAX_CONCURRENCY`; the provider's documented *default*, with no SLA behind it.
+- `C`, slots: **400** — `INFERENCE_MAX_CONCURRENCY` (founder, 2026-11-07), the semaphore that
+  binds before DeepSeek's documented 2,500 concurrent requests per account
+  (`eval/launch/deepseek_pricing.json`) is reached.
 - Turns per concurrent session: **3 per 600 s** — `economics/eulen_economics/scenarios.py`
   (`avg_session_duration_seconds`, "~3 messages per session"); ASSUMED in the repository.
 - Concurrent sessions: **"hundreds" at launch** (`EULEN_BACKEND_ARCHITECTURE.md` §20.4, DECIDED)
@@ -22,11 +23,11 @@ excess lasts.
 - `W`, slot-seconds per turn: a Monte Carlo of the timing model (`evidence.py`, measured inputs)
   or a simulation run's own measurement (`analysis.json`).
 
-**What it cannot say.** Whether DeepInfra would serve more than its documented default — a
-raised limit is a request to DeepInfra, and the documentation itself says 429s can arrive below
-the limit when a model is busy. This model answers the demand-side question the repository says
-it leaves open (`EULEN_UNIT_ECONOMICS.md` §6.3, §9, §11.2): does the projected peak sit beneath
-the ceiling.
+**What it cannot say.** Whether DeepSeek serves 400 concurrent streams at the speeds the timing
+model draws — those were measured on the previous provider serving the same model family, and
+DeepSeek's own speeds are unmeasured (`evidence.py`). This model answers the demand-side question
+the repository says it leaves open (`EULEN_UNIT_ECONOMICS.md` §6.3, §9, §11.2): does the projected
+peak sit beneath the ceiling.
 """
 
 from __future__ import annotations
@@ -42,7 +43,9 @@ from typing import Any, Final
 
 from tools.capacity_sim.evidence import TimingModel, load, measured_turns, quantile
 
-PROVIDER_SLOTS: Final = 200
+SLOTS: Final = 400
+"""`INFERENCE_MAX_CONCURRENCY`'s default (`config/base.py`): Eulen's own bound on in-flight chat
+calls, beneath DeepSeek's documented per-account limit."""
 TPM_LIMIT_CLAIMED: Final = 1_100_000
 """`tpm_rate_limit` as `config/base.py` and `OPERATIONS.md` record a 2026-10-06 read of
 `GET /v1/me/rate_limit`. No response body is committed, so this is a documented claim, not
@@ -59,10 +62,11 @@ GROWTH_SESSIONS: Final[Mapping[str, int]] = {
     "optimistic_mature": 84_601,
 }
 """`EULEN_UNIT_ECONOMICS.md` §11.2's peak-concurrent-session table."""
-OUTPUT_CAPS: Final[Mapping[str, int]] = {"low": 64_000, "medium": 96_000, "high": 128_000}
-"""`max_tokens` on the answer call at each dial: the cap of the wire effort `DIAL_WIRE` sends the
-dial to (`config/base.py`)."""
-DIAL_WIRE: Final[Mapping[str, str]] = {"low": "medium", "medium": "high", "high": "max"}
+OUTPUT_CAPS: Final[Mapping[str, int]] = {"high": 96_000, "max": 128_000}
+"""`max_tokens` on the answer call at each modelled level (`inference_max_output_tokens`,
+`config/base.py`). Only `high` (the default) and `max` are modelled: each goes on the wire as
+itself, and the evidence measured student answers at exactly those two wire efforts; `low` and
+`none` were never measured for a student answer."""
 DRAWS: Final = 200_000
 
 
@@ -103,14 +107,13 @@ class TokenRates:
     output: float
 
 
-def slot_time(model: TimingModel, dial: str, *, seed: int = 1) -> tuple[SlotTime, TokenRates]:
-    """Monte Carlo mean slot-seconds per turn at `dial`, and tokens per slot-second.
+def slot_time(model: TimingModel, level: str, *, seed: int = 1) -> tuple[SlotTime, TokenRates]:
+    """Monte Carlo mean slot-seconds per turn at `level`, and tokens per slot-second.
 
     Prompt sizes are resampled from `eval/thinking/`'s measured answer prompts for every call — the
     router replays the same history the answer does (§9.4 rule 1), and the post-turn calls read
     the exchange, so the answer's prompt is the measured stand-in for each.
     """
-    wire = DIAL_WIRE[dial]
     prompts = [
         float(row["generation_input_tokens"])
         for row in measured_turns()
@@ -124,7 +127,7 @@ def slot_time(model: TimingModel, dial: str, *, seed: int = 1) -> tuple[SlotTime
     for _ in range(DRAWS):
         for purpose, call_wire, cap in (
             ("router", "low", 16_000),
-            ("chat", wire, OUTPUT_CAPS[dial]),
+            ("chat", level, OUTPUT_CAPS[level]),
             ("memory_lifecycle", "low", 16_000),
             ("title", "low", 16_000),
         ):
@@ -158,36 +161,34 @@ def erlang_c(servers: int, offered: float) -> float:
 def demand(sessions: float, slot_seconds: float, turns: float, seconds: float) -> dict[str, Any]:
     rate = sessions * turns / seconds
     offered = rate * slot_seconds
-    waiting = erlang_c(PROVIDER_SLOTS, offered)
+    waiting = erlang_c(SLOTS, offered)
     result: dict[str, Any] = {
         "sessions": sessions,
         "turns_per_second": round(rate, 4),
         "slots_demanded": round(offered, 1),
-        "ratio_to_slots": round(offered / PROVIDER_SLOTS, 3),
-        "fits": offered < PROVIDER_SLOTS,
+        "ratio_to_slots": round(offered / SLOTS, 3),
+        "fits": offered < SLOTS,
         "probability_a_turn_waits": round(waiting, 4),
     }
-    if offered < PROVIDER_SLOTS:
-        result["mean_wait_seconds"] = round(waiting * slot_seconds / (PROVIDER_SLOTS - offered), 3)
+    if offered < SLOTS:
+        result["mean_wait_seconds"] = round(waiting * slot_seconds / (SLOTS - offered), 3)
     else:
         result["mean_wait_seconds"] = None
-        result["backlog_growth_turns_per_minute"] = round(
-            (rate - PROVIDER_SLOTS / slot_seconds) * 60, 1
-        )
+        result["backlog_growth_turns_per_minute"] = round((rate - SLOTS / slot_seconds) * 60, 1)
     return result
 
 
 def break_even(slot_seconds: float, turns: float, seconds: float) -> float:
     """Concurrent sessions at which demand equals the slots."""
-    return PROVIDER_SLOTS * seconds / (turns * slot_seconds)
+    return SLOTS * seconds / (turns * slot_seconds)
 
 
 def model(measured: Sequence[Path] = ()) -> dict[str, Any]:
     timing = load()
-    dials: dict[str, Any] = {}
-    for dial in DIAL_WIRE:
-        parts, rates = slot_time(timing, dial)
-        dials[dial] = {
+    levels: dict[str, Any] = {}
+    for level in OUTPUT_CAPS:
+        parts, rates = slot_time(timing, level)
+        levels[level] = {
             "slot_seconds": {
                 "router": round(parts.router, 2),
                 "answer": round(parts.answer, 2),
@@ -197,8 +198,8 @@ def model(measured: Sequence[Path] = ()) -> dict[str, Any]:
             },
             "break_even_sessions": round(break_even(parts.total, SESSION_TURNS, SESSION_SECONDS)),
             "tokens_per_minute_at_all_slots": {
-                "prompt": round(rates.prompt * PROVIDER_SLOTS * 60),
-                "output": round(rates.output * PROVIDER_SLOTS * 60),
+                "prompt": round(rates.prompt * SLOTS * 60),
+                "output": round(rates.output * SLOTS * 60),
             },
             "launch": [
                 demand(s, parts.total, SESSION_TURNS, SESSION_SECONDS) for s in LAUNCH_SESSIONS
@@ -228,7 +229,7 @@ def model(measured: Sequence[Path] = ()) -> dict[str, Any]:
         {
             "turns_per_10_minutes": turns,
             "break_even_sessions_at_default": round(
-                break_even(dials["medium"]["slot_seconds"]["total"], turns, SESSION_SECONDS)
+                break_even(levels["high"]["slot_seconds"]["total"], turns, SESSION_SECONDS)
             ),
         }
         for turns in (1.0, 2.0, 3.0, 4.0, 6.0)
@@ -258,10 +259,10 @@ def model(measured: Sequence[Path] = ()) -> dict[str, Any]:
                 }
             )
     return {
-        "provider_slots": PROVIDER_SLOTS,
+        "slots": SLOTS,
         "session_shape": {"turns": SESSION_TURNS, "seconds": SESSION_SECONDS, "status": "ASSUMED"},
         "tpm_limit_claimed": TPM_LIMIT_CLAIMED,
-        "by_dial": dials,
+        "by_level": levels,
         "cross_check": cross_check,
         "session_rate_sensitivity": sensitivity,
         "from_simulation": simulated,
@@ -285,7 +286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["PROVIDER_SLOTS", "break_even", "demand", "erlang_c", "main", "model", "slot_time"]
+__all__ = ["SLOTS", "break_even", "demand", "erlang_c", "main", "model", "slot_time"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

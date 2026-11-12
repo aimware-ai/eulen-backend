@@ -26,6 +26,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Tier
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
@@ -38,7 +39,7 @@ __all__ = ["metering", "metering_settings", "student"]  # fixtures this module r
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
-EMBEDDING_MODEL = "BAAI/bge-m3"
+EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
 
 
 def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], object]:
@@ -112,7 +113,7 @@ async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
     price = metering.meter.model_price(EMBEDDING_MODEL, datetime.now(UTC))
     assert entry.action is Action.LIBRARY_INDEXING
     assert entry.status is LedgerStatus.SETTLED
-    assert entry.charged_credits == price.cost_usd(input_tokens=36) / Decimal("0.001")
+    assert entry.charged_credits == charge_credits(price.cost_usd(input_tokens=36))
     assert entry.held_credits >= entry.charged_credits
     assert len(calls) == 1
     async with database.session() as session:
@@ -178,12 +179,12 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         embedding_model=EMBEDDING_MODEL,
         embed=embed,  # type: ignore[arg-type]
     )
-    subscription = plan(student, Tier.IDLE)
+    subscription = plan(student, Tier.PLUS)
     await metering.reserve(
         subscription,
         action=Action.ATTACHMENT_PROCESSING,
         now=datetime.now(UTC),
-        hold=Decimal(123),
+        hold=Decimal(str(metering.settings.credits_plus_5h)),  # the whole five-hour window
     )
     chunks = await _chunks(database, student, 1)
 

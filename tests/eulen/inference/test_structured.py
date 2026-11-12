@@ -19,7 +19,6 @@ from pydantic import BaseModel
 
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import InferenceError, InferenceRequest
-from eulen.inference.reasoning import INTERNAL_EFFORT
 from eulen.inference.structured import (
     SCHEMA_INSTRUCTION,
     StructuredOutput,
@@ -42,7 +41,7 @@ def router_request() -> InferenceRequest:
     return InferenceRequest(
         messages=(Message.system(SYSTEM_PROMPT), Message.user("what is mitosis?")),
         purpose=Purpose.ROUTER,
-        effort=INTERNAL_EFFORT,
+        effort="low",
     )
 
 
@@ -92,6 +91,33 @@ async def test_the_primary_path_uses_native_json_schema_and_touches_no_message()
     ]
     assert result.value.is_course_specific is True
     assert result.fallback_used is False
+
+
+async def test_a_rejected_mode_falls_back_even_when_no_retry_could_be_afforded() -> None:
+    """DeepSeek refuses `json_schema` on every call (CI run 42514923903). The refusal bills
+    nothing, so the JSON-object call after it is the call itself: without this, a student whose
+    absorbed budget was spent lost the router and the memory judge on every turn."""
+    answers = iter(
+        [
+            httpx.Response(
+                400,
+                json={"error": {"message": "This response_format type is unavailable now"}},
+            ),
+            httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": true, "is_course_specific": false}'
+                ),
+            ),
+        ]
+    )
+    client = build_client(lambda _: next(answers))
+
+    result = await StructuredOutput(client).parse(
+        router_request(), GroundingDecision, allow_retry=False
+    )
+
+    assert result.fallback_used is True
 
 
 async def test_a_route_that_rejects_json_schema_falls_back_to_json_object() -> None:
@@ -470,4 +496,4 @@ async def test_the_structured_call_carries_the_same_purpose_header_as_any_other(
 
     assert recorder.header("X-Eulen-Purpose") == Purpose.ROUTER.value
     # The internal rung, one step above the route's floor; see `reasoning.py`.
-    assert recorder.body()["reasoning_effort"] == INTERNAL_EFFORT.value
+    assert recorder.body()["reasoning_effort"] == "low"

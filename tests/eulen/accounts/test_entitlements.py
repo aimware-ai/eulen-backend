@@ -14,6 +14,7 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.accounts.entitlements import (
+    FREE_SESSION_ACTIONS,
     MATRIX,
     DashboardAccess,
     DeepResearchAccess,
@@ -46,14 +47,9 @@ def subscription(tier: Tier, status: SubscriptionStatus) -> Subscription:
 
 
 def test_tiers_are_compared_by_rank_not_alphabetically() -> None:
-    """`Tier` is a `StrEnum`, so `<` compares strings — and alphabetically Escape sorts
-    below Idle. `rank` is the only correct comparison, and this asserts the ladder it
-    encodes is the one §19.2 describes."""
-    assert Tier.IDLE.rank < Tier.MACH.rank < Tier.ESCAPE.rank
-
-    # The trap this exists to avoid, stated as an assertion: the inherited string
-    # comparison disagrees with the ladder, so nothing may use it.
-    assert Tier.ESCAPE < Tier.IDLE
+    """`rank` is the only correct comparison: that the names sort into the ladder today is an
+    accident a fourth plan would break. This asserts the ladder §19.2 describes."""
+    assert Tier.IDLE.rank < Tier.PLUS.rank < Tier.MAX.rank
 
 
 # -------------------------------------------------------------- the tier matrix ---
@@ -86,7 +82,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     would assert nothing.
     """
     idle = MATRIX[Tier.IDLE]
-    assert idle.reasoning_ceiling is ReasoningCeiling.MEDIUM
+    assert idle.reasoning_ceiling is ReasoningCeiling.BELOW_HIGHEST
     assert idle.queue_priority is QueuePriority.STANDARD
     assert idle.deep_research is DeepResearchAccess.NONE
     assert idle.council is False
@@ -99,23 +95,23 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert idle.skills is SkillAccess.PLATFORM
     assert idle.writer is WriterAccess.DOCUMENT
 
-    mach = MATRIX[Tier.MACH]
-    assert mach.reasoning_ceiling is ReasoningCeiling.HIGH
-    assert mach.queue_priority is QueuePriority.PRIORITY
-    assert mach.deep_research is DeepResearchAccess.LIMITED
-    assert mach.council is False
-    assert mach.agent_tasks is False
-    assert mach.scheduled_tasks is False
-    assert mach.study_groups is False
-    # §32.55 (founder, 2026-08-21): Mach joins by invite without being able to create.
-    assert mach.study_group_membership is True
-    assert mach.weekly_recap is True
-    assert mach.dashboard is DashboardAccess.BASIC
-    assert mach.skills is SkillAccess.AGENT_CREATED
-    assert mach.writer is WriterAccess.STRUCTURED
+    plus = MATRIX[Tier.PLUS]
+    assert plus.reasoning_ceiling is ReasoningCeiling.ALL
+    assert plus.queue_priority is QueuePriority.PRIORITY
+    assert plus.deep_research is DeepResearchAccess.LIMITED
+    assert plus.council is False
+    assert plus.agent_tasks is False
+    assert plus.scheduled_tasks is False
+    assert plus.study_groups is False
+    # §32.55 (founder, 2026-08-21): Plus joins by invite without being able to create.
+    assert plus.study_group_membership is True
+    assert plus.weekly_recap is True
+    assert plus.dashboard is DashboardAccess.BASIC
+    assert plus.skills is SkillAccess.AGENT_CREATED
+    assert plus.writer is WriterAccess.STRUCTURED
 
-    escape = MATRIX[Tier.ESCAPE]
-    assert escape.reasoning_ceiling is ReasoningCeiling.HIGH
+    escape = MATRIX[Tier.MAX]
+    assert escape.reasoning_ceiling is ReasoningCeiling.ALL
     assert escape.queue_priority is QueuePriority.HIGHEST
     assert escape.deep_research is DeepResearchAccess.FULL
     assert escape.council is True
@@ -129,13 +125,13 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert escape.writer is WriterAccess.HIGH_THROUGHPUT
 
 
-def test_the_mach_deep_research_allowance_carries_no_number() -> None:
+def test_the_plus_deep_research_allowance_carries_no_number() -> None:
     """`LIMITED` is a state, not a quantity: the enum holds no number, so it can never
     drift from the decided one. §33.2 item 2 is now closed — the enforcing number is
-    `deep_research_mach_run_cap_per_5d` = 1 in `config/base.py` (founder, 2026-09-27),
+    `deep_research_plus_run_cap_per_5d` = 1 in `config/base.py` (founder, 2026-09-27),
     enforced in `eulen.agent.deep_research`."""
-    assert MATRIX[Tier.MACH].deep_research is DeepResearchAccess.LIMITED
-    assert not hasattr(MATRIX[Tier.MACH], "deep_research_allowance")
+    assert MATRIX[Tier.PLUS].deep_research is DeepResearchAccess.LIMITED
+    assert not hasattr(MATRIX[Tier.PLUS], "deep_research_allowance")
 
 
 # ------------------------------------------------------------- computed dormancy ---
@@ -148,7 +144,7 @@ def test_an_entitled_status_keeps_its_tier(tier: Tier, status: SubscriptionStatu
     assert is_dormant(subscription(tier, status)) is False
 
 
-@pytest.mark.parametrize("tier", [Tier.MACH, Tier.ESCAPE])
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.MAX])
 def test_a_paused_subscription_resolves_to_idle_without_losing_its_tier(tier: Tier) -> None:
     """§19.5's graceful pause, and §32.58's rule that dormancy is computed.
 
@@ -172,17 +168,17 @@ def test_past_due_is_still_entitled() -> None:
     """Stripe reports `past_due` while it is still retrying a card, which is a payment in
     progress rather than one that failed. Cutting a student off mid-essay for their
     bank's timing is a punishment for something they did not do."""
-    past_due = subscription(Tier.ESCAPE, SubscriptionStatus.PAST_DUE)
+    past_due = subscription(Tier.MAX, SubscriptionStatus.PAST_DUE)
     assert entitlements_for(past_due).council is True
     assert is_dormant(past_due) is False
 
 
 def test_an_institutional_seat_is_entitled_exactly_like_any_other_student() -> None:
-    """§19.6: a seat *is* a full Mach or Escape subscription, and every entitlement in
+    """§19.6: a seat *is* a full Plus or Pro subscription, and every entitlement in
     §18 applies to an institutional student exactly as it does to anyone else on that
     tier. There is no institutional row in the matrix, and that absence is the rule."""
-    seat = subscription(Tier.ESCAPE, SubscriptionStatus.INSTITUTIONAL)
-    assert entitlements_for(seat) is MATRIX[Tier.ESCAPE]
+    seat = subscription(Tier.MAX, SubscriptionStatus.INSTITUTIONAL)
+    assert entitlements_for(seat) is MATRIX[Tier.MAX]
 
 
 # ------------------------------------------------------------------- action gates ---
@@ -190,30 +186,45 @@ def test_an_institutional_seat_is_entitled_exactly_like_any_other_student() -> N
 
 def test_deep_research_and_council_are_gated_and_everything_else_is_not() -> None:
     idle = MATRIX[Tier.IDLE]
-    mach = MATRIX[Tier.MACH]
-    escape = MATRIX[Tier.ESCAPE]
+    plus = MATRIX[Tier.PLUS]
+    escape = MATRIX[Tier.MAX]
 
     assert permits(idle, Action.DEEP_RESEARCH) is False
-    assert permits(mach, Action.DEEP_RESEARCH) is True
+    assert permits(plus, Action.DEEP_RESEARCH) is True
     assert permits(escape, Action.DEEP_RESEARCH) is True
 
     assert permits(idle, Action.COUNCIL_DELIBERATION) is False
-    assert permits(mach, Action.COUNCIL_DELIBERATION) is False
+    assert permits(plus, Action.COUNCIL_DELIBERATION) is False
     assert permits(escape, Action.COUNCIL_DELIBERATION) is True
 
-    # §14.1: agent tasks are Escape-only, the same shape as Council (§32.55, Phase 10).
+    # §14.1: agent tasks are Pro-only, the same shape as Council (§32.55, Phase 10).
     assert permits(idle, Action.AGENT_TASK) is False
-    assert permits(mach, Action.AGENT_TASK) is False
+    assert permits(plus, Action.AGENT_TASK) is False
     assert permits(escape, Action.AGENT_TASK) is True
 
-    # Every other action is available on every tier — the tiers differ in how much of
+    # Every other action is available on every paid tier — the tiers differ in how much of
     # them a window buys, not in whether they exist (§18.1's "usage window multiplier").
     gated_actions = (Action.DEEP_RESEARCH, Action.COUNCIL_DELIBERATION, Action.AGENT_TASK)
     for tier in Tier:
+        if tier is Tier.IDLE:
+            continue
         for action in Action:
             if action in gated_actions:
                 continue
             assert permits(MATRIX[tier], action) is True
+
+
+def test_idle_may_perform_only_what_its_free_session_is_made_of() -> None:
+    """One chat turn, the files it reads and the searches its answer makes (§32.110)."""
+    idle = MATRIX[Tier.IDLE]
+
+    assert {action for action in Action if permits(idle, action)} == FREE_SESSION_ACTIONS
+    assert {
+        Action.REASONING_MESSAGE,
+        Action.ATTACHMENT_PROCESSING,
+        Action.LIBRARY_INDEXING,
+        Action.WEB_SEARCH_CALL,
+    } == FREE_SESSION_ACTIONS
 
 
 # -------------------------------------------------------------------- capacities ---
@@ -230,10 +241,13 @@ def test_capacities_match_the_decided_values() -> None:
     # Re-decided 2026-09-27 with the fixed-dollar credit (1 credit = $0.001): the general
     # windows are sized to a paid tier's worst month costing half its price, and the
     # web-search windows keep the calls each tier bought (`tests/config/test_worst_case.py`).
+    # Re-decided 2026-11-08 (§32.107): the paid windows are the largest inside the 49% ceiling
+    # at the annual price, and Idle's are set where they can never be its limit.
     expected = {
-        Tier.IDLE: ((123, 400), (13, 45)),
-        Tier.MACH: ((203, 660), (34, 112)),
-        Tier.ESCAPE: ((627, 2040), (83, 270)),
+        Tier.IDLE: ((1500, 1500), (300, 300)),
+        Tier.PLUS: ((88, 289), (14, 48)),
+        Tier.PRO: ((200, 653), (28, 97)),
+        Tier.MAX: ((422, 1374), (54, 181)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():
         general = capacities_for(settings, tier, Pool.GENERAL)
@@ -247,7 +261,7 @@ def test_refill_rate_is_capacity_over_the_window() -> None:
     """§18.4's continuous refill — not a lump at a reset instant, which is what makes
     the structure a rolling window with zero boundary effect."""
     settings = load_settings(Environment.TEST)
-    capacities = capacities_for(settings, Tier.MACH, Pool.GENERAL)
+    capacities = capacities_for(settings, Tier.PLUS, Pool.GENERAL)
     assert capacities.refill_per_second(Window.FIVE_HOURS) == capacities.five_hour / (5 * 60 * 60)
     assert capacities.refill_per_second(Window.FIVE_DAYS) == capacities.five_day / (
         5 * 24 * 60 * 60

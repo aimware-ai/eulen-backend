@@ -39,9 +39,10 @@ capacities (`config/base.py`), so `providers.py` sets each ceiling to the value
 that reproduces the decided windows at `credit_usd`, and
 `tests/economics/test_canonical_capacities_match.py` asserts the two agree.
 
-**It is a sizing constant, not a business budget.** It is the monthly spend
-that reproduces a decided window for a student who exhausts it -- the
-closed-form worst case a fixed-dollar credit makes possible. Aimware's per-user
+**It is a sizing constant, neither a business budget nor the worst case.** It is
+the monthly spend that reproduces a decided window when a month is counted as
+1/0.24375 = 4.1 five-day windows; a student who exhausts every window draws 6.2
+in a 31-day month (`tests/config/test_worst_case.py`). Aimware's per-user
 budget is the average, checked against the business in `eval/economics/REPORT.md`
 Sec 13, and the two are held apart in `EULEN_UNIT_ECONOMICS.md` Sec 5.1.1.
 Nothing here is a margin input: margins are computed from simulated spend.
@@ -90,13 +91,9 @@ class TierBucketCapacities:
         return self.web_search_calls_per_month * self.web_search_dollar_cost_per_call
 
 
-def derive_bucket_capacities(
-    config: EulenEconomicConfig, tier_name: str
-) -> TierBucketCapacities:
+def derive_bucket_capacities(config: EulenEconomicConfig, tier_name: str) -> TierBucketCapacities:
     if tier_name not in config.tiers:
-        raise KeyError(
-            f"Unknown tier {tier_name!r}; known tiers: {sorted(config.tiers)}"
-        )
+        raise KeyError(f"Unknown tier {tier_name!r}; known tiers: {sorted(config.tiers)}")
     tier = config.tiers[tier_name]
     cost_per_credit = config.credit_usd
 
@@ -105,8 +102,7 @@ def derive_bucket_capacities(
     bucket_5h = bucket_5d * tier.bucket_5h_fraction_of_5d
 
     web_search_budget = (
-        tier.target_monthly_cogs_ceiling_usd
-        * tier.web_search_budget_fraction_of_monthly_cogs
+        tier.target_monthly_cogs_ceiling_usd * tier.web_search_budget_fraction_of_monthly_cogs
     )
     web_search_monthly_credits = web_search_budget / cost_per_credit
     web_search_5d = web_search_monthly_credits * tier.bucket_5d_fraction_of_monthly

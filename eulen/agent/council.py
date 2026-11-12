@@ -81,7 +81,7 @@ from eulen.accounts import errors as accounts_errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.ledger import Purpose, Reservation, lock_account, reservation_for
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
@@ -104,9 +104,9 @@ from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceRequest, answer_of
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import ceiling_bound, request_bound
+from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import ReasoningEffort, effort_for
+from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
@@ -197,26 +197,44 @@ def opening_hold(
     *,
     language: Language,
     question: str,
-    dial: ReasoningTemperature,
+    dial: str,
     at: datetime,
     context: Sequence[WireMessage] = (),
 ) -> Decimal:
-    """What one Council session holds before its first call: all of it, at its bound.
+    """What one Council session holds before its first call: all of it, as predicted (§32.108).
 
-    Takes read the shared prefix and one role; each review reads the prefix and every other
-    take, each at most the take's output cap; the synthesis reads the prefix and every take
-    and review. Refunded down to what the session cost. Where the session was grounded in a
-    conversation, its recent messages are part of the shared prefix and so part of the bound.
+    **From whole sessions where they were measured**, the 95th percentile of what they cost. A
+    question or a grounding conversation longer than the measured ones adds what every call
+    rereads. Refunded down to what the session cost, and what a call can cost at worst is checked
+    as it leaves.
+
+    A level no session was measured at is built call by call: takes read the shared prefix and
+    one role, each review the prefix and every other take, the synthesis the prefix and every
+    take and review, each at the size such calls have measurably been.
     """
     panelists = metering.settings.council_panelist_count
     prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
-    take_effort = effort_for(Purpose.COUNCIL_TAKE, dial)
-    synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial)
-    cap = client.max_output_tokens(take_effort)
+    take_effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
+    synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial, client.levels)
+    measured = metering.predicted_session(f"council:{panelists}", take_effort, at)
+    if measured is not None:
+        usual = metering.predicted_input(Purpose.COUNCIL_TAKE.value, take_effort, at) or 0
+        take_prompt = (*prefix, WireMessage.user(_panelist_role(0)))
+        longer = max(0, _estimate(take_prompt, metering) - usual)
+        calls = 2 * panelists + 1
+        return hold_credits(
+            measured + metering.model_price(at).cost_usd(input_tokens=longer * calls)
+        )
+    written = metering.predicted_output(
+        Purpose.COUNCIL_TAKE.value,
+        take_effort,
+        cap=client.max_output_tokens(take_effort),
+        at=at,
+    )
 
     total = Decimal(0)
     for index in range(panelists):
-        total += request_bound(
+        total += request_prediction(
             metering,
             client,
             InferenceRequest(
@@ -227,18 +245,20 @@ def opening_hold(
             at,
         )
     review_prompt = (*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others="")))
-    total += panelists * ceiling_bound(
+    total += panelists * predicted_cost(
         metering,
         client,
-        input_tokens=_estimate(review_prompt, metering) + (panelists - 1) * cap,
+        input_tokens=_estimate(review_prompt, metering) + (panelists - 1) * written,
+        purpose=Purpose.COUNCIL_REVIEW,
         effort=take_effort,
         at=at,
     )
     synthesis_prompt = (*prefix, WireMessage.user(SYNTHESIS_INSTRUCTION.format(deliberation="")))
-    total += ceiling_bound(
+    total += predicted_cost(
         metering,
         client,
-        input_tokens=_estimate(synthesis_prompt, metering) + 2 * panelists * cap,
+        input_tokens=_estimate(synthesis_prompt, metering) + 2 * panelists * written,
+        purpose=Purpose.COUNCIL_SYNTHESIS,
         effort=synthesis_effort,
         at=at,
     )
@@ -259,7 +279,7 @@ async def start(
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
 
-    Escape-exclusivity and the general-pool admission are both enforced by
+    Max-exclusivity and the general-pool admission are both enforced by
     `credit_service.reserve` refusing before any reservation is taken — the same
     "refuses before the block is entered" property `MeteredInference.turn` documents,
     reused manually here for the reason `deep_research.py`'s own docstring gives:
@@ -290,8 +310,8 @@ async def start(
         if existing is not None:
             return existing
     moment = now if now is not None else datetime.now(UTC)
-    dial = user.council_reasoning_default
-    effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+    dial = client.levels.resolve(user.council_reasoning_default)
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     context: tuple[WireMessage, ...] = ()
     if thread_id is not None:
         context = await agent_context.conversation(
@@ -319,7 +339,7 @@ async def start(
         user_id=user.id,
         question=question,
         status=CouncilStatus.QUEUED,
-        reasoning_effort=effort.value,
+        reasoning_effort=effort,
         context=[message_to_json(message) for message in context] if context else None,
         idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
@@ -414,7 +434,7 @@ class _Claimed:
     question: str
     context: tuple[WireMessage, ...]
     language: Language
-    effort: ReasoningEffort
+    effort: str
     subscription: Subscription
     reservation: Reservation
 
@@ -456,7 +476,7 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
                 question=row.question,
                 context=tuple(message_from_json(item) for item in row.context or ()),
                 language=user.preferred_language,
-                effort=ReasoningEffort(row.reasoning_effort),
+                effort=row.reasoning_effort,
                 subscription=subscription,
                 reservation=reservation,
             )
@@ -656,7 +676,7 @@ class _Execution:
                 extra={"council_session_id": str(self.claimed.session_id)},
             )
 
-    async def _take(self, index: int, effort: ReasoningEffort) -> None:
+    async def _take(self, index: int, effort: str) -> None:
         """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
         await self.guard.check()
         role = _panelist_role(index)
@@ -675,7 +695,7 @@ class _Execution:
             completion.provider_request_id,
         )
 
-    async def _review(self, index: int, effort: ReasoningEffort, takes: list[str]) -> None:
+    async def _review(self, index: int, effort: str, takes: list[str]) -> None:
         """One panelist reviewing every *other* take (§13.2 step 3)."""
         await self.guard.check()
         others = "\n\n".join(
@@ -701,9 +721,7 @@ class _Execution:
             completion.provider_request_id,
         )
 
-    async def _synthesise(
-        self, effort: ReasoningEffort, takes: list[str], reviews: list[str]
-    ) -> None:
+    async def _synthesise(self, effort: str, takes: list[str], reviews: list[str]) -> None:
         """§13.2 step 4: one final pass, in Eulen's own voice."""
         await self.guard.check()
         deliberation = "\n\n".join(
@@ -769,6 +787,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
                 status = "completed"
@@ -821,6 +840,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    unresolved=self.turn.unresolved,
                     at=now,
                 )
         except runs.LeaseLostError:

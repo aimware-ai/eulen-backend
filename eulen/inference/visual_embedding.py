@@ -1,17 +1,15 @@
-"""Visual document/query embeddings over the configured provider account.
+"""Visual document/query embeddings over the model gateway (§10.5, §33.1 item 5).
 
-DeepInfra uses its current OpenAI-compatible multimodal contract: one list of
-content parts per input, with input_type=query or passage to preserve retrieval
-roles. The model vendor accepts images only as passages ("Use input_type: passage
-or omit input_type"); DeepInfra answered an image sent as input_type=document with
-HTTP 405 "does not accept image input" (CI run 38653681585). The earlier native
-multimodal_inputs contract now returns HTTP 422. Sending an image data URI as an
-ordinary string is never an equivalent image request.
-See https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings and
-https://docs.nvidia.com/nim/nemo-retriever/embedding/2.0/reference.html .
+The gateway's OpenAI-compatible `POST /embeddings` route takes a multimodal input as one
+object per input whose `content` is a list of parts — `{"type": "image_url", ...}` and
+`{"type": "text", ...}` — and embeds a page image with its own text into one vector
+(https://openrouter.ai/docs/api/reference/embeddings). The retrieval role travels as
+`input_type`: `search_document` for a page, `search_query` for a student's turn, which is
+what the selected model (`cohere/embed-5-fast`) is trained to distinguish. The output size is
+requested explicitly as `dimensions`, because the page column holds exactly that many; a
+vector of another length is refused where it would be stored, with its call still charged.
 
-Other configured hosts retain the native contract. Credential resolution, bounded
-transient retries and caller-owned HTTP clients are shared across both transports.
+Credential resolution, bounded transient retries and caller-owned HTTP clients are unchanged.
 """
 
 from __future__ import annotations
@@ -21,18 +19,22 @@ import base64
 import io
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
-from urllib.parse import urlsplit
 
 import httpx2
 
 from eulen.inference.client import (
+    GATEWAY_DATA_POLICY,
     CapabilityState,
     CredentialReference,
+    InferenceError,
+    ProviderConnectionLostError,
     ProviderError,
     ProviderRejectedRequestError,
+    ProviderServerError,
     ProviderTimeoutError,
     WireContractViolationError,
 )
@@ -40,6 +42,8 @@ from eulen.inference.client import (
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
+SERVER_ERROR: Final = 500
+"""The first status a provider may still have billed for (§32.110)."""
 """Transient statuses worth a retry — `tools/pixel_retrieval.py:VisualClient.embed`'s own
 set, carried forward so production retries under the same policy both experimental runs
 measured latency under."""
@@ -50,12 +54,11 @@ both runs used."""
 
 
 class EmbedRole(StrEnum):
-    """Which side of the model's chat template one call is on.
+    """Which side of retrieval one call is on.
 
-    The model's template adds `passage: ` for `document` and `query: ` for `query` by
-    role (`eval/launch/pixel_retrieval.json`) — a `user` role gets neither, so the role is
+    Asymmetric retrieval embedders place a page and a question differently, so the role is
     not a formatting detail but part of what makes the two sides of a query comparable in
-    the embedding space.
+    the embedding space. Sent as the gateway's `input_type` (`provider_input_type`).
     """
 
     DOCUMENT = "document"
@@ -73,6 +76,8 @@ class PageEmbeddingResult:
 
     vector: tuple[float, ...]
     input_tokens: int
+    retried_attempts: int = 0
+    """Attempts a `5xx` ended before this one answered, each recorded too (§32.110)."""
 
 
 def _image_data_uri(image: bytes, *, long_side: int, jpeg_quality: int) -> str:
@@ -104,15 +109,28 @@ def _document_message(
     return {"role": EmbedRole.DOCUMENT.value, "content": content}
 
 
-def provider_input_type(role: str) -> str:
-    """A retrieval role as DeepInfra's OpenAI-compatible route names it.
+SERVED_AS: Final[Mapping[str, frozenset[str]]] = {
+    "cohere/embed-5-fast": frozenset({"embed-v5.0-fast"}),
+    "qwen/qwen3-embedding-4b": frozenset({"Qwen/Qwen3-Embedding-4B"}),
+}
+"""What the gateway answers a request for each embedder with: the upstream's own name for it
+(`eval/stop/validation/evidence/visual-42772203815-1.jsonl`), not the slug that was asked for."""
 
-    The model vendor accepts images only as passages, and `passage` carries the measured
-    `passage: ` prefix; DeepInfra refused page images sent as `document` (HTTP 405, CI run
-    38653681585). Shared with `tools/pixel_retrieval.py` so evaluation and production send
-    the same request.
+
+def served_by(requested: str, answered: object) -> bool:
+    """Whether the model named in an answer is the one asked for, under either of its names.
+
+    Vectors from another model live in another space, and ranking against them would be noise
+    that looks like a ranking, so an answer from any other model is refused.
     """
-    return "passage" if role == EmbedRole.DOCUMENT.value else role
+    return answered == requested or answered in SERVED_AS.get(requested, frozenset())
+
+
+def provider_input_type(role: str) -> str:
+    """A retrieval role as the gateway's `input_type` names it: `search_document` for a page,
+    `search_query` for a question. Shared with `tools/pixel_retrieval.py` so evaluation and
+    production send the same request."""
+    return "search_document" if role == EmbedRole.DOCUMENT.value else "search_query"
 
 
 def _query_message(text: str) -> dict[str, Any]:
@@ -140,7 +158,7 @@ class VisualEmbedder(Protocol):
 
 @dataclass(slots=True)
 class VisualEmbeddingClient:
-    """The configured vision-language document embedder and its provider transport.
+    """The configured vision-language document embedder and its gateway transport.
 
     One instance per process, holding the shared `httpx2.AsyncClient` every other rung's
     HTTP traffic uses where one is supplied — the same seam `InferenceClient` accepts one
@@ -156,6 +174,12 @@ class VisualEmbeddingClient:
     image_long_side: int
     jpeg_quality: int
     page_text_characters: int
+    dimensions: int
+    """The output size requested from the gateway: the page column's width
+    (`knowledge.models.VISUAL_EMBEDDING_DIMENSIONS`). A vector of any other length is refused
+    where it would be stored (`knowledge.corpus.storable_embedding`), which still charges the
+    call the provider billed."""
+
     http_client: httpx2.AsyncClient | None = None
     _owns_client: bool = field(default=False, init=False, repr=False)
 
@@ -212,27 +236,19 @@ class VisualEmbeddingClient:
             raise VisualEmbeddingNotConfiguredError
         key = self.credential.resolve()
         assert self.http_client is not None  # narrowed by __post_init__
-        endpoint = urlsplit(self.base_url)
-        deepinfra = endpoint.hostname == "api.deepinfra.com"
-        if deepinfra:
-            # DeepInfra's current OpenAPI contract accepts content parts and an
-            # explicit retrieval role; `passage` is the document role the vendor
-            # accepts images under, and it carries the same `passage: ` prefix.
-            # The former native multimodal_inputs field is now rejected (HTTP 422);
-            # a data URI as plain text is not an image.
-            route = "https://api.deepinfra.com/v1/openai/embeddings"
-            payload = {
-                "model": self.model,
-                "input": [message["content"]],
-                "input_type": provider_input_type(message["role"]),
-                "encoding_format": "float",
-            }
-        else:
-            route = f"{self.base_url.rstrip('/')}/{self.model}"
-            payload = {"multimodal_inputs": [message]}
+        route = f"{self.base_url.rstrip('/')}/embeddings"
+        payload = {
+            "model": self.model,
+            "input": [{"content": message["content"]}],
+            "input_type": provider_input_type(message["role"]),
+            "encoding_format": "float",
+            "dimensions": self.dimensions,
+            "provider": dict(GATEWAY_DATA_POLICY),
+        }
 
         last_status: int | None = None
         last_body = ""
+        retried = 0
         for attempt in range(1, self.max_retries + 2):
             try:
                 response = await self.http_client.post(
@@ -242,36 +258,37 @@ class VisualEmbeddingClient:
                     timeout=self.timeout_seconds,
                 )
             except httpx2.TimeoutException as error:
-                raise ProviderTimeoutError(
+                timed_out = ProviderTimeoutError(
                     "The visual embedder did not answer inside the configured timeout."
-                ) from error
+                )
+                timed_out.retried_attempts = retried
+                raise timed_out from error
+            except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as error:
+                unreached = ProviderError(f"The visual embedder could not be reached: {error}")
+                unreached.retried_attempts = retried
+                raise unreached from error
             except httpx2.HTTPError as error:
-                raise ProviderError(f"The visual embedder call failed: {error}") from error
+                lost = ProviderConnectionLostError(f"The visual embedder call failed: {error}")
+                lost.retried_attempts = retried
+                raise lost from error
 
             if response.status_code == 200:
                 body = response.json()
                 if not isinstance(body, dict):
                     raise WireContractViolationError("The visual embedding response is invalid.")
-                embeddings: Any
-                if deepinfra:
-                    data = body.get("data")
-                    if (
-                        body.get("model") != self.model
-                        or not isinstance(data, list)
-                        or len(data) != 1
-                        or not isinstance(data[0], dict)
-                        or type(data[0].get("index")) is not int
-                        or data[0].get("index") != 0
-                    ):
-                        raise WireContractViolationError(
-                            "The visual embedding response is invalid."
-                        )
-                    embeddings = [data[0].get("embedding")]
-                    usage = body.get("usage")
-                    reported = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-                else:
-                    embeddings = body.get("embeddings")
-                    reported = body.get("input_tokens")
+                data = body.get("data")
+                if (
+                    not served_by(self.model, body.get("model"))
+                    or not isinstance(data, list)
+                    or len(data) != 1
+                    or not isinstance(data[0], dict)
+                    or type(data[0].get("index")) is not int
+                    or data[0].get("index") != 0
+                ):
+                    raise WireContractViolationError("The visual embedding response is invalid.")
+                embeddings: Any = [data[0].get("embedding")]
+                usage = body.get("usage")
+                reported = usage.get("prompt_tokens") if isinstance(usage, dict) else None
                 if (
                     not isinstance(embeddings, list)
                     or len(embeddings) != 1
@@ -299,22 +316,34 @@ class VisualEmbeddingClient:
                 return PageEmbeddingResult(
                     vector=tuple(float(value) for value in embeddings[0]),
                     input_tokens=reported,
+                    retried_attempts=retried,
                 )
 
             last_status, last_body = response.status_code, response.text[:200]
             if response.status_code not in RETRYABLE_STATUSES or attempt == self.max_retries + 1:
                 break
+            if response.status_code >= SERVER_ERROR:
+                retried += 1
             await asyncio.sleep(BACKOFF_BASE_SECONDS**attempt)
 
-        if last_status is not None and last_status < 500 and last_status != 429:
-            raise ProviderRejectedRequestError(
+        failure: InferenceError
+        if last_status is not None and last_status < SERVER_ERROR and last_status != 429:
+            failure = ProviderRejectedRequestError(
                 last_status,
                 f"The visual embedder rejected the request ({last_status}): {last_body}",
             )
-        raise ProviderError(
-            f"The visual embedder answered {last_status} after {self.max_retries + 1} "
-            f"attempts: {last_body}"
-        )
+        elif last_status is not None and last_status >= SERVER_ERROR:
+            failure = ProviderServerError(
+                f"The visual embedder answered {last_status} after {self.max_retries + 1} "
+                f"attempts: {last_body}"
+            )
+        else:
+            failure = ProviderError(
+                f"The visual embedder answered {last_status} after {self.max_retries + 1} "
+                f"attempts: {last_body}"
+            )
+        failure.retried_attempts = retried
+        raise failure
 
     async def aclose(self) -> None:
         """Release the connection pool this client opened for itself, if any.

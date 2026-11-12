@@ -68,6 +68,7 @@ from tests.eulen.agent.harness import (
     passage,
 )
 from tests.eulen.agent.stop_corpus import AR, EN, Corpus
+from tests.eulen.inference.conftest import LEVELS
 
 PLAN = '{"angles": ["what mitosis separates", "how the nuclei form"]}'
 QUERY = "How does mitosis separate chromosomes?"
@@ -1544,7 +1545,7 @@ async def test_a_run_requested_before_its_dial_was_recorded_takes_the_students_o
         stored.checkpoint = {**(stored.checkpoint or {}), "dial": None, "language": None}
         user = await session.get(User, world.user.id)
         assert user is not None
-        dial, language = user.reasoning_default.value, user.preferred_language.value
+        dial, language = LEVELS.resolve(user.reasoning_default), user.preferred_language.value
 
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
 

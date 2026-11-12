@@ -19,7 +19,7 @@ from datetime import timedelta
 import pytest
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import Language, ReasoningTemperature
+from eulen.accounts.models import Language
 from eulen.chat import compaction, titles
 from eulen.chat.compaction import (
     CACHE_SEGMENT,
@@ -40,6 +40,7 @@ from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message
 from eulen.knowledge.silos import Silo
 from eulen.memory.service import Lexing
+from tests.eulen.inference.conftest import LEVELS
 
 
 def _thread(count: int) -> list[MessageRow]:
@@ -295,6 +296,7 @@ class _RecordingTurn:
         self, content: str = "a summary", *, fails: bool = False, finish_reason: str = "stop"
     ) -> None:
         self.requests: list[InferenceRequest] = []
+        self.levels = LEVELS
         self._content = content
         self._fails = fails
         self._finish_reason = finish_reason
@@ -332,7 +334,7 @@ def _prepared(rows: list[MessageRow], pending: compaction.Pending) -> Prepared:
         scope=None,
         user_id=uuid.uuid4(),
         temperature=None,
-        dial=ReasoningTemperature.HIGH,
+        dial="max",
         depth=1,
         compaction=pending,
     )
@@ -361,7 +363,7 @@ async def test_the_compaction_call_carries_the_turn_s_own_dial() -> None:
 
     request = turn.requests[0]
     assert request.purpose is Purpose.COMPACTION
-    assert request.effort is effort_for(Purpose.COMPACTION, ReasoningTemperature.HIGH)
+    assert request.effort == effort_for(Purpose.COMPACTION, "max", LEVELS) == "max"
     assert request.messages[-1].content == compaction.COMPACTION_INSTRUCTION
     assert request.messages[: pending.covers] == compacted.history[: pending.covers]
     assert compacted.summary == "a summary"

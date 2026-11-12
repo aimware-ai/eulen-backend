@@ -122,13 +122,13 @@ async def _catalog(api: httpx2.AsyncClient, token: str) -> list[str]:
 # -------------------------------------------------------------------------- authoring ---
 
 
-async def test_an_escape_student_authors_edits_and_sees_their_skill(
+async def test_an_pro_student_authors_edits_and_sees_their_skill(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
 
     created = await _author(api)
     assert created["provenance"] == SkillProvenance.USER_CREATED.value
@@ -143,15 +143,15 @@ async def test_an_escape_student_authors_edits_and_sees_their_skill(
     assert await _catalog(api, AUTHOR) == ["Night Before"]
 
 
-@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.MACH])
-async def test_authoring_a_skill_from_scratch_is_escape_only(
+@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.PLUS])
+async def test_authoring_a_skill_from_scratch_is_pro_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     tier: Tier,
 ) -> None:
-    """§15.1: user-created skills are the Escape rung of the ladder."""
+    """§15.1: user-created skills are the Pro rung of the ladder."""
     await _on(api, identity, subscribe, AUTHOR, tier)
 
     response = await api.post(
@@ -170,9 +170,9 @@ async def test_another_students_skill_cannot_be_edited_deleted_or_published(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
-    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, ADOPTER, Tier.MAX)
     path = f"/v1/skills/{skill['id']}"
 
     edit = await api.patch(path, json={"body": "mine now"}, headers=bearer(ADOPTER))
@@ -228,7 +228,7 @@ async def test_editing_a_listed_skill_withdraws_it_until_it_is_reviewed_again(
 ) -> None:
     """§15.4: the listed body is the reviewed body. An edit makes the listing stale, so the
     skill leaves the library until a reviewer lists the new text."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     await _publish_and_list(api, skill["id"])
 
@@ -250,14 +250,14 @@ async def test_the_owner_can_read_a_skills_body_and_a_stranger_cannot(
     agent: AgentRuntime,
 ) -> None:
     """§15.3: a skill's body is visible to the student who owns it and to no one else."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
 
     mine = await api.get(f"/v1/skills/{skill['id']}", headers=bearer(AUTHOR))
     assert mine.status_code == status.HTTP_200_OK
     assert mine.json()["body"] == "Summarise the material as a one-page revision sheet."
 
-    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, ADOPTER, Tier.MAX)
     theirs = await api.get(f"/v1/skills/{skill['id']}", headers=bearer(ADOPTER))
     assert theirs.status_code == status.HTTP_404_NOT_FOUND
 
@@ -292,7 +292,7 @@ async def test_a_rejected_skill_never_reaches_the_library(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     publication = (
         await api.post(f"/v1/skills/{skill['id']}/publish", headers=bearer(AUTHOR))
@@ -317,10 +317,10 @@ async def test_adoption_copies_the_body_so_the_authors_later_edits_never_reach_i
     agent: AgentRuntime,
 ) -> None:
     """§15.4: the copy, not a reference."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     await _publish_and_list(api, skill["id"])
-    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, ADOPTER, Tier.MAX)
 
     library = await api.get("/v1/skills/community", headers=bearer(ADOPTER))
     assert [entry["id"] for entry in library.json()] == [skill["id"]]
@@ -343,8 +343,8 @@ async def test_adoption_copies_the_body_so_the_authors_later_edits_never_reach_i
         assert copy.adopted_from_skill_id == uuid.UUID(skill["id"])
 
 
-@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.MACH])
-async def test_adoption_is_escape_only(
+@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.PLUS])
+async def test_adoption_is_pro_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -352,9 +352,9 @@ async def test_adoption_is_escape_only(
     tier: Tier,
 ) -> None:
     """(founder, 2026-09-24) An adopted copy is user-created, and user-created skills are
-    dormant below Escape (§15.5) — so adopting on a lower tier would hand a student a skill
+    dormant below Pro (§15.5) — so adopting on a lower tier would hand a student a skill
     that is unusable on arrival. It is refused with the entitlement error instead."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     await _publish_and_list(api, skill["id"])
     await _on(api, identity, subscribe, ADOPTER, tier)
@@ -371,7 +371,7 @@ async def test_adopting_a_skill_that_does_not_exist_is_not_found(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, ADOPTER, Tier.MAX)
 
     response = await api.post(f"/v1/skills/{uuid.uuid4()}/adopt", headers=bearer(ADOPTER))
 
@@ -384,7 +384,7 @@ async def test_the_library_is_newest_first_and_cursor_paginated(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     older = await _author(api, "Older")
     newer = await _author(api, "Newer")
     for skill in (older, newer):
@@ -414,7 +414,7 @@ async def test_a_non_positive_page_size_is_refused_rather_than_a_500(
 ) -> None:
     """The regression: the value went straight into `LIMIT`, and Postgres rejects a
     negative one — an unvalidated query parameter was a `500`."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
 
     response = await api.get(
         "/v1/skills/community", params={"limit": limit}, headers=bearer(AUTHOR)
@@ -438,7 +438,7 @@ async def test_a_skill_others_depend_on_can_still_be_deleted(
     Each dependent is let go the way §15 relates it to the original: the adopted copy keeps
     everything (§15.4), the publication goes with its skill, and the task runs on its own
     instruction."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     skill_id = uuid.UUID(skill["id"])
     await _publish_and_list(api, skill["id"])
@@ -457,7 +457,7 @@ async def test_a_skill_others_depend_on_can_still_be_deleted(
         headers=bearer(AUTHOR),
     )
     assert task.status_code == status.HTTP_200_OK, task.text
-    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    await _on(api, identity, subscribe, ADOPTER, Tier.MAX)
     copy_id = uuid.UUID(
         (await api.post(f"/v1/skills/{skill['id']}/adopt", headers=bearer(ADOPTER))).json()["id"]
     )
@@ -493,7 +493,7 @@ async def test_a_downgraded_students_skills_go_dormant_and_return_intact(
     """§15.5 [DECIDED]: dormant, not deleted — invisible in the catalog on the lower tier,
     and back exactly as it was on re-upgrade. Computed at the point of use (§32.58), so the
     row never changes: nothing about it was written on the way down or on the way up."""
-    user_id = await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    user_id = await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     async with agent.database.session() as session:
         session.add(
@@ -508,13 +508,13 @@ async def test_a_downgraded_students_skills_go_dormant_and_return_intact(
         )
     assert await _catalog(api, AUTHOR) == ["Exam Cram", "Suggested"]
 
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
     assert await _catalog(api, AUTHOR) == ["Suggested"]
 
-    await subscribe(user_id, Tier.ESCAPE, status=SubscriptionStatus.PAUSED)
+    await subscribe(user_id, Tier.MAX, status=SubscriptionStatus.PAUSED)
     assert await _catalog(api, AUTHOR) == []
 
-    await subscribe(user_id, Tier.ESCAPE)
+    await subscribe(user_id, Tier.MAX)
     assert await _catalog(api, AUTHOR) == ["Exam Cram", "Suggested"]
     async with agent.database.session() as session:
         row = await session.get(Skill, uuid.UUID(skill["id"]))
@@ -530,10 +530,10 @@ async def test_a_dormant_skill_cannot_be_invoked_in_a_turn(
 ) -> None:
     """Un-invokable, not merely hidden (§15.5): an explicit invocation of a dormant skill is
     refused before the turn is taken, exactly as one of another student's is (§21.2)."""
-    user_id = await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    user_id = await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     thread_id = await open_thread(api, AUTHOR)
-    await subscribe(user_id, Tier.MACH)
+    await subscribe(user_id, Tier.PLUS)
 
     response = await api.post(
         f"/v1/threads/{thread_id}/messages",
@@ -554,7 +554,7 @@ async def test_switching_a_listed_skill_off_withdraws_its_listing(
     listing exactly as an edit does, so a skill its author has closed is not offered in the
     community library — and switching it back on leaves it pending, so a reviewer lists the
     text again before anyone is offered it."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     publication_id = await _publish_and_list(api, skill["id"])
 
@@ -590,7 +590,7 @@ async def test_the_review_surface_returns_the_skill_under_review_in_full(
 ) -> None:
     """§15.4: a reviewer decides on content, so the review surface returns it — an id-only
     listing made a real review a direct database read."""
-    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    await _on(api, identity, subscribe, AUTHOR, Tier.MAX)
     skill = await _author(api)
     published = await api.post(f"/v1/skills/{skill['id']}/publish", headers=bearer(AUTHOR))
     publication_id = published.json()["publication_id"]

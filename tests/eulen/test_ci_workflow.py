@@ -117,9 +117,10 @@ def test_an_allowed_skip_states_what_was_excluded(tmp_path: Path) -> None:
 
 
 MIGRATED_SECRET = re.compile(
-    r"secrets\.((?:INFERENCE|OBJECT_STORAGE)_[A-Z_]+|WEB_SEARCH_API_KEY)\b"
+    r"secrets\.((?:INFERENCE|OBJECT_STORAGE|MODEL_GATEWAY)_[A-Z_]+|WEB_SEARCH_API_KEY)\b"
 )
-"""The values the 2026-10-18 migration moved out of repository-level secrets into `ci`'s."""
+"""The values the 2026-10-18 migration moved out of repository-level secrets into `ci`'s, and
+the model gateway's credential, which was created there (2026-11-07)."""
 
 
 def test_the_jobs_that_read_migrated_secrets_name_the_environment_that_holds_them() -> None:

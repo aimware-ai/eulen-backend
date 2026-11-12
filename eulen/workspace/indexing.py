@@ -91,7 +91,9 @@ class Indexing:
         if indexer.embed is None or indexer.embedding_model is None or not chunks or self.refused:
             return
         now = datetime.now(UTC)
-        if await indexer.credits.fuse.closed(indexer.credits.spend_account(None), now):
+        if await indexer.credits.fuse.closed(
+            indexer.credits.model_account(indexer.embedding_model), now
+        ):
             # The provider's account is over its daily ceiling (`eulen.accounts.fuse`): the
             # chunks stay lexically rankable, as they do for a window that cannot hold them.
             self.refused = True

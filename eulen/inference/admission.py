@@ -18,15 +18,15 @@ rung's stream deadline instead (`InferenceClient.stream_deadline`, 1,600 to 3,20
 longer: the capacity simulation
 (`eval/launch/capacity_sim/REPORT.md` §4.3) watched 107 requests reach the provider above
 its 200-request limit, every one while a stream older than its lease was still running —
-the slot had been handed on while DeepInfra still counted it. Now the holder refreshes its
+the slot had been handed on while the provider still counted it. Now the holder refreshes its
 lease every `LEASE_RENEW_INTERVAL`, so a live call keeps its slot however long the call is
 allowed to run, and a dead replica's slots return within `LEASE_TTL`.
 
 **Aging is structural, not a timer** (§32.59). A waiting request is ordered by a *virtual
 deadline* — the instant it arrived plus a per-class offset — and admitted when its rank
-among waiters is inside the free capacity. Escape takes no offset, Mach half, Idle the
+among waiters is inside the free capacity. Max takes no offset, Plus half, Idle the
 full `aging_seconds`. The consequence falls out of the arithmetic rather than out of a
-background process nobody runs: an Idle request outranks every Escape request that
+background process nobody runs: an Idle request outranks every Max request that
 arrives more than `aging_seconds` after it, so a busy paid cohort can never indefinitely
 block a free-tier student. Without that, "priority queue" degrades into "Idle does not
 work during exam week", which is a different product from the one that was decided.
@@ -101,7 +101,7 @@ CLASS_OFFSET: Final[dict[QueuePriority, float]] = {
 }
 """Each class's share of the aging horizon, as a fraction (§20.2, §32.59).
 
-Escape waits behind nothing that arrived after it; Mach behind anything more than half a
+Max waits behind nothing that arrived after it; Plus behind anything more than half a
 horizon older; Idle behind anything a full horizon older. Three numbers rather than three
 queues, because a request's *place* is the only thing priority is allowed to change and a
 single ordering makes that structurally true.

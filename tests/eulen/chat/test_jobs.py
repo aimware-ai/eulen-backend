@@ -31,6 +31,7 @@ from arq import ArqRedis
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
+from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.events.tinybird import CostEvent
 from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import (
@@ -41,6 +42,7 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.models import Language, University, User
+from eulen.accounts.subscriptions import Tier
 from eulen.blocks import JobQueue
 from eulen.chat import jobs
 from eulen.chat import service as chat_service
@@ -70,7 +72,7 @@ from tests.eulen.inference.conftest import (
     usage_payload,
 )
 
-EMBEDDING_MODEL = "BAAI/bge-m3"
+EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
 TOKEN = "jobs-student"
 
 pytestmark = pytest.mark.usefixtures("api_app")
@@ -122,9 +124,19 @@ def _ctx(runtime: ChatRuntime) -> dict[str, Any]:
 
 
 async def _sign_in(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> None:
-    identity.issue(TOKEN)
+    # A subject of the test's own, and only one: §6.4's limiter counts a persona across the whole
+    # module in a fixed minute, and a test that signs in twice is still one student.
+    if TOKEN not in identity.identities:
+        identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
     assert response.status_code == status.HTTP_200_OK
+
+
+async def _on_plus(api: httpx2.AsyncClient, subscribe: Any) -> None:
+    """The signed-in student, on Plus: a fact they write is embedded as their own action, which
+    Idle's one free session does not include (§32.110)."""
+    me = await api.get("/v1/me", headers=bearer(TOKEN))
+    await subscribe(uuid.UUID(me.json()["id"]), Tier.PLUS)
 
 
 async def _turn(
@@ -893,12 +905,13 @@ async def _panel_entries(runtime: ChatRuntime) -> list[CreditLedgerEntry]:
 
 
 async def test_a_fact_written_without_a_vector_receives_one(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """A student's own panel entry is written with no embedding and vectorised after — as
     its own action, charged exactly, because no turn caused it (§11.4, §18.9)."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     memory_id = await _remembered(api)
 
     async def embed(text: str) -> Embedded:
@@ -926,11 +939,12 @@ async def test_an_unconfigured_embedding_model_is_not_a_failure(api_app: FastAPI
 
 
 async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """§11.4's interim, made explicit: the row stays active and rankable without a vector."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     memory_id = await _remembered(api)
 
     async def unavailable(text: str) -> Embedded:
@@ -972,11 +986,16 @@ async def _retire(runtime: ChatRuntime, memory_id: uuid.UUID) -> None:
 
 @pytest.mark.parametrize("panel", [True, False])
 async def test_a_fact_retired_before_its_job_ran_buys_no_vector(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, panel: bool
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Any,
+    panel: bool,
 ) -> None:
     """Decided before any hold, call or charge: a superseded fact is never ranked again."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     memory_id = await _remembered(api)
     await _retire(runtime, memory_id)
     asked: list[str] = []
@@ -995,12 +1014,13 @@ async def test_a_fact_retired_before_its_job_ran_buys_no_vector(
 
 
 async def test_a_fact_already_embedded_by_the_configured_model_buys_nothing_again(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """A redelivered job, or a re-embedding pass that got there first, finds the vector and
     pays for nothing."""
     runtime = _with_embedder(install(api_app, _transport("unused")), _vector)
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     memory_id = await _remembered(api)
 
     assert await jobs.embed_memory(_ctx(runtime), str(memory_id), panel=True) == "embedded"
@@ -1009,12 +1029,13 @@ async def test_a_fact_already_embedded_by_the_configured_model_buys_nothing_agai
 
 
 async def test_a_fact_retired_during_the_call_is_not_given_the_vector_and_its_hold_is_released(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """Superseded while the vector was being computed: written anyway, it would be a vector
     nothing ranks. The student is charged nothing for it (§18.9)."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     memory_id = await _remembered(api)
 
     async def retiring(text: str) -> Embedded:
@@ -1093,17 +1114,47 @@ async def test_the_embedding_a_judged_turn_needs_carries_its_dimensions(
     assert event.language == Language.EN.value
 
 
+async def test_a_judged_turn_the_ceiling_refuses_is_judged_without_a_vector(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the ceiling the embedding is not made; the judge still has its keyword arms (§11.6)."""
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    _, message_id = await _turn(api, identity, "I'm studying biology at JU")
+    embedded: list[str] = []
+
+    async def embed(text: str) -> Embedded:
+        embedded.append(text)
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+    async def refused(*_: object, **__: object) -> CallClearance:
+        return CallClearance(allowed=False)
+
+    monkeypatch.setattr(CreditService, "open_compute_call", refused)
+
+    outcome = await jobs.extract_memory(_ctx(_with_embedder(runtime, embed)), str(message_id))
+
+    assert outcome == MemoryAction.ADD.value
+    assert embedded == []
+
+
 async def test_a_remembered_facts_vector_carries_its_turn_s_dimensions(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     identity: StubIdentityProvider,
     monkeypatch: pytest.MonkeyPatch,
+    subscribe: Any,
 ) -> None:
     """§11.4's later half: the fact's own vector is charged to the turn that remembered it,
     and is labelled from that turn's lineage — not from the thread's present, and not with
     the absent dimension a call that had no turn behind it carries (§25.2).
     """
     runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    # Two turns, and Idle's one free session is one (§32.110).
+    await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     thread_id, _ = await _turn(api, identity, "I'm studying biology at JU")
     second = await _follow_up(api, thread_id, "and I prefer worked examples")
     assert await jobs.extract_memory(_ctx(runtime), str(second)) == MemoryAction.ADD.value

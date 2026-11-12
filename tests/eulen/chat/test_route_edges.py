@@ -591,7 +591,7 @@ def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
             memory_lexing=memory_lexing(runtime.settings),
             summaries=summaries_of(runtime),
             embed=embed,  # type: ignore[arg-type]
-            embedding_model="test/embedding-model",
+            embedding_model="qwen/qwen3-embedding-4b",
         ),
     )
 

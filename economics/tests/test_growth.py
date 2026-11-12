@@ -33,7 +33,9 @@ def test_adoption_fractions_increase_monotonically_within_each_scenario():
     order = [Milestone.YEAR_1, Milestone.YEAR_2, Milestone.YEAR_3, Milestone.MATURE]
     for scenario in AdoptionScenario:
         fractions = [ADOPTION_MILESTONES[scenario][m] for m in order]
-        assert fractions == sorted(fractions), f"{scenario} milestones are not monotonically increasing"
+        assert fractions == sorted(fractions), (
+            f"{scenario} milestones are not monotonically increasing"
+        )
 
 
 def test_adoption_fractions_increase_across_scenarios_at_each_milestone():
@@ -75,7 +77,9 @@ def test_runpod_pod_count_matches_hand_calculation():
     estimate = estimate_capacity_at_milestone(config, milestone)
 
     effective_tps = config.runpod_economics.effective_tokens_per_sec()
-    expected_pods = max(1, math.ceil(estimate.concurrency.required_tokens_per_second / effective_tps))
+    expected_pods = max(
+        1, math.ceil(estimate.concurrency.required_tokens_per_second / effective_tps)
+    )
     assert estimate.runpod_pods_needed == expected_pods
 
     expected_cost = expected_pods * config.runpod_economics.gpu_hourly_cost_usd * 24.0 * 30.4375

@@ -20,8 +20,8 @@ its plan, and what that plan currently permits. It is deliberately not two depen
 Two resolvers would be two answers to "what may this request do", and the day they
 disagree is the day one of them is the security boundary and nobody knows which.
 
-**Dormancy is resolved here and materialised nowhere** (§32.58, §19.5). A paused Escape
-subscriber's row still says Escape; `entitlements_for` answers Idle. Nothing is rewritten
+**Dormancy is resolved here and materialised nowhere** (§32.58, §19.5). A paused Max
+subscriber's row still says Max; `entitlements_for` answers Idle. Nothing is rewritten
 on downgrade, which is what makes a resume exact.
 
 **Order of operations, and why it is that order.** Verify the token, then rate-limit on
@@ -202,7 +202,7 @@ class Entitlements:
     dormant: bool
     """Whether the account holds a tier it is not currently drawing on (§19.5).
 
-    True for a paused Mach or Escape subscriber, false for a genuine Idle student. It is
+    True for a paused Plus, Pro or Max subscriber, false for a genuine Idle student. It is
     the distinction that lets a client say "your tasks are paused, not gone" to the first
     and stay quiet for the second — and it exists because nothing was deleted to make it
     true.

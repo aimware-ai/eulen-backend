@@ -355,7 +355,7 @@ class Movements:
         """Land an effect the bucket decides: an admission's hold or a stepped action's step."""
         if movement.reservation_id is None:
             raise ValueError(f"A {movement.kind.value} movement names the action it holds for.")
-        if movement.kind is MovementKind.HOLD:
+        if movement.kind is MovementKind.HOLD and movement.from_overage is None:
             # An admission lets §18.7's check order pick the ledger at this instant, which is
             # why its movement recorded none: the answer is written onto both rows below.
             source = SpendSource.ANY
@@ -363,7 +363,9 @@ class Movements:
             raise ValueError(f"A top-up draws its action's ledger; {movement.op_id} names none.")
         else:
             # A top-up comes from the source its action already drew and never the other one,
-            # so a settlement returns everything to a single ledger (§18.5).
+            # so a settlement returns everything to a single ledger (§18.5). An admission that
+            # names a ledger draws only that one: purchased credits are named when the cost gate
+            # refused the action, and §18.7's order would spend the very windows it ruled out.
             source = SpendSource.OVERAGE if movement.from_overage else SpendSource.WINDOWS
 
         spend = await self._engine.spend(

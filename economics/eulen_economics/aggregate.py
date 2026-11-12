@@ -43,10 +43,10 @@ def estimate_peak_concurrency(
     `base_active_users` and `fraction_active_in_peak_window` are business/
     growth-model inputs this package cannot supply on its own -- see
     EULEN_UNIT_ECONOMICS.md Sec 6.2, point 1. `assumed_capacity_tokens_per_second`
-    is optional because, for a shared metered provider like DeepInfra,
-    Eulen's actual concurrency ceiling was an unconfirmed gap in
-    INFERENCE_PROVIDER_COMPARISON.md -- pass None to get the required
-    figure without a (currently unverified) capacity comparison.
+    is optional because, for a shared metered provider like DeepSeek, the
+    documented ceiling is a count of concurrent requests (2,500 per account,
+    eval/launch/deepseek_pricing.json), not a token throughput -- pass None to
+    get the required figure without a (currently unverified) capacity comparison.
     """
     if base_active_users < 0:
         raise ValueError("base_active_users must be non-negative")
@@ -58,9 +58,7 @@ def estimate_peak_concurrency(
     concurrent_sessions = (
         base_active_users * fraction_active_in_peak_window * seasonal_multiplier_at_peak
     )
-    required_tps = (
-        concurrent_sessions * avg_session_total_tokens
-    ) / avg_session_duration_seconds
+    required_tps = (concurrent_sessions * avg_session_total_tokens) / avg_session_duration_seconds
 
     within_capacity: bool | None = None
     utilization: float | None = None

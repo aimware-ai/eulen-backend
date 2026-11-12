@@ -53,7 +53,7 @@ def test_seasonal_multiplier_ramps_monotonically():
 def test_action_mix_must_sum_to_one():
     ActionMix()  # default should be valid
     try:
-        ActionMix(p_low=0.5, p_medium=0.5, p_high=0.5)
+        ActionMix(p_low=0.5, p_high=0.5, p_max=0.5)
         assert False, "expected ValueError"
     except ValueError:
         pass

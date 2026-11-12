@@ -77,7 +77,7 @@ async def _provisioned(api: httpx2.AsyncClient, seats: int = 2) -> dict[str, Any
         api,
         PROVISION,
         signed_contract()
-        | {"name": "University of Jordan", "tier": Tier.MACH.value, "seats": seats},
+        | {"name": "University of Jordan", "tier": Tier.PLUS.value, "seats": seats},
     )
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
@@ -101,7 +101,7 @@ async def test_provisioning_needs_the_term_the_operator_and_the_evidence(
 ) -> None:
     """§32.101: a seat stops at its own paid-through date, so the term is stated rather than
     assumed, and the institution's history has to say who opened it and on what."""
-    body = signed_contract() | {"name": "X", "tier": Tier.MACH.value, "seats": 2}
+    body = signed_contract() | {"name": "X", "tier": Tier.PLUS.value, "seats": 2}
     del body[missing]
 
     response = await _post(api, PROVISION, body)
@@ -112,7 +112,7 @@ async def test_provisioning_needs_the_term_the_operator_and_the_evidence(
 async def test_a_term_without_an_offset_is_refused(api: httpx2.AsyncClient) -> None:
     """A naive instant names a different moment on every operator's machine; the term a
     seat stops at has to name one."""
-    body = signed_contract() | {"name": "X", "tier": Tier.MACH.value, "seats": 2}
+    body = signed_contract() | {"name": "X", "tier": Tier.PLUS.value, "seats": 2}
     body["paid_through"] = datetime.now(UTC).replace(tzinfo=None).isoformat()
 
     response = await _post(api, PROVISION, body)
@@ -122,7 +122,7 @@ async def test_a_term_without_an_offset_is_refused(api: httpx2.AsyncClient) -> N
 
 async def test_a_term_that_has_already_ended_is_refused(api: httpx2.AsyncClient) -> None:
     """A seat pool born expired could not be redeemed at all."""
-    body = signed_contract() | {"name": "X", "tier": Tier.MACH.value, "seats": 2}
+    body = signed_contract() | {"name": "X", "tier": Tier.PLUS.value, "seats": 2}
     body["paid_through"] = _later(-1)
 
     response = await _post(api, PROVISION, body)
@@ -135,7 +135,7 @@ async def test_a_customer_id_must_be_shaped_like_one(api: httpx2.AsyncClient) ->
     that is not one would match nothing while looking as though it did."""
     body = signed_contract() | {
         "name": "X",
-        "tier": Tier.MACH.value,
+        "tier": Tier.PLUS.value,
         "seats": 2,
         "stripe_customer_id": "acct_not_a_customer",
     }

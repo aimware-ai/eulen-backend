@@ -35,7 +35,6 @@ from eulen.inference.client import (
     ProviderTimeoutError,
 )
 from eulen.inference.metered import PlatformWork
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.wire import Message
 from tests.eulen.inference.conftest import (
     ATTACHMENT_BYTE_BUDGET,
@@ -53,7 +52,7 @@ def _platform_request() -> InferenceRequest:
     return InferenceRequest(
         messages=(Message.user("summarise this week's study"),),
         purpose=Purpose.TITLE,
-        effort=ReasoningEffort.HIGH,
+        effort="high",
     )
 
 
@@ -155,7 +154,7 @@ async def test_a_platform_call_that_timed_out_is_filed_as_an_estimate() -> None:
 
     [call] = work.calls
     assert call.estimated
-    assert call.output_tokens == client.max_output_tokens(ReasoningEffort.HIGH)
+    assert call.output_tokens == client.max_output_tokens("high")
     assert call.input_tokens > 0, "the prompt was certainly sent"
 
 

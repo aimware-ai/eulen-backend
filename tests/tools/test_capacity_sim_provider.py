@@ -1,4 +1,5 @@
-"""`tools/capacity_sim/provider.py`: DeepInfra's documented contract, as the backend meets it.
+"""`tools/capacity_sim/provider.py`: DeepSeek's and the gateway's documented contracts, as the
+backend meets them.
 
 Every test drives the provider through the backend's own client code — `InferenceClient`,
 `StructuredOutput`, `OidcIdentityProvider` — over an in-process ASGI transport, so what is
@@ -24,6 +25,7 @@ from pydantic import BaseModel
 from config import Environment, load_settings
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.reasoning import ReasoningLevels
 from eulen.agent.deep_research import DeepResearchPlan
 from eulen.inference.client import (
     ContentDelta,
@@ -35,15 +37,16 @@ from eulen.inference.client import (
     ReasoningDelta,
     UsageReported,
 )
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message
 from eulen.knowledge.routing import RoutingDecision
 from eulen.memory.lifecycle import MemoryJudgement
+from tests.eulen.inference.conftest import LEVELS
 from tools.capacity_sim.evidence import Empirical, TimingModel, load
 from tools.capacity_sim.identity import AUDIENCE, ISSUER, SigningKey
 from tools.capacity_sim.provider import (
     API_KEY,
+    CHAT_MODEL,
     Behaviour,
     Provider,
     build_app,
@@ -60,9 +63,9 @@ the client under test carries the same window a deployment configures, so the nu
 from settings rather than from a literal chosen here.
 """
 
-MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
-EMBEDDER = "Qwen/Qwen3-Embedding-0.6B"
-CAPS = {"low": 16_000, "medium": 16_000, "high": 32_000, "max": 48_000}
+MODEL = CHAT_MODEL
+EMBEDDER = "qwen/qwen3-embedding-4b"
+CAPS = {"none": 16_000, "low": 16_000, "high": 32_000, "max": 48_000}
 
 
 def timing(*, rate: float = 5_000.0, lengths: tuple[float, ...] = (40.0,)) -> TimingModel:
@@ -89,8 +92,9 @@ IN_PROCESS: Any = object()
 def client(
     served: Provider,
     *,
-    base_url: str = "http://provider.test/v1/openai",
+    base_url: str = "http://provider.test/deepseek",
     transport: Any = IN_PROCESS,
+    levels: ReasoningLevels | None = None,
 ) -> InferenceClient:
     """The backend's client, over an in-process transport or (`transport=None`) a real socket."""
     http = (
@@ -109,13 +113,12 @@ def client(
         max_output_tokens=CAPS,
         context_window_tokens=CONTEXT_WINDOW,
         http_client=http,
+        levels=levels,
     )
 
 
 def chat(content: str = "Explain mitosis. [sim:0123456789abcdef]") -> InferenceRequest:
-    return InferenceRequest(
-        messages=(Message.user(content),), purpose=Purpose.CHAT, effort=ReasoningEffort.HIGH
-    )
+    return InferenceRequest(messages=(Message.user(content),), purpose=Purpose.CHAT, effort="high")
 
 
 async def test_a_stream_reasons_then_answers_then_reports_usage() -> None:
@@ -158,7 +161,7 @@ async def test_every_structured_answer_validates_first_time(
         InferenceRequest(
             messages=(Message.user("q [sim:0123456789abcdef]"),),
             purpose=purpose,
-            effort=ReasoningEffort.LOW,
+            effort="low",
         ),
         model,
     )
@@ -207,7 +210,7 @@ async def test_the_limit_refuses_with_429_and_frees_the_slot_when_a_client_leave
     gate = asyncio.Event()
     served = provider(Behaviour(concurrency_limit=1), rate=20.0, lengths=(4000.0,))
     async with listening(served) as url:
-        inference = client(served, base_url=f"{url}/v1/openai", transport=None)
+        inference = client(served, base_url=f"{url}/deepseek", transport=None)
 
         async def hold() -> None:
             async for event in inference.stream(chat()):
@@ -252,7 +255,7 @@ async def test_a_wrong_key_is_unauthorised() -> None:
     transport = httpx.ASGITransport(app=build_app(served))
     async with httpx.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
         response = await raw.post(
-            "/v1/openai/chat/completions",
+            "/deepseek/chat/completions",
             headers={"Authorization": "Bearer something-else"},
             json={"model": MODEL, "messages": []},
         )
@@ -261,7 +264,8 @@ async def test_a_wrong_key_is_unauthorised() -> None:
 
 async def test_embeddings_are_unit_vectors_of_the_schema_dimension() -> None:
     served = provider()
-    embedded = await client(served).embed(["one", "two"], model=EMBEDDER)
+    gateway = client(served, base_url="http://provider.test/api/v1")
+    embedded = await gateway.embed(["one", "two"], model=EMBEDDER)
     assert [len(vector) for vector in embedded.vectors] == [1024, 1024]
     for vector in embedded.vectors:
         assert math.sqrt(sum(value * value for value in vector)) == pytest.approx(1.0, abs=1e-3)
@@ -275,23 +279,47 @@ async def native(served: Provider, path: str, body: dict[str, Any]) -> httpx.Res
         return await raw.post(path, headers={"Authorization": f"Bearer {API_KEY}"}, json=body)
 
 
-async def test_rerank_and_visual_embedding_answer_their_native_shapes() -> None:
+async def test_rerank_and_visual_embedding_answer_the_gateways_shapes() -> None:
     served = provider()
     rerank = await native(
         served,
-        "/v1/inference/Qwen/Qwen3-Reranker-0.6B",
-        {"queries": ["q"], "documents": ["a", "b", "c"]},
+        "/api/v1/rerank",
+        {"model": "cohere/rerank-5-fast", "query": "q", "documents": ["a", "b", "c"], "top_n": 2},
     )
     assert rerank.status_code == 200
-    assert len(rerank.json()["scores"]) == 3
-    assert rerank.json()["input_tokens"] > 0
+    results = rerank.json()["results"]
+    assert len(results) == 2 and {result["index"] for result in results} <= {0, 1, 2}
+    assert results[0]["relevance_score"] >= results[1]["relevance_score"]
+    assert rerank.json()["usage"]["total_tokens"] > 0
     visual = await native(
         served,
-        "/v1/inference/nvidia/llama-nemotron-embed-vl-1b-v2",
-        {"multimodal_inputs": [{"role": "user", "content": "page"}]},
+        "/api/v1/embeddings",
+        {
+            "model": "cohere/embed-5-fast",
+            "input": [{"content": [{"type": "text", "text": "page"}]}],
+            "input_type": "search_document",
+            "dimensions": 2048,
+        },
     )
     assert visual.status_code == 200
-    assert len(visual.json()["embeddings"][0]) == 2048
+    assert len(visual.json()["data"][0]["embedding"]) == 2048
+    assert visual.json()["usage"]["prompt_tokens"] > 0
+
+
+async def test_the_catalogue_declares_the_levels_the_probe_checks() -> None:
+    """Readiness reads `effort.supported_levels` from the chat catalogue; the configured
+    levels must all be served, `none` excepted."""
+    served = provider()
+    await client(served, levels=LEVELS).probe()
+
+
+async def test_a_gateway_model_is_unlimited_unless_a_scenario_says_otherwise() -> None:
+    served = provider(Behaviour(concurrency_limit=1))
+    assert served.admit(EMBEDDER, gateway=True) is None
+    assert served.admit(EMBEDDER, gateway=True) is None
+    limited = provider(Behaviour(gateway_concurrency_limit=1))
+    assert limited.admit(EMBEDDER, gateway=True) is None
+    assert limited.admit(EMBEDDER, gateway=True) == "over_limit_429"
 
 
 async def test_behaviour_changes_mid_run_and_rejects_unknown_fields() -> None:

@@ -55,7 +55,7 @@ async def institution(database: Database, admin: uuid.UUID) -> ProvisionedSeats:
             session,
             **contract(),
             name="University of Jordan",
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=3,
             admin_user_id=admin,
         )
@@ -97,7 +97,7 @@ async def _spend(
             CreditLedgerEntry(
                 user_id=user_id,
                 reservation_id=uuid.uuid4(),
-                action=Action.HIGH_REASONING_MESSAGE,
+                action=Action.REASONING_MESSAGE,
                 pool=Pool.GENERAL,
                 status=status,
                 held_credits=Decimal(estimated),
@@ -119,7 +119,7 @@ async def test_the_admin_sees_the_pool_they_bought(
     body = response.json()
     assert body["institution_id"] == str(institution.institution.id)
     assert body["institution_name"] == "University of Jordan"
-    assert body["tier"] == Tier.MACH
+    assert body["tier"] == Tier.PLUS
     assert body["seats_purchased"] == 3
     assert body["seats_redeemed"] == 0
     assert len(body["seats"]) == 3
@@ -199,7 +199,7 @@ async def test_a_second_institution_is_invisible(
             session,
             **contract(),
             name="Yarmouk University",
-            tier=Tier.ESCAPE,
+            tier=Tier.MAX,
             seats=5,
             admin_user_id=other_admin,
         )
@@ -325,7 +325,7 @@ async def test_usage_discloses_no_content_and_nothing_per_turn(
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
     assert set(response.json()["seats"][0]) == {"user_id", "email", "actions", "credits_spent"}
-    assert Action.HIGH_REASONING_MESSAGE.value not in response.text
+    assert Action.REASONING_MESSAGE.value not in response.text
 
 
 async def test_another_institutions_students_are_not_counted(
@@ -342,7 +342,7 @@ async def test_another_institutions_students_are_not_counted(
             session,
             **contract(),
             name="Yarmouk University",
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             seats=2,
             admin_user_id=other_admin,
         )

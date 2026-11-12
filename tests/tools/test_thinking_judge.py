@@ -1,4 +1,4 @@
-"""The two DeepInfra judges' harness, over the committed generations and a recorded route.
+"""The two provider-hosted judges' harness, over the committed generations and a recorded route.
 
 What is held: the prompt carries no arm or configuration identity, a reply truncated at
 `max_tokens` is retried rather than parsed, a judgment that never parses is a recorded failure
@@ -71,6 +71,8 @@ def routed(settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
         update={
             "inference_base_url": "https://inference.recorded/v1",
             "inference_api_key": "recorded",
+            "model_gateway_base_url": "https://gateway.recorded/api/v1",
+            "model_gateway_api_key": "recorded",
         }
     )
     monkeypatch.setattr(judge, "load_settings", lambda environment: configured)

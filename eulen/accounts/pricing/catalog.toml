@@ -11,7 +11,8 @@
 # fails when an existing entry changes or is removed. `--lock` also refuses a new entry for a
 # key already priced that is dated at or before the last `effective_from` already pinned for
 # that key — the last instant its pinned entries cover — because that would make the catalog
-# price a span it has already priced. A key the catalog has never priced may start at any
+# price a span it has already priced. (The retired provider's entries were removed on
+# 2026-11-07, before launch, when no ledger line priced against them existed.) A key the catalog has never priced may start at any
 # date. After appending, regenerate the lock:
 #
 #     uv run python -m eulen.accounts.pricing --lock
@@ -33,76 +34,6 @@
 # `eval/launch/price_catalog_evidence.json` unless the entry names another file.
 
 schema = 1
-
-# Independent stopping-evaluation judges; the product's served model stays configured separately.
-[[model]]
-provider = "deepinfra"
-model = "Qwen/Qwen3-235B-A22B-Instruct-2507"
-service_tier = "standard"
-kind = "chat"
-effective_from = "2026-10-14T00:00:00Z"
-input_per_million = "0.09"
-output_per_million = "0.55"
-source = "DeepInfra's published standard model rates, read 2026-10-14"
-evidence = "eval/stop/validation/judge_prices.json"
-
-[[model]]
-provider = "deepinfra"
-model = "google/gemma-3-27b-it"
-service_tier = "standard"
-kind = "chat"
-effective_from = "2026-10-14T00:00:00Z"
-input_per_million = "0.08"
-output_per_million = "0.16"
-source = "DeepInfra's published standard model rates, read 2026-10-14"
-evidence = "eval/stop/validation/judge_prices.json"
-
-[[model]]
-provider = "deepinfra"
-model = "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
-service_tier = "standard"
-kind = "chat"
-effective_from = "2026-10-14T00:00:00Z"
-input_per_million = "0.075"
-output_per_million = "0.20"
-source = "DeepInfra's published standard model rates, read 2026-10-14"
-evidence = "eval/stop/validation/judge_prices.json"
-
-# ------------------------------------------------------------------ language models ---
-
-[[model]]
-provider = "deepinfra"
-model = "deepseek-ai/DeepSeek-V4-Flash-0731"
-service_tier = "standard"
-kind = "chat"
-effective_from = "2026-09-10T00:00:00Z"
-input_per_million = "0.06"
-cached_input_per_million = "0.015"
-output_per_million = "0.18"
-source = "DeepInfra's own models API, metadata.pricing (input_tokens, cache_read_tokens, output_tokens); read 2026-09-10 and confirmed unchanged 2026-09-27"
-evidence = "eval/launch/deepinfra_cached_pricing.json"
-
-# --------------------------------------------------------------------- embeddings ---
-
-[[model]]
-provider = "deepinfra"
-model = "BAAI/bge-m3"
-service_tier = "standard"
-kind = "embedding"
-effective_from = "2026-09-27T00:00:00Z"
-input_per_million = "0.01"
-source = "DeepInfra's own models API, metadata.pricing.input_tokens; read 2026-09-27"
-evidence = "eval/launch/price_catalog_evidence.json"
-
-[[model]]
-provider = "deepinfra"
-model = "nvidia/llama-nemotron-embed-vl-1b-v2"
-service_tier = "standard"
-kind = "embedding"
-effective_from = "2026-09-10T00:00:00Z"
-input_per_million = "0.01"
-source = "DeepInfra's published rate, read 2026-09-10 and confirmed through its models API 2026-09-27"
-evidence = "eval/launch/pixel_retrieval.json"
 
 # -------------------------------------------------------------------------- vendors ---
 
@@ -148,30 +79,6 @@ usd_per_1000 = "2"
 source = "browserbase.com/pricing, Developer plan overage: $0.12 per browser hour, billed per minute with a one-minute minimum per session"
 evidence = "eval/launch/price_catalog_evidence.json"
 
-# ------------------------------------------------------------------ transcription ---
-
-[[model]]
-provider = "deepinfra"
-model = "openai/whisper-large-v3-turbo"
-service_tier = "standard"
-kind = "transcription"
-effective_from = "2026-09-27T00:00:00Z"
-per_million_seconds = "3.33"
-source = "DeepInfra's own models API, metadata.pricing.input_seconds = 0.00000333 USD per second of audio; read 2026-09-27"
-evidence = "eval/launch/price_catalog_evidence.json"
-
-# --------------------------------------------- embeddings adopted after launch pricing ---
-
-[[model]]
-provider = "deepinfra"
-model = "Qwen/Qwen3-Embedding-0.6B"
-service_tier = "standard"
-kind = "embedding"
-effective_from = "2026-10-03T00:00:00Z"
-input_per_million = "0.01"
-source = "DeepInfra's own models API, metadata.pricing.input_tokens; read 2026-10-03 during the memory evaluation that preceded its adoption (B6, founder decision D1)"
-evidence = "eval/memory/v1/evidence/measure-37076601408.json"
-
 # ------------------------------------------------ vendor entries added after launch ---
 
 [[vendor]]
@@ -181,23 +88,194 @@ usd_per_1000 = "2.5"
 source = "firecrawl.dev/pricing and docs.firecrawl.dev/billing: the Standard plan's extra credits, 2,000 per 5 USD; the account's plan is Standard (founder, 2026-10-06), so a credit is priced at the plan's own extra-credit rate rather than at Hobby's, the highest of any self-serve plan"
 evidence = "eval/launch/price_catalog_evidence.json"
 
-[[model]]
-provider = "deepinfra"
-model = "Qwen/Qwen3-Reranker-0.6B"
-service_tier = "standard"
-kind = "reranking"
-effective_from = "2026-10-14T00:00:00Z"
-input_per_million = "0.01"
-source = "DeepInfra's published standard model rate, read 2026-10-14"
-evidence = "eval/stop/validation/reranker_price.json"
+# ------------------------------------------------------------------ the chat model ---
+# DeepSeek bills by time of day (off-peak half of peak). Catalogued at peak for every hour,
+# founder decision 2026-11-07: one rate per key, and never below what a call can cost.
 
 [[model]]
-provider = "deepinfra"
-model = "google/gemma-4-31B-it"
+provider = "deepseek"
+model = "deepseek-flash"
 service_tier = "standard"
 kind = "chat"
-effective_from = "2026-10-14T00:00:00Z"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.30"
+cached_input_per_million = "0.006"
+output_per_million = "1.20"
+source = "DeepSeek's published Models & Pricing page, deepseek-flash (DeepSeek-V4.1-Flash-1017), PEAK rates; read 2026-11-07"
+evidence = "eval/launch/deepseek_pricing.json"
+
+# ----------------------------------------------------------- the model gateway's models ---
+
+[[model]]
+provider = "openrouter"
+model = "qwen/qwen3-embedding-4b"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.02"
+source = "OpenRouter's models API, pricing.prompt = 0.00000002 USD per token; read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "openai/whisper-large-v3-turbo"
+service_tier = "standard"
+kind = "transcription"
+effective_from = "2026-11-07T00:00:00Z"
+per_million_seconds = "3.33"
+source = "OpenRouter's models API, pricing.prompt = 0.00000333 USD per second of audio; read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "cohere/embed-5-fast"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.40"
+source = "OpenRouter's models API, pricing.image_token = 0.0000004 USD per token (text is 0.00000008); every page-call token is priced at the image rate; read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "cohere/rerank-5-fast"
+service_tier = "standard"
+kind = "reranking"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.02"
+source = "OpenRouter's model page for cohere/rerank-5-fast, $0.02/M input tokens (the models API reports 0 for rerankers); read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+# Independent stopping-evaluation judges; the product's served model stays configured separately.
+
+[[model]]
+provider = "openrouter"
+model = "qwen/qwen3-235b-a22b-2507"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.14"
+cached_input_per_million = "0.05"
+output_per_million = "0.80"
+source = "OpenRouter's models API, pricing (prompt, input_cache_read, completion); read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "google/gemma-3-27b-it"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.08"
+cached_input_per_million = "0.04"
+output_per_million = "0.35"
+source = "OpenRouter's models API, pricing (prompt, input_cache_read, completion); read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "mistralai/mistral-small-3.2-24b-instruct"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-07T00:00:00Z"
+input_per_million = "0.075"
+output_per_million = "0.20"
+source = "OpenRouter's models API, pricing (prompt, completion); read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "google/gemma-4-31b-it"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-07T00:00:00Z"
 input_per_million = "0.20"
 output_per_million = "0.40"
-source = "DeepInfra's published standard model rates, read 2026-10-14"
-evidence = "eval/stop/validation/judge_prices.json"
+source = "OpenRouter's models API, pricing (prompt, completion); read 2026-11-07"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "qwen/qwen3-embedding-4b"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.0211"
+source = "OpenRouter's models API, pricing.prompt = 0.00000002 USD per token; read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "openai/whisper-large-v3-turbo"
+service_tier = "standard"
+kind = "transcription"
+effective_from = "2026-11-08T00:00:00Z"
+per_million_seconds = "3.5132"
+source = "OpenRouter's models API, pricing.prompt = 0.00000333 USD per second of audio; read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "cohere/embed-5-fast"
+service_tier = "standard"
+kind = "embedding"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.422"
+source = "OpenRouter's models API, pricing.image_token = 0.0000004 USD per token (text is 0.00000008); every page-call token is priced at the image rate; read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "cohere/rerank-5-fast"
+service_tier = "standard"
+kind = "reranking"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.0211"
+source = "OpenRouter's model page for cohere/rerank-5-fast, $0.02/M input tokens (the models API reports 0 for rerankers); read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "qwen/qwen3-235b-a22b-2507"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.1477"
+cached_input_per_million = "0.0528"
+output_per_million = "0.844"
+source = "OpenRouter's models API, pricing (prompt, input_cache_read, completion); read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "google/gemma-3-27b-it"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.0844"
+cached_input_per_million = "0.0422"
+output_per_million = "0.3693"
+source = "OpenRouter's models API, pricing (prompt, input_cache_read, completion); read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "mistralai/mistral-small-3.2-24b-instruct"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.0792"
+output_per_million = "0.211"
+source = "OpenRouter's models API, pricing (prompt, completion); read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"
+
+[[model]]
+provider = "openrouter"
+model = "google/gemma-4-31b-it"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-11-08T00:00:00Z"
+input_per_million = "0.211"
+output_per_million = "0.422"
+source = "OpenRouter's models API, pricing (prompt, completion); read 2026-11-07; times 1.055 for OpenRouter's 5.5% credit-purchase fee, so the rate is what the call costs Eulen"
+evidence = "eval/launch/openrouter_pricing.json"

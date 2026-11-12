@@ -39,7 +39,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 
 from config.base import AppSettings
-from eulen.accounts.credits import Budget, CreditService, Usage
+from eulen.accounts.credits import Budget, CreditService, FreeAllowance, Usage
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.entitlements import (
     MATRIX,
@@ -51,9 +51,11 @@ from eulen.accounts.entitlements import (
     TierEntitlements,
     WriterAccess,
     capacities_for,
+    permitted_levels,
 )
-from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, Action, Pool
+from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.pricing.vendors import billed_as
+from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.subscriptions import BillingInterval, SubscriptionStatus, Tier
 
 logger = logging.getLogger(__name__)
@@ -98,9 +100,13 @@ class ActionCost(BaseModel):
 
     action: Action
     pool: Pool
+    reasoning_level: str | None = None
+    """The reasoning level this row prices, for a message — which has one row per level the
+    served model offers, because what a turn costs depends on it — and `None` otherwise."""
+
     typical_credits: Decimal | None
-    """The median measured cost (a message's dial, `eulen.accounts.pricing.holds`), or the exact
-    price where it is known in advance (a web search); `None` where neither is."""
+    """The median measured cost (a message at its level, `eulen.accounts.pricing.holds`), or
+    the exact price where it is known in advance (a web search); `None` where neither is."""
 
     hold_credits: Decimal | None
     """What must be available for the action to start — refunded down to what it costs —
@@ -113,6 +119,10 @@ class CapabilityMatrix(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     reasoning_ceiling: ReasoningCeiling
+    reasoning_levels: tuple[str, ...]
+    """The reasoning levels this tier may select, least to most intensive — the served
+    model's levels cut at `reasoning_ceiling` (`entitlements.permitted_levels`)."""
+
     queue_priority: QueuePriority
     deep_research: DeepResearchAccess
     council: bool
@@ -141,6 +151,24 @@ class PlanResponse(BaseModel):
     daily_equivalent: Decimal
 
 
+class ReasoningResponse(BaseModel):
+    """The reasoning levels the served model offers (§9.5).
+
+    Published because the provider decides them (`accounts.reasoning`): a client renders
+    exactly these, in this order, and never a list of its own that a model change would make
+    wrong.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    levels: tuple[str, ...]
+    """Every level, least to most intensive. A level outside this account's
+    `capabilities.reasoning_levels` is shown locked, not hidden (§9.5)."""
+
+    default: str
+    """The level a student who has not chosen one is served at."""
+
+
 class CapabilitiesResponse(BaseModel):
     """`GET /v1/capabilities` (§26.2)."""
 
@@ -158,16 +186,17 @@ class CapabilitiesResponse(BaseModel):
     status: SubscriptionStatus
     dormant: bool
     """Whether entitlements are paused rather than absent (§19.5). What lets a client say
-    "your tasks are paused, not gone" instead of showing an Escape subscriber an empty
+    "your tasks are paused, not gone" instead of showing a Max subscriber an empty
     room."""
 
     capabilities: CapabilityMatrix
+    reasoning: ReasoningResponse
     limits: tuple[PoolLimits, ...]
     costs: tuple[ActionCost, ...]
     tiers: dict[Tier, CapabilityMatrix]
     """The whole matrix, not only this account's row.
 
-    §10.1 of the blueprint shows all three tiers together with Mach visually central, so
+    §10.1 of the blueprint shows all three tiers together with Plus visually central, so
     a client rendering the comparison needs every row — and serving them is what stops it
     keeping its own copy, which is the failure this endpoint exists to prevent.
     """
@@ -192,6 +221,16 @@ class BudgetResponse(BaseModel):
     (§18.8)."""
 
 
+class FreeAllowanceResponse(BaseModel):
+    """Idle's one free session: one chat turn, with the files it reads (§32.110)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    session_used: bool
+    """A chat turn was answered, or stopped once its work had begun. Every later action that
+    costs anything meets the paywall; a turn that failed leaves the session unused."""
+
+
 class UsageResponse(BaseModel):
     """`GET /v1/usage` (§26.2), and the shape §18.8 requires on every generation
     response."""
@@ -206,10 +245,15 @@ class UsageResponse(BaseModel):
     """Purchased credits remaining (§18.7). Reported plainly and never used as a prompt:
     overage is presented at the moment of a block, not pre-sold."""
 
+    free_allowance: FreeAllowanceResponse | None = None
+    """Idle's one free session (§32.110); absent on a paid plan. Idle's limit is this, not the
+    windows above."""
 
-def _matrix(entitlements: TierEntitlements) -> CapabilityMatrix:
+
+def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> CapabilityMatrix:
     return CapabilityMatrix(
         reasoning_ceiling=entitlements.reasoning_ceiling,
+        reasoning_levels=permitted_levels(entitlements, levels),
         queue_priority=entitlements.queue_priority,
         deep_research=entitlements.deep_research,
         council=entitlements.council,
@@ -238,11 +282,16 @@ def _budget(budget: Budget) -> BudgetResponse:
     )
 
 
-def _usage(usage: Usage) -> UsageResponse:
+def _usage(usage: Usage, allowance: FreeAllowance | None) -> UsageResponse:
     return UsageResponse(
         general=_budget(usage.general),
         web_search=_budget(usage.web_search),
         overage_credits=usage.overage_credits,
+        free_allowance=None
+        if allowance is None
+        else FreeAllowanceResponse(
+            session_used=allowance.session_used,
+        ),
     )
 
 
@@ -257,6 +306,7 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
     runtime = runtime_of(request)
     entitlements = principal.entitlements
     tier = entitlements.tier
+    levels = reasoning_levels(runtime.settings)
 
     limits: list[PoolLimits] = []
     for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
@@ -277,10 +327,11 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
         held_tier=entitlements.held_tier,
         status=entitlements.subscription.status,
         dormant=entitlements.dormant,
-        capabilities=_matrix(entitlements.capabilities),
+        capabilities=_matrix(entitlements.capabilities, levels),
+        reasoning=ReasoningResponse(levels=levels.levels, default=levels.default),
         limits=tuple(limits),
         costs=published,
-        tiers={name: _matrix(row) for name, row in MATRIX.items()},
+        tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
         plans=tuple(
             PlanResponse(
                 tier=offer.tier,
@@ -304,12 +355,22 @@ def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tupl
     )
     costs: list[ActionCost] = []
     for action in Action:
+        if action is Action.REASONING_MESSAGE:
+            for level in reasoning_levels(settings).levels:
+                served = settings.inference_model is not None
+                costs.append(
+                    ActionCost(
+                        action=action,
+                        pool=ACTION_POOL[action],
+                        reasoning_level=level,
+                        typical_credits=metering.typical_turn(level, at) if served else None,
+                        hold_credits=metering.turn_hold(level, at) if served else None,
+                    )
+                )
+            continue
         typical: Decimal | None = None
         hold: Decimal | None = None
-        if action in MESSAGE_DIAL and settings.inference_model is not None:
-            typical = metering.typical_turn(MESSAGE_DIAL[action], at)
-            hold = metering.turn_hold(action, at)
-        elif (
+        if (
             action is Action.WEB_SEARCH_CALL
             and vendor is not None
             and metering.prices_vendor(vendor, at)
@@ -336,8 +397,9 @@ async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse
     drift from the first.
     """
     runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    subscription = principal.entitlements.subscription
     async with runtime.database.session() as session:
-        usage = await runtime.credits.usage(
-            session, principal.entitlements.subscription, datetime.now(UTC)
-        )
-    return _usage(usage)
+        usage = await runtime.credits.usage(session, subscription, now)
+        allowance = await runtime.credits.free_allowance(session, subscription, now)
+    return _usage(usage, allowance)

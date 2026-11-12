@@ -1,4 +1,4 @@
-# The capacity simulation: Eulen's production processes against DeepInfra's documented contract,
+# The capacity simulation: Eulen's production processes against its providers' documented contracts,
 # answered on loopback (`tools/capacity_sim/__init__.py` says what is and is not measured).
 #
 # **It cannot bill, by construction, in three independent ways.** No secret is passed to any

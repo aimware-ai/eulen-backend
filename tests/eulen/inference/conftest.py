@@ -25,11 +25,11 @@ import httpx
 
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference, InferenceClient
-from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.reasoning import reasoning_levels
 from eulen.inference.runtime import output_caps
 
 BASE_URL = "https://inference.test/v1"
-MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+MODEL = "deepseek-flash"
 """The catalogued chat model: a client names the model a deployment configures, and a
 deployment can configure only a model the catalog prices (`eulen.accounts.pricing.readiness`)."""
 API_KEY = "test-credential-0123456789abcdef"
@@ -167,6 +167,8 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 OUTPUT_CAPS = output_caps(load_settings(Environment.TEST))
+LEVELS = reasoning_levels(load_settings(Environment.TEST))
+"""The configured reasoning levels every chat client in the suite is built with."""
 """The `test` profile's `max_tokens` per wire effort — what every client the suite builds
 carries, as a deployment's does."""
 
@@ -186,7 +188,7 @@ def build_client(
     attachment_byte_budget: int = ATTACHMENT_BYTE_BUDGET,
     max_retries: int = 0,
     stream_deadline_seconds: float | None = None,
-    stream_deadlines: Mapping[ReasoningEffort, float] | None = None,
+    stream_deadlines: Mapping[str, float] | None = None,
     context_window_tokens: int = CONTEXT_WINDOW,
 ) -> InferenceClient:
     """An `InferenceClient` answered by `handler`, recording what it sent.
@@ -196,7 +198,7 @@ def build_client(
     third attempt. `context_window_tokens` is overridable for the same kind of reason: an
     overflow classification is a comparison against it, and a test of that comparison needs a
     window small enough to exceed with a readable prompt. `stream_deadline_seconds` and
-    `stream_deadlines` are the fallback and the per-rung overrides, exactly as
+    `stream_deadlines` are the fallback and the per-level overrides, exactly as
     `build_inference_client` passes them.
     """
 
@@ -221,5 +223,6 @@ def build_client(
         attachment_byte_budget=attachment_byte_budget,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=context_window_tokens,
+        levels=LEVELS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     )

@@ -21,15 +21,12 @@ from eulen.inference.client import (
     ProviderTimeoutError,
 )
 from eulen.inference.metered import ABANDONED_DECODE_FLOOR, abandoned_hold, reported
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.wire import Message
 from tests.eulen.inference.conftest import OUTPUT_CAPS, build_client
 
 pytestmark = pytest.mark.usefixtures("redis")
 
-REQUEST = InferenceRequest(
-    messages=(Message.user("q"),), purpose=Purpose.ROUTER, effort=ReasoningEffort.LOW
-)
+REQUEST = InferenceRequest(messages=(Message.user("q"),), purpose=Purpose.ROUTER, effort="low")
 
 
 def controller(redis: RedisConnection, *, threshold: int = 2) -> AdmissionController:
@@ -78,9 +75,7 @@ async def test_a_timed_out_call_keeps_its_slot_and_the_caller_does_not_wait(
 ) -> None:
     """The provider may still be generating it: the slot is not handed on until it could no
     longer be, but the turn that gave up is not made to wait for that."""
-    monkeypatch.setattr(
-        "eulen.inference.metered.ABANDONED_DECODE_FLOOR", OUTPUT_CAPS[ReasoningEffort.LOW] / 1.0
-    )
+    monkeypatch.setattr("eulen.inference.metered.ABANDONED_DECODE_FLOOR", OUTPUT_CAPS["low"] / 1.0)
     admission = controller(redis, threshold=10)
     client = build_client()
     started = asyncio.get_running_loop().time()
@@ -104,9 +99,7 @@ async def test_a_timed_out_call_keeps_its_slot_and_the_caller_does_not_wait(
 async def test_a_cancelled_call_keeps_its_slot_too(
     redis: RedisConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "eulen.inference.metered.ABANDONED_DECODE_FLOOR", OUTPUT_CAPS[ReasoningEffort.LOW] / 1.0
-    )
+    monkeypatch.setattr("eulen.inference.metered.ABANDONED_DECODE_FLOOR", OUTPUT_CAPS["low"] / 1.0)
     admission = controller(redis)
     client = build_client()
     entered = asyncio.Event()
@@ -135,7 +128,7 @@ async def test_a_cancelled_call_keeps_its_slot_too(
 
 def test_the_hold_is_the_output_cap_at_the_decode_floor_less_the_time_already_run() -> None:
     client = build_client()
-    bound = OUTPUT_CAPS[ReasoningEffort.LOW] / ABANDONED_DECODE_FLOOR
+    bound = OUTPUT_CAPS["low"] / ABANDONED_DECODE_FLOOR
     fresh = _lease(admitted_at=datetime.now(UTC))
     older = _lease(admitted_at=datetime.now(UTC) - timedelta(seconds=bound / 2))
     expired = _lease(admitted_at=datetime.now(UTC) - timedelta(seconds=bound * 2))
@@ -158,9 +151,9 @@ def test_an_abandoned_call_is_held_for_its_own_bound_not_its_rungs() -> None:
     """The router's tighter bound is what it could still be generating, so it is what its slot
     is kept for."""
     client = build_client()
-    bounded = dataclasses.replace(REQUEST, max_output_tokens=OUTPUT_CAPS[ReasoningEffort.LOW] // 4)
+    bounded = dataclasses.replace(REQUEST, max_output_tokens=OUTPUT_CAPS["low"] // 4)
     fresh = _lease(admitted_at=datetime.now(UTC))
 
     assert abandoned_hold(client, bounded, fresh) == pytest.approx(
-        OUTPUT_CAPS[ReasoningEffort.LOW] // 4 / ABANDONED_DECODE_FLOOR, abs=1.0
+        OUTPUT_CAPS["low"] // 4 / ABANDONED_DECODE_FLOOR, abs=1.0
     )

@@ -76,7 +76,7 @@ def test_no_authorization_decision_reads_a_powerless_field(path: Path, field: st
 
     A teacher and a student are the same principal. An institutional address grants
     nothing — there is no student-verification discount and no verified-student tier
-    (§4.9.5), and pricing is flat across Idle, Mach and Escape regardless of email
+    (§4.9.5), and pricing is flat across Idle, Plus and Pro regardless of email
     status.
     """
     assert field not in _identifiers(path), (

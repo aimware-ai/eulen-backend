@@ -39,8 +39,8 @@ depends on:
 Phase 4 added what a student may do, what it costs, and who pays — the layer
 that had to exist before anything called a model (§0.3):
 
-- **Subscriptions and billing** (§19) — Stripe as sole processor, Idle/Mach/
-  Escape, annual and monthly with annual defaulted, prices read from Stripe
+- **Subscriptions and billing** (§19) — Stripe as sole processor, Idle/Plus/
+  Pro, annual and monthly with annual defaulted, prices read from Stripe
   rather than configured, and a webhook receiver that verifies, persists the
   raw envelope, answers 200 and only then dispatches.
 - **Two credit pools over four token buckets** (§18.2, §18.4) — the general
@@ -342,7 +342,7 @@ opposite latency, quality and cost profiles:
   with an empty corpus**: a run against no manifest ingests nothing and exits
   zero, which is §10.1.1 making the scanning operation genuinely non-blocking.
 
-Phase 10 added the Escape-tier agentic layer — Deep Research with its
+Phase 10 added the Pro-tier agentic layer — Deep Research with its
 statistical stop condition, Council with panelists that differ by a trailing
 role message rather than by a system prompt (§32.32), agent tasks over §14.2's
 five scheduling semantics, skills with structurally capped privilege (§32.50),
@@ -682,8 +682,8 @@ Variables the `api` service needs on the first deploy:
 | `ABUSE_*_THRESHOLD`, `ABUSE_CORRELATION_WINDOW_HOURS`, `RATE_LIMIT_PER_USER_PER_MINUTE` | §6.3's ladder and §6.4's limit, as configuration with documented defaults — §6.3 names its thresholds and numbers none of them, so tuning against measured abuse is a configuration change rather than a deploy |
 | `FETCH_HOST_REQUESTS_PER_MINUTE`, `FETCH_HOST_PENALTY_SECONDS` | §21.4's per-host fetch politeness — 60/min (1/s, with a burst of 6) and a 60s cooldown, both with documented defaults. A refusal drops that URL rather than waiting, so lowering these trades retrieval coverage for caution |
 | `DISABLED_RETRIEVAL_PROVIDERS` | §32.44's availability fact for every outbound content vendor — a JSON array such as `["arxiv"]`, default empty. The four keyless academic providers (`doaj`, `crossref`, `arxiv`, `pubmed`) report available unconditionally, so without this no configuration could stop Eulen calling a vendor. Per-vendor rates are vendor facts and live in `eulen/knowledge/external/pacing.py`, not here (§32.73, §30.3) |
-| `RETRIEVAL_RERANKER_BASE_URL`, `RETRIEVAL_RERANKER_MODEL`, `RETRIEVAL_RERANKER_API_KEY`, `RETRIEVAL_RERANKER_TIMEOUT_SECONDS`, `RETRIEVAL_RERANKER_MAX_RETRIES`, `RETRIEVAL_RERANK_CANDIDATES` | §10.5's rerank stage — a **hosted GPU route**, every value optional with a documented default. Unset means the honest absent state (§32.44), never a broken deployment, because the four stages in front of it already rank. The endpoint is configuration, so any rerank route works: the inference account, a self-hosted GPU host, a serverless GPU endpoint, or a third-party reranker — and `RETRIEVAL_RERANKER_API_KEY` falls back to `INFERENCE_API_KEY`. See `OPERATIONS.md` §"The rerank stage ships hosted" |
-| `INFERENCE_BASE_URL`, `INFERENCE_PROVIDER`, `INFERENCE_SERVICE_TIER`, `INFERENCE_MODEL`, `EMBEDDING_MODEL`, `VISUAL_EMBEDDING_MODEL`, `VISUAL_EMBEDDING_BASE_URL` | Who serves the chat turn, and which retrieval models the turn runs — `INFERENCE_MODEL` is not narrowed to required, but a deployment without it cannot price a turn, so it is set everywhere. These are also what §18.5's holds were calibrated against: **the values that must be set are `eval/economics/calibration.env`**, the committed statement the `calibrate` job runs with and the record carries. A deployment configured otherwise still runs, and reports the difference at startup (`eulen.accounts.credits`) rather than being assumed correct. Changing any of them, or a calibration input the code defaults (`holds.COST_SETTINGS`), needs a re-measurement — the suite fails until one is committed |
+| `RETRIEVAL_RERANKER_MODEL`, `RETRIEVAL_RERANKER_TIMEOUT_SECONDS`, `RETRIEVAL_RERANKER_MAX_RETRIES`, `RETRIEVAL_RERANK_CANDIDATES` | §10.5's rerank stage — **hosted on the model gateway** (`MODEL_GATEWAY_*`), every value optional with a documented default. Unset means the honest absent state (§32.44), never a broken deployment, because the four stages in front of it already rank. `cohere/rerank-5-fast` is selected and not enabled until re-evaluated. See `OPERATIONS.md` §"The rerank stage ships hosted" |
+| `INFERENCE_BASE_URL`, `INFERENCE_PROVIDER`, `INFERENCE_SERVICE_TIER`, `INFERENCE_MODEL`, `MODEL_GATEWAY_BASE_URL`, `MODEL_GATEWAY_PROVIDER`, `EMBEDDING_MODEL`, `VISUAL_EMBEDDING_MODEL` | Who serves the chat turn (DeepSeek), which gateway serves every other model (OpenRouter), and which retrieval models the turn runs — `INFERENCE_MODEL` is not narrowed to required, but a deployment without it cannot price a turn, so it is set everywhere. These are also what §18.5's holds were calibrated against: **the values that must be set are `eval/economics/calibration.env`**, the committed statement the `calibrate` job runs with and the record carries. A deployment configured otherwise still runs, and reports the difference at startup (`eulen.accounts.credits`) rather than being assumed correct. Changing any of them, or a calibration input the code defaults (`holds.COST_SETTINGS`), needs a re-measurement — the suite fails until one is committed |
 
 `railway.json` points the deploy health check at `/health/ready`. That became
 the better target once Phase 2 registered real Postgres, Redis and

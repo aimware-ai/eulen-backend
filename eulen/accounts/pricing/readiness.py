@@ -4,9 +4,9 @@ A metered product that starts with an unpriced model does one of two things, and
 wrong: it charges a student a guessed price, or it serves them for free and leaves the cost
 unrecorded. So pricing is a startup condition rather than a runtime lookup that can fail
 mid-turn: every model the configuration names must have a catalogued price for the provider
-and tier that bills it, or the process refuses to start and says which. For a model on its
-own route — the rerank stage — that provider is the route's, not the inference account's
-(`eulen.accounts.pricing.routes`); a billed reranker with no price is refused here too,
+and tier that bills it, or the process refuses to start and says which. The provider is the
+account the model is reached through — the chat model's own lab, or the gateway for every other
+model (`eulen.accounts.pricing.routes`); a hosted reranker with no price is refused here too,
 because the stage would otherwise serve every turn for free or switch itself off without
 anything saying so.
 
@@ -22,7 +22,7 @@ from datetime import datetime
 from config.base import AppSettings
 from eulen.accounts.pricing.catalog import ModelKind, PriceCatalog, UnpricedModelError
 from eulen.accounts.pricing.meter import Meter
-from eulen.accounts.pricing.routes import reranker_key
+from eulen.accounts.pricing.routes import gateway_models, reranker_key
 
 
 class UnpricedConfigurationError(RuntimeError):
@@ -37,11 +37,13 @@ class UnpricedConfigurationError(RuntimeError):
 
 
 def meter_for(settings: AppSettings, catalog: PriceCatalog) -> Meter:
-    """The deployment's meter: its provider and tier over `catalog`."""
+    """The deployment's meter: its two accounts and its tier over `catalog`."""
     return Meter(
         catalog,
         provider=settings.inference_provider,
         service_tier=settings.inference_service_tier,
+        providers=gateway_models(settings),
+        gateway=settings.model_gateway_provider,
     )
 
 
@@ -62,7 +64,7 @@ def configuration_problems(settings: AppSettings, catalog: PriceCatalog, at: dat
             price = meter.model_price(model, at)
         except UnpricedModelError:
             problems.append(
-                f"{variable}={model} ({settings.inference_provider}, "
+                f"{variable}={model} ({meter.provider_for(model)}, "
                 f"{settings.inference_service_tier})"
             )
             continue
@@ -72,8 +74,8 @@ def configuration_problems(settings: AppSettings, catalog: PriceCatalog, at: dat
             )
     reranker = reranker_key(settings)
     if reranker is not None:
-        # The rerank route is its own contract, so its key names its own provider
-        # (`eulen.accounts.pricing.routes`) rather than the inference account's.
+        # Hosted on the gateway, so its key names the gateway's provider
+        # (`eulen.accounts.pricing.routes`).
         try:
             priced = catalog.model_price(reranker, at)
         except UnpricedModelError:

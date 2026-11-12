@@ -389,11 +389,11 @@ async def test_a_session_runs_at_the_setting_its_hold_was_sized_for(world: World
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
         assert user is not None
-        user.council_reasoning_default = type(user.council_reasoning_default).HIGH
+        user.council_reasoning_default = "max"
 
     await council.execute(session_id, _collaborators(world))
 
-    efforts = {request.effort.value for request in world.client.requests}
+    efforts = {request.effort for request in world.client.requests}
     assert efforts == {stored}
 
 

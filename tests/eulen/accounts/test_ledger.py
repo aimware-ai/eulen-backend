@@ -25,7 +25,6 @@ from eulen.accounts.ledger import (
 )
 from eulen.accounts.metering import (
     ACTION_POOL,
-    MESSAGE_DIAL,
     AbsorbedCause,
     Action,
     Attribution,
@@ -33,7 +32,7 @@ from eulen.accounts.metering import (
     LineKind,
     Pool,
 )
-from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.models import User
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.data.engine import Database
 
@@ -56,7 +55,7 @@ async def _hold(
     user_id: uuid.UUID,
     amount: str,
     *,
-    action: Action = Action.MEDIUM_REASONING_MESSAGE,
+    action: Action = Action.REASONING_MESSAGE,
 ) -> ledger.Reservation:
     """An action's hold in the state its bucket debit leaves it, which these tests start from.
 
@@ -114,12 +113,27 @@ def test_every_action_draws_exactly_one_pool_and_only_web_search_the_quota() -> 
     }
 
 
-def test_each_dial_is_its_own_message_action() -> None:
-    assert MESSAGE_DIAL == {
-        Action.LOW_REASONING_MESSAGE: ReasoningTemperature.LOW,
-        Action.MEDIUM_REASONING_MESSAGE: ReasoningTemperature.MEDIUM,
-        Action.HIGH_REASONING_MESSAGE: ReasoningTemperature.HIGH,
-    }
+def test_one_message_action_covers_every_reasoning_level() -> None:
+    """The level is a column on the ledger line, not part of the action (founder,
+    2026-11-07), so a model with other levels is not a migration."""
+    assert [action for action in Action if action.value.endswith("_message")] == [
+        Action.REASONING_MESSAGE
+    ]
+    line = Line(
+        reservation_id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        step_key="s",
+        kind=LineKind.MODEL_CALL,
+        attribution=Attribution.STUDENT,
+        cause=None,
+        purpose=Purpose.CHAT.value,
+        price_version="v",
+        usd=Decimal(0),
+        credits=Decimal(0),
+        occurred_at=datetime.now(UTC),
+        reasoning_level="max",
+    )
+    assert line.row()["reasoning_level"] == "max"
 
 
 def test_post_turn_work_is_auxiliary_work() -> None:
@@ -131,7 +145,7 @@ def test_a_platform_line_names_its_cause_and_only_a_platform_line_does() -> None
     reservation = ledger.Reservation(
         id=uuid.uuid4(),
         user_id=uuid.uuid4(),
-        action=Action.LOW_REASONING_MESSAGE,
+        action=Action.REASONING_MESSAGE,
         pool=Pool.GENERAL,
         credits=Decimal(3),
         from_overage=False,

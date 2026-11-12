@@ -28,7 +28,7 @@ from eulen.accounts.events.activity import Activity
 from eulen.accounts.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
 from tools import evidence, ledger, load_test, prefix_cache, spend
 
-CHAT_MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
+CHAT_MODEL = "deepseek-flash"
 """The catalogued chat model, which every tool's spend is priced as."""
 
 
@@ -85,7 +85,7 @@ async def test_the_recorder_prices_from_the_catalog_the_ledger_uses() -> None:
     await recorder.record(usage)
 
     price = default_catalog().model_price(
-        ModelKey(provider="deepinfra", model=CHAT_MODEL, service_tier="standard"),
+        ModelKey(provider="deepseek", model=CHAT_MODEL, service_tier="standard"),
         datetime.now(UTC),
     )
     assert recorder.cost_usd == price.cost_usd(
@@ -102,10 +102,10 @@ async def test_a_token_call_with_no_model_to_price_it_as_is_refused() -> None:
 
 
 def test_cached_input_is_catalogued_below_uncached() -> None:
-    """§33.1 item 4's pricing half, settled 2026-09-10 from DeepInfra's own API: cached
-    input is billed at $0.015 against $0.06."""
+    """§33.1 item 4's pricing half, from DeepSeek's published pricing: cached input is
+    billed at $0.006 against $0.30 (`eval/launch/deepseek_pricing.json`)."""
     price = default_catalog().model_price(
-        ModelKey(provider="deepinfra", model=CHAT_MODEL, service_tier="standard"),
+        ModelKey(provider="deepseek", model=CHAT_MODEL, service_tier="standard"),
         datetime.now(UTC),
     )
 
@@ -210,7 +210,7 @@ def test_the_cached_share_is_the_multiplier_a_rate_would_apply_to() -> None:
 
 def _price(cached: str | None) -> ModelPrice:
     return ModelPrice(
-        key=ModelKey(provider="deepinfra", model="m", service_tier="standard"),
+        key=ModelKey(provider="deepseek", model="m", service_tier="standard"),
         kind=ModelKind.CHAT,
         effective_from=datetime(2026, 1, 1, tzinfo=UTC),
         input_per_million=Decimal("0.06"),
@@ -224,8 +224,8 @@ def _price(cached: str | None) -> ModelPrice:
 
 
 def test_cached_input_is_costed_at_its_own_rate() -> None:
-    """§33.1 item 4's pricing half. DeepInfra bills cached input at $0.015 against $0.06,
-    so a million cached tokens is a quarter the cost of a million uncached ones."""
+    """§33.1 item 4's pricing half. At a cached rate of $0.015 against $0.06, a million
+    cached tokens is a quarter the cost of a million uncached ones."""
     measurement = prefix_cache.Measurement(
         label="council_trailing_role",
         calls=3,

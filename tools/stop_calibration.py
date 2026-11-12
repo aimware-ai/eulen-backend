@@ -75,8 +75,12 @@ BATCH_SIZES: Final = (1, 2)
 PREMATURE_TOLERANCE_DENOMINATOR: Final = 400
 """At most one premature stop in this many runs (0.25%)."""
 
-_PRICE_INSTANT: Final = datetime(2026, 10, 13, tzinfo=UTC)
-"""The instant every rate is read at, so a price change never silently reprices the record."""
+_PRICE_INSTANT: Final = datetime(2026, 11, 7, tzinfo=UTC)
+"""The instant every rate is read at, so a price change never silently reprices the record.
+
+Moved from 2026-10-13 to 2026-11-07 when the served model changed (the previous provider's
+retirement): the record's one priced figure, the input rate, is the served model's at that
+instant. Every threshold derives from the evidence alone and did not move."""
 
 RESOLVABLE_RUNS: Final = PREMATURE_TOLERANCE_DENOMINATOR
 """How many runs a scenario needs before its premature rate is a rate rather than a count.
@@ -1144,7 +1148,7 @@ def _input_rate(serving: Mapping[str, str]) -> Decimal | None:
     try:
         price = pricing.default_catalog().model_price(
             pricing.ModelKey(
-                provider=serving.get("INFERENCE_PROVIDER", "deepinfra"),
+                provider=serving.get("INFERENCE_PROVIDER", "deepseek"),
                 model=model,
                 service_tier=serving.get("INFERENCE_SERVICE_TIER", "standard"),
             ),

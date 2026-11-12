@@ -104,7 +104,7 @@ This is deliberately **a modular monolith, not a service mesh**. The eleven func
      │ ARQ async jobs   │  │ due-work dispatch │        │ parse / OCR / embed      │
      └──────────────────┘  └───────────────────┘        └──────────────────────────┘
               │
-              ├──▶ DeepInfra (DeepSeek-V4-Flash-0731)      ├──▶ Web-search API
+              ├──▶ DeepSeek (deepseek-flash) + gateway    ├──▶ Web-search API
               ├──▶ Firecrawl (hosted)                      ├──▶ Crossref / DOAJ / PubMed / arXiv
               ├──▶ Stripe
               └──▶ Track A webhook receiver (signed, one-way)
@@ -133,7 +133,7 @@ This is the single most important control flow in the product; most other sectio
 7.  Admission control                         §20 — priority class by tier; a genuine queued
                                               state is emitted on the stream if capacity is
                                               unavailable, with no ETA, ever
-8.  Generate                                  §9 — streamed from DeepInfra; chunks written to
+8.  Generate                                  §9 — streamed from DeepSeek; chunks written to
                                               a Redis stream so the client can reattach
 9.  Enforce citations                         §10.12 — every quoted span verified to be a
                                               literal substring of its cited chunk before the
@@ -167,8 +167,8 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Cache / queues / buckets / streams | **Redis** (Railway service on the private network, `redis://` to a `*.railway.internal` host; TLS `rediss://` for any other provider) | [ARCHITECTURE — §32.6, amended 2026-10-06] |
 | Background jobs | **ARQ** (asyncio-native, Redis-backed) | [ARCHITECTURE — §32.7] |
 | Scheduling | **Postgres-backed durable schedule table** + dispatcher; never cron | [ARCHITECTURE — §32.8] |
-| Inference provider / model | **DeepInfra** serving **DeepSeek-V4-Flash-0731** | [DECIDED — §4.2.1] |
-| Inference client | **`openai`** SDK against DeepInfra, under a thin Eulen-owned serialization layer | [EVIDENCE + ARCHITECTURE — §32.9] |
+| Inference provider / model | **DeepSeek** serving **`deepseek-flash`** (chat); every other model through the **model gateway** (OpenRouter) | [DECIDED — founder, 2026-11-07, §32.103] |
+| Inference client | **`openai`** SDK against DeepSeek and the gateway, under a thin Eulen-owned serialization layer | [EVIDENCE + ARCHITECTURE — §32.9] |
 | Context ceiling | **256K tokens**, one shared budget | [DECIDED — §4.2.3] |
 | Structured LLM output | **`instructor`** + **`json-repair`**, Pydantic-validated | [ARCHITECTURE — §32.10] |
 | Research-paper retrieval | **OpenAlex, DOAJ, Crossref, PubMed/PMC, arXiv, Springer** — free/open-access only; Elicit removed as a candidate 2026-09-18 (§10.8) | [DECIDED — §4.4.1, §4.4.2] |
@@ -221,7 +221,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','teacher') null`, `display_name null`, `residence null`, `university_id null`, `major_id null`, `context_changed_at timestamptz null` (when `university_id` or `major_id` last changed to a different entity; read only by the memory extraction job, §11.7), `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `timezone null`, `deleted_at null` |
 | `user_identities` | Maps an external identity onto a Eulen account; one account may hold several | `user_id`, `provider`, `provider_subject`, `linked_at` — unique on `(provider, provider_subject)` |
 | `universities`, `majors` | Normalised reference entities; free-text onboarding input resolves to one, or is stored unresolved | `id`, `canonical_name_en`, `canonical_name_ar`, `country`, `aliases text[]` |
-| `subscriptions` | Current plan state | `user_id`, `tier enum('idle','mach','escape')`, `billing_interval enum('month','year') null`, `status enum('active','past_due','paused','institutional')`, `stripe_customer_id null`, `stripe_subscription_id null`, `institution_seat_id null`, `current_period_end null` |
+| `subscriptions` | Current plan state | `user_id`, `tier enum('idle','plus','pro','max')`, `billing_interval enum('month','year') null`, `status enum('active','past_due','paused','institutional')`, `stripe_customer_id null`, `stripe_subscription_id null`, `institution_seat_id null`, `current_period_end null` |
 | `entitlement_snapshots` | Append-only record of every tier transition, so §19.5's pause/resume is auditable | `user_id`, `from_tier`, `to_tier`, `reason`, `at` |
 | `institutions`, `institution_seats` | Institutional licensing (§19.6) | institution: `status enum('active','lapsed')` (set only by an operator, §32.101), `stripe_customer_id null` (unique); seat: `id`, `institution_id`, `activation_key_hash`, `redeemed_by_user_id null`, `redeemed_at null`, `status`, `paid_through` (the seat's own term end, which is when a redeemed seat stops — §32.101), `notice_raised_for null` |
 | `institution_events` | Append-only history of an institution: every provisioning, lapse and renewal an operator made, with who acted and the evidence they relied on, and every Stripe report on the institution's own invoice (§32.101) | `institution_id`, `kind`, `from_status null`, `to_status`, `paid_through null`, `actor null`, `evidence null`, `stripe_event_id null` (unique), `stripe_invoice_id null`, `at` |
@@ -342,7 +342,7 @@ Institutional email addresses are accepted through **generic pattern matching**,
 
 Implementation is a two-stage check at signup: (a) a maintained disposable-domain blocklist, refreshed by a scheduled job; (b) a structural heuristic for institutional-looking domains (`*.edu`, `*.edu.*`, `*.ac.*`, and comparable national patterns). Neither result blocks registration — a disposable-domain hit is an abuse signal (§6.3), not a hard rejection, because the pattern list is imperfect and a false positive would lock out a real student. **[DERIVED + ARCHITECTURE — §32.16]**
 
-**There is no student-verification discount and no verified-student tier.** Pricing is flat across Idle/Mach/Escape regardless of email status. **[DECIDED — §4.9.5]**
+**There is no student-verification discount and no verified-student tier.** Pricing is flat across Idle/Plus/Pro regardless of email status. **[DECIDED — §4.9.5]**
 
 ### 5.2 Identity provider
 
@@ -650,7 +650,7 @@ Budgeting uses the provider's own tokenizer semantics, and the assembler's estim
 
 ### 9.1 Provider and model
 
-**DeepInfra serving DeepSeek-V4-Flash-0731**, a fixed architectural commitment. **[DECIDED — §4.2.1]** Observed pricing: **$0.06 / M input tokens** (corrected from $0.08 on 2026-09-10; `catalog.toml`), $0.18 / M output tokens, 97.43% measured uptime (OpenRouter telemetry, 2026-08-19). **[EVIDENCE — `INFERENCE_PROVIDER_COMPARISON.md` §2.3]**
+**DeepSeek serving `deepseek-flash`** for chat, and **every other model through the model gateway** (OpenRouter: embeddings, transcription, page embeddings, reranking). **[DECIDED — founder, 2026-11-07, §32.103]**, replacing §4.2.1's earlier pairing of DeepInfra serving DeepSeek-V4-Flash-0731. Catalogued at DeepSeek's **peak** rates: **$0.30 / M input**, $0.006 / M cached input, **$1.20 / M output** (`eval/launch/deepseek_pricing.json`). Nothing about the served route has been measured live yet; the figures the sections below quote from 2026-08 to 2026-11 were measured on the previous provider and say so.
 
 **The model identifier and the provider endpoint are configuration, never hardcoded.** This is retained as ordinary vendor flexibility, exactly as `economics/` retains a provider-switching mechanism — not because a switch is planned. **[DECIDED — §4.2.1; `INFERENCE_PROVIDER_COMPARISON.md` §4.2, point 5]**
 
@@ -670,7 +670,7 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 | **`reasoning_content` is passed back on every reasoning-carrying turn.** | Reasoning continuity breaks silently. |
 | **Tool results are `role: 'tool'` wire messages**, never folded into user turns. | Tool-call semantics degrade. |
 | **`stream_options.include_usage: true` is always on**, and `usage` precedes `finish`. | No settle-time token counts, so §18.6's reconciliation and §25.2's ledger have nothing to reconcile against. |
-| **Reasoning effort is one of `none \| minimal \| low \| medium \| high \| xhigh \| max`** on the wire — verified against the served route, which rejects anything else with a `422` **before** the balance check. | See §9.5 for the mapping — it is not symmetric with Eulen's user-facing dial, and assuming symmetry is a real bug. An earlier reading of this document recorded the vocabulary as `off \| low \| high \| max` from DeepSeek's published integration; the served route accepts neither `off` nor that set. **[EVIDENCE — measured against `deepseek-ai/DeepSeek-V4-Flash-0731` on DeepInfra, 2026-08-25]** |
+| **The reasoning levels are the ones the served model declares** — DeepSeek's `/models` lists `low`, `high` and `max` under `effort.supported_levels`; `none` switches thinking off. It also accepts `medium` and `xhigh` and silently runs them as `high`, so Eulen never sends either. | See §9.5: the levels are configuration (`INFERENCE_REASONING_LEVELS`), checked against the served model at readiness, never aliased. **[EVIDENCE — DeepSeek's documented model list, `eval/launch/deepseek_pricing.json`, 2026-11-07; not yet measured live]** |
 | **Every request carries a `purpose` tag and a distinguishing transport header.** | Internal traffic becomes inseparable from user-visible generation in the cost ledger, and the credit model has no verification mechanism (§25.2). |
 | **Credentials resolve per request from a reference, never a literal**, are format-checked, and errors name the failing entry point and never the key. | §21.1's key-exposure requirement. |
 | **Capability checks precede any credential, attachment or network I/O.** | Wasted spend and confusing errors on a rejected request. |
@@ -726,37 +726,30 @@ Two rules attach to this and both are architectural, not conventional:
 
 ### 9.5 Reasoning temperature
 
-Eulen exposes a user-facing **Low / Medium / High** control, persisted as a per-user default and carried across sessions. **[DECIDED — §4.2.4]**
+Eulen exposes a user-facing reasoning control, persisted as a per-user default and carried across sessions. **[DECIDED — §4.2.4]** §4.2.4 names it Low / Medium / High; since 2026-11-07 its levels are the ones the served model offers (below, §32.103).
 
 **The hard constraint:** changing this setting must **never** disable, remove, or degrade any surrounding tool or infrastructure — web search, memory, attachments. It adjusts reasoning intensity and response weighting, nothing else. It is wired as an isolated parameter to the inference layer, **architecturally decoupled from every tool-availability flag**, so a future engineer cannot accidentally couple "High reasoning" to "web search enabled." **[DECIDED — §4.2.4]**
 
 Enforcement is structural, not documentary: the tool-selection function's signature **does not receive the reasoning parameter at all**, and a test asserts that the set of tools offered for a given turn is identical across all three settings holding every other input fixed. **[DERIVED + ARCHITECTURE — §32.33]**
 
-**Mapping to the wire — the ladder sits one step above its own names.** The served route's vocabulary is `none | minimal | low | medium | high | xhigh | max`. Eulen has **four rungs**: the three the dial exposes, plus one internal rung beneath them. Every rung maps to the wire state **one step above** the state of the same name:
+**The levels are the served model's, not a fixed Eulen ladder. [DECIDED — founder, 2026-11-07, §32.103]** A student chooses among exactly the reasoning levels the served model offers, and each goes on the wire under its own name — no aliasing, no step-up mapping. They are configuration (`INFERENCE_REASONING_LEVELS`, with `INFERENCE_DEFAULT_REASONING_LEVEL` and `INFERENCE_INTERNAL_REASONING_LEVEL`), and readiness checks every configured level against the served model's `/models` entry (`effort.supported_levels`), failing by name where one is not served. For `deepseek-flash`:
 
-| Eulen rung | Wire effort | Exposed to users? | Rationale |
+| Level | On the wire | Exposed to users? | Output cap |
 |---|---|---|---|
-| *(internal rung)* | `low` | **No** | Used by internal `purpose` classes only — router, memory lifecycle, title generation. It is the rung below the cheapest a student can select, which is what "reasoning is waste on a classifier" buys once `none` is excluded |
-| Low | `medium` | Yes | One step above its namesake, like every other rung |
-| Medium | `high` | Yes | " |
-| High | `max` | Yes | The ceiling maps to the ceiling |
+| `none` | thinking off | Yes | 16,000 |
+| `low` | `low` | Yes; also the **internal level** for router, memory lifecycle and titles | 16,000 |
+| `high` | `high` | Yes — **the default** | 96,000 |
+| `max` | `max` | Yes — the plan ceiling's top level (Idle is offered every level but the highest) | 128,000 |
 
-**Eulen never sends `none`, and has no user-facing level meaning "do not think"** — not under that name, under "off", or under any equivalent. **[DECIDED — founder, 2026-08-25]**
+`medium` and `xhigh` are accepted by the route and silently run as `high`; they are not levels, because offering a name that behaves as another is the aliasing this rule rules out. When the served model changes, the configured levels change with it, and a student's saved level that the new model does not offer falls back to the default. The 2026-08-25 rule that Eulen never sends `none` is superseded by the same decision: `none` is a level a student can pick.
 
-Two consequences follow from the shift, and both are why it is a shift rather than four separate choices:
+**Measured 2026-09-20 on the previous provider, under the ladder §32.103 replaced, and one premise of that ladder's shift is not what it was assumed to be.** `eval/thinking/` ran 504 real academic turns through the production turn path at every effort the route accepts. Paired on the same task, the route's seven values are **three behaviours**, not seven: `minimal`, `low` and `medium` are statistically indistinguishable from one another in reasoning tokens (every pairwise p > 0.19), and the one decisive step is `medium` → `high`, worth **+2,832 reasoning tokens** (p = 4.6e-08). So the ladder keeps three distinct behaviours rather than four: the internal rung (`low`) and a student's Low (`medium`) are the same behaviour. The offset's *other* justification stands — `none` is never sent, and the internal rung is never dearer than a student's cheapest — and no rung moved. **[EVIDENCE — `eval/thinking/REPORT.md` §2]**
 
-- **Aligning the names would collapse the ladder.** If Low mapped to `low`, a student's cheapest paid turn would run at the same setting as an internal classifier, and the internal rung would have nowhere left to go but `none` — the one state the product does not want at all.
-- **The internal rung stays strictly cheaper than anything a student selects**, which is what keeps a turn's auxiliary calls a small share of what it is charged (§18.6).
-
-`minimal` and `xhigh` are real states on the route that sit between Eulen's rungs; they are unused, deliberately, so that four rungs mean four distinct behaviours.
-
-**Measured 2026-09-20, and one premise of the shift is not what it was assumed to be.** `eval/thinking/` ran 504 real academic turns through the production turn path at every effort the route accepts. Paired on the same task, the route's seven values are **three behaviours**, not seven: `minimal`, `low` and `medium` are statistically indistinguishable from one another in reasoning tokens (every pairwise p > 0.19), and the one decisive step is `medium` → `high`, worth **+2,832 reasoning tokens** (p = 4.6e-08). So the ladder keeps three distinct behaviours rather than four: the internal rung (`low`) and a student's Low (`medium`) are the same behaviour. The offset's *other* justification stands — `none` is never sent, and the internal rung is never dearer than a student's cheapest — and no rung moved. **[EVIDENCE — `eval/thinking/REPORT.md` §2]**
-
-**Quality did not separate the rungs, and the default stands.** No arm differed materially from any other on a preregistered rubric judged by three independent sources; the reliability gate failed on English (α = 0.392 against a 0.40 floor) so no winner is declared, and the decision rule's provisional pick did not replicate on a held-out split. `DEFAULT_REASONING_TEMPERATURE` **stays `MEDIUM`**. **[DECIDED — founder, 2026-09-20; `eval/thinking/REPORT.md` §8]** What the run did change is what surrounds the dial: six defects, four fixed, and both provider timeouts resized from the measured latency distribution at this default.
+**Quality did not separate the rungs, and the default stood** — its wire effort, `high`, is the default level today. No arm differed materially from any other on a preregistered rubric judged by three independent sources; the reliability gate failed on English (α = 0.392 against a 0.40 floor) so no winner is declared, and the decision rule's provisional pick did not replicate on a held-out split. `DEFAULT_REASONING_TEMPERATURE` **stays `MEDIUM`**. **[DECIDED — founder, 2026-09-20; `eval/thinking/REPORT.md` §8]** What the run did change is what surrounds the dial: six defects, four fixed, and both provider timeouts resized from the measured latency distribution at this default.
 
 **[ARCHITECTURE — §32.34]**
 
-**Tier gate.** Idle gets Low/Medium; Mach and Escape get the full range; Escape additionally gets prioritized compute (§20.2). On Idle, High is **visible but locked**, not hidden — the API returns the option with an entitlement flag, and the server refuses the parameter if sent. **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.5]**
+**Tier gate.** Idle gets Low/Medium; Plus and Pro get the full range; Pro additionally gets prioritized compute (§20.2). On Idle, High is **visible but locked**, not hidden — the API returns the option with an entitlement flag, and the server refuses the parameter if sent. **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.5]**
 
 **Council carries its own, independent dial** (§13.4). It is a separate stored preference, settable differently from the Chat default. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6]**
 
@@ -764,7 +757,7 @@ Two consequences follow from the shift, and both are why it is a shift rather th
 
 At least four subsystems need reliable structured output from a model that cannot be fine-tuned: the grounding-need router (§10.2), the Deep Research escalation threshold (§12.2), the memory ADD/UPDATE/DELETE/NOOP judge (§11.3), and Council's cross-review pass (§13.3).
 
-**Stack: `instructor` + `json-repair`, validating into Pydantic models.** A verified failure mode must be handled and must be reproduced before the stack is trusted: **some LiteLLM/OpenAI-compatible routes, DeepSeek included, reject `response_format={"type":"json_schema"}` outright at request time.** The documented working fallback is a single retry in JSON-object mode with the schema inlined into the instructions, then local Pydantic validation. **`instructor`'s own mode selection must be verified against the real DeepInfra endpoint before being relied on** rather than assumed to handle this silently. **[EVIDENCE + ARCHITECTURE — synthesis §2.14; §32.10]**
+**Stack: `instructor` + `json-repair`, validating into Pydantic models.** A verified failure mode must be handled and must be reproduced before the stack is trusted: **some LiteLLM/OpenAI-compatible routes, DeepSeek included, reject `response_format={"type":"json_schema"}` outright at request time.** The documented working fallback is a single retry in JSON-object mode with the schema inlined into the instructions, then local Pydantic validation. **`instructor`'s own mode selection must be verified against the real served endpoint before being relied on** rather than assumed to handle this silently. **[EVIDENCE + ARCHITECTURE — synthesis §2.14; §32.10]**
 
 **Measured, 2026-08-25: this route does *not* reject `json_schema`.** Native mode is accepted and returns a valid instance, so the fallback does not fire in ordinary operation (`tests/eulen/inference/test_live_provider.py` reports which path answered). It stays in place as insurance rather than as the expected path: the failure is documented for OpenAI-compatible routes generally, the route can change under Eulen without notice, and the retry costs nothing while it is not needed. **One consequence worth stating:** the fallback is therefore exercised in CI against recorded fixtures rather than by live traffic, so it is only as correct as those fixtures keep it.
 
@@ -1451,18 +1444,18 @@ A **hard batch ceiling and a hard credit ceiling** bound every run regardless of
 | Tier | Deep Research |
 |---|---|
 | Idle | **Not included.** The auto-suggested prompt never fires; the manual button is **visible but locked** (a capability other tiers rely on must not make the composer's layout tier-dependent). |
-| Mach | **Limited**: one run per rolling 5 days |
-| Escape | **Full** allowance |
+| Plus | **Limited**: one run per rolling 5 days |
+| Pro | **Full** allowance |
 
 **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §6.3, §10.2]**
 
-**The Mach/Escape split is economically necessary, not a tier convention.** Simulated under heavy usage, unrestricted Deep Research on Mach costs roughly **21 percentage points of gross margin** (75.3% with, 96.6% without), which would push Mach materially below its 75% target. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
+**The Plus/Pro split is economically necessary, not a tier convention.** Simulated under heavy usage, unrestricted Deep Research on Plus costs roughly **21 percentage points of gross margin** (75.3% with, 96.6% without), which would push Plus materially below its 75% target. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
 
 **"Limited" is one run per rolling 5 days** (`deep_research_mach_run_cap_per_5d`), counted before the general pool's own admission check, which a run must also pass. **[DECIDED — founder, 2026-09-27; closes §33.2 item 2]** **A run that failed does not count** — a report Eulen could not deliver must not burn the student's single slot — and the count is read under the account lock `start` takes, so two concurrent starts cannot both find room for the one run. **[DECIDED — founder, 2026-10-13]**
 
 ### 12.5 Cost shape
 
-**A run is charged exactly what it costs, step by step — it carries no weight.** Every call it makes — the plan, each research round, the report's synthesis — is priced at the catalogue's rate for the model that served it and written as a ledger line (§18.6). **The report is paid for first**: the opening hold covers the plan, the first research round, and the synthesis at its hard bound, which stays held for the whole run. Every later round is held just before it runs, at its own hard bound. When the student's windows cannot hold another round, the research stops there and the run proceeds straight to its report — a run always delivers what it researched, and it is never left holding more than one round beyond its report. **[DECIDED — founder, 2026-09-27; `eulen/agent/deep_research.py`]**
+**A run is charged exactly what it costs, step by step — it carries no weight.** Every call it makes — the plan, each research round, the report's synthesis — is priced at the catalogue's rate for the model that served it and written as a ledger line (§18.6). **The report is paid for first**: the opening hold covers the plan, the first research round, and the synthesis, each as predicted (§32.108), and the synthesis stays held for the whole run. Every later round is held just before it runs, as predicted. When the student's windows cannot hold another round, the research stops there and the run proceeds straight to its report — a run always delivers what it researched, and it is never left holding more than one round beyond its report. **[DECIDED — founder, 2026-09-27; predictions in place of hard bounds, founder, 2026-11-09; `eulen/agent/deep_research.py`]**
 
 The pre-2026-09-27 figure of ≈663 credits was a weight derived from an external seat's price (`$49/month ÷ an assumed 100 calls`), and that basis ended with Elicit's removal (§33.2 item 1). Nothing replaces it: what a run costs is now a measurement of every run rather than an estimate of any.
 
@@ -1474,7 +1467,7 @@ Deep Research debits the **same general credit pool** as everything else, not a 
 
 ### 13.1 What it is
 
-An **independent, top-level surface** — not a mode inside Chat and not a behaviour folded into High reasoning. **Escape-exclusive.** Where Chat is Eulen answering directly, Council is Eulen answering by first deliberating with itself. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.7, §7.6]**
+An **independent, top-level surface** — not a mode inside Chat and not a behaviour folded into High reasoning. **Pro-exclusive.** Where Chat is Eulen answering directly, Council is Eulen answering by first deliberating with itself. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.7, §7.6]**
 
 ### 13.2 Mechanism
 
@@ -1493,9 +1486,9 @@ Persistence: `council_sessions` (one per question) and `council_takes` (one row 
 
 ### 13.3 The prefix-cache rule — the single largest cost lever on this surface
 
-**Council panelists must not differ by system prompt.** The obvious implementation — a different system prompt per panelist — makes every panelist pay full uncached input price on the shared question, because the divergence sits *before* the shared content. **Each panelist's role is given as a trailing message instead**, letting N−1 panelists hit a warm prefix cache. Council is both Escape-exclusive and the most token-hungry surface in the product, so this is potentially a large fraction of its input-token cost. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
+**Council panelists must not differ by system prompt.** The obvious implementation — a different system prompt per panelist — makes every panelist pay full uncached input price on the shared question, because the divergence sits *before* the shared content. **Each panelist's role is given as a trailing message instead**, letting N−1 panelists hit a warm prefix cache. Council is both Pro-exclusive and the most token-hungry surface in the product, so this is potentially a large fraction of its input-token cost. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
 
-This must be **measured on the actual DeepInfra route** before being assumed; the measurement is listed in §33 as a pre-launch experiment, not as an unknown blocking design.
+This must be **measured on the actual served route** before being assumed; the measurement is listed in §33 as a pre-launch experiment, not as an unknown blocking design.
 
 Cross-review calls follow the same append-never-prepend rule (§9.4) and are `purpose = council_review`.
 
@@ -1505,15 +1498,15 @@ Council has **its own Low/Medium/High dial, independent of the Chat dial** — a
 
 ### 13.5 Tier gate and quota
 
-**Escape-exclusive**, and Council draws against the **same general usage pool** as everything else, not a dedicated allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6, §10.2]**
+**Pro-exclusive**, and Council draws against the **same general usage pool** as everything else, not a dedicated allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6, §10.2]**
 
-Its Escape-exclusivity is **confirmed to be a product/positioning choice, not an economic necessity** — simulated margin impact is negligible (within ±0.1 percentage points) on both Mach and Escape. That is worth recording precisely so it is never later defended on cost grounds it does not have. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
+Its Pro-exclusivity is **confirmed to be a product/positioning choice, not an economic necessity** — simulated margin impact is negligible (within ±0.1 percentage points) on both Plus and Pro. That is worth recording precisely so it is never later defended on cost grounds it does not have. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
 
 **A deliberation is a durable, resumable, cancellable job, by the rules of §12.3.** It takes the same fenced lease, stores each take and review the moment it completes (`council_takes.position` gives a panelist's call its identity and the deliberation a stable order, and makes a resumed call idempotent), and a retried or recovered job makes only the calls it still owes. The calls of a stage run in a task group, so one failing cancels its siblings instead of leaving them spending after the session was released. It runs at the reasoning setting its hold was sized for (stored on the session), not at whatever the student's dial reads when a worker gets to it. `POST /v1/council/sessions/{id}/cancel` and `GET /v1/council/sessions/{id}/stream` behave as their Deep Research counterparts; "your session is ready" is raised on completion only. **[ARCHITECTURE — 2026-10-13; `eulen/agent/council.py`]**
 
 **A deliberation is watched unfolding, not polled.** Each stage's completion is announced on §7.5's per-student channel as it happens — the stage and the session, never what the stage produced, which stays where it is read from (`GET /v1/council/sessions/{id}`) — so a client following §7.5's one authenticated stream receives the deliberation as it builds. `GET /v1/council/sessions` lists a student's own sessions newest first, cursor-paginated over `(created_at, id)` and returned as metadata only, so a past deliberation can be found again; it is deliberately **not** gated on the Council entitlement, for §19.5's reason — the gate is on *starting* a deliberation, and a downgraded student's access being dormant never hides their own record from them — which is also why its empty state is an empty list rather than a refusal. **[ARCHITECTURE — 2026-10-16; `eulen/agent/council.py`, `eulen/agent/router.py`]**
 
-**One hold for the whole session, at every call's hard bound; an exact charge at the end.** A Council session holds its panelists' takes at their prompts' bounds, each review at the other takes' output caps, and the synthesis at every call's cap — all of it before the first call — and is charged the exact catalogued cost of the calls it made (§18.5, §18.6). The panelist count is `council_panelist_count` (4), and the same setting sizes both the hold and the economics simulator, so the two cannot diverge. **[DECIDED — founder, 2026-09-27; `eulen/agent/council.py`]**
+**One hold for the whole session, as predicted; an exact charge at the end.** A Council session holds the 95th percentile of what whole sessions have measurably cost, plus what a longer question or conversation adds to every call, all of it before the first call. A level no session was measured at is built from its takes, reviews and synthesis instead. Each call is cleared at its own worst case as it leaves (§32.108), and the session is charged the exact catalogued cost of the calls it made (§18.5, §18.6). The panelist count is `council_panelist_count` (4), and the same setting sizes both the hold and the economics simulator, so the two cannot diverge. **[DECIDED — founder, 2026-09-27; predictions in place of hard bounds, founder, 2026-11-09; `eulen/agent/council.py`]**
 
 ---
 
@@ -1521,7 +1514,7 @@ Its Escape-exclusivity is **confirmed to be a product/positioning choice, not an
 
 ### 14.1 Scope
 
-All three shapes are in scope as genuinely distinct capabilities under one "agent tasks" umbrella, **Escape-tier**. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.4; `AIMWARE_CONCEPT.md` §4.9.2]**
+All three shapes are in scope as genuinely distinct capabilities under one "agent tasks" umbrella, **Pro-tier**. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.4; `AIMWARE_CONCEPT.md` §4.9.2]**
 
 1. **Recurring monitoring** — a standing instruction that runs on a schedule and pushes a result *when there is something worth surfacing*. **Silence is the default; a result is the exception** — never a "nothing new" notification.
 2. **Deadline/exam-driven prep** — the student sets a date; Eulen proactively assembles material, practice questions or a study plan building toward it, with visible progress.
@@ -1596,7 +1589,7 @@ Plus **hidden, non-model-facing budgets** on web-search result count, query coun
 
 ### 14.5 Tier gate and downgrade
 
-Escape only. On downgrade or payment failure, scheduled tasks go **dormant, not deleted**, and resume exactly where they were on re-upgrade (§19.5). A dormant task's `next_run_at` is preserved; the dispatcher skips tasks whose owner lacks the entitlement, re-evaluated at dispatch time rather than cached. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
+Pro only. On downgrade or payment failure, scheduled tasks go **dormant, not deleted**, and resume exactly where they were on re-upgrade (§19.5). A dormant task's `next_run_at` is preserved; the dispatcher skips tasks whose owner lacks the entitlement, re-evaluated at dispatch time rather than cached. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
 
 **A finite schedule is frozen while dormant; an unbounded one advances** (founder decision 2026-10-13). An unbounded recurrence loses nothing when a dormant tick is skipped, but a one-shot deadline or a rule bounded by `COUNT`, `UNTIL` or the task's own deadline (`scheduling.is_finite`) would lose an occurrence it can never get back. Such an occurrence is kept unstarted and re-checked every `scheduled_task_dormant_recheck_minutes` (30), so a re-upgrade runs it soon after the student returns (`tasks._freeze`).
 
@@ -1613,8 +1606,8 @@ A reusable, named instruction bundle that customizes how Eulen approaches a recu
 | Provenance | Tier | Creation |
 |---|---|---|
 | **Platform-provided** | Idle+ | A small curated library Aimware ships and maintains |
-| **Agent-created** | Mach+ | Eulen notices a repeated pattern and **offers** to save it — never created silently |
-| **User-created** | Escape | The student authors a fully custom skill from scratch |
+| **Agent-created** | Plus+ | Eulen notices a repeated pattern and **offers** to save it — never created silently |
+| **User-created** | Pro | The student authors a fully custom skill from scratch |
 
 Skills are invoked identically regardless of provenance — the tier distinction is about **who can make one**, not a different interaction model. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
 
@@ -1666,7 +1659,7 @@ Library items are `corpus_documents` of kind `user_upload` or `paper`, so a Libr
 
 **One surface, three sub-editors sharing one shell** — a rich-text document canvas, a lightweight spreadsheet grid, and a simple slide editor — sharing one navigation shell, one citation/grounding plumbing, and one drafts-with-you interaction model. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3]**
 
-**Tier gate: Idle gets the document canvas only. Mach and Escape unlock all three sub-editors; Escape adds higher throughput.** This resolves the one genuine contradiction the blueprint audit found between two documents both claiming authority, and both now state the same thing. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3, §10.2; `AIMWARE_CONCEPT.md` §4.9.2; audit item 1]**
+**Tier gate: Idle gets the document canvas only. Plus and Pro unlock all three sub-editors; Pro adds higher throughput.** This resolves the one genuine contradiction the blueprint audit found between two documents both claiming authority, and both now state the same thing. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3, §10.2; `AIMWARE_CONCEPT.md` §4.9.2; audit item 1]**
 
 Backend model:
 
@@ -1685,7 +1678,7 @@ Inline citations in a document use the **same grounding mechanism as Chat** and 
 
 **As built, beyond the decided model above.** Three implementation facts follow from the decided constraint rather than adding to it, and are recorded here so the routes, the schema and the charge are legible:
 
-- **A draft is charged as its own action, `writer_draft`** (§18.5; founder decision 2026-10-13), not as an agent-task run. What gates a draft is the *editor's* entitlement — `entitlements.writer`, which is Idle's for a `doc` and Mach's for a sheet or a deck (§10.8) — and the student's own window. `agent_tasks` is Escape's alone (§14.1) and gates scheduled work, not writing, so a draft billed that way would have been refused on the tier that `EULEN_UX_BLUEPRINT.md` §10.2 explicitly gives prose drafting. The *call* still declares `Purpose.AGENT_TASK`: purpose classifies the shape of a call for §25.2's separability, and a draft is the same one-shot structured call an agent task makes — same effort dial, same stable prefix, same schema-append machinery. The action, not the purpose, is what says who pays and on what tier.
+- **A draft is charged as its own action, `writer_draft`** (§18.5; founder decision 2026-10-13), not as an agent-task run. What gates a draft is the *editor's* entitlement — `entitlements.writer`, which is Idle's for a `doc` and Plus's for a sheet or a deck (§10.8) — and the student's own window. `agent_tasks` is Pro's alone (§14.1) and gates scheduled work, not writing, so a draft billed that way would have been refused on the tier that `EULEN_UX_BLUEPRINT.md` §10.2 explicitly gives prose drafting. The *call* still declares `Purpose.AGENT_TASK`: purpose classifies the shape of a call for §25.2's separability, and a draft is the same one-shot structured call an agent task makes — same effort dial, same stable prefix, same schema-append machinery. The action, not the purpose, is what says who pays and on what tier.
 - **An assistant edit may be scoped to one region** — a `doc`'s block, a deck's slide, or an `A1:C10` rectangle of a tab — in which case the assistant answers with only that region and the region is merged into the document. The alternative, re-emitting the whole document to change one paragraph, is bounded by the model's output cap (a document over `drafting.WHOLE_DOCUMENT_CHARACTERS` cannot be rewritten in one answer at all) and produces a revision nobody can review as a change, which is what "attributable" is for. A region that answers outside the address it was given is refused: the address is the authorization for the edit.
 - **Every assistant edit is a request row before it is a call** (`document_edit_requests`): the instruction in the student's own words, the region it was scoped to, the revision it produced or the reason it was refused, and the client's `Idempotency-Key`. `document_revisions.origin` says *that* the assistant wrote a change; this says *what was asked for*. It is also what makes a retried request one request rather than a second model call, which is a billing property as much as an idempotency one.
 
@@ -1701,7 +1694,7 @@ Backend: `card_sets` + `cards` with a typed shape per card kind, produced by ski
 - **A flashcard's verdict is the student's own report; a quiz card's is the server's.** That is what the two surfaces *are* — flip/reveal puts the answer on the back, so the student is the one who says whether they knew it; a checkable question is graded against the answer the set holds, leniently (casefolded, whitespace-collapsed, punctuation-trimmed) but exactly. A client cannot self-report a quiz card correct.
 - **A retake is a pass scoped to one prior attempt's missed cards** (`card_set_attempts.retake_of_attempt_id`), on the same review route. The client names the attempt it is retaking; the scope is that attempt's stored `correct = false` cards and nothing else; every one of them must be answered and no card outside the scope may be; the answers are still graded here, against the same two verdict rules; and the new attempt's `score` is out of a `total` that is the *scope's* size rather than the set's. That is why `total` is recorded per attempt as "how many this attempt covered" and why `retake_of_attempt_id` is on the row — without it, a retake of two missed cards and a full pass through a two-card set would both read `2/2`. **The earlier attempt is never edited**: its verdicts stay a fact about what the student answered then. A prior attempt that is not this student's own attempt at this set does not exist (`not_found`), and one with nothing wrong on it is an empty scope (`invalid_scope`). Nothing here generates a new set, schedules what the student sees next, or invents a spaced-repetition policy — the only new surface is the scope the review already had to name. **[ARCHITECTURE — 2026-10-19, founder decision 2026-10-19]**
 
-**Generation is keyed, charged once, and charged as `writer_draft`** (§18.5; founder decision 2026-10-13) — the same action a draft holds, because it is the same kind of one-shot structured call and because `agent_tasks` (Escape's alone, §14.1) is not the gate §16.3's "produced by skills" implies for a tier that has platform skills. A set carries an `idempotency_key`, unique per student: the client's `Idempotency-Key` on the route, and a run-derived key for an agent task's own set. Generation costs a model call, so a retry of a dropped request — or a redelivered run under §24.3's at-least-once delivery — is answered with the set the first attempt wrote rather than buying a second answer or storing a second, identical set. A set's `kind` is read off its cards rather than dictated and then checked: a set that disagreed with what it holds would be a lie the review surface is rendered from. **[ARCHITECTURE — §18.5 for the hold-and-charge it shares with every other call]**
+**Generation is keyed, charged once, and charged as `writer_draft`** (§18.5; founder decision 2026-10-13) — the same action a draft holds, because it is the same kind of one-shot structured call and because `agent_tasks` (Pro's alone, §14.1) is not the gate §16.3's "produced by skills" implies for a tier that has platform skills. A set carries an `idempotency_key`, unique per student: the client's `Idempotency-Key` on the route, and a run-derived key for an agent task's own set. Generation costs a model call, so a retry of a dropped request — or a redelivered run under §24.3's at-least-once delivery — is answered with the set the first attempt wrote rather than buying a second answer or storing a second, identical set. A set's `kind` is read off its cards rather than dictated and then checked: a set that disagreed with what it holds would be a lie the review surface is rendered from. **[ARCHITECTURE — §18.5 for the hold-and-charge it shares with every other call]**
 
 ### 16.4 Artifacts and export
 
@@ -1711,8 +1704,8 @@ Backend: `card_sets` + `cards` with a typed shape per card kind, produced by ski
 |---|---|---|
 | Grounded chat answer with inline citation | Chat | — (in-conversation) |
 | Prose document | Writer | DOCX, PDF |
-| Spreadsheet | Writer (Mach+) | CSV, XLSX |
-| Slide deck | Writer (Mach+) | PDF, PPTX |
+| Spreadsheet | Writer (Plus+) | CSV, XLSX |
+| Slide deck | Writer (Plus+) | PDF, PPTX |
 | Saved source / passage | Library | BibTeX, RIS |
 | Deep research report | Chat / Deep Research | DOCX, PDF |
 | Study plan / practice questions | Agent tasks | DOCX, PDF |
@@ -1783,20 +1776,20 @@ Exports render asynchronously into `exp/` (§4.3) and are delivered by presigned
 
 ### 16.5 Study groups and shared threads
 
-**In scope, Escape-tier, and flagged upstream as a genuine scope expansion.** The blueprint fixes the tier gate and the minimum requirements — a thread shared among more than one account, visible permissions, and a moderation posture — and explicitly defers the concrete permission model, invite mechanism, and usage-window question to the implementation phase. **[DECIDED — the scope and tier; `EULEN_UX_BLUEPRINT.md` §7.7]**
+**In scope, Pro-tier, and flagged upstream as a genuine scope expansion.** The blueprint fixes the tier gate and the minimum requirements — a thread shared among more than one account, visible permissions, and a moderation posture — and explicitly defers the concrete permission model, invite mechanism, and usage-window question to the implementation phase. **[DECIDED — the scope and tier; `EULEN_UX_BLUEPRINT.md` §7.7]**
 
 This document is that implementation phase, so it answers them. The permission model and the usage-attribution rule were this document's own decisions until **A4's review on 2026-09-29 ratified them, on the evidence in §32.55, and closed the question**; nothing in the table below is open:
 
 | Question | Answer | Rationale |
 |---|---|---|
-| Who can create one | Only an Escape student | **[DECIDED — founder, 2026-08-21]** Matches the stated tier gate |
-| Who can join | **Mach and Escape, by invite. Idle is excluded.** | **[DECIDED — founder, 2026-08-21]** Membership requires a paid tier but not the creator's tier, so a group is reachable without every member paying $30 |
+| Who can create one | Only a Pro student | **[DECIDED — founder, 2026-08-21]** Matches the stated tier gate |
+| Who can join | **Plus and Pro, by invite. Idle is excluded.** | **[DECIDED — founder, 2026-08-21]** Membership requires a paid tier but not the creator's tier, so a group is reachable without every member paying $30 |
 | Joining mechanism | **Invite-only.** No open enrolment, no discovery, no public groups | **[DECIDED — founder, 2026-08-21]** |
 | Permissions | `owner` (manage, remove, delete), `contributor` (post), `reader` (read only). Roles are fixed at the invite and never change; ownership never transfers **[RATIFIED — A4, 2026-09-29]** | The minimum the blueprint names, and no more. A reader who should post is removed and re-invited as a contributor, which costs them nothing — a reader has written nothing and holds no thread. A demotion is ruled out because a thread's creator always posts in it (§16.5.1) |
 | Invite | A single-use, expiring signed token; no open link. **Redemption is decided under the group's row lock**, so one invite admits one student however many requests carry it. The owner lists the invites still open and **revokes** one that has not been redeemed | An open link makes a private study thread world-readable on one leak; a token sent to the wrong person must stop working now, not at its expiry |
 | **Usage attribution** | **Each participant's own turns draw against their own windows and their own entitlements** — no pooling, no cross-subsidy, no sponsor mode **[RATIFIED — A4, 2026-09-29; §32.55]** | Pooling would let one student's window be drained by others, and would make a hard block arrive for reasons the blocked student cannot see or control — which the disclosed-limits principle forbids. It would also break the per-account closed-form worst case (§18.1, §18.5) that sizes every window to half its tier's price: with *N* members on one wallet that bound becomes *N* times larger |
 | Bounds | An account owns at most **10** live groups (`study_group_max_owned`); a group has at most **50 seats** (`study_group_max_members`) — its members, the owner included, plus the invites still open — counted under the group's lock, so the last seat is taken once. Refused `study_group_limit` and `study_group_full`, typed, before anything is written **[ARCHITECTURE — A4]** | Nothing else stops one account minting groups and invites without end. 50 is the participant count a shared turn's conversation block names in full, so nobody in a group at its limit is left out of what the model is told |
-| Capability inside a shared thread | Each turn is evaluated against the *acting* participant's entitlements | Follows directly from the line above; a Mach participant simply cannot trigger Escape-only capability in someone else's thread |
+| Capability inside a shared thread | Each turn is evaluated against the *acting* participant's entitlements | Follows directly from the line above; a Plus participant simply cannot trigger Pro-only capability in someone else's thread |
 | An Idle student holding an invite | The invite cannot be redeemed; the API refuses with an entitlement error naming the requirement | **[DERIVED]** from the Idle exclusion. A participant who later drops to Idle is suspended from the group under §19.5's pause-not-delete rule and restored on re-upgrade |
 | Moderation | Report → owner removal, plus the same content safety as any other content | The minimum posture the blueprint requires |
 
@@ -1837,7 +1830,7 @@ Routes: `GET /v1/study-groups` (the caller's groups, their role, the steering se
 
 ### 17.1 Dashboard
 
-Not included on Idle, basic on Mach, full on Escape. Widgets: streak, usage-window remaining, recent threads, weekly recap (Mach+); upcoming deadlines and recurring-monitoring results (Escape only); suggested skill (Mach+). **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §4.4]**
+Not included on Idle, basic on Plus, full on Pro. Widgets: streak, usage-window remaining, recent threads, weekly recap (Plus+); upcoming deadlines and recurring-monitoring results (Pro only); suggested skill (Plus+). **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §4.4]**
 
 **Idle's Dashboard is absent for a reason that binds the backend**: until agent tasks and a real usage history exist there is nothing genuine to put on it, and an empty dashboard would violate the never-fabricate line. The backend therefore **returns no dashboard payload at all for Idle** rather than an empty one. **[DECIDED + DERIVED]**
 
@@ -1853,9 +1846,9 @@ Implementation: a per-user daily activity roll, incremented on the first qualify
 
 ### 17.3 Weekly study recap
 
-Mach and Escape. Generated **once a week, at the start of the week, summarizing the seven days prior** — a fixed cadence, not a rolling per-user timer. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §11.4]**
+Plus and Pro. Generated **once a week, at the start of the week, summarizing the seven days prior** — a fixed cadence, not a rolling per-user timer. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §11.4]**
 
-Contents, every item of which must be **something that actually happened**: streak status; which courses/topics real thread activity touched; what recurring-monitoring tasks surfaced (Escape only, since Mach has no agent tasks to report on); and notable real milestones.
+Contents, every item of which must be **something that actually happened**: streak status; which courses/topics real thread activity touched; what recurring-monitoring tasks surfaced (Pro only, since Plus has no agent tasks to report on); and notable real milestones.
 
 **If a week had nothing genuinely worth reporting, no recap generates for it.** Silence is the default; a result is the exception. The generator returns `None` and no notification fires — there is no hollow "quiet week!" path in the code. **[DECIDED]**
 
@@ -1887,15 +1880,16 @@ Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DE
 
 | Tier | 5-hour window | 5-day window | Web search, 5h / 5d (§18.2) | Absorbed budget per 5 days (§18.9) | Was (peg-era credits) |
 |---|---|---|---|---|---|
-| Idle | **123** | **400** | 13 / 45 | 20 | 166 / 541 |
-| Mach | **203** | **660** | 34 / 112 | 33 | 416 / 1,353 |
-| Escape | **627** | **2,040** | 83 / 270 | 102 | 999 / 3,248 |
+| Idle | one free session (§32.110) | | | | 123 / 400 until 2026-11-07; 69 / 225 until 2026-11-08; one-time allowance until 2026-11-11 |
+| Plus | **88** | **289** | 14 / 48 | 48 | 203 / 660 as Mach until 2026-11-08; 225 / 734 until 2026-11-10 |
+| Pro | **200** | **653** | 28 / 97 | 48 | new on 2026-11-10 (§32.109) |
+| Max | **422** | **1,374** | 54 / 181 | 68.7 | 627 / 2,040 as Escape until 2026-11-08; 710 / 2,308 as Pro until 2026-11-10 |
 
-**The governing bound is the worst case, and it is exact.** A paid tier's worst month — a student who exhausts every window of both pools for 31 days, plus every credit of company-absorbed failure they could cause — costs at most **half its price**. A 31-day month refills 6.2 five-day windows, so the bound is `6.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`: **$4.99 of Mach's $10 and $14.95 of Escape's $30.** Because a credit is a fixed dollar amount this is not an estimate, and no model or price change can move it. `tests/config/test_worst_case.py` fails if any combination of the environment-settable capacities breaks it. **[DECIDED — founder, 2026-09-27]**
+**The governing bound is a strict ceiling: over any 31 days, one paying student costs at most 49% of the plan's lowest monthly revenue**, everything included: their usage, the card processor's fee, their weekly recaps, and a fixed share of revenue toward shared costs. The windows are sized so that emptying them from a full start (7.2 five-day windows in 31 days) stays inside it: Plus 48.81%, Pro 48.93%, Max 48.98% (§32.109). Windows cannot be the guarantee, because a failed call touches none of them; the guarantee is the check each provider call passes before it leaves (`CreditService.open_call`, §32.108), which counts real cost, charged and absorbed alike, plus the worst case of everything in flight. `tests/config/test_worst_case.py` and `tests/eulen/accounts/test_cost_ceiling.py` hold it. **[DECIDED — founder, 2026-11-08, §32.107]**
 
-Idle earns no revenue, so its bound is a cost of acquisition rather than a margin; it keeps the delivered turns it has had since 2026-09-22 — $0.123 per 5-hour window buys about 79–85 default-dial turns at the measured $0.00146–$0.00156 a turn. The 5-day:5-hour ratio is **3.25×** on every tier, the 5-hour figure rounded down, deliberately wide enough to absorb a multi-day exam period without granting five independent maximal days. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.3 for the ratio]**
+Idle earns no revenue, so it has one free session per account instead: one chat turn, with the files it reads, then the paywall, under a dollar cap of $0.75. **[DECIDED — founder, 2026-11-11, §32.110, replacing §32.107's one-time token allowance]** The 5-day:5-hour ratio is **3.25×** on every paid tier, the 5-hour figure rounded down, deliberately wide enough to absorb a multi-day exam period without granting five independent maximal days. **[DECIDED — `EULEN_UNIT_ECONOMICS.md` §10.3 for the ratio]**
 
-**What this replaced, stated plainly because it reduces paid-tier generosity.** Until 2026-09-27 a credit was pegged to one Low-reasoning message and every other action carried a weight in those units; the windows above in the last column were re-derived on 2026-09-22 against a peg-inclusive cost of $0.00088 per credit. A peg to a message is a peg to a model and a price: every provider price change silently re-denominated every balance, and a window's worst case was a probabilistic estimate over a turn distribution. Measured, the old paid windows let an exhausting student cost more than the tier's own budget. The fixed-dollar credit removes the peg, the weights, the computed safety margin and `CREDIT_COST_USD` together (§18.3), and sizes the windows directly against the bound above. **In real terms Mach's and Escape's windows are smaller than they were** — that is the decision, not a side effect of it. **[DECIDED — founder, 2026-09-27]**
+**What this replaced, stated plainly because it reduces paid-tier generosity.** Until 2026-09-27 a credit was pegged to one Low-reasoning message and every other action carried a weight in those units; the windows above in the last column were re-derived on 2026-09-22 against a peg-inclusive cost of $0.00088 per credit. A peg to a message is a peg to a model and a price: every provider price change silently re-denominated every balance, and a window's worst case was a probabilistic estimate over a turn distribution. Measured, the old paid windows let an exhausting student cost more than the tier's own budget. The fixed-dollar credit removes the peg, the weights, the computed safety margin and `CREDIT_COST_USD` together (§18.3), and sizes the windows directly against the bound above. **In real terms Plus's and Pro's windows are smaller than they were** — that is the decision, not a side effect of it. **[DECIDED — founder, 2026-09-27]**
 
 **Usage limits do not differ between student and teacher roles.** **[DECIDED — §4.8.2]**
 
@@ -1946,9 +1940,11 @@ Credits are **held before any expensive work begins**, not debited after. A hold
 
 - **A chat turn holds the 95th percentile of the measured cost of a whole turn** — its answer and the router before it — for its reasoning dial, priced at *current* catalog prices from a calibration record that stores tokens, never dollars (`eulen/accounts/pricing/calibration/`, written by `tools.economics_calibration derive`). A price change therefore moves every hold with no re-measurement; a model change needs a new record. **A record carries the `inputs` it was measured under** — the configuration that decides a turn's tokens (`eval/economics/calibration.env`) and a digest of every declared model-visible module — so a change to either is a staleness the suite fails on rather than one nothing can see. A module that changed without changing what it sends — a docstring, a log line, a dependency — is declared with its proof in `eval/economics/holds/reconciled.json` rather than re-measured (§25.2). At today's prices, from the measurement of 2026-11-04 (324 turns, `eval/economics/holds/`), a Low turn holds 4 credits, a Medium turn 6 and a High turn 6; the same turns uncalibrated would hold 94, 96 and 99. The percentile moves by up to a credit between runs of the same corpus — 108 real turns per dial, so the 95th is an interpolation — and the committed record is the number in force rather than this sentence.
 - **A model with no calibration is not refused; it is held at its hard bounds** (`eulen/accounts/pricing/bounds.py`): every call it can make at its estimated input × 1.25 plus its full output cap. Larger, refunded all the same, and correct from the first turn.
-- **Deep Research and Council hold at hard bounds**, step by step and all at once respectively (§12.5, §13.5). **An upload holds one billed page before its bytes exist**, then tops up to the file's own bound — every page it could OCR and every second it could transcribe — once the file is inspected, and tops up again for its embeddings before they are made (`eulen/knowledge/ingestion/metering.py`). **Library material that did not arrive as an upload** — a pinned passage, an imported reference — holds its chunks' embedding bound (`eulen/workspace/indexing.py`). **An assistant edit in the workspace** — §16.2's drafting and §16.3's card generation — holds its call's hard bounds under its own action, **`writer_draft`**, which is what gates it: the editor's entitlement (`entitlements.writer`, checked by the route) and the student's own window, never `agent_tasks`. That distinction is the whole reason the action exists — `agent_tasks` is Escape's alone (§14.1), while `EULEN_UX_BLUEPRINT.md` §10.2 gives **Idle** prose drafting and §16.2 gives Mach and Escape all three sub-editors, so charging a draft as an agent-task run would have made the document canvas a paid tier's feature under the name of one the blueprint grants at every tier. It draws the general pool and carries no post-turn retention. **[DECIDED — founder, 2026-10-13]**
+- **Deep Research and Council hold predictions**, step by step and all at once respectively (§12.5, §13.5, §32.108): each call's prompt as it is known and the 95th percentile of what calls of its kind have written. **An upload holds one billed page before its bytes exist**, then tops up to the file's own bound — every page it could OCR and every second it could transcribe — once the file is inspected, and tops up again for its embeddings before they are made (`eulen/knowledge/ingestion/metering.py`). **Library material that did not arrive as an upload** — a pinned passage, an imported reference — holds its chunks' embedding bound (`eulen/workspace/indexing.py`). **An assistant edit in the workspace** — §16.2's drafting and §16.3's card generation — holds its call's prediction under its own action, **`writer_draft`**, which is what gates it: the editor's entitlement (`entitlements.writer`, checked by the route) and the student's own window, never `agent_tasks`. That distinction is the whole reason the action exists — `agent_tasks` is Pro's alone (§14.1), while `EULEN_UX_BLUEPRINT.md` §10.2 gives **Idle** prose drafting and §16.2 gives Plus and Pro all three sub-editors, so charging a draft as an agent-task run would have made the document canvas a paid tier's feature under the name of one the blueprint grants at every tier. It draws the general pool and carries no post-turn retention. **[DECIDED — founder, 2026-10-13]**
 
 **An action that costs more than its hold is debited the difference, and a balance may go briefly negative** — repaid by refill, never forgiven and never spendable. This is what lets the hold be a percentile rather than a worst case. **How far negative is bounded**: a student may have at most **3** metered actions in flight (`metering_max_concurrent_actions`), and each can overrun only by its calls' hard bounds. A hold a dead process stranded stops counting after its 2-hour lease and is released by the `sweep_holds` job, which runs every 5 minutes; the unconsumed work is Eulen's (§18.9). **[DECIDED — founder, 2026-09-27]**
+
+**A hold predicts; a bound limits; neither stands in for the other (§32.108).** A hold decides whether an action may start and is refunded down to what it cost. A call's bound — its prompt's estimate × 1.25 uncached, plus its output cap × 1.07 — is the most it can cost, and is what the 31-day ceiling is checked against as the call leaves. Using a bound as a hold is what once made a Council session hold 1,616 credits for work that costs a small fraction of that.
 
 **The output bound is a request Eulen makes, not a promise the route keeps, and it has been measured to be exceeded once.** Every call carries `max_tokens`, and the cap is what makes the hold and §18.1's worst-case bound numbers rather than estimates (`eulen/accounts/pricing/bounds.py`) — but `eval/thinking/runs/primary.jsonl` holds one `low` turn that reported 17,007 output tokens against the 16,000 sent, with an answer that ends normally, so the model was not cut off by the bound: it went past it. That turn was charged exactly what it reported, and how far the charge exceeded its hold is on the ledger row as `overrun_credits` — §25.3's monitored figure — rather than being absorbed or clamped. **A turn the route does cut off at the bound is charged the same way, exactly what was generated**: its reservation settles rather than releasing, its answer stays in the thread, and it is `truncated` rather than `complete`, with the client told by `output_truncated` on the existing terminal event (`eulen/chat/models.py`, `eulen/accounts/errors.py`). §32.75's exact charge does not have an exception for a turn that ran long; it has an exception for a turn that failed, and this one did not.
 
@@ -2002,7 +1998,7 @@ Three classification consequences follow:
 2. **Marginal per-request retrieval cost is user-attributed**, because it is caused by fulfilling the request. A web-search call is already charged its vendor price against its own pool (§18.2); academic-source calls caused by a turn are attributed to that turn.
 3. **Fixed subscription floors remain platform cost**, because they are paid whether or not any student makes a request. The dividing line in Group E below is therefore *marginal versus fixed*, not *external versus internal*.
 
-**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **That includes the cost nobody can measure**: a call abandoned in flight by a timeout or a shutdown is filed at its own request's bound under `failed_action`, flagged `estimated`, so a provider invoice has something to be reconciled *against* rather than a hole where an unknowable call was (§24.3.1). **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Idle 20, Mach 33, Escape 102 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
+**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **That includes the cost nobody can measure**: a call abandoned in flight by a timeout or a shutdown is filed at its own request's bound under `failed_action`, flagged `estimated`, so a provider invoice has something to be reconciled *against* rather than a hole where an unknowable call was (§24.3.1). **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Plus 36.7, Pro 115.4 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
 
 What remains here is the genuinely complete list of model-related cost Aimware absorbs rather than passing on. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 account for it — the part that matters, because **every group but one sits entirely outside those ceilings and is invisible to the current margin simulation.**
 
@@ -2010,7 +2006,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 
 | Item | Where | In the tier COGS ceiling? |
 |---|---|---|
-| Weekly study recap generation (§17.3) | One call per Mach/Escape user per week, and only in weeks with something real to report | **No** |
+| Weekly study recap generation (§17.3) | One call per Plus/Pro user per week, and only in weeks with something real to report | **No** |
 | Provider readiness probing (§25.5) | Health checks that touch the inference endpoint | **No** — negligible but real |
 
 **Group B — work a student caused that must not be charged to them**
@@ -2091,7 +2087,7 @@ A recurring-monitoring run (§14.3) that **completed** — read its page — is 
 
 ### 18.10 Priority
 
-Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), with Escape additionally receiving prioritized compute. This is an admission-control property, specified in §20.2. **[DECIDED — §4.9.2]**
+Queue priority by tier — Standard (Idle), Priority (Plus), Highest (Pro), with Pro additionally receiving prioritized compute. This is an admission-control property, specified in §20.2. **[DECIDED — §4.9.2]**
 
 ### 18.11 Every paid dependency, and what bounds it
 
@@ -2101,7 +2097,8 @@ Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), w
 
 | Dependency | Bills | Price in the catalog | Borne by | Bounded in Eulen by | Bounded at the vendor by |
 |---|---|---|---|---|---|
-| **DeepInfra** — chat, embeddings, visual embeddings, transcription | tokens; audio seconds | per model, effective-dated | the student whose action caused it; Eulen for §18.9 A–D | holds and windows (§18.1, §18.5); 3 actions in flight; absorbed budget; admission at 200 concurrent (§20.2); spend fuse | account concurrency of 200; the account's spending limit |
+| **DeepSeek** — chat | tokens | per model, effective-dated (peak rates) | the student whose action caused it; Eulen for §18.9 A–D | holds and windows (§18.1, §18.5); 3 actions in flight; absorbed budget; admission at 400 concurrent (§20.2); spend fuse ($150 a day) | account concurrency of 2,500; the prepaid balance |
+| **Model gateway (OpenRouter)** — embeddings, transcription, page embeddings, reranking | tokens; audio seconds | per model, effective-dated | as above | as above; spend fuse ($25 a day) | the account's own spending bound |
 | **Azure Document Intelligence** — OCR | pages (`prebuilt-layout`) | $10 per 1,000 | the uploader; Eulen for the book library | the upload's page bound held before OCR (§18.5); per-file caps; spend fuse, which also stops the book-library run | the resource's own quota |
 | **Firecrawl** — fetch rung 2, §14.3 monitoring | credits: 1 a page, +1 per PDF page, none for a fetch that returned nothing | $5.00 per 1,000 until 2026-10-08, then $2.50 — the Standard plan's extra-credit rate, the account being on Standard (below) | the student for a check that completed; Eulen for one that could not read its page (§18.9 Group B) | each scrape held at its bound before it runs, PDF parsing capped at `FIRECRAWL_PDF_MAX_PAGES` (4) and reached only for a PDF with no usable text layer (§32.82); pacing, which holds every Firecrawl call to the Free plan's 10 requests a minute, two concurrent browsers and 1,000 credits a month whatever the plan; spend fuse | the plan's credits and concurrency; HTTP 402 when auto-recharge is off |
 | **Firecrawl** — research index (§10.9 paper rung) | nothing: measured at zero credits across 500 calls | not charged | — | pacing | — |
@@ -2129,11 +2126,11 @@ Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), w
 **Six layers stop a cost running away, each for a failure the others cannot see.**
 
 1. **The student's windows** bound everything a student causes, exactly — a paid tier's worst month costs at most half its price (§18.1).
-2. **Holds taken step by step** bound any one action before it spends: a turn at its calibrated percentile, and every billed read, round and render at its hard bound just before it runs. A step the window cannot hold is never taken, and the action degrades rather than overruns (§18.5).
+2. **Holds taken step by step** decide whether each step of an action may start: a turn or a research round as predicted, and a billed read or render at its exact price or bound, just before it runs. A step the window cannot hold is never taken, and the action degrades rather than overruns (§18.5).
 3. **The absorbed budget** bounds what one student's failures can cost Eulen (§18.9).
 4. **Pacing** holds every vendor to its published rate and daily allowance, before a vendor has to (§32.73).
 5. **The spend fuse** is a daily dollar ceiling per billing account across every student and every platform job (`SPEND_CEILINGS_USD`, `eulen.accounts.fuse`). It is fed by every priced line and asked before every billed call — the pacer, the fetch ladder, uploads, the book-library run and the metered inference path — so it bounds what no window pays for: loops, defects, platform jobs, evaluation left running, more students at once than a contract was bought for. It warns at half, alerts at four-fifths, and at the ceiling closes the account until the UTC day turns; a closed account degrades exactly as an absent one does (§32.44). It fails open without a broker, like the pacing gate beside it, because the next layer holds.
-6. **Vendor-side limits** — DeepInfra's spending limit, Firecrawl's auto-recharge cap, a Browserbase project session timeout, Sentry's spike protection — are the backstop that holds even when Eulen's own process does not. Which to set, and to what, is `OPERATIONS.md` §7's checklist.
+6. **Vendor-side limits** — DeepSeek's prepaid balance, the gateway's spending bound, Firecrawl's auto-recharge cap, a Browserbase project session timeout, Sentry's spike protection — are the backstop that holds even when Eulen's own process does not. Which to set, and to what, is `OPERATIONS.md` §7's checklist.
 
 **And the ledger is checked against the invoices**, so spend that escaped all of the above is found rather than assumed away: nightly against Tinybird, monthly against every provider's and vendor's invoice (`tools.reconcile_invoice --invoice … --vendor …`, §25.2). Two gaps are known and are closed only by that check: a Firecrawl scrape a client-side timeout abandoned but the vendor completed, and a hosted-browser session a crashed process left open. Both are bounded — the first by one scrape's credits, the second by the session timeout set at the vendor.
 
@@ -2141,7 +2138,7 @@ Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), w
 
 **Firecrawl's price follows the plan, so the catalog follows the verified plan.** Extra credits are bought in 5 USD increments, and what an increment buys depends on the plan: 1,000 credits on Hobby, 2,000 on Standard, 2,500 on Growth, 5,000 on Scale — $5.00, $2.50, $2.00 and $1.00 per 1,000. The plan's "overage allowance" is headroom while a top-up settles, not a cheaper tier, and the Free plan cannot buy credits at all: past its allotment every scrape answers `402`. **Rule: a credit is priced at the extra-credit rate of the plan the account is verifiably on; until that is verified, at the highest such rate of any self-serve plan — Hobby's $5.00 per 1,000.** That price never understates what a credit costs, whichever self-serve plan the account turns out to be on; `tools.firecrawl_plan` reads the account's plan through Firecrawl's own usage endpoint, and a new effective-dated entry at the verified plan's rate stops the overcharge from the day the account moved onto it. **The plan is established as of 2026-10-06 — Standard, 100,000 credits a month, 25 concurrent browsers, $5 per 2,000 extra credits (founder) — so the catalog carries an entry at $2.50 per 1,000 from 2026-10-08.** Eulen nevertheless holds every Firecrawl call to the **Free** plan's limits (10 requests a minute, two concurrent browsers, 1,000 credits a UTC month), as a conservative ceiling that a lapsed or downgraded plan cannot surprise. **[DECIDED — 2026-09-28, plan and ceiling 2026-10-06; source and arithmetic in `eval/launch/price_catalog_evidence.json`]**
 
-**What that price costs a search.** A hosted read is held at one scrape's bound — five credits, the page and four PDF pages — before it is made: $0.025, or 25 of a student's credits, refunded down to what the scrape actually used. A Mach 5-hour web-search window (34) therefore holds a search and one hosted read at a time, Escape's (83) a search and three, and Idle's (13) none: an Idle search reads only what the free rungs can. That is the price being honest about the plan nobody has chosen yet; a verified cheaper plan lowers every one of those holds.
+**What that price costs a search.** A hosted read is held at one scrape's bound — five credits, the page and four PDF pages — before it is made: $0.025, or 25 of a student's credits, refunded down to what the scrape actually used. A Plus 5-hour web-search window (34) therefore holds a search and one hosted read at a time, Pro's (83) a search and three, and Idle's (13) none: an Idle search reads only what the free rungs can. That is the price being honest about the plan nobody has chosen yet; a verified cheaper plan lowers every one of those holds.
 
 ---
 
@@ -2153,7 +2150,7 @@ Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), w
 
 ### 19.2 Subscriptions
 
-Three plans: **Idle (free), Mach ($10/month), Escape ($30/month)**. **[DECIDED — §4.9.1]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
+Four plans: **Idle (free, one session), Plus ($9/month or $89/year), Pro ($19/month or $179/year), Max ($39/month or $359/year)**. **[DECIDED — founder, 2026-11-08, §32.107 and §32.109, superseding §4.9.1's names and prices]** **Annual billing is offered at launch alongside monthly**, with the toggle defaulting to annual and monthly demoted to secondary. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]**
 
 Stripe integration follows the same discipline Track A applies to its own Stripe feed, for the same reasons:
 
@@ -2167,7 +2164,7 @@ Stripe integration follows the same discipline Track A applies to its own Stripe
 
 ### 19.3 Tier presentation
 
-Three tiers shown together with Mach visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release.
+Three tiers shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release.
 
 ### 19.4 Upgrade triggers
 
@@ -2187,7 +2184,7 @@ In MVP scope, a fourth commercial track alongside the three tiers, with founder-
 |---|---|
 | **Sign-up** | **Sales-assisted only.** No self-serve institutional purchase flow, and therefore **no institutional checkout endpoint exists in this backend** |
 | **Seat provisioning** | **Unique single-use activation keys.** A student redeems a key during account creation; possessing a valid key *is* the proof of eligibility — no separate university-email verification |
-| **Seat entitlement** | A full **annual Mach or Escape subscription** — one tier per institution, not a mix. Not a separate institutional-only tier: every entitlement in §18 applies exactly as it does to any other student on that tier |
+| **Seat entitlement** | A full **annual Plus or Pro subscription** — one tier per institution, not a mix. Not a separate institutional-only tier: every entitlement in §18 applies exactly as it does to any other student on that tier |
 | **Pricing** | Annual sticker price × seat count, with a volume discount: **10% (10–49), 20% (50–199), 30% (200–499), up to 35–40% negotiable (500+)** |
 | **Billing** | One lump invoice covering the seat pool |
 | **Overage** | An institutional student who wants usage beyond the seat pays **individually, via their own card**, exactly like any other subscriber |
@@ -2200,7 +2197,7 @@ Two backend consequences worth stating explicitly:
 1. **A student on an institutional seat must still be able to add a personal payment method**, purely as a standing fallback, even while fully covered by the institution. The billing settings surface is therefore identical for institutional and individual students. **[DECIDED — §4.9.3; `EULEN_UX_BLUEPRINT.md` §5.9]**
 2. **Activation keys are stored hashed**, are single-use with an atomic redeem, and rate-limited per IP — a guessable or replayable key is a free subscription.
 
-The discount schedule is **set by market/positioning judgment, not by cost**: the simulation shows Mach clearing a 50%-true-margin floor up to a 90% discount and Escape at every level tested. That is recorded so the schedule is never later defended as cost-constrained when it is not — and so it is re-checked if the underlying cost basis ever changes, since institutional seats are annual and a mid-contract change lands inside a committed term. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §11.3]**
+The discount schedule is **set by market/positioning judgment, not by cost**: the simulation shows Plus clearing a 50%-true-margin floor up to a 90% discount and Pro at every level tested. That is recorded so the schedule is never later defended as cost-constrained when it is not — and so it is re-checked if the underlying cost basis ever changes, since institutional seats are annual and a mid-contract change lands inside a committed term. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §11.3]**
 
 **How the lapse mechanism runs (§32.101).** Every seat carries its own `paid_through`, stated from the contract's term at provisioning and moved only forward by a renewal, and **a redeemed seat stops at that date** — not when anyone acts. An operator lapses or renews an institution through the signed administrative surface, never the institution's own admin and never Eulen on its own, because institutional money may arrive by invoice, transfer or cash: a lapse stops new redemptions at once, and a renewal extends every seat, returns the institution to `active` and resumes the holders whose seat's end had paused them. Seven days before a seat ends its holder is told which of two things will happen; at the date the seat sweep either starts the payment-failure row's fallback — the seat's tier, monthly, on the student's own card, **only on their explicit versioned consent and at the price it named**, with one off-session attempt that pauses at once on a decline or an authentication request — or applies §19.5's pause. **The fallback ships switched off** (`INSTITUTIONAL_CARD_FALLBACK_ENABLED`) until a Stripe test-mode run proves it; while off, every seat that ends pauses. Stripe's reports on the institution's own invoice are attributed to the institution and recorded beside the operator's actions, and never reach a student's plan. A personal plan in force is never paused, resumed or re-dated by a seat; a seat held behind one takes over when it ends. The access-loss row still holds for what a student experiences — the seat's term ends and the standard pause applies; the operator's lapse is the one institutional control, by the founder's decision of 2026-10-22 (§32.100).
 
@@ -2218,15 +2215,15 @@ Every inference request passes through an admission-control layer holding a **bo
 
 | Class | Tier |
 |---|---|
-| Highest | Escape (prioritized compute) |
-| Priority | Mach |
+| Highest | Pro (prioritized compute) |
+| Priority | Plus |
 | Standard | Idle |
 
 **[DECIDED — §4.9.2 tier matrix]**
 
 Priority affects **queue position only**, never capability, never reasoning quality, and never tool availability — coupling priority to capability would violate §9.5's decoupling requirement by a different route.
 
-Starvation is prevented by aging: a Standard-class request's effective priority rises with wait time, so a busy Escape cohort can never indefinitely block a free-tier student. Without aging, "priority queue" degrades into "Idle does not work during exam week," which is a different product than the one that was decided. **[ARCHITECTURE — §32.59]**
+Starvation is prevented by aging: a Standard-class request's effective priority rises with wait time, so a busy Pro cohort can never indefinitely block a free-tier student. Without aging, "priority queue" degrades into "Idle does not work during exam week," which is a different product than the one that was decided. **[ARCHITECTURE — §32.59]**
 
 ### 20.3 The queued state
 
@@ -2236,7 +2233,7 @@ The backend therefore **computes no ETA and exposes no queue position** — not 
 
 ### 20.4 Capacity planning
 
-Expected MVP scale: **hundreds of concurrent users at launch.** **[DECIDED — §4.14]** **DeepInfra's concurrency capacity has been confirmed by the founders**, closing the provider-side gap the comparison research had flagged. **[DECIDED — §4.8.1]**
+Expected MVP scale: **hundreds of concurrent users at launch.** **[DECIDED — §4.14]** The provider's concurrency is documented: DeepSeek admits **2,500 concurrent requests per account** for `deepseek-flash`, and Eulen's own semaphore is **400** (`INFERENCE_MAX_CONCURRENCY`, founder 2026-11-07, §32.103), so Eulen's bound is the one that binds. **[DECIDED — §4.8.1, §32.103]**
 
 Growth model, for sizing rather than promise (`EULEN_UNIT_ECONOMICS.md` §11.2): Jordan's tertiary enrollment is **480,009** students (Ministry of Higher Education via Petra, 2026-05-14). Three adoption scenarios yield peak-concurrent-session estimates from **~1,692** (Conservative Year 1) to **~42,301** (Base maturity), using a 0.15 peak-active fraction and a 2.35× exam-period multiplier. These are demand-side figures and are provider-independent. **[EVIDENCE]**
 
@@ -2623,7 +2620,7 @@ Organized by function. Version pinning is by lockfile (`uv.lock`), committed and
 `arq`
 
 **Inference & LLM programming**
-`openai` (DeepInfra endpoint) · `instructor` · `json-repair` · `tiktoken`-class tokenizer for budgeting
+`openai` (DeepSeek and gateway endpoints) · `instructor` · `json-repair` · `tiktoken`-class tokenizer for budgeting
 *(`dspy` is a **development-only** dependency — offline prompt compilation, never on the request path, §9.7)*
 
 **Retrieval & extraction**
@@ -2684,7 +2681,8 @@ Real, verified licence facts about packages Eulen adopted, or would otherwise ad
 | **MinerU** | **AGPL-3.0** | General document parsing | **Excluded** (§27) |
 | **`llama-parse`** | Proprietary hosted service, per-page pricing | Document parsing | **Excluded on architecture** (§27) |
 | **Browserless** (self-hosted image) | **SSPL-1.0**; commercial use requires its paid licence | Rendering Mermaid for export (§16.4.1) | **Excluded.** Playwright's own server (Apache-2.0) is used instead |
-| **`nvidia/llama-nemotron-embed-vl-1b-v2`** | **NVIDIA Open Model License Agreement**, plus the **Llama 3.2 Community License** (built with Llama, per the model's own card) — "ready for commercial use" | Book-library page ranking, §33.1 item 5, `eulen/knowledge/library.py`'s `VisualPageSource` | **Adopted, hosted-inference only.** Called through DeepInfra (§10.7's existing provider relationship, same credential as every other inference call) — never downloaded or self-hosted, so no weights are redistributed and no NVIDIA/Llama licence obligation attaches to Eulen's own distribution. Confirmed the only production-viable candidate in its class on the served provider by exhaustive catalogue re-survey (`eval/launch/pixel_embedding_catalogue_survey.json`, 2026-09-17) |
+| **`nvidia/llama-nemotron-embed-vl-1b-v2`** | **NVIDIA Open Model License Agreement**, plus the **Llama 3.2 Community License** (built with Llama, per the model's own card) — "ready for commercial use" | Book-library page ranking, §33.1 item 5, `eulen/knowledge/library.py`'s `VisualPageSource` | **Retired 2026-11-07** with the provider that hosted it (§32.103); it was hosted-inference only, never downloaded or self-hosted. Its replacement, **`cohere/embed-5-fast`** on the model gateway, was selected by desk evaluation and **activated on 2026-11-10 after re-evaluation** (§32.109), with the reranker `cohere/rerank-5-fast`. Both are hosted only, with no weights. See the row below for what their terms say |
+| **`cohere/embed-5-fast`, `cohere/rerank-5-fast`** on the model gateway | **API terms, not a model licence.** OpenRouter's terms (dated 2026-08-31) send a user to "the Model Terms for each Model" for output rights and training. Cohere's public terms (dated 2022-09-07) let Cohere use API data to improve its service and share it with third parties, and do not say whether they reach traffic that arrives through a gateway. The per-model terms pages could not be read on 2026-11-10 (both returned 404) | Book-library page ranking and the rerank stage, §10.5, §32.109 | **Adopted with `provider.data_collection = deny` on every call**, which the gateway validates and both models answer under (`eval/reservations/probe/42825727336/`): a provider that stores inputs non-transiently or trains on them is not routed to. Neither offers zero data retention. **Whether these terms suit a product serving students is a founder decision, open at this date (§32.109)**. Reviewed in full on 2026-11-11 (`eval/reservations/COHERE_TERMS.md`, §32.110): neither model is on OpenRouter's zero-data-retention list, and no published document says which of Cohere's regimes covers OpenRouter-forwarded traffic |
 | **`pi-heif`** | Python code **BSD-3-Clause**; its binary wheels bundle `libheif` and `libde265`, **LGPL-3.0** (the wheel's own `LICENSES_bundled.txt`: *"License for pi-heif binary wheels: LGPLv3, due to base library licenses"*) | Decoding HEIC phone photographs for the image route (§7.6), `ingest` group only | **Adopted, decode-only, dynamically linked** — the libraries ship as separate shared objects inside the wheel and are replaceable by the user, which is what LGPL-3.0 asks of a dependent that does not modify them. Chosen over `pillow-heif` for exactly this: it is the decode-only build, with no encoder (x265, GPL) in it. **Accepted by the founders, 2026-10-12**, LGPL-3.0 included. An LGPL binary is a distribution-time obligation if an image is ever shipped outside Eulen's own infrastructure, which is the one event that would reopen it; the registry withdraws `image/heic` wherever it is not installed (§7.6) |
 | **Docling's model weights** (`docling-project/docling-layout-heron` — layout; `docling-project/docling-models`@`v2.3.0` — table structure) | **Apache-2.0** and **CDLA-Permissive-2.0**, at the revisions the build step fetches — permissive, neither excluded, no network-use clause | The ingestion image's build step (§32.89) | **Adopted — fetched at build, not at first use (§32.89).** Checked 2026-10-18 against the Hub's model cards, the check §28 asks at adoption; deferred until an environment could reach the Hub |
 | **`mutagen`** | **GPL-2.0-or-later** (its own `COPYING`) | Reading an uploaded recording's duration, which sizes the billed transcription hold (§18.5); `ingest` group, so the `api`, `worker-long-running` and `ingest` images | **Adopted, hosted-only. Accepted by the founders, 2026-10-18.** GPL's source-disclosure terms attach to conveying the software, and Eulen runs it without conveying it. Reopened by any shipment of an image or wheel outside Eulen's own infrastructure — the `pi-heif` row's trigger |
@@ -2758,7 +2756,7 @@ Services:
 - **Supabase Auth** — the launch identity provider only, self-hosted on Railway with a Postgres of its own; the application database is Railway's own Postgres and the two share nothing. **Neither role is exclusive**: the database moves on a connection string (§4.1) and the identity provider moves behind the §5.2 interface, and the application does not care which one it is pointed at. **[ARCHITECTURE — §32.67]**
 - **Redis** — reached over the standard Redis protocol, encrypted in transit (`rediss://`, or `redis://` to a `*.railway.internal` host on Railway's private network), so the provider is purely a connection string; Upstash was the launch choice and is dropped (§32.6). Same reasoning Track A recorded: a platform-bound add-on cannot be exercised from a developer machine or CI without that platform's project existing first, and the queue/bucket layer is untestable without a real broker. **[ARCHITECTURE — §32.6]**
 - **Cloudflare R2** — S3-compatible, so the provider is endpoint plus credentials and can change without touching application code.
-- **Tinybird**, **DeepInfra**, **Stripe**, **Firecrawl**, the search provider, **Resend**, **Sentry** — all reached by configuration.
+- **Tinybird**, **DeepSeek**, the **model gateway**, **Stripe**, **Firecrawl**, the search provider, **Resend**, **Sentry** — all reached by configuration.
 
 ### 30.3 Configuration
 
@@ -2796,7 +2794,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 8 | Redis | Railway service on the private network (was Upstash); queues, buckets, admission control, streams, cache | ARCHITECTURE §32.6 |
 | 9 | Background jobs | ARQ (asyncio-native) | ARCHITECTURE §32.7 |
 | 10 | Scheduling | Postgres-backed durable schedule + dispatcher; never cron | ARCHITECTURE §32.8 |
-| 11 | Inference provider/model | DeepInfra serving DeepSeek-V4-Flash-0731; identifier is configuration | DECIDED §4.2.1 |
+| 11 | Inference provider/model | DeepSeek serving `deepseek-flash`; every other model through the gateway; identifiers are configuration | DECIDED — founder, 2026-11-07 (§32.103) |
 | 12 | Inference client | `openai` SDK + Eulen-owned serialization layer implementing DeepSeek's wire contract | ARCHITECTURE §32.9 |
 | 13 | Context ceiling & budgeting | 256K, one shared budget, three structural regions, priority truncation, safety never evictable; **emission ordered by cache property — every block that changes from one turn to the next goes behind the history, the turn's instant included** | DECIDED §4.2.3 / ARCHITECTURE §32.29, §32.93 |
 | 14 | Prefix-cache discipline | Auxiliary calls append, never prepend; Council roles as trailing messages | ARCHITECTURE §32.32 |
@@ -2827,7 +2825,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 39 | Memory on context change | **Each fact records the university and major it depends on; whether it applies is computed from the profile at read time. A change writes nothing; changing back restores; nothing is deleted, superseded or blended.** Resolved 2026-09-29 | ARCHITECTURE §32.46 |
 | 40 | Memory write path | Security boundary; external content never a memory candidate | DECIDED memory arch §2.7 |
 | 41 | Deep Research stop condition | Statistical (`0.4·coverage + 0.3·consistency + 0.3·saturation`), calibrated per language; hard batch and credit ceilings | ARCHITECTURE §32.47 |
-| 42 | Council | 4 takes + cross-review + synthesis; Escape-only; own reasoning dial; same credit pool | DECIDED blueprint §7.6 |
+| 42 | Council | 4 takes + cross-review + synthesis; Pro-only; own reasoning dial; same credit pool | DECIDED blueprint §7.6 |
 | 43 | Agent tasks | Three shapes; durable event-sourced scheduler with the five stated semantics | DECIDED blueprint §7.4 / ARCHITECTURE §32.8 |
 | 44 | Monitoring failure state | `changeTracking` primary + adaptive relocation, scoped to monitoring only; never "nothing new" on a broken selector | ARCHITECTURE §32.48 |
 | 45 | Tool-loop guards | Repeat-tool-reminder, per-tool timeouts, hidden search budgets with round-robin merge | ARCHITECTURE §32.49 |
@@ -2836,13 +2834,13 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 48 | Writer storage | Structured JSON document model + append-only revisions; assistant edits attributable and reversible | ARCHITECTURE §32.54 |
 | 49 | Export | Full parity every tier; `python-docx`/`openpyxl`/`python-pptx`/WeasyPrint; Arabic shaping is an acceptance test | DECIDED blueprint §13.3 / ARCHITECTURE §32.18 |
 | 50 | Reference-manager import | Zotero + Mendeley via OAuth API; EndNote via file import | DECIDED blueprint §4.2 / ARCHITECTURE §32.53 |
-| 51 | Study groups | Escape creates; **Mach/Escape join, Idle excluded**; invite-only; per-participant usage attribution, no pooling | DECIDED founder 2026-08-21 (tiers, invite); attribution and permissions RATIFIED, A4, 2026-09-29 / ARCHITECTURE §32.55 |
+| 51 | Study groups | Pro creates; **Plus/Pro join, Idle excluded**; invite-only; per-participant usage attribution, no pooling | DECIDED founder 2026-08-21 (tiers, invite); attribution and permissions RATIFIED, A4, 2026-09-29 / ARCHITECTURE §32.55 |
 | 52 | Dashboard | No payload at all for Idle; live usage widget, rolled-up everything else | DECIDED §4.9.2 / ARCHITECTURE §32.23 |
 | 53 | Streak | Consecutive days with a substantive interaction, computed in the student's local day; no break notification | DECIDED blueprint §9.7 |
 | 54 | Weekly recap | Fixed weekly cadence; no recap generated for an empty week; full content never share-gated | DECIDED blueprint §11.4 |
 | 55 | Notifications | Closed category enum; in-app SSE + email at MVP; transport-agnostic model | DECIDED blueprint §9.6 / ARCHITECTURE §32.56 |
 | 56 | Usage enforcement | Two continuous token buckets, most-restrictive-wins, atomic Lua; overage as a third non-time ledger | DECIDED §4.8 / usage-limit research §1.4 |
-| 57 | Credit values | Idle 123/400, Mach 203/660, Escape 627/2,040; 3.25× ratio; 1 credit = $0.001. **Re-decided 2026-09-27 against an exact worst case of half the tier's price** (Mach $4.99 of $10, Escape $14.95 of $30); the peg-era 166/541, 416/1,353, 999/3,248 at $0.00088/credit are superseded | DECIDED §4.8.1, founder 2026-09-27 / §18.1 |
+| 57 | Credit values | Plus 225/734, Pro 710/2,308; Idle a one-time token allowance; 3.25× ratio; 1 credit = $0.001. Worst case 49% of the plan's lowest monthly revenue. Earlier values: 123/400, 203/660, 627/2,040 (2026-09-27) and the peg-era figures | DECIDED §4.8.1, founder 2026-09-27, 2026-11-08 / §18.1, §32.107 |
 | 58 | Reserve-then-settle | Reservation before work; settlement against provider `usage`; divergence monitored | DERIVED / ARCHITECTURE §32.65 |
 | 59 | Auxiliary model calls | **Billed to the triggering turn**, charged exactly per call; the additive `w_aux` is superseded | DECIDED founder 2026-08-21, 2026-09-27 / §32.68, §32.75 |
 | 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |
@@ -2940,13 +2938,13 @@ Each record states the decision, the constraint that determines it, the alternat
 **Governs.** §14.2, §24.4.
 
 ### 32.9 Inference client — thin Eulen-owned layer over `openai`
-**Decision.** The `openai` SDK pointed at DeepInfra, wrapped by an Eulen-owned serialization layer implementing §9.3's wire contract.
+**Decision.** The `openai` SDK pointed at the provider (DeepSeek for chat, the gateway for every other model since §32.103), wrapped by an Eulen-owned serialization layer implementing §9.3's wire contract.
 **Constraint.** There is no first-party DeepSeek Python chat SDK, so no library implements DeepSeek's own rules — the `null`-content session-bricking bug, `reasoning_content` round-tripping, `include_usage`, effort vocabulary, purpose tagging. These are Eulen's responsibility whichever client is used.
 **Ruled out.** `litellm` as the *only* layer — provider abstraction is useful, but the wire-contract details must not be silently lost inside an abstraction; if `litellm` is added later for fallback routing, this serialization layer stays underneath it.
 **Governs.** §3, §9.2, §9.3.
 
 ### 32.10 Structured output — `instructor` + `json-repair`, with a verified fallback
-**Decision.** Adopt the pair; reproduce the documented `json_schema`-rejection failure against the real DeepInfra route before relying on default mode selection.
+**Decision.** Adopt the pair; reproduce the documented `json_schema`-rejection failure against the real served route before relying on default mode selection.
 **Outcome, 2026-08-25.** Reproduced as required, and **the failure does not occur on this route** — native `json_schema` is accepted. The fallback is retained as insurance and is exercised against recorded fixtures; `instructor`'s mode selection is therefore relied on knowingly rather than by assumption, which is what this record asked for. Eulen owns the retry rather than using the library's, because `instructor`'s JSON mode rewrites the **system** message and §32.32 forbids exactly that.
 **Constraint.** Four core subsystems depend on reliable structured output from a model that cannot be fine-tuned. A verified failure exists where some OpenAI-compatible routes reject `response_format={"type":"json_schema"}` outright at request time, and the working fallback is a JSON-object-mode retry with the schema inlined, then local validation.
 **Ruled out.** A hand-rolled implementation (`instructor` already implements mode selection and validation-retry); `outlines`/`guidance` (require logit access a managed provider does not expose).
@@ -3097,7 +3095,7 @@ Each record states the decision, the constraint that determines it, the alternat
 ### 32.32 Auxiliary calls append; Council roles are trailing messages
 **Decision.** Every auxiliary call replays the unchanged prefix and appends one trailing message; Council panelists differ by trailing role message, never by system prompt.
 **Constraint.** A per-panelist system prompt places divergence *before* the shared question, so every panelist pays full uncached input price. Council is the most token-hungry surface in the product, so this is potentially its largest single cost lever. The same rule applies to compaction, memory extraction, titling and Deep Research planning.
-**Verification required.** Measure cached-vs-uncached input tokens on the actual DeepInfra route under both layouts before treating the saving as banked (§33). **Precondition met 2026-08-25:** the route reports cached input separately in 1,024-token blocks, so the comparison is possible. **Measured 2026-09-10** (§33.1 item 4): the trailing-role layout caches **62.4%** of Council's input against **0%** for a per-panelist system prompt, cutting a fan-out's input cost by **46.8%** (`eval/launch/prefix_cache.json`).
+**Verification required.** Measure cached-vs-uncached input tokens on the actual served route under both layouts before treating the saving as banked (§33). **Precondition met 2026-08-25:** the route reports cached input separately in 1,024-token blocks, so the comparison is possible. **Measured 2026-09-10** (§33.1 item 4): the trailing-role layout caches **62.4%** of Council's input against **0%** for a per-panelist system prompt, cutting a fan-out's input cost by **46.8%** (`eval/launch/prefix_cache.json`).
 **Governs.** §8.6, §9.4, §13.3.
 
 ### 32.33 Reasoning is structurally decoupled from tools
@@ -3792,6 +3790,198 @@ No other document required an edit, and none was made to one.
 **Ruled out.** `malformed` or `too_long` as the reason — each would describe a valid chart falsely, and the client writes per-reason copy; `too_large` is additive, since a client that shows every invalid block as its source needs no change (§16.4.1.1). A per-chart ceiling — the defect is the sum. Coupling to `document_content_max_bytes` — different resource, different owner. A different number now — no measurement supports one.
 **Reconsideration.** Either finding goes to the founder rather than into code: a student's answer measured crossing 2,000,000 characters of SVG in ordinary use, or the bound changing what a stored answer shows in a way a student reports as a lost diagram. The bound is recomputed on every read and never persisted, so changing it would alter answers already stored.
 **Governs.** §16.4.1, §16.4.1.1, §32.70.
+
+
+### 32.103 The inference provider is retired: DeepSeek for chat, a model gateway for the rest, and provider-driven reasoning levels
+
+**Decision (founder, 2026-11-06/07).** The previous inference provider is retired completely. The chat model is **`deepseek-flash`** served by **DeepSeek directly** (`https://api.deepseek.com`); every other model — text and memory embeddings, transcription, page embeddings and reranking — is served through **OpenRouter as the model gateway** (`MODEL_GATEWAY_*`), which may itself route to the previous provider as one of its upstreams. The text embedder is **`qwen/qwen3-embedding-4b`**, requested at the schema's 1,024 dimensions, because the measured `Qwen/Qwen3-Embedding-0.6B` is not on the gateway. The page embedder and reranker are **`cohere/embed-5-fast`** (2,048 dimensions) and **`cohere/rerank-5-fast`**, selected by desk evaluation and **not enabled until re-evaluated**. PaddleOCR-VL is removed: Azure Document Intelligence is the production OCR engine and needs no replacement.
+
+**Reasoning levels** are the served model's (§9.5): `none`, `low`, `high`, `max` for `deepseek-flash`, default `high`, internal `low`, `none` capped at 16,000 output tokens. One ledger action, `reasoning_message`, carries the level on its ledger lines, turn dimensions and analytics events; saved student levels were reset to the default (migration 0056). There was no production data to preserve.
+
+**Pricing and limits.** DeepSeek is catalogued at its **peak** rates ($0.30 / $0.006 / $1.20 per million input / cached / output). A credit stays $0.001, so the same window buys roughly **three to six times fewer messages**; Mach's and Escape's windows are unchanged, and Idle's were re-sized against its budget the same day (§32.104). Spend-fuse ceilings: DeepSeek $150 a day, the gateway $25 a day. `INFERENCE_MAX_CONCURRENCY` is 400, beneath DeepSeek's documented 2,500 per account.
+
+**What is not yet true, stated so it is not assumed.** The served model's holds and DeepSeek's contract were measured live on 2026-11-09 (§32.108). The Tier 2 judge validation and the memory/corpus embedding decision measured the previous models and are owed re-measurement; the capacity simulation's timing was measured on the previous provider; the 200 MiB audio cap is unproven on the gateway's transcription route.
+
+**Governs.** §1, §3, §9.1, §9.3, §9.5, §10.5, §10.7, §18.5, §18.11, §20.2, §20.4, §26, §27, §31.
+
+### 32.104 Idle's windows are re-sized against its budget, and the economics model measures what the plan pays for
+
+**Decision (founder, 2026-11-07).** At DeepSeek's peak price the average Idle student would cost more than Idle's **$1.00** monthly budget (`eval/economics/REPORT.md` §13). Of the options presented — raise the budget, cheaper default level, bill off-peak, a cheaper Idle model, measure first, or shrink the windows — the founder chose **shrinking the windows, by evidence, keeping the best experience the budget allows**. Idle's general windows move from **123 / 400** to **69 / 225** credits (5 hours / 5 days, the decided 3.25× ratio kept). Mach's and Escape's are unchanged: both already sit inside their budgets.
+
+**How the number was chosen.** The largest 5-day window, in steps of 5 credits, whose population-average plan-covered cost stays under $1.00 in **each of six independent 2,000-student simulated months** (expected usage profile): 225 credits, worst month $0.995. 230 failed one of the six ($1.009). The web-search pool is unchanged.
+
+**The model was corrected first, because two of its gaps decided the answer.**
+
+1. **The budget is compared with what the plan pays for.** The simulator grants every student unlimited overage so it can measure demand, and its "mean cost" included the spend students buy past their windows at the 1.4× overage markup — about half of Idle's. No window can move that figure (a smaller window only moves spend into overage, which `tests/economics/` already asserted), so the budget test now reads `mean_covered_cost_per_user_usd`: spend inside the windows, the same whether a blocked student buys overage or stops.
+2. **A message carries its auxiliary work.** The router, memory and title calls are charged to the message's window (`eulen/accounts/events/tinybird.py`) but the model omitted them: about **$0.0032 a message** at peak, over a third of a default message's cost. Shapes are now read from the calibration's own per-call tokens (`economics/eulen_economics/measured.py`), cached tokens priced at the cached rate rather than folded in at the previous provider's quarter.
+3. **The actions are the product's levels.** `none`, `low`, `high`, `max`, keyed by the effort the 2026-09-22 calibration sent on the wire; `high` and `max` are measured, `none` and `low` (never sent for an answer then) take the least intensive measured shape as an upper bound. The default `high` carries most messages, and Idle's ceiling now excludes `max` in the simulation as it does in the product.
+
+**What it does to a student.** Expected usage, 2,000 students: Idle's plan-covered cost **$0.97** (Mach $1.64, Escape $2.81). An Idle window holds about **8 default-level messages per 5 hours and 26 per 5 days**, against 79–85 per 5 hours when the windows were set; **41%** of Idle students reach a limit in a month (25% before the re-size). That is the trade the decision accepted; the limit is disclosed and visible as §18.8 requires.
+
+**What is not true yet, stated so it is not assumed.** The token shapes are from an earlier checkpoint of the served model's family on the previous provider, and `none` / `low` are bounds; re-measuring them is hold calibration, which is on hold. The budget holds on the expected profile; under heavy usage Idle's covered cost is $1.03 and in an exam-peak month $1.28, which the monthly average is meant to absorb. The economics package's "sizing constant" was documented as a fully-exhausting student's cost; it counts a month as 4.1 five-day windows where a real one refills 6.2, and the documentation now says so.
+
+**Business objectives recorded, not blocking (founder, 2026-11-08).** Two figures the corrected model surfaces are documented objectives, not conditions on this change: (1) **Mach's expected gross margin is 69.8%** (`economics/EULEN_ECONOMIC_SIMULATION_RESULTS.md` §4), under REPORT.md §13's 75% target — its plan-covered cost ($1.64) is inside the $2.50 budget, and overage, sold at a 28.6% margin, pulls the blended figure down; (2) **one Deep Research run, assumed at $0.49, costs more than Mach's whole 5-hour window ($0.203)**, so a Mach student's run draws on overage. Both predate this change and stay open as commercial objectives.
+
+**Governs.** §18.1, §18.9, `config/base.py` (`credits_idle_*`), `economics/`.
+
+### 32.105 Interactive workers: five replicas of 100 turns, not two of 200
+
+**Decision (founder go-ahead, 2026-11-07).** `worker-interactive` runs **5 replicas** at **`INTERACTIVE_WORKER_MAX_JOBS` = 100** (was 2 × 200), and Postgres's `max_connections` is raised to **200** before launch.
+
+**Why.** At 400 admitted calls (`INFERENCE_MAX_CONCURRENCY`) two workers of 200 hosted every slot with no headroom, so one replica's crash or restart halved streaming capacity. And the job limit was never what bound a worker: the capacity simulation measured an interactive worker at **85–95% of a core carrying about 100 concurrent streams**, and when workers carried more, admitted calls waited on their own event loops holding leases with nothing at the provider (`eval/launch/capacity_sim/REPORT.md` §4.2, §11.2). Two workers at 200 each would reproduce that failure at 400 slots.
+
+**Options weighed.** *A third replica at 200 jobs* — headroom on paper, but each process would carry ~133 streams, past its measured core. *Higher per-worker limits* — rejected: it is the measured failure, not a saving. *Four replicas at 100* — fits the envelope with no headroom. *Five at 100* (adopted) — every process inside the envelope it was measured in, and any one replica can be lost with all 400 slots still hostable; a turn beyond a worker's 100 waits in the broker for whichever worker frees first. Railway bills used CPU and memory rather than replicas, and Railway's Redis prices no command, so the extra replicas cost an idle process's memory and a poll each; the cost that binds is ten Postgres connections a process, which the raised `max_connections` absorbs (110 always-on, 120 with `ingest`, under 185). Horizontal autoscaling is not something Railway offers, so a fixed N+1 is the production-proven shape here.
+
+**Not yet measured.** The simulation's evidence is at 200 slots on two workers; its CI runner has four physical cores and cannot host five workers without contention, so a `stepped` run at 400 slots on a host with a core per process is owed before the topology is called confirmed.
+
+**Governs.** §20.2, §24.2, `OPERATIONS.md` (Railway replicas), `config/base.py` (`interactive_worker_max_jobs`), `tools/capacity_sim/run.py`.
+
+### 32.106 The served model's holds come from the previous record through a declared proxy
+
+**Superseded 2026-11-09 by §32.108:** the served model's own record replaced the proxy, and the proxy was removed.
+
+**Found by the PR gate, 2026-11-08.** With hold calibration on hold, the served model had no record, so every turn held its calls' hard bounds: the 256K context budget at the uncached rate plus the full output cap, for the answer and each auxiliary call. At DeepSeek's prices a default turn held **567 credits plus 471 retained for its post-turn work** — more than every tier's five-hour window, Escape's 627 included. No student on any tier could start a turn. The previous provider's calibration record had kept the holds small, and the hard bounds had never been reached on its prices.
+
+**Decision (engineering, under the founder's 2026-11-08 instruction to resolve failures without further approval).** `deepseek-flash` is held from the measured 2026-11-04 record through a **declared proxy** (`eulen/accounts/pricing/holds.py`, `CALIBRATION_PROXIES`), its levels mapped by the effort that went on the wire: `high` ← the record's Medium dial (sent `high`), `max` ← its High dial (sent `max`), and `none` / `low` ← its Low dial (sent `medium`), the least intensive turn measured and so an upper bound for both. A default turn now holds **34 credits plus 6 retained**, inside Idle's 69. A hold only decides whether a turn may start; settlement charges what the calls cost, so a proxied hold can misjudge admission but never a charge.
+
+**Why a proxy and not a record.** A committed record is a function of its evidence, re-derived byte for byte by `derive --check`; a hand-made record for the served model would be a measurement nobody took. The proxy is code, names the record it reads, and stops being read the moment the served model's own record is committed. The record's configuration still differs from the deployment's, which startup reports (`divergences`) as for any record measured elsewhere, and the re-measurement deferral is unchanged.
+
+**What is not true yet.** The turns are an earlier checkpoint of the served model's family on the previous provider. An Idle student holds 40 of 69 credits for a default turn, so one turn at a time holds credits on Idle; settlement returns most of it within the turn. Measuring the served model (`calibrate=true`, on hold) replaces the proxy.
+
+**Governs.** §18.5, `eulen/accounts/pricing/holds.py`.
+
+
+### 32.107 The plans become Idle, Plus and Pro, under a strict 49% cost ceiling
+
+**Decision (founder, 2026-11-08).** Mach is renamed **Plus** at $20 a month and Escape **Pro** at $60, Pro's price determined from market research and the plans' 1:3 ratio. Annual billing is two months free ($200, $600). Idle becomes a **one-time** allowance per account, 1M input or 1M output tokens, whichever comes first, then the paywall, tracked as acquisition cost with its own hard cap. **Over any 31 days, one paying student costs at most 49% of the plan's lowest monthly revenue**, in every circumstance. This supersedes `AIMWARE_CONCEPT.md` §4.9.1's names and prices and §32.104's Idle windows.
+
+**How it is enforced.** The windows are sized to fit, from a full start: Plus 225/734 and 37/124, Pro 710/2,308 and 93/305. The guarantee is the gate in `CreditService.reserve` and `top_up`: real cost over the trailing 31 days (charged and absorbed alike), plus the worst case of everything still running, plus this action's worst case, must fit the cap. Purchased credits are outside it, and an action the gate refuses may still be paid from them.
+
+**Cost allocation.** Student usage is charged exactly; OpenRouter's 5.5% purchase fee is inside each gateway model's catalogued rate; card processing and bounded weekly recaps come off the cap; shared bills (Firecrawl, hosted browser, Tinybird, Railway, Postgres, Redis, storage, email, error tracking) contribute a fixed 5% of revenue, which depends on no subscriber count and leaves Eulen absorbing the rest. Book-library OCR, corpus embeddings and general evaluation stay outside, as shared investment.
+
+**Consequences.** Institutional seats are limited to about 10% off, because a seat keeps its plan's windows; a deeper discount is refused. A plan whose Stripe price differs from its configured price is withheld. Evidence, research and the full arithmetic: `EULEN_PLANS_AND_PRICING.md`; `tools.cost_ceiling` reproduces every figure.
+
+**Not yet true at this date; §32.109 settled the message counts and Step 3's new prices.** Message counts rest on token shapes from an earlier checkpoint. Regional pricing, which the affordability evidence argues for, is not built. No live Stripe prices exist for the new amounts.
+
+**Governs.** §18.1, §18.5, §18.9, §19.2, §19.6, `eulen/accounts/cost_ceiling.py`.
+
+
+### 32.108 Holds predict, and the 31-day ceiling is checked per call
+
+**Found by the investigation of the 2026-11-08 failures** (evidence and method: `eval/reservations/`). Thirty-four tests failed because Deep Research, Council and every absorbed correction were refused. The refusals were correct arithmetic on the wrong quantity. A call's hard bound (its prompt at the context budget, its output cap of 96,000–128,000 tokens) is a safety limit no call has approached: the largest output in 982 recorded answers is 43,790 tokens, and eight real Deep Research runs cost 19–61 credits at DeepSeek's peak price against an opening hold of 425. That limit was being used as the size of a hold, which only ever decided whether work could start. At the previous provider's prices it happened to fit; at DeepSeek's it does not.
+
+**[DECIDED — founder, 2026-11-09]** The founder approved replacing §18.5's hard-bound holds for Deep Research and Council with predictions, and §32.107's mechanism with the check below.
+
+- **A hold is a prediction, everywhere.** A prompt that exists is counted as it is, and output is the 95th percentile of what calls of that purpose and level have written (`eulen/accounts/pricing/call_shapes/`, derived from evidence by `tools.reservation_evidence`). Absorbed corrections are offered on the same prediction. No window, price or context limit changed.
+- **The ceiling is checked per call, not per action.** Before any provider call leaves, its own bound is added to what the student has really cost and to everything in flight, under the student's admission lock, and written to `call_exposures` in the same transaction (`CreditService.open_call`). A call that does not fit is not made; a stepped action ends its steps, and a turn fails with `cost_ceiling_reached`. This replaces a generic 1,076-credit worst case per running message, which at a $9 plan left 38% of the ceiling unusable even one message at a time.
+- **Costs the ceiling could not see are now counted:** turns with an open retention, calls that never reported (`unaccounted_credits`), Eulen's lines on actions paid from purchased credits, and top-ups between being granted and landing. A connection lost after the request left is no longer retried invisibly (`client.may_retry`), and is filed at its bound like a timeout.
+
+- **Every billed call clears first, whoever makes it.** A model call clears as it leaves, a web search and a page read through their holds, and an OCR or transcription job through its file's bound. An OpenAlex search was the one billed call charged only afterwards, so a turn or research run near the ceiling could pass it. It now clears at its exact price (`CreditService.open_vendor_call`), and a search that fails stays on the record unless the vendor refused it. An embedding, a rerank and a query's page embedding clear the same way at the most they can cost (`CreditService.open_compute_call`), so there is no unchecked path and no margin kept for one. A text longer than the embedder's context is cut into pieces and pooled, so all of it is read (§32.109).
+
+**Why the guarantee holds.** Every call is cleared at an upper bound on its cost; a call's real cost replaces its bound only when reported, and a call that never reports keeps its bound on the record. So what is spent plus what is committed never exceeds the ceiling at any moment, whatever the order of events. `tests/eulen/accounts/test_call_exposures.py` holds this against a real ledger, with concurrency and random failure sequences.
+
+**What it rests on, measured on the served route on 2026-11-09 (`eval/reservations/RESULTS.md`).** DeepSeek honoured `max_tokens` exactly (16 requests across all four levels, 1.07× allowed), its input count stayed within 1.055× of the estimate up to 262,144 tokens in English, Arabic and mixed text (1.25× allowed), it billed the catalogued peak rate to within 0.03%, and closing a connection stopped the bill, so what the ledger records for a stopped turn is not an undercount. OpenRouter charged below the catalogued embedding rate, which is fee-inclusive by design. One assumption cannot be measured from here: that a `5xx` response is not billed. Only the monthly invoice comparison (`tools.reconcile_invoice`) can show otherwise. A provider charging more than a call's bound is logged at error and appears on the ledger, so the next check sees it.
+
+**Council holds whole sessions, not a sum of its calls.** Adding each call's own 95th percentile came to about 1.9× the costliest of the six measured sessions, because a session's calls do not all run long together, and it kept a Pro student from having two sessions open. `council.py`'s bytes moved for this without what it sends moving, which `reconciled.json` declares and the suite proves.
+
+**Measured on the served model, 2026-11-09.** Turn holds, call shapes and Council's come from `eval/economics/holds_deepseek/` and `eval/reservations/probe/`; the record derives to holds of 7 / 15 / 20 / 48 credits at None / Low / High / Max with a retention of 3, and the ledger's total matched the account's balance change to the cent.
+
+**Not yet true at this date; §32.109 settled both.** Deep Research's predictions still come from eight runs on an earlier checkpoint. Holds drawn from samples this size are exceeded more often than their 95% target out of sample (7 of 72 held-out turns, 9.7%), which costs an occasional extra step and never the ceiling, since no prediction is relied on for it.
+
+**Governs.** §18.1, §18.5, §18.9, §12.5, §13.5, `eulen/accounts/credits.py`, `eulen/inference/metered.py`.
+
+
+### 32.109 The reservation work closes: what was measured, activated and changed
+
+**Directed by the founder on 2026-11-10** (eight areas, paid runs inside the earlier limits, no merge). Evidence: `eval/reservations/RESULTS.md`, `hold_validation.json`, `activation/`.
+
+**Plans.** Idle, Plus ($9 / $89), Pro ($19 / $179) and Max ($39 / $359), with windows sized so that emptying every one costs 48.81%, 48.93% and 48.98% of the lowest monthly revenue. `Tier.PRO` became `Tier.MAX` and a new `Tier.PRO` sits below it (migration 0059). Annual discounts are 17.59%, 21.49% and 23.29%; their steps are unequal (+3.90, +1.80), which the founder's fixed prices imply and `EULEN_PLANS_AND_PRICING.md` flags.
+
+**Holds are drawn at 97% and judged on what they have not seen.** All 18 scenarios were measured in both languages at all four levels (432 turns). Holding out each whole scenario in turn, 2.78% of turns exceeded their hold at every level, and the 95% interval on the total is 1.6% to 4.8%, inside the 5% target. 95% and 96% each left a level at 5.56%. The holds are 8 / 20 / 18 / 44 credits at None / Low / High / Max. `held_quantile` uses the conformal rank, because a nearest-rank percentile is exceeded by more than its own share of later turns.
+
+**Council holds rest on 72 whole sessions, at every level.** 24 at High and 16 at each other level, over scenarios the earlier sessions never used, with two sessions a provider error broke left out. The hold is the costliest session measured until a level has 66 sessions, so an unseen one is over it about one time in 25 at High and one in 17 elsewhere: 4 of 72 held out. A session over its hold takes a top-up, so this costs an occasional extra step, never the ceiling.
+
+**Deep Research was revalidated on 22 fresh runs on the served checkpoint.** None of 48 predicted steps exceeded the earlier predictions, and holding out each run left 1 of 22 plans and 1 of 26 syntheses over. Predictions now come from these runs: a run cost 5.6 credits at the median and 13.1 at most, before web search.
+
+**Every execution path is under one gate.** Idle's old mechanism is gone: Idle is checked per call against its one-time lifetime allowance like every plan against its 31-day ceiling (`_ceiling_credits`, `_ceiling_start`). Every embedding, rerank and page embedding clears at its bound first (`open_compute_call`), so no margin is kept for an unchecked path.
+
+**Long text is read in full.** A text longer than the embedder's context, or than the gateway's 131,071 characters, is halved at word boundaries until each piece fits, and the pieces' vectors are averaged by length and normalised (`embedding_segments`, `pooled_vector`). A measured 26,000-token piece was read whole. If one piece fails there is no vector, which callers already treat as no vector, and the pieces that were billed are recorded.
+
+**The reranker and page embedder are active, and required beside a gateway.** `cohere/embed-5-fast` beat text retrieval by nDCG@10 +0.179 (+0.125 to +0.235) over 26 documents and 221 queries, in both languages. `cohere/rerank-5-fast` added +0.100 (+0.048 to +0.150) in Arabic and made no measurable difference in English (-0.004, -0.045 to +0.039). English did not meet the non-inferiority rule written beforehand, which 106 pairs cannot resolve. It is active on the founder's directive, and `activation/README.md` says so. CI holds no OCR key, so the 104 pages of 837 with no text layer were left unread and the 9 queries answered only there were not scored.
+
+**A `5xx` goes on the ledger as Eulen's own.** Nothing but the invoice can show whether one is billed. DeepSeek's documents make the usage it returns the billing basis, and a `5xx` returns none. Over 2026-11-10 10:15 to 11:37 UTC, a window with three `5xx`, the balance fell by $2.89 against $2.8903 priced from successful calls, so the three together cost at most about a cent. What that cannot exclude is a charge for the input, so every attempt a `5xx` ends files its input as `FAILED_ACTION`, flagged `estimated`: the ceiling holds whichever way the invoice falls, the student pays for none of it, and `tools.reconcile_invoice` can separate the estimates from reports. No output is filed, so an outage cannot spend a student's ceiling.
+
+**No gateway provider may keep what a student sends.** OpenRouter's default admits providers that store inputs or train on them. Every embedding, page embedding, rerank and transcription now sends `provider.data_collection = deny` (`GATEWAY_DATA_POLICY`). `probe/42825727336` shows that each route validates the field and still answers under it. The audio route reads it only as one form field holding JSON, and ignores the SDK's bracketed encoding. Zero data retention is available on the text embedder and transcription, not on either Cohere model.
+
+**Not yet true at this date; §32.110 built Step 4's Idle policy and confirmed Pro.** The invoice has not confirmed the `5xx` question. The founders have not decided whether Cohere's API terms suit a product serving students (§28): DeepSeek's chat calls go direct and are outside this setting. Stripe prices for the new amounts are created at deployment. Step 4's one-session Idle policy was reserved for discussion and is not built; Idle keeps its 1M-token allowance under the same gate. Regional pricing is not built.
+
+**Governs.** §10.5, §18.1, §18.5, §18.9, §19.2, §28, `eulen/accounts/credits.py`, `eulen/accounts/pricing/holds.py`, `eulen/inference/metered.py`, `eulen/inference/client.py`.
+
+
+### 32.110 Every cost a student's action may cause is on the record, and Idle is one free session
+
+**Directed by the founder on 2026-11-11** (brief items 2, 4, 5, 7 and 8). Each decision below was taken with the founder before the work it governs. Evidence: `eval/reservations/RESULTS.md` (R19–R26), `eval/reservations/AUDIT.md`, `eval/reservations/COHERE_TERMS.md`.
+
+**[DECIDED — founder, 2026-11-11] A call that may have been billed is recorded at the most it could have cost.** It is flagged `estimated` and filed as Eulen's own (`Attribution.PLATFORM`, `FAILED_ACTION`): it counts against the student's ceiling, the student is never charged for it, and `tools.reconcile_invoice` reports it apart from what providers reported. A call may have been billed when the request left and no answer with its usage came back: a `5xx`, a timeout, a connection lost after sending, or an answer that hid its usage. A refusal (`4xx`, `429`) and a request that never left ran nothing. Where a vendor documents that a failure is free, its documentation decides. Retries are made where Eulen can count them, never out of sight inside an SDK.
+
+| Route | What an unanswered attempt is recorded as | Basis |
+|---|---|---|
+| Chat (DeepSeek, direct) | A timeout or lost connection: the prompt's bound and the full output cap. A `5xx`: the prompt's bound | §32.108; §32.109 for the `5xx` |
+| Text embeddings (gateway) | Each attempt, retries included: its input bound. Clearance covers every attempt (`embedding_attempts`) | OpenRouter: a failed request "may still be charged for the prompt processing cost" |
+| Rerank | Each attempt: its bound | As above |
+| Page-embedding query | Each attempt, retries included: its bound. Clearance covers every attempt | As above |
+| Transcription | Each attempt: the recording's own length. Retried here, three attempts, not in the SDK | As above |
+| Document OCR | Each page analysis accepted and never read, or ended by a `5xx`: one page | Undocumented; the SDK's own retries were already off |
+| Web search (Brave; Tavily search) | One request | Undocumented |
+| Hosted browser | The session's bound, in minutes | Undocumented |
+| Firecrawl scrape, agent-task monitoring checks included | Each attempt sent and never answered: the scrape's bound. Retried here, three attempts, not in the SDK | A failure Firecrawl reports returns no document, which it does not bill |
+| Tavily extract and map, OpenAlex, Firecrawl's research index | A reported failure: nothing | Documented as free, or never billed |
+
+**[DECIDED — founder, 2026-11-11] Flat monthly bills stay in the 5% share (§32.107).** Servers, database, email, analytics, error tracking, plan base fees and file storage cost the same whatever a student does, so each subscriber contributes a fixed share of revenue; what a student's own action causes is charged per call. **No paid measurement of Deep Research's web search was made**: the founder judged the accounting above sufficient.
+
+**[DECIDED — founder, 2026-11-11] Idle is one free session.** It replaces §32.107's one-time allowance of 1M input or 1M output tokens.
+
+- **The session is one chat turn,** with the files attached to it and the searches its answer makes. The turn's post-turn work (memory, title) takes no hold of its own and rides on it (`FREE_SESSION_ACTIONS`).
+- **It is used when a turn is answered, or stopped once its work has begun** (a settled message). A turn that failed on Eulen's or the provider's side was released whole and leaves it unused. So does a turn stopped before any work, which cost nothing.
+- **A second turn cannot start beside a running one** (`too_many_actions`): waiting is the remedy, because a failure would leave the session unused.
+- **Once it is used, every action that costs anything meets the paywall** (`free_allowance_exhausted`, `403`). Idle may perform only the session's actions, so drafting, flashcard generation and embedding a fact the student wrote are a tier gate (`not_entitled`); a fact keeps ranking on its other arms.
+- **One dollar cap holds everything the session costs:** what 500,000 input and 500,000 output tokens cost together at the catalogued chat price, **$0.75** at DeepSeek's peak rate (`idle_lifetime_*`), checked by the same per-call gate as every plan's ceiling, over the account's whole life.
+- **The usage response's `free_allowance` is now `{"session_used": bool}`**, in place of its four token fields. Clients that read the old fields must change.
+- **[DECIDED — founder, 2026-11-12] One session per account, ever, and any chat turn uses it.** A turn answered or stopped on a paid plan or an institutional seat uses it exactly as one on Idle does, and what the account cost while subscribed counts against the $0.75 cap: the ledger is whole-life. So a former subscriber gets no new session on returning to Idle — by downgrading, by a failed payment's pause (§19.5 treats the two alike), or by a seat that ended (§19.6) — and meets the paywall at once (`free_allowance_exhausted`). Resuming a plan is their remedy, and nothing they had is lost (§19.5). `chat_turns` and `_ceiling_start` are what make it true; `tests/eulen/accounts/test_cost_ceiling.py` holds it.
+
+**[DECIDED — founder, 2026-11-11] Pro.** Pro has Plus's features, about twice its usage, twice its Deep Research (2 runs per 5 days against 1), and no Council, which stays Max's alone. The founder kept the windows the 49% ceiling sizes, 200 / 653 against Plus's 88 / 289 (2.27×), rather than exactly double. This confirms what §32.109 had set on judgement.
+
+**DeepSeek's invoice is reconciled by hand.** Full automation is not possible. DeepSeek's API serves chat, completions, models, files and `GET /user/balance`, the current balance and nothing else: no usage, spend or invoice endpoint. Its console refused automated access (`403`). A balance cannot be reconciled against a month: it moves with top-ups and grants, and it carries no per-model or per-period figure. So the monthly check stays `tools.reconcile_invoice` with the invoice's figures typed in by a person (OPERATIONS, *Monthly, reconcile every invoice*), and nothing partial was built.
+
+**Cohere's terms were reviewed** (`eval/reservations/COHERE_TERMS.md`). Neither model offers zero data retention, and no published document says which of Cohere's regimes covers traffic forwarded by OpenRouter. The 2022 Terms of Use permit use and third-party sharing of API data with no opt-out, and the Privacy Policy says the products are not intended for minors. Whether these terms suit a product serving students remains a founder decision (§28).
+
+**[DECIDED — founder, 2026-11-11] The hold re-measurement is deferred.** Filing a monitoring check's unanswered scrape needed `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing extractor, so the edit cannot be reconciled and would otherwise mean re-measuring every turn: about $2.02 of DeepSeek at off-peak prices, past the $8 cap. The edit changes billing and nothing a model receives. `eval/economics/holds/deferred_remeasurement.json` records the decision, and it voids itself on any further change to the record, its configuration or the modules.
+
+**Not yet true.**
+
+- **The hold record is stale in `eulen/agent/tasks.py`** by the decision above, until the next authorized measurement.
+- **A chat `5xx` files no output** (founder, 2026-11-11). §32.109's measured window bounds it, and only the invoice can confirm it.
+- **The book library's own ingestion is platform work**, outside any student's ceiling (§32.107), and keeps its existing records.
+- **No client reads `session_used` yet.**
+
+**Governs.** §18.1, §18.5, §18.9, §19.2, §28, `eulen/accounts/credits.py`, `eulen/accounts/entitlements.py`, `eulen/inference/client.py`, `eulen/knowledge/external/firecrawl.py`, `eulen/knowledge/external/fetch.py`, `eulen/knowledge/ingestion/`.
+
+
+### 32.111 What the plan restructure's review found, and the event contract's plan names
+
+**Directed by the founder on 2026-11-12**, from a cloud review of the plan restructure (PR #116, contained in #117). Of its ten findings, five were already gone on this branch; four are fixed here, and two decisions were the founder's.
+
+- **Purchased credits pay past the cost gate, and only they do.** The gate's refusal let a student holding enough purchased credits through, but the hold still landed by §18.7's order, so their windows paid first and the first call was then refused at the ceiling: credits bought could not be spent. An admission the gate refused now names purchased credits and draws nothing else (`Movements._land_asked`); a hold that names no ledger keeps §18.7's order. A turn waiting on Idle's running one is not a cost refusal and is never paid past. If the credits are spent by another action before the landing, the student is told the gate's refusal, not a window's.
+- **The ceiling's refusal offers what still pays.** `cost_ceiling_reached` carries `overage_available` and `needed_credits`, as a window's block does, and offers credits in its words where they can be bought (§18.7). Idle's paywall is answered by a plan and offers none.
+- **The instant a ceiling lifts is exact.** It was the oldest line's age-out, read from rows the total did not count and blind to costs with no line. It is now the first instant the refused action fits: the same costs the gate summed (`ledger.ceiling_costs`, built from the same filters as `cost_since`) leave the period oldest first until the rest fits, one microsecond after each turns 31 days old. Where only the student's own running work stands in the way, `reset_at` is `null`, because when that work ends cannot be known.
+- **Every sale verifies the Stripe price, not only the pricing view.** A checkout, a seat's consent wording and its fallback charge now ask the same question the pricing view did (`StripeGateway.sellable_price`): Stripe must charge the configured plan price, in dollars, once per the plan's interval, at a price still active. Otherwise nothing is opened or charged (`billing_unavailable`, or the seat's pause and its notice). A fallback whose price id was replaced between attempts looks for what the old one made and charges nothing new. Purchased credits are sold only at an active, one-off dollar price, since a purchase in another currency would be paid and never granted.
+- **The administrative quote and provisioning refuse with `503`** where no chat model is priced, since the seat-discount limit is computed from that price; neither answers without the limit.
+
+**[DECIDED — founder, 2026-11-12] One free session per account, ever.** Recorded in §32.110.
+
+**[DECIDED — founder, 2026-11-12] `user.plan_changed` names the plans Eulen has.** `previous_plan` and `new_plan` are `"idle" | "plus" | "pro" | "max"` across both tracks, with no mapping of `mach` or `escape`: neither environment is in production. The pinned contract is amended to say so (`docs/integration-eulen.provenance.md`), a test holds its row to `Tier`, and Track A's receiver and dashboard adopt the same names. The founder's brief named Plus and Pro; Max is listed because §32.109 created it and Eulen sends it.
+
+**Governs.** §18.7, §18.8, §19.3, §19.6, §23.2, `eulen/accounts/credits.py`, `eulen/accounts/ledger.py`, `eulen/accounts/movements.py`, `eulen/billing/stripe_gateway.py`, `eulen/billing/seats.py`, `eulen/billing/admin.py`, `docs/integration-eulen.md`.
 
 ---
 

@@ -14,9 +14,10 @@ from PIL import Image, ImageDraw
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference
 from eulen.inference.visual_embedding import VisualEmbeddingClient, _image_data_uri
+from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
 from tools import spend as development_spend
 from tools.stop_evidence import journal, require_commit, require_evaluation_route
-from tools.stop_workload import ACTIVITY, VISUAL, VISUAL_CONTEXT, Receipts
+from tools.stop_workload import ACTIVITY, VISUAL, Receipts
 
 PAGE_TEXT = "Mitosis separates replicated chromosomes into two identical nuclei."
 
@@ -44,7 +45,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
             "prior_reserved_usd": str(receipts.reserved),
             "sha": sha,
             "validity": "Synthetic transport fixture; no quality or acceptance claim.",
-            "schema": "https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings",
+            "schema": "https://openrouter.ai/docs/api/reference/embeddings",
         },
     )
     # A full page rendered at the production settings. Its data URI is far longer than
@@ -61,7 +62,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
         long_side=settings.visual_embedding_image_long_side,
         jpeg_quality=settings.visual_embedding_jpeg_quality,
     )
-    if len(uri) <= 8 * VISUAL_CONTEXT:
+    if len(uri) <= 8 * PIXEL_PROOF_TOKENS:
         raise ValueError("The fixture must be too large to fit the context as text.")
     async with (
         httpx2.AsyncClient(
@@ -72,12 +73,13 @@ async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
     ):
         receipts.spend = development_spend.recorder(settings, register_http, ACTIVITY)
         client = VisualEmbeddingClient(
-            base_url="https://api.deepinfra.com/v1/inference",
+            base_url="https://openrouter.ai/api/v1",
             model=VISUAL,
             credential=CredentialReference(
-                entry_point="INFERENCE_API_KEY",
-                read=lambda: settings.inference_api_key,
+                entry_point="MODEL_GATEWAY_API_KEY",
+                read=lambda: settings.model_gateway_api_key,
             ),
+            dimensions=VISUAL_EMBEDDING_DIMENSIONS,
             timeout_seconds=60,
             max_retries=0,
             image_long_side=settings.visual_embedding_image_long_side,
@@ -90,7 +92,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
     # The client itself refuses a non-finite or all-zero vector; the index's width is ours.
     if any(len(result.vector) != 2048 for result in (query, document)):
         raise ValueError("The production visual index requires 2048-d vectors.")
-    if not query.input_tokens < document.input_tokens < VISUAL_CONTEXT:
+    if not query.input_tokens < document.input_tokens < PIXEL_PROOF_TOKENS:
         raise ValueError("The document call did not consume the page as an image.")
     journal(
         path,
@@ -106,6 +108,14 @@ async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
             "quality_validated": False,
         },
     )
+
+
+PIXEL_PROOF_TOKENS = 10_240
+"""The token count a page read as pixels stays under, and its data URI read as text exceeds
+(at no more than eight characters a token). A document call reporting fewer tokens than this,
+for a URI longer than eight times it, can only have read the image — the September failure
+mode was the URI read as text. Fixed rather than the model's context, because the page
+embedder's context (128,000 tokens) would hold the URI as text and prove nothing."""
 
 
 def main() -> None:

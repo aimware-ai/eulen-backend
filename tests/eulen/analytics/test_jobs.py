@@ -248,7 +248,7 @@ async def test_the_usage_rollup_reports_both_pools_and_no_money(
     session.add(
         Subscription(
             user_id=user.id,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             billing_interval=BillingInterval.YEAR,
             status=SubscriptionStatus.ACTIVE,
         )
@@ -299,7 +299,7 @@ async def test_a_soft_deleted_account_is_left_out_of_the_rollup(
     session.add(
         Subscription(
             user_id=user.id,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             billing_interval=BillingInterval.YEAR,
             status=SubscriptionStatus.ACTIVE,
         )
@@ -338,7 +338,7 @@ async def test_a_full_rollup_pass_hands_its_successor_the_cursor(
         [
             Subscription(
                 user_id=student.id,
-                tier=Tier.MACH,
+                tier=Tier.PLUS,
                 billing_interval=BillingInterval.YEAR,
                 status=SubscriptionStatus.ACTIVE,
             )
@@ -395,7 +395,7 @@ async def test_a_retry_of_one_rollup_pass_does_not_duplicate_its_event(
     session.add(
         Subscription(
             user_id=user.id,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             billing_interval=BillingInterval.YEAR,
             status=SubscriptionStatus.ACTIVE,
         )
@@ -622,7 +622,7 @@ class RecordingNotifier:
         return None
 
 
-async def subscribed(session: AsyncSession, tier: Tier = Tier.MACH) -> User:
+async def subscribed(session: AsyncSession, tier: Tier = Tier.PLUS) -> User:
     user = User(email=f"{uuid.uuid4().hex[:8]}@example.edu.jo", email_verified_at=datetime.now(UTC))
     session.add(user)
     await session.flush()

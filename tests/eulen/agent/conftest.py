@@ -36,6 +36,7 @@ from tests.eulen.chat.conftest import InlineQueue
 from tests.eulen.inference.conftest import (
     API_KEY,
     CONTEXT_WINDOW,
+    LEVELS,
     MODEL,
     OUTPUT_CAPS,
     completion_payload,
@@ -195,6 +196,7 @@ def install(
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
+        levels=LEVELS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
     )
     swapped = replace(

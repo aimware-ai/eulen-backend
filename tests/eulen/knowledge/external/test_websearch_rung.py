@@ -48,7 +48,7 @@ from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter,
 from eulen.knowledge.external.guard import SSRFRejectedError
 from eulen.knowledge.external.models import WebCacheEntry
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
-from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
+from eulen.knowledge.external.websearch import SearchResult, WebSearchError, WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
@@ -153,7 +153,7 @@ async def enabled_student(database: Database) -> uuid.UUID:
         await transition(
             db,
             user.id,
-            tier=Tier.MACH,
+            tier=Tier.MAX,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -519,6 +519,55 @@ async def test_a_failed_search_returns_its_reservation(
 
     assert outcome.state is CapabilityState.ERROR
     assert after == pytest.approx(Decimal(before), rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("failure", "recorded"),
+    [
+        (WebSearchError("brave", "HTTP 503", status=503), True),
+        (httpx2.ReadTimeout("slow"), True),
+        (WebSearchError("brave", "HTTP 422", status=422), False),
+        (httpx2.ConnectError("refused"), False),
+    ],
+)
+async def test_a_failed_search_that_may_have_been_billed_is_on_the_record_as_eulens(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    failure: Exception,
+    recorded: bool,
+) -> None:
+    """§32.110: Brave says nothing about failed searches, so one that reached it and ended
+    without an answer is recorded at its one request, as Eulen's, flagged as an estimate."""
+    from sqlalchemy import select
+
+    from eulen.accounts.metering import LedgerLine
+
+    @dataclass
+    class FailingSearch(StubSearch):
+        async def search(
+            self, query: str, *, language: str, limit: int, timeout: float
+        ) -> tuple[SearchResult, ...]:
+            raise failure
+
+    outcome = await rung(
+        database=database, metering=metering, provider=FailingSearch(), ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    async with database.session() as db:
+        lines = (
+            (await db.execute(select(LedgerLine).where(LedgerLine.user_id == enabled_student)))
+            .scalars()
+            .all()
+        )
+    assert outcome.state is CapabilityState.ERROR
+    if recorded:
+        [line] = lines
+        assert (line.vendor, line.units, line.estimated) == ("brave", 1, True)
+        assert line.attribution.value == "platform"
+    else:
+        assert lines == []
 
 
 # ------------------------------------------------------------------ the boundary ---

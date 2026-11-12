@@ -1,0 +1,115 @@
+{
+ "budget_usd": "0.05",
+ "cases": [
+  "data_policy"
+ ],
+ "data_policy": {
+  "page_embedding": {
+   "invalid_control": {
+    "error": {
+     "code": 400,
+     "message": "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"deny\",\n      \"allow\"\n    ],\n    \"path\": [\n      \"provider\",\n      \"data_collection\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"deny\\\"|\\\"allow\\\"\"\n  }\n]"
+    },
+    "status": 400
+   },
+   "no_retention_or_training": {
+    "error": null,
+    "status": 200
+   },
+   "zero_data_retention": {
+    "error": {
+     "code": 404,
+     "message": "No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy",
+     "metadata": {
+      "failed_routing_step": "Filter by Data Policy",
+      "routing_funnel": [
+       {
+        "endpoint_count": 1,
+        "step": "Initial Endpoints"
+       }
+      ]
+     }
+    },
+    "status": 404
+   }
+  },
+  "rerank": {
+   "invalid_control": {
+    "error": {
+     "code": 400,
+     "message": "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"deny\",\n      \"allow\"\n    ],\n    \"path\": [\n      \"provider\",\n      \"data_collection\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"deny\\\"|\\\"allow\\\"\"\n  }\n]"
+    },
+    "status": 400
+   },
+   "no_retention_or_training": {
+    "error": null,
+    "status": 200
+   },
+   "zero_data_retention": {
+    "error": {
+     "code": 404,
+     "message": "No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy",
+     "metadata": {
+      "failed_routing_step": "Filter by Data Policy",
+      "routing_funnel": [
+       {
+        "endpoint_count": 1,
+        "step": "Initial Endpoints"
+       }
+      ]
+     }
+    },
+    "status": 404
+   }
+  },
+  "text_embedding": {
+   "invalid_control": {
+    "error": {
+     "code": 400,
+     "message": "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"deny\",\n      \"allow\"\n    ],\n    \"path\": [\n      \"provider\",\n      \"data_collection\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"deny\\\"|\\\"allow\\\"\"\n  }\n]"
+    },
+    "status": 400
+   },
+   "no_retention_or_training": {
+    "error": null,
+    "status": 200
+   },
+   "zero_data_retention": {
+    "error": null,
+    "status": 200
+   }
+  },
+  "transcription": {
+   "invalid_control": {
+    "error": null,
+    "status": 200
+   },
+   "no_retention_or_training": {
+    "error": null,
+    "status": 200
+   },
+   "zero_data_retention": {
+    "error": null,
+    "status": 200
+   }
+  },
+  "transcription_json_field": {
+   "invalid_control": {
+    "error": {
+     "code": 400,
+     "message": "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"deny\",\n      \"allow\"\n    ],\n    \"path\": [\n      \"provider\",\n      \"data_collection\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"deny\\\"|\\\"allow\\\"\"\n  }\n]"
+    },
+    "status": 400
+   },
+   "no_retention_or_training": {
+    "error": null,
+    "status": 200
+   },
+   "zero_data_retention": {
+    "error": null,
+    "status": 200
+   }
+  }
+ },
+ "held_at_end_usd": "0.0030"
+}

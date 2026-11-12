@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from tools.capacity_sim import analysis, capacity, report
-from tools.capacity_sim.run import CHAT_MODEL
+from tools.capacity_sim.provider import CHAT_MODEL
 
 
 def write_lines(path: Path, rows: list[dict[str, Any]], *, compressed: bool = False) -> None:

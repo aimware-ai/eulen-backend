@@ -128,7 +128,8 @@ def test_a_classifier_outage_is_recorded_as_the_fallback_not_as_a_decision(
         assert event["degraded"] is True
         assert event["decision"]["retrieval_terms"] == []
         assert event["decision"]["needs_retrieval"] is True
-        assert event["usage"] == []
+        # The failed call's prompt, filed as an estimate; a failed call writes nothing (§32.109).
+        assert all(line["output_tokens"] == 0 for line in event["usage"])
 
 
 def test_a_resumed_run_asks_only_the_queries_it_has_not_decided(

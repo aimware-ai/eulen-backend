@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import json
 import re
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +25,9 @@ import pytest
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing import holds
 from eulen.accounts.pricing.catalog import ModelKey
 from eulen.accounts.pricing.holds import calibration_path, committed_records, parse_calibration
-from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT
 from eulen.knowledge.external.language import LanguageResolver
 from tools import economics_calibration as calibration
 from tools import thinking_effort
@@ -39,6 +39,13 @@ SHIPPED = calibration_path(
         service_tier="standard",
     )
 )
+
+
+SERVED = calibration_path(
+    ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
+)
+"""The record the product holds from. `SHIPPED`, and `eval/economics/holds/`, are kept as history
+and are what the derivation's mechanics are exercised on."""
 
 
 def _copy_evidence(target: Path, *, transform: Any = None) -> None:
@@ -88,12 +95,35 @@ def test_the_shipped_record_belongs_to_the_model_its_evidence_names(
     assert (shipped.key.provider, shipped.key.service_tier) == ("deepinfra", "standard")
 
 
-def test_the_report_states_every_dials_hold_at_todays_prices(settings: AppSettings) -> None:
+def test_a_record_of_a_model_no_longer_catalogued_derives_but_is_not_priced() -> None:
+    """The shipped record was measured on the previous provider and is kept as history: it
+    still derives byte for byte, and its report says it cannot be priced rather than inventing
+    a price for a model nothing serves."""
     code, report, record = calibration.derive(calibration.DIRECTORY)
 
     assert code == calibration.EXIT_OK
     assert record is not None
-    assert set(report["dials"]) == {"low", "medium", "high"}
+    assert report["priced"] is False
+    assert "deepseek-ai/DeepSeek-V4-Flash-0731" in report["reason"]
+    assert "dials" not in report
+
+
+def test_the_report_states_every_measured_levels_hold_at_todays_prices() -> None:
+    """The same measured turns, filed under the catalogued served model, priced at today's
+    catalog: every level the record holds gets a hold. Only the record's levels that the served
+    model still offers are kept — a level with no output cap has no hard bound to state."""
+    document = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    offered = set(load_settings(Environment.LOCAL).inference_reasoning_levels)
+    document.update(
+        provider="deepseek",
+        model="deepseek-flash",
+        turns={level: shapes for level, shapes in document["turns"].items() if level in offered},
+    )
+    assert document["turns"]
+
+    report = calibration.hold_report(document, datetime.now(UTC))
+
+    assert set(report["dials"]) == set(document["turns"])
     for figures in report["dials"].values():
         hold = float(figures["hold_credits"])
         assert hold == int(hold) > 0
@@ -201,7 +231,8 @@ def test_the_row_decides_what_post_turn_work_is_and_not_its_purpose(tmp_path: Pa
         {"configuration": {"model": "m"}, "modules": []},
     )
 
-    assert record["turns"] == {"low": [[227, 0, 53], [700, 0, 80]], "medium": [], "high": []}
+    # Keyed by the levels the evidence indexes, since it states none (no `measure.json`).
+    assert record["turns"] == {"low": [[227, 0, 53], [700, 0, 80]]}
     assert record["post_turn"] == [[127, 0, 3], [0, 0, 0]]
 
 
@@ -362,9 +393,9 @@ def _repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *models: str) -
         _copy_evidence(directory)
         measured = json.loads((directory / "measure.json").read_text(encoding="utf-8"))
         (directory / "measure.json").write_text(
-            json.dumps({**measured, "model": model}), encoding="utf-8"
+            json.dumps({**measured, "provider": "deepseek", "model": model}), encoding="utf-8"
         )
-        key = ModelKey(provider="deepinfra", model=model, service_tier="standard")
+        key = ModelKey(provider="deepseek", model=model, service_tier="standard")
         path = calibration_path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         record = calibration.calibration_record(
@@ -377,7 +408,7 @@ def _repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *models: str) -
 
 
 def _record_path(model: str) -> Path:
-    return calibration_path(ModelKey(provider="deepinfra", model=model, service_tier="standard"))
+    return calibration_path(ModelKey(provider="deepseek", model=model, service_tier="standard"))
 
 
 def _edit(path: Path, change: Any) -> None:
@@ -526,7 +557,7 @@ def _modules_that_drifted(record: dict[str, Any]) -> list[str]:
 
 def _record_digest() -> str:
     """The shipped record's digest, over LF-normalised bytes as `calibration._modules()` is."""
-    return hashlib.sha256(SHIPPED.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    return hashlib.sha256(SERVED.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _defer_or_skip(record: dict[str, Any], drifted: list[str]) -> None:
@@ -542,7 +573,7 @@ def _defer_or_skip(record: dict[str, Any], drifted: list[str]) -> None:
     deferral = calibration.deferred_remeasurement()
     if deferral is None:
         return
-    shipped = SHIPPED.relative_to(calibration.REPOSITORY_ROOT).as_posix()
+    shipped = SERVED.relative_to(calibration.REPOSITORY_ROOT).as_posix()
     assert deferral["record"] == shipped, (
         f"the deferred re-measurement names {deferral['record']} and this tree ships {shipped}: "
         f"delete {calibration.DEFERRED_REMEASUREMENT.name} and defer against the record that is "
@@ -587,7 +618,7 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
     `deferred_remeasurement.json` declares that a measurement was deferred by decision — see
     `_defer_or_skip`. That file excuses only this staleness, only in the state it writes down.
     """
-    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    record = json.loads(SERVED.read_text(encoding="utf-8"))
     declared = calibration.declared_configuration()
     settings = load_settings(Environment.LOCAL).model_copy(update=declared)
     configuration = holds.serving_configuration(settings)
@@ -633,7 +664,7 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
     gate. An entry with no surface to recompute is a promise rather than a proof and fails here,
     which is what keeps the file from becoming a way to silence the staleness gate.
     """
-    record = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    record = json.loads(SERVED.read_text(encoding="utf-8"))
     recorded = {module["path"]: module["sha256"] for module in record["inputs"]["modules"]}
     current = {module["path"]: module["sha256"] for module in calibration._modules()}
 
@@ -671,6 +702,20 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
             f"{path} no longer sends what it sent when the record was measured, so the "
             f"reconciliation is void: re-measure and commit the record"
         )
+
+
+def test_councils_surface_is_every_request_of_a_session() -> None:
+    """Composed by the session's own methods, so a prompt that changes moves the digest."""
+    sent = calibration._council_sends(importlib.import_module("eulen.agent.council"))
+
+    for requests in sent.values():
+        assert [request["purpose"] for request in requests] == (
+            ["council_take"] * 4 + ["council_review"] * 4 + ["council_synthesis"]
+        )
+        assert "Take 2: take 1" in requests[4]["messages"][-1]["content"]
+        assert "Review: review 3" in requests[8]["messages"][-1]["content"]
+    assert set(sent) == {"en", "ar"}
+    assert calibration._model_facing_surface("eulen/agent/council.py") is not None
 
 
 def test_a_revision_this_checkout_does_not_hold_is_refused_by_name() -> None:
@@ -769,14 +814,16 @@ def test_the_declared_configuration_is_the_configuration_the_record_carries() ->
         "inference_model",
         "inference_provider",
         "inference_service_tier",
+        "model_gateway_base_url",
+        "model_gateway_provider",
         "embedding_model",
-        "visual_embedding_model",
-        "retrieval_reranker_model",
         "web_search_provider",
     }
+    # Both retrieval stages are served since their activation (§32.109), so the record carries them.
+    assert {"visual_embedding_model", "retrieval_reranker_model"} <= set(declared)
     # The secrets are exactly the ones deliberately absent: they decide who may call, not
     # how many tokens a turn sends, and a record must never carry one.
-    assert not {"inference_api_key", "web_search_api_key"} & set(declared)
+    assert not {"inference_api_key", "model_gateway_api_key", "web_search_api_key"} & set(declared)
 
 
 def test_no_command_is_unrunnable() -> None:
@@ -837,7 +884,11 @@ def test_the_measurement_includes_the_embedding_of_the_fact_a_turn_remembered(
     from tests.tools.product_path import Provider, harness_settings, recorded_route
 
     settings = harness_settings(api_settings).model_copy(
-        update={"embedding_model": "Qwen/Qwen3-Embedding-0.6B"}
+        update={
+            "embedding_model": "qwen/qwen3-embedding-4b",
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "model_gateway_api_key": "recorded-gateway-key",
+        }
     )
     monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
     provider = Provider(needs_retrieval=False, remembered="Studies biology")
@@ -922,11 +973,11 @@ def test_measure_writes_the_record_derive_reads_beside_its_evidence(
     # What the measurement ran from and with, so a record is attributable to more than a name.
     configuration = measured["inputs"]["configuration"]
     assert configuration["context_budget_tokens"] == settings.context_budget_tokens
-    assert configuration["ladder"]["internal"] == INTERNAL_EFFORT.value
-    assert configuration["ladder"]["low"] == WIRE_EFFORT[ReasoningTemperature.LOW].value
-    assert configuration["inference_max_output_tokens_low"] == (
-        settings.inference_max_output_tokens_low
-    )
+    assert configuration["reasoning_levels"] == {
+        "levels": list(settings.inference_reasoning_levels),
+        "internal": settings.inference_internal_reasoning_level,
+    }
+    assert configuration["inference_max_output_tokens"] == settings.inference_max_output_tokens
     assert configuration["model"] == settings.inference_model
     # Every declared model-visible module, hashed from the tree the run read.
     assert measured["inputs"]["modules"] == calibration._modules()

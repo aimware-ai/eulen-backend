@@ -23,7 +23,6 @@ from eulen.agent.toolloop import (
 )
 from eulen.inference.client import Completion, Usage
 from eulen.inference.metered import HoldExhaustedError
-from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall
 
@@ -109,7 +108,7 @@ async def _loop(
         turn,  # type: ignore[arg-type]
         messages=(Message.user("q"),),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=ReasoningEffort.LOW,
+        effort="low",
         tools=tools,
         call_ceiling=ceiling,
         default_timeout_seconds=timeout,

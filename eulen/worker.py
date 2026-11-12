@@ -760,7 +760,7 @@ async def on_startup(
         queue_of,
     )
 
-    embedder = build_embedder(inference.metered.client, settings.embedding_model)
+    embedder = build_embedder(inference.gateway, settings.embedding_model)
     library_ingestor: LibraryIngestor | None = None
     if ingestion is not None:
         # One upload meter for both doors a student's file comes through — an attachment and
@@ -973,6 +973,7 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     inference = ctx.get(CONTEXT_INFERENCE)
     if inference is not None:
         await inference.metered.client.aclose()
+        await inference.gateway.aclose()
     redis = ctx.get(_CONTEXT_REDIS)
     if isinstance(redis, RedisConnection):
         await redis.close()

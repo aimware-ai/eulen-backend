@@ -1,22 +1,20 @@
-"""Which purposes run without a dial, and the effort each call is sent at (§9.5, §32.34).
+"""Which purposes run at the internal level, and the level each call is sent at (§9.5, §32.34).
 
-**The ladder itself lives beneath both layers.** `ReasoningEffort`, `ReasoningRung`,
-`LADDER`, `WIRE_EFFORT` and `INTERNAL_EFFORT` moved to `eulen.accounts.reasoning` (B10):
-metering prices a hold from each dial's wire effort and sits below this package, so the
-vocabulary lives with the stored preference it is derived from and both layers import it
-downward. They are re-exported here, unchanged, because every existing call site and test
-reads them from this module.
+**The set itself lives beneath both layers.** `ReasoningLevels` moved to
+`eulen.accounts.reasoning` (B10): metering prices a hold from the level a turn will be sent at
+and sits below this package, so the vocabulary lives where both layers import it downward.
+It is re-exported here because inference call sites read it from this module.
 
-**What remains here is the decision, not the table.** `effort_for` takes a `purpose` as
-well as a temperature, because the purpose decides whether the dial is consulted at all:
-`UNREASONED_PURPOSES` run on the internal rung, and a reasoned purpose without a
-temperature is a lost call site rather than a default.
+**What remains here is the decision, not the set.** `effort_for` takes a `purpose` as well as
+a level, because the purpose decides whether a student's level is consulted at all:
+`UNREASONED_PURPOSES` run at the internal level, and a reasoned purpose without a level is a
+lost call site rather than a default.
 
 **Nothing in this module touches tool availability, and that is structural** (§9.5,
-§32.33). It exports a mapping from an intensity to an intensity. `tools.py`'s selection
-function does not import it, does not receive it, and cannot express the coupling —
-which is the enforcement §4.2.4 asked for, since a convention would not survive a future
-engineer wiring "High reasoning" to "web search enabled" in a hurry.
+§32.33). It exports a mapping from a level to a level. `tools.py`'s selection function does
+not import it, does not receive it, and cannot express the coupling — which is the
+enforcement §4.2.4 asked for, since a convention would not survive a future engineer wiring
+"the highest level" to "web search enabled" in a hurry.
 """
 
 from __future__ import annotations
@@ -24,19 +22,17 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.reasoning import (
-    INTERNAL_EFFORT,
-    LADDER,
-    WIRE_EFFORT,
-    ReasoningEffort,
-    ReasoningRung,
+    NONE,
+    ReasoningLevels,
+    UnsupportedReasoningLevelError,
+    reasoning_levels,
 )
 
 UNREASONED_PURPOSES: Final[frozenset[Purpose]] = frozenset(
     {Purpose.ROUTER, Purpose.MEMORY_LIFECYCLE, Purpose.TITLE}
 )
-"""The purposes that run on the internal rung (§9.5, §32.34).
+"""The purposes that run at the internal level (§9.5, §32.34).
 
 Exactly the three the architecture names — "router, memory lifecycle, title generation"
 — and no others. Compaction and skill suggestion are auxiliary too and are deliberately
@@ -46,46 +42,44 @@ question §9.5 did not delegate to it.
 """
 
 
-class MissingReasoningTemperatureError(ValueError):
-    """A reasoned purpose was sent without a dial position.
+class MissingReasoningLevelError(ValueError):
+    """A reasoned purpose was sent without a level.
 
     A programming error rather than a runtime condition. Every purpose outside
-    `UNREASONED_PURPOSES` descends from a turn the student set an intensity for, so an
-    absent temperature means a call site lost it — and defaulting to the internal rung
-    there would silently serve a Medium student the cheapest possible answer.
+    `UNREASONED_PURPOSES` descends from work a level was chosen for — by the student, or by
+    Eulen for background work — so an absent level means a call site lost it, and defaulting
+    to the internal level there would silently serve a student the cheapest possible answer.
     """
 
     def __init__(self, purpose: Purpose) -> None:
         self.purpose = purpose
         super().__init__(
-            f"Purpose {purpose.value!r} is generated at the student's reasoning setting, "
-            "so a temperature is required. Only the internal purposes run without one."
+            f"Purpose {purpose.value!r} is generated at a chosen reasoning level, so a level "
+            "is required. Only the internal purposes run without one."
         )
 
 
-def effort_for(purpose: Purpose, temperature: ReasoningTemperature | None) -> ReasoningEffort:
-    """The wire effort for one call (§9.5).
+def effort_for(purpose: Purpose, level: str | None, levels: ReasoningLevels) -> str:
+    """The level one call is sent at (§9.5).
 
-    `purpose` is asked first and the dial second, because the two answer different
-    questions: an internal classifier runs on the internal rung whatever the student
-    chose, and every other call runs at what they chose. A caller that has no temperature
-    to give is either making an internal call — in which case it need not have one — or
-    has lost it.
+    `purpose` is asked first and the level second, because the two answer different
+    questions: an internal classifier runs at the internal level whatever the student chose,
+    and every other call runs at the level it was given — which must be one the served model
+    accepts.
     """
     if purpose in UNREASONED_PURPOSES:
-        return INTERNAL_EFFORT
-    if temperature is None:
-        raise MissingReasoningTemperatureError(purpose)
-    return WIRE_EFFORT[temperature]
+        return levels.internal
+    if level is None:
+        raise MissingReasoningLevelError(purpose)
+    return levels.require(level)
 
 
 __all__ = [
-    "INTERNAL_EFFORT",
-    "LADDER",
+    "NONE",
     "UNREASONED_PURPOSES",
-    "WIRE_EFFORT",
-    "MissingReasoningTemperatureError",
-    "ReasoningEffort",
-    "ReasoningRung",
+    "MissingReasoningLevelError",
+    "ReasoningLevels",
+    "UnsupportedReasoningLevelError",
     "effort_for",
+    "reasoning_levels",
 ]

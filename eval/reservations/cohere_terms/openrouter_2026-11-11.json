@@ -1,0 +1,155 @@
+{
+ "read_at": "2026-11-11T14:40:27Z",
+ "how": "Unauthenticated GET requests; no account, key or personal data sent.",
+ "sources": {
+  "endpoints": [
+   "https://openrouter.ai/api/v1/models/cohere/embed-5-fast/endpoints",
+   "https://openrouter.ai/api/v1/models/cohere/rerank-5-fast/endpoints"
+  ],
+  "zero_data_retention_list": "https://openrouter.ai/api/v1/endpoints/zdr"
+ },
+ "endpoints": {
+  "embed-5-fast": [
+   {
+    "name": "Cohere | cohere/embed-5-fast-20261029",
+    "model_id": "cohere/embed-5-fast",
+    "model_name": "Cohere: Embed 5 Fast",
+    "context_length": 128000,
+    "pricing": {
+     "prompt": "0.00000008",
+     "completion": "0",
+     "image_token": "0.0000004",
+     "discount": 0
+    },
+    "provider_name": "Cohere",
+    "tag": "cohere",
+    "service_tier": null,
+    "quantization": "unknown",
+    "max_completion_tokens": 115200,
+    "max_prompt_tokens": null,
+    "supported_parameters": [],
+    "supports_tool_choice": {
+     "none": true,
+     "auto": true,
+     "required": true,
+     "function": true
+    },
+    "status": 0,
+    "uptime_last_30m": 100,
+    "uptime_last_5m": 100,
+    "uptime_last_1d": 100,
+    "supports_implicit_caching": false,
+    "native_tools": {},
+    "supports_voice_cloning": false,
+    "supports_multiple_audio_references": false,
+    "supports_image_reference": false,
+    "supports_diarization": false,
+    "latency_last_30m": null,
+    "throughput_last_30m": null
+   }
+  ],
+  "rerank-5-fast": [
+   {
+    "name": "Cohere | cohere/rerank-5-fast-20261028",
+    "model_id": "cohere/rerank-5-fast",
+    "model_name": "Cohere: Rerank 5 Fast",
+    "context_length": 32768,
+    "pricing": {
+     "prompt": "0",
+     "completion": "0",
+     "discount": 0
+    },
+    "provider_name": "Cohere",
+    "tag": "cohere",
+    "service_tier": null,
+    "quantization": "unknown",
+    "max_completion_tokens": 29491,
+    "max_prompt_tokens": null,
+    "supported_parameters": [],
+    "supports_tool_choice": {
+     "none": true,
+     "auto": true,
+     "required": true,
+     "function": true
+    },
+    "status": 0,
+    "uptime_last_30m": 100,
+    "uptime_last_5m": null,
+    "uptime_last_1d": 100,
+    "supports_implicit_caching": false,
+    "native_tools": {},
+    "supports_voice_cloning": false,
+    "supports_multiple_audio_references": false,
+    "supports_image_reference": false,
+    "supports_diarization": false,
+    "latency_last_30m": null,
+    "throughput_last_30m": null
+   }
+  ]
+ },
+ "zero_data_retention_list": {
+  "rows": 1078,
+  "row_fields": [
+   "context_length",
+   "latency_last_30m",
+   "max_completion_tokens",
+   "max_prompt_tokens",
+   "model_id",
+   "model_name",
+   "name",
+   "native_tools",
+   "pricing",
+   "provider_name",
+   "quantization",
+   "safety_retention",
+   "service_tier",
+   "status",
+   "supported_parameters",
+   "supports_diarization",
+   "supports_image_reference",
+   "supports_implicit_caching",
+   "supports_multiple_audio_references",
+   "supports_tool_choice",
+   "supports_voice_cloning",
+   "tag",
+   "throughput_last_30m",
+   "uptime_last_1d",
+   "uptime_last_30m",
+   "uptime_last_5m"
+  ],
+  "cohere_served_rows": [
+   {
+    "model_id": "deepseek/deepseek-v4.1-flash-1017",
+    "name": "Cohere | deepseek/deepseek-v4.1-flash-20261017",
+    "safety_retention": false
+   },
+   {
+    "model_id": "xiaomi/mimo-v2.6-flash",
+    "name": "Cohere | xiaomi/mimo-v2.6-flash-20260921",
+    "safety_retention": false
+   },
+   {
+    "model_id": "z-ai/glm-5.3-flash",
+    "name": "Cohere | z-ai/glm-5.3-flash-20260826",
+    "safety_retention": false
+   },
+   {
+    "model_id": "deepseek/deepseek-v4.1-flash",
+    "name": "Cohere | deepseek/deepseek-v4.1-flash-20260910",
+    "safety_retention": false
+   },
+   {
+    "model_id": "deepseek/deepseek-v4-flash-0731",
+    "name": "Cohere | deepseek/deepseek-v4-flash-20260731",
+    "safety_retention": false
+   },
+   {
+    "model_id": "cohere/command-a-plus",
+    "name": "Cohere | cohere/command-a-plus-05-2026",
+    "safety_retention": false
+   }
+  ],
+  "contains_cohere_embed_5_fast": false,
+  "contains_cohere_rerank_5_fast": false
+ }
+}

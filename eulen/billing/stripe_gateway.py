@@ -6,12 +6,16 @@ This module is the only place in the backend that talks to it, which is what mak
 claim checkable rather than aspirational: nothing else imports `stripe`, and nothing
 else holds an amount.
 
-**Prices are read from Stripe, never configured** (§19.3). The backend's part is
-"exposing prices, intervals and the daily-equivalent as computed values rather than
-hardcoded client strings, so a price change never requires a client release" — so what
-is configured is a set of *price ids*, and the amounts behind them come from Stripe on a
-cached read. A price changed in the Stripe dashboard is live within
-`BILLING_PRICE_CACHE_SECONDS` and needs no deploy on either side.
+**Prices are read from Stripe, and sold only at the configured amount** (§19.3, §32.107).
+The backend's part is "exposing prices, intervals and the daily-equivalent as computed
+values rather than hardcoded client strings, so a price change never requires a client
+release" — so what is shown is Stripe's own figure, on a cached read. But each plan's
+windows and its 49% ceiling are sized from the configured plan price (`plan_price_*`), so a
+price id is sold only while Stripe bills it as that plan: that amount, in dollars, once per
+the plan's interval, and still active (`sellable_price`). A price changed in the Stripe
+dashboard is withheld from every pricing surface, checkout and fallback charge until the
+configuration says the same — a plan sold at a price nobody sized is a cost bound nobody
+computed.
 
 **Configuration is not availability** (§32.44). An unconfigured Stripe makes this
 gateway `is_configured is False`, and every billing route refuses honestly rather than
@@ -44,8 +48,14 @@ SIGNATURE_HEADER: Final = "Stripe-Signature"
 """The header `construct_event` verifies. Named here so the route reads the same
 constant the verification uses."""
 
-PRICE_CACHE_SEGMENT: Final = "stripe_price"
-"""Cache key segment for a fetched price."""
+PRICE_CACHE_SEGMENT: Final = "stripe_price_terms"
+"""Cache key segment for a fetched price's terms — amount, currency, whether it is active,
+and how it bills. Named apart from the segment that held amount and currency alone, so no
+entry cached in that shape is ever read as this one."""
+
+SALE_CURRENCY: Final = "USD"
+"""The currency every plan and purchased credit is priced in (§19.2, §18.7): the plan prices
+the windows are sized from are dollars, and an overage grant is computed in them."""
 
 DAYS_PER_MONTH: Final = Decimal(30)
 DAYS_PER_YEAR: Final = Decimal(365)
@@ -76,13 +86,26 @@ class StripeNotConfiguredError(RuntimeError):
         )
 
 
+class Cadence(StrEnum):
+    """How a Stripe price bills, as far as selling it needs to know."""
+
+    ONE_TIME = "one_time"
+    MONTH = "month"
+    YEAR = "year"
+    OTHER = "other"
+    """Every few periods, daily or weekly, or by metered usage: nothing Eulen sells."""
+
+
 @dataclass(frozen=True, slots=True)
 class PriceRef:
-    """One configured price id, and what plan it stands for."""
+    """One configured price id, what plan it stands for, and what it must charge."""
 
     tier: Tier
     interval: BillingInterval
     price_id: str
+    amount_usd: Decimal
+    """The configured plan price (`plan_price_*`) — the figure the plan's windows and 49%
+    ceiling are sized from (§32.107), and so the only amount this id may be sold at."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +117,11 @@ class Price:
     interval: BillingInterval
     amount_usd: Decimal
     currency: str
+    active: bool
+    """Whether Stripe will still sell it: an archived price cannot start a subscription."""
+
+    cadence: Cadence
+    """How it bills. A plan price bills once per its plan's interval."""
 
     @property
     def daily_equivalent_usd(self) -> Decimal:
@@ -120,8 +148,23 @@ class SettledCharge:
 SETUP_CURRENCY: Final = "usd"
 """The currency a card is saved against in Checkout's setup mode, which requires one.
 
-Eulen's plans are priced in US dollars (§19.2's $10 and $30), and the fallback charges the
+Eulen's plans are priced in US dollars (§19.2), and the fallback charges the
 seat's tier at one of them, so a card saved for it is saved for dollars."""
+
+
+class UnsellablePriceError(RuntimeError):
+    """Stripe answered, and its price is not one Eulen may sell (`sellable_price`).
+
+    Not transient, and so never `StripeUnavailableError`: asking again returns the same price
+    until someone corrects Stripe or the configuration. Every surface that would sell it
+    refuses instead — the pricing view leaves the plan out, a checkout is not opened, and a
+    seat's fallback charge is not made (§32.107).
+    """
+
+    def __init__(self, price_id: str, problems: tuple[str, ...]) -> None:
+        super().__init__(f"Price {price_id} is not sold: {'; '.join(problems)}.")
+        self.price_id = price_id
+        self.problems = problems
 
 
 class StripeUnavailableError(RuntimeError):
@@ -192,6 +235,59 @@ def _attempt(subscription: stripe.Subscription) -> FallbackAttempt:
 def _code(error: stripe.StripeError) -> str:
     """An error's class and code, for a record that must not carry card details."""
     return f"{type(error).__name__}:{error.code}" if error.code else type(error).__name__
+
+
+@dataclass(frozen=True, slots=True)
+class _Terms:
+    """What a Stripe price charges and how, as far as selling it needs to know."""
+
+    amount_usd: Decimal
+    currency: str
+    active: bool
+    cadence: Cadence
+
+
+def _cadence(fetched: stripe.Price) -> Cadence:
+    """How a price bills: once, once a month, once a year — or some way Eulen sells nothing."""
+    if fetched.type == "one_time":
+        return Cadence.ONE_TIME
+    recurring = fetched.recurring
+    if (
+        recurring is not None
+        and recurring.interval in ("month", "year")
+        and recurring.interval_count == 1
+        and recurring.usage_type == "licensed"
+    ):
+        return Cadence(recurring.interval)
+    return Cadence.OTHER
+
+
+def _plan_price_problems(price: Price, reference: PriceRef) -> tuple[str, ...]:
+    """Every way Stripe's price differs from the plan it is configured as; none if it is it."""
+    problems: list[str] = []
+    if price.currency != SALE_CURRENCY:
+        problems.append(f"charges in {price.currency}, not {SALE_CURRENCY}")
+    if price.amount_usd != reference.amount_usd:
+        problems.append(f"charges {price.amount_usd}, not the configured {reference.amount_usd}")
+    if price.cadence.value != reference.interval.value:
+        problems.append(f"bills {price.cadence.value}, not once a {reference.interval.value}")
+    if not price.active:
+        problems.append("is archived")
+    return tuple(problems)
+
+
+def _overage_price_problems(terms: _Terms) -> tuple[str, ...]:
+    """Every way the overage price differs from a one-off dollar charge Stripe will still take."""
+    problems: list[str] = []
+    if terms.currency != SALE_CURRENCY:
+        problems.append(f"charges in {terms.currency}, not {SALE_CURRENCY}")
+    if terms.amount_usd <= 0:
+        problems.append("charges nothing")
+    if terms.cadence is not Cadence.ONE_TIME:
+        problems.append(f"bills {terms.cadence.value}, not once")
+    if not terms.active:
+        problems.append("is archived")
+    return tuple(problems)
 
 
 class StripeGateway:
@@ -318,24 +414,97 @@ class StripeGateway:
         a Stripe failure is `None`, and the caller reports the plan as unavailable rather
         than inventing an amount — a wrong price shown to a student is worse than no
         price shown.
+
+        What Stripe says and nothing more: whether Eulen may sell it is `sellable_price`'s
+        question, and every sale asks it.
         """
-        cached = await self._cache.get(PRICE_CACHE_SEGMENT, reference.price_id)
+        terms = await self._terms(reference.price_id)
+        if terms is None:
+            return None
+        return Price(
+            price_id=reference.price_id,
+            tier=reference.tier,
+            interval=reference.interval,
+            amount_usd=terms.amount_usd,
+            currency=terms.currency,
+            active=terms.active,
+            cadence=terms.cadence,
+        )
+
+    async def sellable_price(self, reference: PriceRef) -> Price | None:
+        """`price`, provided Stripe bills it as the plan Eulen sized (§32.107).
+
+        The one door every sale of a plan goes through — the pricing view, a checkout, a
+        seat's consent wording and its fallback charge — so no surface can sell a price
+        another would withhold. Stripe must charge the configured amount (`PriceRef`), in
+        dollars, once per the plan's interval, at a price that is still active.
+
+        `None` where Stripe could not be read: `price`'s transient answer, which a caller
+        retries or reports as unavailable. Raises `UnsellablePriceError` where Stripe answered
+        with anything else — logged at error, because only a person correcting Stripe or the
+        configuration ends it.
+        """
+        price = await self.price(reference)
+        if price is None:
+            return None
+        problems = _plan_price_problems(price, reference)
+        if problems:
+            logger.error(
+                "A Stripe price is not the plan it is configured as; it is not sold",
+                extra={
+                    "price_id": reference.price_id,
+                    "tier": reference.tier.value,
+                    "interval": reference.interval.value,
+                    "stripe_amount": str(price.amount_usd),
+                    "stripe_currency": price.currency,
+                    "configured_usd": str(reference.amount_usd),
+                    "problems": list(problems),
+                },
+            )
+            raise UnsellablePriceError(reference.price_id, problems)
+        return price
+
+    async def can_sell_overage(self) -> bool:
+        """Whether purchased credits can be sold right now (§18.7).
+
+        Their price must be active, a one-off charge, in dollars: a grant is computed from
+        what the buyer paid at the dollar overage rate, so any amount buys exactly what it
+        paid for, and a purchase in another currency would be paid and never granted
+        (`UnconvertibleOverageError`). `False` where none is configured, Stripe cannot be
+        read, or the price is not that — so the checkout is refused rather than taken.
+        """
+        if self._overage_price_id is None:
+            return False
+        terms = await self._terms(self._overage_price_id)
+        if terms is None:
+            return False
+        problems = _overage_price_problems(terms)
+        if problems:
+            logger.error(
+                "The Stripe overage price cannot be sold",
+                extra={"price_id": self._overage_price_id, "problems": list(problems)},
+            )
+            return False
+        return True
+
+    async def _terms(self, price_id: str) -> _Terms | None:
+        """One price's terms as Stripe states them, through the cache (§19.3, §4.4)."""
+        cached = await self._cache.get(PRICE_CACHE_SEGMENT, price_id)
         if cached is not None:
-            amount, currency = cached.split("|", 1)
-            return Price(
-                price_id=reference.price_id,
-                tier=reference.tier,
-                interval=reference.interval,
+            amount, currency, active, cadence = cached.split("|")
+            return _Terms(
                 amount_usd=Decimal(amount),
                 currency=currency,
+                active=active == "1",
+                cadence=Cadence(cadence),
             )
 
         try:
-            fetched = await self._require().v1.prices.retrieve_async(reference.price_id)
+            fetched = await self._require().v1.prices.retrieve_async(price_id)
         except stripe.StripeError as error:
             logger.warning(
                 "Price lookup failed",
-                extra={"stripe_error": type(error).__name__, "price_id": reference.price_id},
+                extra={"stripe_error": type(error).__name__, "price_id": price_id},
             )
             return None
 
@@ -343,25 +512,26 @@ class StripeGateway:
         if amount_minor is None:
             logger.warning(
                 "Price has no unit amount and cannot be presented",
-                extra={"price_id": reference.price_id},
+                extra={"price_id": price_id},
             )
             return None
 
-        amount_usd = (Decimal(amount_minor) / _CENTS).quantize(Decimal("0.01"))
-        currency = (fetched.currency or "usd").upper()
+        terms = _Terms(
+            amount_usd=(Decimal(amount_minor) / _CENTS).quantize(Decimal("0.01")),
+            currency=(fetched.currency or "usd").upper(),
+            active=bool(fetched.active),
+            cadence=_cadence(fetched),
+        )
         await self._cache.set(
             PRICE_CACHE_SEGMENT,
-            reference.price_id,
-            value=f"{amount_usd}|{currency}",
+            price_id,
+            value=(
+                f"{terms.amount_usd}|{terms.currency}|{'1' if terms.active else '0'}"
+                f"|{terms.cadence.value}"
+            ),
             ttl=self._cache_ttl,
         )
-        return Price(
-            price_id=reference.price_id,
-            tier=reference.tier,
-            interval=reference.interval,
-            amount_usd=amount_usd,
-            currency=currency,
-        )
+        return terms
 
     async def settled_charge(self, payment_intent_id: str) -> SettledCharge | None:
         """The charge behind a payment and the share of it that reached Eulen (§18.7).

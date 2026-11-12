@@ -19,10 +19,18 @@ import pytest
 import stripe
 
 from config import Environment, load_settings
-from eulen.accounts.subscriptions import BillingInterval, Tier
+from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
+from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.service import OverageRate
-from eulen.billing.stripe_gateway import Price, PriceRef, StripeGateway, StripeNotConfiguredError
+from eulen.billing.stripe_gateway import (
+    Cadence,
+    Price,
+    PriceRef,
+    StripeGateway,
+    StripeNotConfiguredError,
+    UnsellablePriceError,
+)
 from eulen.data.redis import Cache, RedisConnection
 
 
@@ -53,22 +61,26 @@ def test_a_monthly_price_is_restated_per_day_over_thirty_days() -> None:
     whether ten dollars a month is worth it, and 30 is the month a person means.
     """
     price = Price(
-        price_id="price_mach_month",
-        tier=Tier.MACH,
+        price_id="price_plus_month",
+        tier=Tier.PLUS,
         interval=BillingInterval.MONTH,
         amount_usd=Decimal("10.00"),
         currency="USD",
+        active=True,
+        cadence=Cadence.MONTH,
     )
     assert price.daily_equivalent_usd == Decimal("0.33")
 
 
 def test_an_annual_price_is_restated_over_a_year() -> None:
     price = Price(
-        price_id="price_escape_year",
-        tier=Tier.ESCAPE,
+        price_id="price_pro_year",
+        tier=Tier.MAX,
         interval=BillingInterval.YEAR,
         amount_usd=Decimal("288.00"),
         currency="USD",
+        active=True,
+        cadence=Cadence.YEAR,
     )
     assert price.daily_equivalent_usd == Decimal("0.79")
 
@@ -78,11 +90,13 @@ def test_the_daily_equivalent_never_rounds_down_into_a_cheaper_claim() -> None:
     the plan costs less than it does. $30/30 days is exactly a dollar; $30.15 is not, and
     must not present as one."""
     price = Price(
-        price_id="price_escape_month",
-        tier=Tier.ESCAPE,
+        price_id="price_pro_month",
+        tier=Tier.MAX,
         interval=BillingInterval.MONTH,
         amount_usd=Decimal("30.15"),
         currency="USD",
+        active=True,
+        cadence=Cadence.MONTH,
     )
     assert price.daily_equivalent_usd == Decimal("1.01")
 
@@ -156,18 +170,28 @@ def test_only_configured_prices_appear_in_the_catalogue() -> None:
     with no Stripe at all advertises nothing — the honest state rather than an error."""
     settings = load_settings(Environment.TEST).model_copy(
         update={
-            "stripe_price_mach_month": "price_mm",
-            "stripe_price_escape_year": "price_ey",
+            "stripe_price_plus_month": "price_mm",
+            "stripe_price_max_year": "price_ey",
         }
     )
     built = build_stripe_gateway(settings, RedisConnection(settings))
 
     assert set(built.catalogue) == {
-        PriceRef(tier=Tier.MACH, interval=BillingInterval.MONTH, price_id="price_mm"),
-        PriceRef(tier=Tier.ESCAPE, interval=BillingInterval.YEAR, price_id="price_ey"),
+        PriceRef(
+            tier=Tier.PLUS,
+            interval=BillingInterval.MONTH,
+            price_id="price_mm",
+            amount_usd=plan_price_usd(settings, Tier.PLUS, BillingInterval.MONTH),
+        ),
+        PriceRef(
+            tier=Tier.MAX,
+            interval=BillingInterval.YEAR,
+            price_id="price_ey",
+            amount_usd=plan_price_usd(settings, Tier.MAX, BillingInterval.YEAR),
+        ),
     }
-    assert built.price_ref_for(Tier.MACH, BillingInterval.MONTH) is not None
-    assert built.price_ref_for(Tier.MACH, BillingInterval.YEAR) is None
+    assert built.price_ref_for(Tier.PLUS, BillingInterval.MONTH) is not None
+    assert built.price_ref_for(Tier.PLUS, BillingInterval.YEAR) is None
 
 
 def test_idle_has_no_price() -> None:
@@ -176,10 +200,10 @@ def test_idle_has_no_price() -> None:
     already have this"."""
     settings = load_settings(Environment.TEST).model_copy(
         update={
-            "stripe_price_mach_month": "price_mm",
-            "stripe_price_mach_year": "price_my",
-            "stripe_price_escape_month": "price_em",
-            "stripe_price_escape_year": "price_ey",
+            "stripe_price_plus_month": "price_mm",
+            "stripe_price_plus_year": "price_my",
+            "stripe_price_max_month": "price_em",
+            "stripe_price_max_year": "price_ey",
         }
     )
     built = build_stripe_gateway(settings, RedisConnection(settings))
@@ -252,6 +276,30 @@ def unreachable() -> stripe.StripeError:
     return stripe.APIConnectionError("unreachable")  # type: ignore[no-untyped-call]
 
 
+def stripe_price(
+    *,
+    amount_minor: int | None = 9600,
+    currency: str = "usd",
+    active: bool = True,
+    recurring: bool = True,
+    interval: str = "year",
+    interval_count: int = 1,
+    usage_type: str = "licensed",
+) -> SimpleNamespace:
+    """A price as the SDK returns one, by default a $96.00 licensed yearly price."""
+    return SimpleNamespace(
+        unit_amount=amount_minor,
+        currency=currency,
+        active=active,
+        type="recurring" if recurring else "one_time",
+        recurring=SimpleNamespace(
+            interval=interval, interval_count=interval_count, usage_type=usage_type
+        )
+        if recurring
+        else None,
+    )
+
+
 class StubPrices:
     """`client.v1.prices`, answering from a recorded response."""
 
@@ -298,11 +346,7 @@ def configured(
     error handling — runs as written; only the one collaborator that reaches the network
     is replaced.
     """
-    price_stub = (
-        prices
-        if prices is not None
-        else StubPrices(SimpleNamespace(unit_amount=9600, currency="usd"))
-    )
+    price_stub = prices if prices is not None else StubPrices(stripe_price())
     checkout_stub = checkout if checkout is not None else StubSessions()
     portal_stub = portal if portal is not None else StubSessions()
 
@@ -324,16 +368,17 @@ def configured(
     return built, price_stub, checkout_stub, portal_stub
 
 
-def unique_ref() -> PriceRef:
-    """A price id no other run has cached.
+def unique_ref(amount: str = "96.00", interval: BillingInterval = BillingInterval.YEAR) -> PriceRef:
+    """A price id no other run has cached, configured at `amount`.
 
     §19.3's cache is keyed on the price id, and the suite's Redis is shared and never
     flushed — so a fixed id would serve a later run the amount an earlier one recorded.
     """
     return PriceRef(
-        tier=Tier.MACH,
-        interval=BillingInterval.YEAR,
+        tier=Tier.PLUS,
+        interval=interval,
         price_id=f"price_{uuid.uuid4().hex}",
+        amount_usd=Decimal(amount),
     )
 
 
@@ -384,6 +429,133 @@ async def test_a_price_with_no_amount_cannot_be_presented(redis: RedisConnection
     )
 
     assert await built.price(unique_ref()) is None
+
+
+# ------------------------------------------------- what may be sold (§32.107) ---
+
+
+async def test_a_price_billed_as_its_plan_is_sold(redis: RedisConnection) -> None:
+    built, _, _, _ = configured(redis)
+    reference = unique_ref("96.00")
+
+    price = await built.sellable_price(reference)
+
+    assert price is not None
+    assert (price.amount_usd, price.currency) == (Decimal("96.00"), "USD")
+    assert (price.active, price.cadence) == (True, Cadence.YEAR)
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        (stripe_price(amount_minor=10000), "charges 100.00, not the configured 96.00"),
+        (stripe_price(currency="jod"), "charges in JOD, not USD"),
+        (stripe_price(interval="month"), "bills month, not once a year"),
+        (stripe_price(interval_count=2), "bills other, not once a year"),
+        (stripe_price(usage_type="metered"), "bills other, not once a year"),
+        (stripe_price(recurring=False), "bills one_time, not once a year"),
+        (stripe_price(active=False), "is archived"),
+    ],
+)
+async def test_a_price_stripe_bills_otherwise_is_never_sold(
+    redis: RedisConnection, answer: SimpleNamespace, problem: str
+) -> None:
+    """The windows and the ceiling are sized from the configured price, so a price that
+    charges anything else, in any other way, has a cost bound nobody computed."""
+    built, _, _, _ = configured(redis, prices=StubPrices(answer))
+    reference = unique_ref("96.00")
+
+    with pytest.raises(UnsellablePriceError) as raised:
+        await built.sellable_price(reference)
+
+    assert problem in raised.value.problems
+    assert raised.value.price_id == reference.price_id
+
+
+async def test_an_unreadable_price_is_unavailable_not_unsellable(redis: RedisConnection) -> None:
+    """Stripe being down is a reason to wait, not a verdict on the price."""
+    built, _, _, _ = configured(redis, prices=StubPrices(unreachable()))
+
+    assert await built.sellable_price(unique_ref()) is None
+
+
+async def test_the_cached_terms_still_decide_the_sale(redis: RedisConnection) -> None:
+    """A cache hit answers with what Stripe said, archived and cadence included, so a cached
+    price cannot be sold where a fresh read would not be."""
+    built, prices, _, _ = configured(redis, prices=StubPrices(stripe_price(active=False)))
+    reference = unique_ref("96.00")
+
+    for _ in range(2):
+        with pytest.raises(UnsellablePriceError):
+            await built.sellable_price(reference)
+
+    assert prices.calls == [reference.price_id]
+
+
+async def test_the_catalogue_offers_only_what_may_be_sold(redis: RedisConnection) -> None:
+    """The pricing view asks the question a checkout asks, so it cannot offer what the
+    checkout would refuse."""
+    built, _, _, _ = configured(redis, prices=StubPrices(stripe_price(amount_minor=9600)))
+    sold, withheld = unique_ref("96.00"), unique_ref("89.00")
+    built._prices = (sold, withheld)
+
+    offers = await StripeCatalogue(built).offers()
+
+    assert [(offer.tier, offer.interval, offer.amount_usd) for offer in offers] == [
+        (Tier.PLUS, BillingInterval.YEAR, Decimal("96.00"))
+    ]
+
+
+@pytest.mark.parametrize(("amount_minor", "offered"), [(8900, 1), (9600, 0)])
+async def test_a_plan_priced_differently_in_stripe_is_withheld(
+    redis: RedisConnection, amount_minor: int, offered: int
+) -> None:
+    """Against the configured plan prices themselves (§32.107): Plus is $89 a year."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "stripe_secret_key": "sk_test_unreachable",
+            "stripe_price_plus_year": f"price_{uuid.uuid4().hex}",
+        }
+    )
+    built = build_stripe_gateway(settings, redis)
+    built._client = cast(
+        stripe.StripeClient,
+        SimpleNamespace(
+            v1=SimpleNamespace(prices=StubPrices(stripe_price(amount_minor=amount_minor)))
+        ),
+    )
+
+    assert plan_price_usd(settings, Tier.PLUS, BillingInterval.YEAR) == Decimal(89)
+    assert len(await StripeCatalogue(built).offers()) == offered
+
+
+@pytest.mark.parametrize(
+    ("answer", "sellable"),
+    [
+        (stripe_price(amount_minor=500, recurring=False), True),
+        (stripe_price(amount_minor=500), False),
+        (stripe_price(amount_minor=500, recurring=False, currency="eur"), False),
+        (stripe_price(amount_minor=500, recurring=False, active=False), False),
+        (stripe_price(amount_minor=0, recurring=False), False),
+        (unreachable(), False),
+    ],
+)
+async def test_overage_is_sold_only_as_a_one_off_dollar_price(
+    redis: RedisConnection, answer: object, sellable: bool
+) -> None:
+    """A grant is computed in dollars from what was paid, so any amount buys what it paid for
+    — but a purchase in another currency would be paid and never granted."""
+    built, _, _, _ = configured(redis, prices=StubPrices(answer))
+    built._overage_price_id = f"price_{uuid.uuid4().hex}"
+
+    assert await built.can_sell_overage() is sellable
+
+
+async def test_no_overage_price_sells_no_overage(redis: RedisConnection) -> None:
+    built, prices, _, _ = configured(redis)
+
+    assert await built.can_sell_overage() is False
+    assert prices.calls == []
 
 
 class StubIntents:
@@ -476,7 +648,7 @@ async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(
     built, _, checkout, _ = configured(redis)
 
     url = await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -487,7 +659,7 @@ async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(
     assert url == "https://stripe.test/session"
     parameters, _ = checkout.calls[0]
     assert parameters["mode"] == "subscription"
-    assert parameters["line_items"] == [{"price": "price_mach_year", "quantity": 1}]
+    assert parameters["line_items"] == [{"price": "price_plus_year", "quantity": 1}]
     assert parameters["success_url"] == "https://eulen.ai/billing/done"
     assert parameters["cancel_url"] == "https://eulen.ai/billing/cancelled"
     assert parameters["client_reference_id"] == "user-1"
@@ -504,10 +676,10 @@ async def test_a_subscription_session_copies_the_metadata_onto_the_subscription(
     `users.email` is deliberately not unique (§4.2).
     """
     built, _, checkout, _ = configured(redis)
-    metadata = {"eulen_user_id": "user-1", "eulen_tier": "mach"}
+    metadata = {"eulen_user_id": "user-1", "eulen_tier": "plus"}
 
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -549,7 +721,7 @@ async def test_a_known_customer_is_reused_and_an_unknown_one_is_an_email(
     built, _, checkout, _ = configured(redis)
 
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id="cus_known",
@@ -557,7 +729,7 @@ async def test_a_known_customer_is_reused_and_an_unknown_one_is_an_email(
         metadata={},
     )
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-2",
         customer_id=None,
@@ -582,7 +754,7 @@ async def test_an_idempotency_key_reaches_stripe_as_a_request_option(
     built, _, checkout, _ = configured(redis)
 
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -591,7 +763,7 @@ async def test_an_idempotency_key_reaches_stripe_as_a_request_option(
         idempotency_key="idem-1",
     )
     await built.checkout_session(
-        price_id="price_mach_year",
+        price_id="price_plus_year",
         mode="subscription",
         client_reference_id="user-1",
         customer_id=None,
@@ -610,7 +782,7 @@ async def test_a_failed_session_is_an_honest_none(redis: RedisConnection) -> Non
 
     assert (
         await built.checkout_session(
-            price_id="price_mach_year",
+            price_id="price_plus_year",
             mode="subscription",
             client_reference_id="user-1",
             customer_id=None,

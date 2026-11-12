@@ -17,7 +17,12 @@ from decimal import Decimal
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.pricing.catalog import UnpricedModelError, UnpricedVendorError, default_catalog
+from eulen.accounts.pricing.catalog import (
+    ModelKey,
+    UnpricedModelError,
+    UnpricedVendorError,
+    default_catalog,
+)
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import (
     UnpricedConfigurationError,
@@ -28,16 +33,20 @@ from eulen.accounts.pricing.readiness import (
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.pricing.vendors import Vendor
 
-NOW = datetime(2026, 10, 1, tzinfo=UTC)
-CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"
-
-RERANK_PRICED = datetime(2026, 10, 14, tzinfo=UTC)
-"""The first instant the catalog prices the reranker — later than `NOW`, which is what makes a
-rerank problem here a statement about identity rather than about the date."""
+NOW = datetime(2026, 11, 7, tzinfo=UTC)
+CHAT = "deepseek-flash"
+GATEWAY = "https://openrouter.ai/api/v1"
+EMBEDDER = "qwen/qwen3-embedding-4b"
+RERANKER = "cohere/rerank-5-fast"
 
 
 def meter() -> Meter:
-    return Meter(default_catalog(), provider="deepinfra", service_tier="standard")
+    return Meter(
+        default_catalog(),
+        provider="deepseek",
+        service_tier="standard",
+        providers={EMBEDDER: "openrouter"},
+    )
 
 
 def test_a_call_is_priced_by_the_model_that_served_it() -> None:
@@ -57,9 +66,28 @@ def test_a_call_is_priced_by_the_model_that_served_it() -> None:
 
     assert priced.usd == expected
     assert priced.credits == charge_credits(expected)
+    # 10,000 uncached at $0.30, 2,048 cached at $0.006 and 5,000 out at $1.20 per million.
+    assert priced.usd == Decimal("0.009012288")
+    assert priced.credits == Decimal("9.012288")
     assert priced.model_served == CHAT
     assert priced.served_model_priced is True
     assert priced.price_version == meter().model_price(CHAT, NOW).version
+
+
+def test_each_model_is_keyed_under_the_account_that_bills_it() -> None:
+    """The chat model bills through its own lab; the gateway's models through the gateway."""
+    assert meter().key(CHAT).provider == "deepseek"
+    assert meter().key(EMBEDDER).provider == "openrouter"
+    assert meter().provider_for("anything-else") == "deepseek"
+    embedded = meter().price_call(
+        model_requested=EMBEDDER,
+        model_served=EMBEDDER,
+        at=NOW,
+        input_tokens=1_000_000,
+        cached_input_tokens=0,
+        output_tokens=0,
+    )
+    assert embedded.usd == Decimal("0.02")
 
 
 def test_a_call_that_names_no_served_model_is_priced_as_requested() -> None:
@@ -125,15 +153,20 @@ def test_a_deployment_configuring_only_catalogued_models_is_ready() -> None:
     settings = load_settings(Environment.TEST).model_copy(
         update={
             "inference_model": CHAT,
-            "embedding_model": "BAAI/bge-m3",
-            "visual_embedding_model": "nvidia/llama-nemotron-embed-vl-1b-v2",
+            "model_gateway_base_url": GATEWAY,
+            "embedding_model": EMBEDDER,
+            "visual_embedding_model": "cohere/embed-5-fast",
             "transcription_model": "openai/whisper-large-v3-turbo",
+            "retrieval_reranker_model": RERANKER,
         }
     )
 
     assert configuration_problems(settings, default_catalog(), NOW) == []
     require_priced(settings, default_catalog(), NOW)
-    assert meter_for(settings, default_catalog()).key(CHAT).service_tier == "standard"
+    deployment = meter_for(settings, default_catalog())
+    assert deployment.key(CHAT) == ModelKey("deepseek", CHAT, "standard")
+    for model in (EMBEDDER, "cohere/embed-5-fast", "openai/whisper-large-v3-turbo", RERANKER):
+        assert deployment.key(model).provider == "openrouter", model
 
 
 def test_every_unpriced_model_is_named_at_once() -> None:
@@ -153,7 +186,9 @@ def test_every_unpriced_model_is_named_at_once() -> None:
 def test_a_model_catalogued_as_another_kind_is_refused() -> None:
     """An embedding model configured as the chat model would price its answers at an
     embedding rate with no output price — refused rather than half-priced."""
-    settings = load_settings(Environment.TEST).model_copy(update={"inference_model": "BAAI/bge-m3"})
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"inference_model": EMBEDDER, "embedding_model": EMBEDDER}
+    )
 
     [problem] = configuration_problems(settings, default_catalog(), NOW)
     assert "catalogued as embedding, not chat" in problem
@@ -167,49 +202,45 @@ def test_another_tier_or_provider_is_unpriced() -> None:
     assert "priority" in problem
 
 
-# -------------------------------------------------------------- the rerank route ---
+# -------------------------------------------------------------- the rerank stage ---
 
 
-def test_a_billed_reranker_with_no_price_refuses_startup() -> None:
+def test_a_hosted_reranker_with_no_price_refuses_startup() -> None:
     """The stage would otherwise serve every turn for free, or switch itself off silently."""
     settings = load_settings(Environment.TEST).model_copy(
         update={
+            "model_gateway_base_url": GATEWAY,
             "retrieval_reranker_model": "totally/unpriced-reranker",
-            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1",
         }
     )
 
     [problem] = configuration_problems(settings, default_catalog(), NOW)
 
-    assert problem == "RETRIEVAL_RERANKER_MODEL=totally/unpriced-reranker (deepinfra, standard)"
+    assert problem == "RETRIEVAL_RERANKER_MODEL=totally/unpriced-reranker (openrouter, standard)"
 
 
-def test_the_rerankers_price_comes_from_its_own_route_not_the_inference_provider() -> None:
-    """Text models served elsewhere still bill DeepInfra for the rerank, so the route's
-    provider prices it — pricing it under the text provider's name finds no entry and turns
-    the stage off."""
+def test_the_gateways_models_are_priced_under_the_gateway_not_the_chat_provider() -> None:
+    """A chat provider with no entry is a problem; the gateway's models, priced under the
+    gateway's own name, are not."""
     settings = load_settings(Environment.TEST).model_copy(
         update={
             "inference_provider": "a-text-provider",
             "inference_model": CHAT,
-            "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B",
-            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1",
+            "model_gateway_base_url": GATEWAY,
+            "embedding_model": EMBEDDER,
+            "retrieval_reranker_model": RERANKER,
         }
     )
 
-    problems = configuration_problems(settings, default_catalog(), RERANK_PRICED)
+    problems = configuration_problems(settings, default_catalog(), NOW)
 
-    assert any("INFERENCE_MODEL" in problem for problem in problems)
-    assert not any("RETRIEVAL_RERANKER_MODEL" in problem for problem in problems)
+    assert [problem.split("=")[0] for problem in problems] == ["INFERENCE_MODEL"]
 
 
-def test_a_reranker_on_a_self_hosted_route_is_not_required_to_be_priced() -> None:
-    """The documented alternative to the hosted route: no per-token bill, so nothing to price."""
+def test_a_reranker_with_no_gateway_runs_locally_and_is_not_priced() -> None:
+    """The local CPU path: no per-token bill, so nothing to price."""
     settings = load_settings(Environment.TEST).model_copy(
-        update={
-            "retrieval_reranker_model": "some/self-hosted-reranker",
-            "retrieval_reranker_base_url": "http://reranker.internal:8080",
-        }
+        update={"retrieval_reranker_model": "some/local-cross-encoder"}
     )
 
     assert configuration_problems(settings, default_catalog(), NOW) == []
@@ -217,12 +248,28 @@ def test_a_reranker_on_a_self_hosted_route_is_not_required_to_be_priced() -> Non
 
 def test_a_reranker_catalogued_as_another_kind_is_refused() -> None:
     settings = load_settings(Environment.TEST).model_copy(
-        update={
-            "retrieval_reranker_model": "BAAI/bge-m3",
-            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1",
-        }
+        update={"model_gateway_base_url": GATEWAY, "retrieval_reranker_model": EMBEDDER}
     )
 
     [problem] = configuration_problems(settings, default_catalog(), NOW)
 
     assert "catalogued as embedding, not reranking" in problem
+
+
+def test_a_model_nobody_named_is_billed_where_the_catalog_prices_it() -> None:
+    """A model missing from `providers` goes to the gateway only where the inference provider
+    prices nothing for it and the gateway does; otherwise the inference provider bills it."""
+    unnamed = Meter(
+        default_catalog(), provider="deepseek", service_tier="standard", gateway="openrouter"
+    )
+    assert unnamed.provider_for(EMBEDDER) == "openrouter"
+    assert unnamed.provider_for(CHAT) == "deepseek"
+    assert unnamed.provider_for("a-model-nobody-prices") == "deepseek"
+    assert unnamed.model_price(EMBEDDER, NOW).key.provider == "openrouter"
+    # Without a gateway named, nothing moves: an unnamed model stays the inference provider's.
+    assert (
+        Meter(default_catalog(), provider="deepseek", service_tier="standard").provider_for(
+            EMBEDDER
+        )
+        == "deepseek"
+    )

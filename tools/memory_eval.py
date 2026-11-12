@@ -74,8 +74,8 @@ from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
 from eulen.inference import context
 from eulen.inference.client import InferenceError, InferenceRequest
-from eulen.inference.reasoning import effort_for
-from eulen.inference.runtime import build_inference_client
+from eulen.inference.reasoning import effort_for, reasoning_levels
+from eulen.inference.runtime import build_gateway_client, build_inference_client
 from eulen.inference.structured import StructuredOutput, StructuredOutputError
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
@@ -886,20 +886,18 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 async def _provider_prices(settings: AppSettings) -> dict[str, Any]:
-    """The provider's own per-token rates for the models this run calls (§18.9 Group D)."""
-    wanted = {candidate.model for candidate in CANDIDATES} | {settings.inference_model}
+    """The gateway's own per-token rates for the embedding models this run calls (§18.9
+    Group D). A candidate the gateway does not list is absent, and its calls fail rather than
+    being served by another model."""
+    wanted = {candidate.model for candidate in (*CANDIDATES, *PRODUCTION_FORMS)}
     async with clients.web(timeout=60) as http:
         response = await http.get(
-            f"{settings.inference_base_url}/models",
-            headers={"Authorization": f"Bearer {settings.inference_api_key}"},
+            f"{settings.model_gateway_base_url}/models",
+            headers={"Authorization": f"Bearer {settings.model_gateway_api_key}"},
         )
         response.raise_for_status()
         listed = response.json().get("data", [])
-    return {
-        str(entry["id"]): (entry.get("metadata") or {}).get("pricing")
-        for entry in listed
-        if entry.get("id") in wanted
-    }
+    return {str(entry["id"]): entry.get("pricing") for entry in listed if entry.get("id") in wanted}
 
 
 async def _embed_texts(
@@ -961,7 +959,7 @@ async def measure_embeddings(
     The vectors are recorded under the version `directory` names, so a sealed run's live half
     writes beside the set it measures (`measure`).
     """
-    client = build_inference_client(settings)
+    client = build_gateway_client(settings)
     texts = _texts(gold)
     summary: dict[str, Any] = {}
     for candidate in candidates:
@@ -1001,7 +999,7 @@ def _corpus_texts() -> list[tuple[str, str, bool]]:
 
 async def measure_corpus(settings: AppSettings, spend: DevelopmentSpend) -> dict[str, Any]:
     """Embed the corpus gold set with bge-m3 and both production forms (D1's regression check)."""
-    client = build_inference_client(settings)
+    client = build_gateway_client(settings)
     texts = _corpus_texts()
     summary: dict[str, Any] = {}
     for candidate in CORPUS_FORMS:
@@ -1072,7 +1070,7 @@ async def measure_confirm_inputs(
     """Embed D10's texts as `similar` was called and lex them as the product does, so the
     comparison set the judge is shown for them is the product's (`shown_facts`)."""
     texts = _confirm_texts(gold)
-    vectors, spent = await _embed_texts(build_inference_client(settings), similar, texts, spend)
+    vectors, spent = await _embed_texts(build_gateway_client(settings), similar, texts, spend)
     lexed = await measure_lexemes(database, gold, settings, texts)
     evidence = {
         "embedding": spent,
@@ -1468,7 +1466,9 @@ async def _judge_once(
     request = InferenceRequest(
         messages=messages,
         purpose=Purpose.MEMORY_LIFECYCLE,
-        effort=effort_for(Purpose.MEMORY_LIFECYCLE, None),
+        effort=effort_for(
+            Purpose.MEMORY_LIFECYCLE, None, reasoning_levels(load_settings(Environment.LOCAL))
+        ),
     )
     row: dict[str, Any] = {
         "case": case.id,
@@ -1640,6 +1640,9 @@ async def measure(
         or not settings.inference_api_key
     ):
         return EXIT_UNRUNNABLE, {"error": "the inference provider is not configured"}
+    embeds = embeddings or production_forms or corpus or gold_set.CONFIRM in stages
+    if embeds and (settings.model_gateway_base_url is None or not settings.model_gateway_api_key):
+        return EXIT_UNRUNNABLE, {"error": "the model gateway is not configured"}
     needs_database = lexemes or latency or gold_set.CONFIRM in stages
     if needs_database and settings.database_url is None:
         return EXIT_UNRUNNABLE, {"error": "DATABASE_URL is not set"}
@@ -1647,7 +1650,7 @@ async def measure(
     confirm_inputs: ConfirmInputs | None = None
     async with clients.web() as http:
         spend = recorder(settings, http, ACTIVITY)
-        if needs_provider:
+        if embeds:
             header["provider_prices"] = await _provider_prices(settings)
         if embeddings:
             header["embeddings"] = await measure_embeddings(

@@ -46,7 +46,6 @@ from sqlalchemy import (
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.accounts.models import ReasoningTemperature
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
 CREDIT_PRECISION: Final = 18
@@ -121,9 +120,15 @@ class Action(StrEnum):
     these; nothing invents a new kind of spend at a call site.
     """
 
-    LOW_REASONING_MESSAGE = "low_reasoning_message"
-    MEDIUM_REASONING_MESSAGE = "medium_reasoning_message"
-    HIGH_REASONING_MESSAGE = "high_reasoning_message"
+    REASONING_MESSAGE = "reasoning_message"
+    """One chat message, at whichever reasoning level it was sent (§9.5, §18.3).
+
+    One action for every level, because the served model decides the levels
+    (`accounts.reasoning`) and a closed enum of them would make a model change a migration.
+    The level a turn was held for and sent at is recorded on each of its ledger lines
+    (`LedgerLine.reasoning_level`) and in its analytics dimensions
+    (`ledger.TurnDimensions.reasoning_level`). **[DECIDED — founder, 2026-11-07]**"""
+
     COUNCIL_DELIBERATION = "council_deliberation"
     ATTACHMENT_PROCESSING = "attachment_processing"
     DEEP_RESEARCH = "deep_research"
@@ -149,20 +154,18 @@ class Action(StrEnum):
 
     **Its own action rather than `AGENT_TASK`, and the difference is the tier gate.** Drafting
     and cards are *workspace* capabilities — `EULEN_UX_BLUEPRINT.md` §10.2 gives Idle prose
-    drafting and §16.2 gives Mach and Escape all three sub-editors — while `agent_tasks` is
-    Escape's alone (§14.1). Charging a draft as an agent-task run would have made the document
+    drafting and §16.2 gives Plus, Pro and Max all three sub-editors — while `agent_tasks` is
+    Max's alone (§14.1). Charging a draft as an agent-task run would have made the document
     canvas a paid tier's feature under the name of one the blueprint grants at every tier.
 
     No capability gate of its own, and it draws the general pool, exactly as a chat message
     does: what gates it is the *editor's* entitlement (`entitlements.writer`, checked by the
-    route) and the student's own window. It is a one-shot structured call, so it is not in
-    `MESSAGE_DIAL` and carries no post-turn retention."""
+    route) and the student's own window. It is a one-shot structured call, so it is not a
+    message and carries no post-turn retention."""
 
 
 ACTION_POOL: Final[dict[Action, Pool]] = {
-    Action.LOW_REASONING_MESSAGE: Pool.GENERAL,
-    Action.MEDIUM_REASONING_MESSAGE: Pool.GENERAL,
-    Action.HIGH_REASONING_MESSAGE: Pool.GENERAL,
+    Action.REASONING_MESSAGE: Pool.GENERAL,
     Action.COUNCIL_DELIBERATION: Pool.GENERAL,
     Action.ATTACHMENT_PROCESSING: Pool.GENERAL,
     Action.DEEP_RESEARCH: Pool.GENERAL,
@@ -178,23 +181,6 @@ ACTION_POOL: Final[dict[Action, Pool]] = {
 dedicated allowance** — a table rather than a rule with exceptions, so the one action
 that differs is visible on its own line instead of inside an `if`.
 """
-
-MESSAGE_ACTION: Final[dict[ReasoningTemperature, Action]] = {
-    ReasoningTemperature.LOW: Action.LOW_REASONING_MESSAGE,
-    ReasoningTemperature.MEDIUM: Action.MEDIUM_REASONING_MESSAGE,
-    ReasoningTemperature.HIGH: Action.HIGH_REASONING_MESSAGE,
-}
-"""Which metered action one chat message is, at each position of §9.5's dial.
-
-The dial is recorded as the action so a ledger row says which setting a turn ran at, and so
-a turn's hold is taken from that dial's measured costs (`eulen.accounts.pricing.holds`). It is
-the only place that knows which is which; nothing invents an action at a call site.
-"""
-
-MESSAGE_DIAL: Final[dict[Action, ReasoningTemperature]] = {
-    action: dial for dial, action in MESSAGE_ACTION.items()
-}
-"""The inverse of `MESSAGE_ACTION`, for the hold a message action takes."""
 
 
 class Attribution(StrEnum):
@@ -285,6 +271,10 @@ class FailureCause(StrEnum):
 
     NOT_CONFIGURED = "not_configured"
     """No endpoint or model is configured, so no call was attempted (§32.44)."""
+
+    COST_CEILING = "cost_ceiling"
+    """The call was not made: its worst case did not fit the student's 31-day cost ceiling
+    (§32.108). Nothing reached the provider, so this is a limit rather than an outage."""
 
     UNKNOWN = "unknown"
     """The boundary caught something this taxonomy does not classify. Named rather than
@@ -457,9 +447,10 @@ class MovementKind(StrEnum):
     refunds and disputes, and a settle's return or overrun. Never refused."""
 
     HOLD = "hold"
-    """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it and
-    is what turns its `credit_ledger` row from `pending` into `reserved` — or into
-    `released`, holding nothing, when it cannot."""
+    """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it — or,
+    where the admission named one, from that ledger alone — and is what turns its
+    `credit_ledger` row from `pending` into `reserved`, or into `released`, holding nothing,
+    when it cannot."""
 
     TOP_UP = "top_up"
     """A stepped action's next step (§18.5). Debits `-amount` from the ledger the action
@@ -546,9 +537,11 @@ class BalanceMovement(Base, UserScopedMixin):
     other (§18.7).
 
     **Null is one kind's answer, not an absence of one.** An owed effect names its ledger:
-    the transaction that authorised it knows which one. An admission's hold does not — §18.7's
-    check order is what picks, taken then and there — so the row says it is yet to be decided
-    and the apply writes the script's answer onto both this row and the action's ledger row.
+    the transaction that authorised it knows which one. An admission's hold usually does not —
+    §18.7's check order is what picks, taken then and there — so the row says it is yet to be
+    decided and the apply writes the script's answer onto both this row and the action's ledger
+    row. The exception is an admission the cost gate refused, which purchased credits alone may
+    pay for (§32.107): it records `true` and draws nothing else.
     Nothing else can be booked in the meantime: the action's row is `pending` until then, and
     a `pending` row is not a hold any refund, settlement or stranded sweep treats as open."""
 
@@ -772,6 +765,39 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     """When the retention's remainder was returned, or null while it is open."""
 
 
+class CallExposure(Base, UserScopedMixin):
+    """`call_exposures`: money a student's action has committed to and the ledger cannot yet
+    name (§32.108).
+
+    **The other half of the 31-day ceiling.** `ledger_lines` says what has been spent; this
+    says what could still be spent by work already under way, at the worst the work can cost.
+    A row is written, under the student's admission lock, before a provider call leaves, and
+    it is gone once the call's real cost is on the ledger — so at every instant the sum of the
+    two is an upper bound on what the student has cost, and a call that would take that sum
+    past the ceiling is never made.
+
+    **A row per call rather than a column on the action**, because one action can have several
+    calls in flight (Council's takes), a call can outlive the action's own settlement (the
+    memory judge runs against a turn already settled), and a call whose process died has to
+    be findable on its own to be turned into a recorded unknown.
+    """
+
+    __tablename__ = "call_exposures"
+    __table_args__ = (
+        Index("ix_call_exposures_reservation_id", "reservation_id"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_call_exposures_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    reservation_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The action this call belongs to. Not a foreign key, for the reason
+    `credit_ledger.reservation_id` is not one."""
+
+    credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
+    """The most this call can cost: its prompt's bound uncached plus its output cap."""
+
+
 class LedgerLine(Base, UserScopedMixin):
     """`ledger_lines`: one row per cost an action caused (§18.6, §18.9, §25.2).
 
@@ -833,6 +859,10 @@ class LedgerLine(Base, UserScopedMixin):
     """The model the provider reports having run, which is what the line is priced by."""
 
     service_tier: Mapped[str | None] = mapped_column(default=None)
+    reasoning_level: Mapped[str | None] = mapped_column(default=None)
+    """The reasoning level a model call was sent at (`accounts.reasoning`); null for a call
+    sent without one — an embedding, a rerank, a transcription — and for every vendor line."""
+
     served_model_priced: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("true"), nullable=False
     )

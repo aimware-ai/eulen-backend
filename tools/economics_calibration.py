@@ -66,6 +66,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any, Final
 
 import httpx2
@@ -76,8 +77,8 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import POST_TURN_PURPOSES
-from eulen.accounts.models import Language, ReasoningTemperature, User
-from eulen.accounts.pricing.catalog import ModelKey, default_catalog
+from eulen.accounts.models import Language, User
+from eulen.accounts.pricing.catalog import ModelKey, UnpricedModelError, default_catalog
 from eulen.accounts.pricing.holds import (
     CALIBRATION_SCHEMA,
     HOLD_QUANTILE,
@@ -90,6 +91,7 @@ from eulen.accounts.pricing.holds import (
 )
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.accounts.pricing.units import charge_credits, hold_credits
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import jobs as chat_jobs
 from eulen.chat import service as chat_service
@@ -221,16 +223,16 @@ EXIT_OK: Final = 0
 EXIT_INCOMPLETE: Final = 1
 EXIT_UNRUNNABLE: Final = 2
 
-DIALS: Final[tuple[ReasoningTemperature, ...]] = (
-    ReasoningTemperature.LOW,
-    ReasoningTemperature.MEDIUM,
-    ReasoningTemperature.HIGH,
-)
-"""The three positions a student can actually select, each of which holds its own amount.
 
-The internal rung is deliberately absent: it is not a dial position, and its calls are part
-of every turn's measured cost rather than a turn of their own.
-"""
+def measured_levels() -> tuple[str, ...]:
+    """The reasoning levels a measurement runs by default: every level the served model
+    offers (`config.base.inference_reasoning_levels`), each of which holds its own amount.
+
+    A level, not the internal one alone: the internal level's calls are part of every turn's
+    measured cost rather than a turn of their own. The evidence records the levels it measured
+    under `dials`, and a record is keyed by exactly those (`calibration_record`)."""
+    return reasoning_levels(load_settings(Environment.LOCAL)).levels
+
 
 UNIT_ATTEMPTS: Final = 3
 """How many times a unit is run when the provider was unavailable for it, or answered nothing.
@@ -274,11 +276,11 @@ class Unit:
 
     scenario_id: str
     language: str
-    dial: ReasoningTemperature
+    dial: str
 
     @property
     def key(self) -> str:
-        return f"{self.scenario_id}|{self.language}|{self.dial.value}"
+        return f"{self.scenario_id}|{self.language}|{self.dial}"
 
 
 class _Enqueued:
@@ -401,7 +403,7 @@ async def _run_unit(
                 "family": scenario["family"],
                 "split": scenario["split"],
                 "language": unit.language,
-                "dial": unit.dial.value,
+                "dial": unit.dial,
                 "turn": turn["n"],
                 "thread_id": str(thread.id),
             }
@@ -667,10 +669,16 @@ def _recap_sends(module: Any) -> dict[str, Any]:
             {
                 "messages": wire.serialise(request.messages, attachment_byte_budget=0),
                 "purpose": request.purpose.value,
-                "effort": request.effort.value,
+                "effort": request.effort,
             }
             for week in _RECAP_WEEKS
-            for request in [module.build_request(module.Facts(**week), language)]
+            for request in [
+                module.build_request(
+                    module.Facts(**week),
+                    language,
+                    reasoning_levels(load_settings(Environment.TEST)),
+                )
+            ]
         ]
         for language in Language
     }
@@ -1034,7 +1042,59 @@ def _source_sends(module: Any) -> dict[str, Any]:
     }
 
 
+class _Composed(Exception):  # noqa: N818 - a signal, not a failure
+    """A request has been composed, and no provider is called in a surface."""
+
+
+def _council_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/agent/council.py` puts in front of a model (§13.2, §13.3).
+
+    Every request of one session, in both languages, as the session's own methods compose them
+    from literal takes and reviews. Each method stops at its call, so nothing is sent and nothing
+    is stored. What a session holds is not here, because no model ever reads it.
+    """
+
+    requests: list[Any] = []
+
+    async def complete(request: Any) -> None:
+        requests.append(request)
+        raise _Composed
+
+    async def check() -> None:
+        return None
+
+    panelists = len(module.PANELIST_ROLES)
+    takes = [f"take {position}" for position in range(panelists)]
+    reviews = [f"review {position}" for position in range(panelists)]
+    sent: dict[str, Any] = {}
+    for language in (Language.EN, Language.AR):
+        execution = object.__new__(module._Execution)
+        execution.turn = SimpleNamespace(complete=complete)
+        execution.guard = SimpleNamespace(check=check)
+        execution.prefix = (module.region_a(language), wire.Message.user("the question"))
+        for call in (
+            *(execution._take(index, "high") for index in range(panelists)),
+            *(execution._review(index, "high", takes) for index in range(panelists)),
+            execution._synthesise("high", takes, reviews),
+        ):
+            try:
+                call.send(None)
+            except _Composed:
+                continue
+        sent[language.value] = [
+            {
+                "messages": wire.serialise(request.messages, attachment_byte_budget=0),
+                "purpose": request.purpose.value,
+                "effort": request.effort,
+            }
+            for request in requests
+        ]
+        requests.clear()
+    return sent
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
+    "eulen/agent/council.py": _council_sends,
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
     "eulen/knowledge/citations.py": _citations_sends,
@@ -1216,9 +1276,18 @@ def _inputs(settings: AppSettings) -> dict[str, Any]:
     return {"configuration": serving_configuration(settings), "modules": _modules()}
 
 
+MEASUREMENT_WINDOWS: Final[dict[str, float]] = {
+    "credits_max_5h": 1_000_000.0,
+    "credits_max_5d": 1_000_000.0,
+    "web_search_credits_max_5h": 1_000_000.0,
+    "web_search_credits_max_5d": 1_000_000.0,
+}
+"""Windows no measurement can reach. The accounts a measurement runs under are on Max."""
+
+
 async def measure(
     *,
-    dials: tuple[ReasoningTemperature, ...],
+    dials: tuple[str, ...],
     languages: tuple[str, ...],
     scenario_filter: tuple[str, ...],
     split: str,
@@ -1227,6 +1296,7 @@ async def measure(
     limit: int | None,
     run: str | None = None,
     directory: Path = DIRECTORY,
+    unit_filter: tuple[str, ...] = (),
 ) -> tuple[int, dict[str, Any]]:
     """Run the corpus and keep every model call §25.2's stream carries.
 
@@ -1256,6 +1326,8 @@ async def measure(
         for language in languages
         for dial in dials
     ]
+    if unit_filter:
+        units = [unit for unit in units if unit.key in unit_filter]
     random.Random(seed).shuffle(units)
     if limit is not None:
         units = units[:limit]
@@ -1274,6 +1346,9 @@ async def measure(
                 "database_url": scratch_database.url,
                 "analytics_api_url": collector.url,
                 "analytics_token": COLLECTOR_TOKEN,
+                # A corpus puts most scenarios under one account. What is measured is what a turn
+                # costs, so no plan's window may stop the measurement of one.
+                **MEASUREMENT_WINDOWS,
             }
         )
         await scratch_database.create()
@@ -1320,7 +1395,7 @@ async def measure(
                         for scope, user_id in (
                             await thinking_effort._students(database, scenarios, dial=dial)
                         ).items():
-                            students[(*scope, dial.value)] = user_id
+                            students[(*scope, dial)] = user_id
 
                     queue: asyncio.Queue[Unit] = asyncio.Queue()
                     for unit in units:
@@ -1346,7 +1421,7 @@ async def measure(
                                 scenario["university"],
                                 scenario["major"],
                                 unit.language,
-                                unit.dial.value,
+                                unit.dial,
                             )
                             try:
                                 rows: list[dict[str, Any]] = []
@@ -1411,7 +1486,7 @@ async def measure(
     payload = {
         "wrote": [str(calls), str(index_path)],
         "split": split,
-        "dials": [d.value for d in dials],
+        "dials": list(dials),
         "languages": list(languages),
         "scenarios": len(scenarios),
         "units": len(units),
@@ -1491,7 +1566,19 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
             total = bucket[reservation]
             for position, value in enumerate(triple):
                 total[position] += value
-    turns: dict[str, list[list[int]]] = {dial.value: [] for dial in DIALS}
+    measured = directory / "measure.json"
+    document = json.loads(measured.read_text(encoding="utf-8")) if measured.exists() else {}
+    # Every level the measured deployment offered, which a record must cover: a level left
+    # unmeasured would be held at its hard bounds without anyone deciding so. A measurement
+    # from before the configuration recorded its levels states the dials it ran instead.
+    configured = ((document.get("inputs") or {}).get("configuration") or {}).get("reasoning_levels")
+    stated = configured.get("levels") if isinstance(configured, dict) else document.get("dials")
+    levels = (
+        [str(level) for level in stated]
+        if isinstance(stated, list)
+        else list(dict.fromkeys(str(row["dial"]) for row in index))
+    )
+    turns: dict[str, list[list[int]]] = {level: [] for level in levels}
     post_turn: list[list[int]] = []
     for row in index:
         reservation = row["reservation_id"]
@@ -1499,6 +1586,11 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
             raise ValueError(
                 f"turn {reservation} is indexed but has no measured call: the evidence does "
                 "not describe the turns it names"
+            )
+        if row["dial"] not in turns:
+            raise ValueError(
+                f"turn {reservation} is indexed at level {row['dial']!r}, which the measurement "
+                f"does not say it measured ({levels})"
             )
         turns[row["dial"]].append(whole[reservation])
         post_turn.append(after[reservation])
@@ -1569,11 +1661,11 @@ def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
     price = meter_for(settings, default_catalog()).model_price(calibration.key.model, at)
     policy = HoldPolicy(settings)
     dials: dict[str, Any] = {}
-    for dial in DIALS:
-        costs = [shape.cost_usd(price) for shape in calibration.turns[dial]]
+    for dial, shapes in calibration.turns.items():
+        costs = [shape.cost_usd(price) for shape in shapes]
         hold = hold_credits(policy.turn_usd(price, dial, calibration))
         over = sum(1 for cost in costs if charge_credits(cost) > hold)
-        dials[dial.value] = {
+        dials[dial] = {
             "turns": len(costs),
             "hold_credits": str(hold),
             "typical_credits": str(charge_credits(quantile(costs, Decimal("0.5")))),
@@ -1649,11 +1741,19 @@ def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
     if isinstance(derived, str):
         return EXIT_UNRUNNABLE, {"error": derived}, None
     key, record = derived
+    # The record is a function of its evidence alone; only this report prices it. A record of
+    # a model the catalog no longer prices — one measured on a provider no longer served, kept
+    # as history — still derives byte for byte, and the report says it cannot be priced
+    # rather than inventing a price for it.
+    try:
+        holds: dict[str, Any] = hold_report(record, datetime.now(UTC))
+    except UnpricedModelError as unpriced:
+        holds = {"priced": False, "reason": str(unpriced)}
     report = {
         "record": str(calibration_path(key).relative_to(REPOSITORY_ROOT).as_posix()),
         "measured_on": record["measured_on"],
         "turns_measured": sum(len(values) for values in record["turns"].values()),
-        **hold_report(record, datetime.now(UTC)),
+        **holds,
     }
     return EXIT_OK, report, serialise(record)
 
@@ -1738,13 +1838,13 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--dial",
         action="append",
-        choices=[d.value for d in DIALS],
-        help="Run only this dial position. Repeatable.",
+        help="Run only this reasoning level (one the served model offers). Repeatable.",
     )
     run.add_argument("--language", action="append", choices=("en", "ar"), help="Repeatable.")
     run.add_argument("--scenario", action="append", help="Repeatable.")
     run.add_argument("--seed", type=int, default=DEFAULT_SEED)
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
+    run.add_argument("--unit", action="append", help="SCENARIO|LANGUAGE|LEVEL. Repeatable.")
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--out", type=Path, default=None)
     run.add_argument(
@@ -1787,7 +1887,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.command == "measure":
-        dials = tuple(ReasoningTemperature(d) for d in arguments.dial) if arguments.dial else DIALS
+        levels = reasoning_levels(load_settings(Environment.LOCAL))
+        dials = (
+            tuple(levels.require(d) for d in arguments.dial)
+            if arguments.dial
+            else measured_levels()
+        )
         languages = tuple(arguments.language) if arguments.language else ("en", "ar")
         code, payload = asyncio.run(
             measure(
@@ -1800,6 +1905,7 @@ def main(argv: list[str] | None = None) -> int:
                 limit=arguments.limit,
                 run=arguments.run,
                 directory=arguments.directory,
+                unit_filter=tuple(arguments.unit or ()),
             )
         )
         text = json.dumps(payload, indent=2, ensure_ascii=False)

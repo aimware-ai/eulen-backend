@@ -379,7 +379,7 @@ async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
     """A return is the inverse of the spend that placed the hold, so it is applied against
     the capacities that spend was admitted under — never against a plan read back later.
 
-    The account here holds a Mach turn and has no billing row, which `resolve` answers as
+    The account here holds a Plus turn and has no billing row, which `resolve` answers as
     Idle. Read off the account at apply time the return would be clamped to Idle's smaller
     bucket, and a turn that cost nothing would leave the student short by the difference
     between the two plans. Read off the row, the round trip nets to the charge. The
@@ -387,9 +387,9 @@ async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
     denominated by the effect that moved it.
     """
     base = datetime.now(UTC).replace(microsecond=0)
-    mach = plan(student, Tier.MACH)
-    limits = capacities_for(metering_settings, Tier.MACH, Pool.GENERAL)
-    admission = await metering.reserve(mach, action=Action.MEDIUM_REASONING_MESSAGE, now=base)
+    plus = plan(student, Tier.PLUS)
+    limits = capacities_for(metering_settings, Tier.PLUS, Pool.GENERAL)
+    admission = await metering.reserve(plus, action=Action.REASONING_MESSAGE, now=base)
     assert admission.reservation is not None
     held = admission.reservation.credits
 
@@ -406,7 +406,7 @@ async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
         )
 
     async with database.session() as session:
-        usage = await metering.usage(session, mach, base)
+        usage = await metering.usage(session, plus, base)
     assert usage.general.remaining_5h == limits.five_hour
     assert usage.general.remaining_5d == limits.five_day
 

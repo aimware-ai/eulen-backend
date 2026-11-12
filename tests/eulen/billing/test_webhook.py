@@ -58,7 +58,7 @@ from tests.conftest import StubIdentityProvider, bearer, stripe_signature
 
 pytestmark = pytest.mark.usefixtures("api_app")
 
-MACH_MONTHLY = "price_mach_month_test"
+PLUS_MONTHLY = "price_plus_month_test"
 
 
 def envelope(event_type: str, obj: dict[str, Any], event_id: str | None = None) -> bytes:
@@ -84,7 +84,7 @@ def checkout_object(
     user_id: uuid.UUID,
     *,
     purpose: str = "subscription",
-    tier: str = "mach",
+    tier: str = "plus",
     amount_total: int | None = None,
     session_id: str = "cs_test_1",
 ) -> dict[str, Any]:
@@ -118,7 +118,7 @@ async def settled(payment_intent_id: str) -> SettledCharge:
 
 
 def subscription_object(
-    user_id: uuid.UUID, *, status: str = "active", price_id: str = MACH_MONTHLY
+    user_id: uuid.UUID, *, status: str = "active", price_id: str = PLUS_MONTHLY
 ) -> dict[str, Any]:
     return {
         "id": "sub_test_1",
@@ -148,7 +148,7 @@ def billing_app(api_app: FastAPI) -> FastAPI:
     """
     accounts = getattr(api_app.state, STATE_ATTRIBUTE)
     assert isinstance(accounts, AccountsRuntime)
-    settings = accounts.settings.model_copy(update={"stripe_price_mach_month": MACH_MONTHLY})
+    settings = accounts.settings.model_copy(update={"stripe_price_plus_month": PLUS_MONTHLY})
 
     runtime = getattr(api_app.state, BILLING_STATE)
     assert isinstance(runtime, BillingRuntime)
@@ -265,7 +265,7 @@ async def test_a_body_altered_after_signing_is_refused(
     """
     honest = envelope("customer.subscription.created", subscription_object(student))
     signature = stripe_signature(honest)
-    tampered = honest.replace(MACH_MONTHLY.encode(), b"price_escape_year_test")
+    tampered = honest.replace(PLUS_MONTHLY.encode(), b"price_pro_year_test")
     assert tampered != honest
 
     response = await post(api, tampered, signature)
@@ -353,7 +353,7 @@ async def test_a_subscription_event_moves_the_plan(
 
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
     assert subscription.status is SubscriptionStatus.ACTIVE
     assert subscription.stripe_subscription_id == "sub_test_1"
 
@@ -392,7 +392,7 @@ async def test_a_terminal_status_pauses_rather_than_downgrades(
     async with database.session() as session:
         subscription = await resolve(session, student)
     assert subscription.status is SubscriptionStatus.PAUSED
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
 
 
 async def test_a_failed_invoice_moves_to_past_due_not_paused(
@@ -425,7 +425,7 @@ async def test_a_failed_invoice_moves_to_past_due_not_paused(
     async with database.session() as session:
         subscription = await resolve(session, student)
     assert subscription.status is SubscriptionStatus.PAST_DUE
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
 
 
 # ------------------------------------------- an institutional seat (§19.6) ---
@@ -437,7 +437,7 @@ async def _seat_holder(database: Database, student: uuid.UUID) -> None:
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.INSTITUTIONAL,
             reason=TransitionReason.SEAT_REDEEMED,
             at=datetime.now(UTC),
@@ -466,7 +466,7 @@ async def test_a_cancellation_does_not_end_an_institutional_seat(
     async with database.session() as session:
         subscription = await resolve(session, student)
     assert subscription.status is SubscriptionStatus.INSTITUTIONAL
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
     # And the dead subscription is not adopted onto the seat's row: recording it would make
     # the next event about it look like an event about this account's plan.
     assert subscription.stripe_subscription_id is None
@@ -593,7 +593,7 @@ async def test_the_sweeper_processes_what_a_dispatch_missed(
     assert processed == 1
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert subscription.tier is Tier.MACH
+    assert subscription.tier is Tier.PLUS
 
 
 async def test_the_sweeper_schedules_its_own_successor(

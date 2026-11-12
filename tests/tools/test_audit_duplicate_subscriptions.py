@@ -51,7 +51,7 @@ def _subscription(
     customer_id: str,
     *,
     status: str = "active",
-    price_id: str | None = "price_mach_month",
+    price_id: str | None = "price_plus_month",
     period_end: int | None = None,
 ) -> dict[str, Any]:
     """One subscription in the shape `subscriptions.list` returns, as dicts."""
@@ -78,7 +78,7 @@ async def _seeded(
     *,
     customer_id: str,
     subscription_id: str,
-    tier: Tier = Tier.MACH,
+    tier: Tier = Tier.PLUS,
 ) -> uuid.UUID:
     from eulen.accounts.models import User
 
@@ -172,7 +172,7 @@ async def test_the_report_names_which_subscription_the_account_row_holds(
     assert account is not None
     assert account["user_id"] == str(user_id)
     assert account["stripe_subscription_id"] == "sub_new"
-    assert account["tier"] == Tier.MACH.value
+    assert account["tier"] == Tier.PLUS.value
     named = {entry["id"]: entry["named_by_account"] for entry in findings[0]["subscriptions"]}
     assert named == {"sub_old": False, "sub_new": True}
 

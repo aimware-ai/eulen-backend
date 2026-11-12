@@ -14,15 +14,15 @@ never an architectural change.
 by hand. This package makes that methodology executable, testable, and
 extensible to the full space of scenarios the founder asked to be able to
 test -- provider pricing changes, usage distributions, tier-eligibility
-questions ("should Deep Research be Mach-eligible or Escape-only?"),
+questions ("should Deep Research be Plus-eligible or Pro-only?"),
 concurrency spikes, and margin sensitivity -- so decisions are made
 against measured simulation output, not arbitrary numbers.
 
 ## Provider switching is first-class, not bolted on
 
 `config.py` defines the schema; `providers.py` defines the concrete,
-research-cited default values for **DeepInfra** (the founder-decided,
-standing provider) and **RunPod** (configured purely as a hypothetical
+research-cited default values for **DeepSeek** (the active provider since
+the founder's decision of 2026-11-07) and **RunPod** (configured purely as a hypothetical
 self-hosted capacity/cost comparison and as general infrastructure
 flexibility, not an active plan). Switching which one is active is one
 line:
@@ -31,7 +31,7 @@ line:
 from eulen_economics.providers import default_config
 from eulen_economics.config import ProviderName
 
-config = default_config()                          # DeepInfra active
+config = default_config()                          # DeepSeek active
 runpod_config = config.with_provider(ProviderName.RUNPOD)  # RunPod active
 ```
 
@@ -62,8 +62,9 @@ gets constructed*, not to any of the modules that consume it.
 economics/
   eulen_economics/
     config.py       Pydantic schema for every configurable parameter
-    providers.py     Research-cited default values (DeepInfra, RunPod, tiers, actions)
-    actions.py        Cost computation per action type (chat, web search, attachments, Deep Research, Council)
+    providers.py     Research-cited default values (DeepSeek, RunPod, tiers, actions)
+    measured.py      Measured per-call token shapes, read from eval/economics/calls.jsonl
+    actions.py        Cost computation per action type (a message at each reasoning level, web search, attachments, Deep Research, Council)
     buckets.py          The actual dual-window token-bucket enforcement algorithm,
                         across both pools: the general pool and the separate
                         web-search quota (EULEN_BACKEND_ARCHITECTURE.md Sec 18.2)

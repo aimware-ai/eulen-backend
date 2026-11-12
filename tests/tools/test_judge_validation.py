@@ -634,6 +634,12 @@ class TestCommandLine:
         assert json.loads(capsys.readouterr().out)["arabic_rows"] == 0
 
 
+AUTHORIZED_JUDGE_REPLACEMENT = {"deepseek-ai/DeepSeek-V4-Flash-0731": "deepseek-flash"}
+"""The judge the committed validation measured, and the served model that replaced it by founder
+decision (2026-11-07, the previous provider's retirement). The validation does not yet cover the
+replacement: it is owed, and a judge change other than exactly this one still fails."""
+
+
 class TestCommittedValidation:
     """The committed Arabic validation is what `agree` computes from the committed scores, and
     the gate file stands exactly when that rate meets the minimum — a rate is never carried by
@@ -676,15 +682,14 @@ class TestCommittedValidation:
         assert {key: theirs.get(key) for key in mine} == mine
 
     def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
-        """The deployment's model as the judge, and the relevancy grade Tier 2 runs."""
+        """The deployment's model as the judge, and the relevancy grade Tier 2 runs — or the
+        one judge replacement the founder authorized, which leaves the validation owed."""
         evidence = self._evidence()
-        assert {
-            "judge_model": evidence["judge_model"],
-            "relevancy_instrument": evidence["relevancy_instrument"],
-        } == {
-            "judge_model": economics_calibration.declared_configuration()["inference_model"],
-            "relevancy_instrument": relevancy.INSTRUMENT,
-        }
+        declared = economics_calibration.declared_configuration()["inference_model"]
+        assert evidence["relevancy_instrument"] == relevancy.INSTRUMENT
+        assert evidence["judge_model"] == declared or (
+            AUTHORIZED_JUDGE_REPLACEMENT.get(evidence["judge_model"]) == declared
+        )
 
 
 class TestPopulation:

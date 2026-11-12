@@ -28,7 +28,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from eulen.accounts.models import Language, ReasoningTemperature, Role
+from eulen.accounts.models import Language, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
 
 FreeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -94,15 +94,16 @@ class MeResponse(BaseModel):
     web searches is never told they are out of messages.
     """
 
-    reasoning_default: ReasoningTemperature
-    """§9.5's dial, as the student last set it.
+    reasoning_default: str
+    """§9.5's reasoning level, as the student last set it — or the served model's default
+    where they never chose one, or chose one the served model no longer accepts.
 
     Returned so the composer can render the control in its current position without a
     second request, and so a client never has to remember a preference the server owns.
-    What the tier *permits* is a different question, answered by `GET /v1/capabilities`'s
-    `reasoning_ceiling` — a student whose plan paused keeps `high` here and sees it
-    locked there, which is §32.58's computed dormancy showing through exactly as it
-    should.
+    Which levels exist, and which the tier *permits*, is a different question, answered by
+    `GET /v1/capabilities`'s `reasoning` — a student whose plan paused keeps their level here
+    and sees it locked there, which is §32.58's computed dormancy showing through exactly as
+    it should.
     """
 
     timezone: str | None
@@ -173,20 +174,20 @@ class PreferencesPatch(BaseModel):
     explicit `null` clears a value, neither of these is nullable, because neither has an
     "unset" state to return to.
 
-    `preferred_language` has no gate: it is the language every user-visible string this
-    backend emits is resolved by (§22.1), so it has to be settable from the moment there
-    are strings. `reasoning_default` **is** gated, and the gate is server-side: Idle may
-    select Low or Medium, and a `high` sent anyway is refused rather than quietly stored
-    or quietly downgraded (§9.5). `web_search_enabled` shipped with Phase 8 on the same
-    discipline — a setter never ships before the mechanism that makes it mean something —
-    and what makes it safe is not a tier gate but the separate quota it draws (§18.2): the
-    capability is on every plan, and what differs is how much of it a window buys.
+    `preferred_language` has no gate: it is the language every user-visible string this backend
+    emits is resolved by (§22.1), so it has to be settable from the moment there are strings.
+    `reasoning_default` **is** gated, and the gate is server-side: it must be a level the served
+    model accepts, Idle may select every level but the most intensive, and a level outside either is
+    refused rather than quietly stored or quietly downgraded (§9.5). `web_search_enabled` shipped
+    with Phase 8 on the same discipline — a setter never ships before the mechanism that makes it
+    mean something — and what makes it safe is not a tier gate but the separate quota it draws
+    (§18.2): the capability is on every plan, and what differs is how much of it a window buys.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     preferred_language: Language | None = Field(default=None)
-    reasoning_default: ReasoningTemperature | None = Field(default=None)
+    reasoning_default: str | None = Field(default=None, max_length=64)
     web_search_enabled: bool | None = Field(default=None)
     """§4.10.1's one toggleable retrieval source (§10.9).
 

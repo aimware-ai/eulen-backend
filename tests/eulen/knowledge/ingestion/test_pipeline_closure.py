@@ -516,9 +516,9 @@ def test_a_pdf_is_not_sanitised_a_second_time_when_the_bound_already_did(
 def _production_pipeline() -> Pipeline:
     """The parsers `runtime.build_parsers` actually registers, minus the model-backed one."""
     settings = SimpleNamespace(
-        inference_base_url=None,
+        model_gateway_base_url=None,
         transcription_model=None,
-        inference_api_key=None,
+        model_gateway_api_key=None,
         inference_request_timeout_seconds=30.0,
     )
     parsers = build_parsers(settings, None)  # type: ignore[arg-type]

@@ -75,7 +75,7 @@ async def test_idle_gets_a_typed_refusal_rather_than_an_empty_dashboard(
     assert response.json()["error"]["code"] == "not_entitled"
 
 
-async def test_mach_gets_a_payload_whose_usage_widget_says_it_is_live(
+async def test_plus_gets_a_payload_whose_usage_widget_says_it_is_live(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
     """§32.23's one exception to the staleness bound, published rather than assumed.
@@ -84,7 +84,7 @@ async def test_mach_gets_a_payload_whose_usage_widget_says_it_is_live(
     cannot do unless the payload says which is which.
     """
     user_id = await signed_in(api, identity)
-    await on_plan(api_app, user_id, Tier.MACH)
+    await on_plan(api_app, user_id, Tier.PLUS)
 
     body = (await api.get("/v1/dashboard", headers=bearer("student"))).json()
 
@@ -103,7 +103,7 @@ async def test_an_empty_widget_is_an_empty_list_and_a_missing_one_is_null(
     """§17.5: the backend distinguishes "no data" from "not entitled" from "error", so the
     client can render the right one of the three."""
     user_id = await signed_in(api, identity)
-    await on_plan(api_app, user_id, Tier.MACH)
+    await on_plan(api_app, user_id, Tier.PLUS)
 
     body = (await api.get("/v1/dashboard", headers=bearer("student"))).json()
 
@@ -118,7 +118,7 @@ async def test_the_dashboard_carries_the_streak_and_the_recap_the_student_alread
     """§17.3: the full recap is the student's first, in the Dashboard, complete — and its
     measured facts travel with it so the numbers are checkable."""
     user_id = await signed_in(api, identity)
-    await on_plan(api_app, user_id, Tier.MACH)
+    await on_plan(api_app, user_id, Tier.PLUS)
     runtime = getattr(api_app.state, ACCOUNTS_STATE)
     today = local_day(datetime.now(UTC), resolve_zone(AMMAN))
     async with runtime.database.session() as session:

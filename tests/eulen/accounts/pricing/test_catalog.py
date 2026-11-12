@@ -19,6 +19,7 @@ from eulen.accounts.pricing.catalog import (
     CatalogError,
     ModelKey,
     ModelKind,
+    ModelPrice,
     UnpricedError,
     UnpricedModelError,
     UnpricedVendorError,
@@ -29,10 +30,8 @@ from eulen.accounts.pricing.catalog import (
 )
 from eulen.accounts.pricing.vendors import Vendor
 
-CHAT = ModelKey(
-    provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"
-)
-NOW = datetime(2026, 10, 1, tzinfo=UTC)
+CHAT = ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
+NOW = datetime(2026, 11, 7, tzinfo=UTC)
 
 
 def _model(
@@ -44,7 +43,7 @@ def _model(
 ) -> str:
     return f"""
 [[model]]
-provider = "deepinfra"
+provider = "deepseek"
 model = "{model}"
 service_tier = "standard"
 kind = "chat"
@@ -80,24 +79,40 @@ def test_the_shipped_catalog_prices_every_model_the_product_runs() -> None:
 
     chat = shipped.model_price(CHAT, NOW)
     assert chat.kind is ModelKind.CHAT
+    # DeepSeek's peak rates, every hour of the day (founder decision, 2026-11-07).
     assert (chat.input_per_million, chat.cached_input_per_million, chat.output_per_million) == (
-        Decimal("0.06"),
-        Decimal("0.015"),
-        Decimal("0.18"),
+        Decimal("0.30"),
+        Decimal("0.006"),
+        Decimal("1.20"),
     )
     embedding = shipped.model_price(
-        ModelKey(provider="deepinfra", model="BAAI/bge-m3", service_tier="standard"), NOW
+        ModelKey(provider="openrouter", model="qwen/qwen3-embedding-4b", service_tier="standard"),
+        NOW,
     )
     assert embedding.kind is ModelKind.EMBEDDING
     assert embedding.output_per_million is None
+    assert embedding.input_per_million == Decimal("0.02")
+    visual = shipped.model_price(
+        ModelKey(provider="openrouter", model="cohere/embed-5-fast", service_tier="standard"), NOW
+    )
+    assert visual.kind is ModelKind.EMBEDDING
+    assert visual.input_per_million == Decimal("0.40"), "every page token at the image rate"
     whisper = shipped.model_price(
         ModelKey(
-            provider="deepinfra", model="openai/whisper-large-v3-turbo", service_tier="standard"
+            provider="openrouter", model="openai/whisper-large-v3-turbo", service_tier="standard"
         ),
         NOW,
     )
     assert whisper.kind is ModelKind.TRANSCRIPTION
     assert whisper.cost_usd_for_audio(3_600) == Decimal("0.011988")
+
+
+def test_no_entry_prices_the_retired_provider() -> None:
+    """DeepInfra's entries were removed before launch, with no ledger line priced on them."""
+    providers = {
+        entry.key.provider for entry in default_catalog().entries if isinstance(entry, ModelPrice)
+    }
+    assert providers == {"deepseek", "openrouter"}
 
 
 def test_a_recorded_version_resolves_to_the_entry_that_priced_it() -> None:
@@ -111,11 +126,10 @@ def test_a_recorded_version_resolves_to_the_entry_that_priced_it() -> None:
 
 def test_hosted_reranking_is_priced_on_its_reported_input_only() -> None:
     price = default_catalog().model_price(
-        ModelKey("deepinfra", "Qwen/Qwen3-Reranker-0.6B", "standard"),
-        datetime(2026, 10, 14, tzinfo=UTC),
+        ModelKey("openrouter", "cohere/rerank-5-fast", "standard"), NOW
     )
     assert price.kind is ModelKind.RERANKING
-    assert price.cost_usd(input_tokens=217) == Decimal("0.00000217")
+    assert price.cost_usd(input_tokens=217) == Decimal("0.00000434")
     with pytest.raises(ValueError, match="no output"):
         price.cost_usd(input_tokens=217, output_tokens=1)
 
@@ -130,14 +144,14 @@ def test_a_usage_block_is_priced_exactly() -> None:
 
     assert price.cost_usd(
         input_tokens=1_000_000, cached_input_tokens=1_000_000, output_tokens=1_000_000
-    ) == Decimal("0.255")
-    assert price.cost_usd(input_tokens=1) == Decimal("0.00000006")
+    ) == Decimal("1.506")
+    assert price.cost_usd(input_tokens=1) == Decimal("0.0000003")
 
 
 def test_an_unset_cache_rate_bills_cached_input_at_the_full_rate() -> None:
     price = parse(
         _catalog(_model().replace('cached_input_per_million = "0.015"\n', ""))
-    ).model_price(ModelKey("deepinfra", "m", "standard"), NOW)
+    ).model_price(ModelKey("deepseek", "m", "standard"), NOW)
 
     assert price.cached_input_per_million is None
     assert price.cost_usd(input_tokens=0, cached_input_tokens=1_000_000) == Decimal("0.06")
@@ -150,7 +164,8 @@ def test_impossible_usage_is_refused_rather_than_priced() -> None:
     with pytest.raises(ValueError, match="per second"):
         price.cost_usd_for_audio(10)
     embedding = default_catalog().model_price(
-        ModelKey(provider="deepinfra", model="BAAI/bge-m3", service_tier="standard"), NOW
+        ModelKey(provider="openrouter", model="qwen/qwen3-embedding-4b", service_tier="standard"),
+        NOW,
     )
     with pytest.raises(ValueError, match="no output"):
         embedding.cost_usd(input_tokens=1, output_tokens=1)
@@ -177,9 +192,11 @@ def test_the_entry_in_force_is_the_latest_that_has_begun() -> None:
             _model(effective_from="2026-11-01T00:00:00Z", input_rate="0.08"),
         )
     )
-    key = ModelKey("deepinfra", "m", "standard")
+    key = ModelKey("deepseek", "m", "standard")
 
-    assert catalog.model_price(key, NOW).input_per_million == Decimal("0.06")
+    assert catalog.model_price(key, datetime(2026, 10, 1, tzinfo=UTC)).input_per_million == Decimal(
+        "0.06"
+    )
     later = datetime(2026, 11, 2, tzinfo=UTC)
     assert catalog.model_price(key, later).input_per_million == Decimal("0.08")
     with pytest.raises(UnpricedModelError):
@@ -198,7 +215,7 @@ def test_an_entry_is_in_force_from_its_own_effective_instant() -> None:
             _model(effective_from="2026-11-01T00:00:00Z", input_rate="0.08"),
         )
     )
-    key = ModelKey("deepinfra", "m", "standard")
+    key = ModelKey("deepseek", "m", "standard")
     boundary = datetime(2026, 11, 1, tzinfo=UTC)
 
     before = catalog.model_price(key, boundary - timedelta(microseconds=1))
@@ -208,13 +225,13 @@ def test_an_entry_is_in_force_from_its_own_effective_instant() -> None:
 
 def test_prices_are_never_looked_up_at_a_naive_instant() -> None:
     with pytest.raises(ValueError, match="aware"):
-        default_catalog().model_price(CHAT, datetime(2026, 10, 1))
+        default_catalog().model_price(CHAT, datetime(2026, 11, 7))
 
 
 def test_an_unknown_key_or_vendor_is_unpriced() -> None:
     shipped = default_catalog()
     with pytest.raises(UnpricedModelError):
-        shipped.model_price(ModelKey("deepinfra", "a-later-model", "standard"), NOW)
+        shipped.model_price(ModelKey("deepseek", "a-later-model", "standard"), NOW)
     with pytest.raises(UnpricedVendorError):
         shipped.vendor_price(Vendor.EXA, NOW)
     assert shipped.prices_vendor(Vendor.BRAVE, NOW)
@@ -369,7 +386,7 @@ def test_an_append_leaves_the_instants_it_does_not_cover_at_the_rate_that_priced
     assert catalog_module.main(["--lock"]) == 0
 
     appended = parse(catalog_path.read_text(encoding="utf-8"))
-    key = ModelKey("deepinfra", "m", "standard")
+    key = ModelKey("deepseek", "m", "standard")
     change = datetime(2026, 12, 1, tzinfo=UTC)
     assert appended.model_price(key, NOW).input_per_million == Decimal("0.06")
     assert appended.model_price(
@@ -416,7 +433,7 @@ def test_the_catalog_is_parsed_once_per_process() -> None:
 
 def test_an_entry_that_has_not_begun_prices_nothing_yet() -> None:
     catalog = parse(_catalog(_model(effective_from="2026-12-01T00:00:00Z")))
-    key = ModelKey("deepinfra", "m", "standard")
+    key = ModelKey("deepseek", "m", "standard")
     with pytest.raises(UnpricedModelError):
         catalog.model_price(key, NOW)
     assert catalog.model_price(key, NOW + timedelta(days=61)).key == key

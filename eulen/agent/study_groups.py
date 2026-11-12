@@ -1,7 +1,7 @@
 """Study groups: creation, single-use invites, membership, shared threads, and moderation
 (§16.5, §32.55).
 
-**Escape creates; Mach and Escape join by invite; Idle is excluded** (§32.55,
+**Max creates; Plus, Pro and Max join by invite; Idle is excluded** (§32.55,
 founder decision). **No stored membership status** (§32.58) — whether a member may
 currently act is computed live from their own subscription at the point of use,
 exactly as every other dormant capability in this backend is, so a downgrade or
@@ -90,7 +90,7 @@ sizing, the same class of single-use secret."""
 
 
 class NotGroupOwnerError(ValueError):
-    """Only the creating Escape student may manage a group (§16.5) — "owner (manage,
+    """Only the creating Max student may manage a group (§16.5) — "owner (manage,
     remove, delete)" is the whole of that permission, and it never transfers."""
 
 
@@ -153,10 +153,10 @@ async def create_group(
     name: str,
     max_owned: int,
 ) -> StudyGroup:
-    """An Escape student creates a group (§16.5). "Who can create one: only an Escape
-    student" is founder-decided and carries no dormancy exception — a paused Escape
+    """A Max student creates a group (§16.5). "Who can create one: only a Max
+    student" is founder-decided and carries no dormancy exception — a paused Max
     subscriber cannot open a new one until they resume, exactly as any other
-    Escape-only capability behaves.
+    Max-only capability behaves.
 
     An account owns at most `max_owned` live groups. The owner's row is locked while they
     are counted, so two creations at once cannot both take the last place.
@@ -396,12 +396,12 @@ async def redeem_invite(
     subscription: Subscription,
     now: datetime | None = None,
 ) -> StudyGroupMember:
-    """Join a group by invite (§16.5). Mach and Escape only — an Idle student holding
+    """Join a group by invite (§16.5). Plus, Pro and Max only — an Idle student holding
     an invite is refused with the entitlement error naming the requirement, never a
     silent redemption.
 
     Gated on `study_group_membership`, not on `study_groups`: the latter is the *create*
-    gate, Escape only, and reading it here refused every Mach student the founder
+    gate, Pro only, and reading it here refused every Plus student the founder
     decision admits (§32.55).
 
     An invite into a group its owner has since deleted is as invalid as an expired one, and

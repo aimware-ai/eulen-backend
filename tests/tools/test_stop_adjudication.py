@@ -480,15 +480,18 @@ def test_earlier_attempts_must_leave_room_under_the_cap(tmp_path: Path, spent: s
 # ----------------------------------------------------------- the judge route, end to end ---
 
 REGISTERED = {
-    "inference_provider": "deepinfra",
+    "inference_provider": "deepseek",
     "inference_service_tier": "standard",
-    "inference_base_url": "https://api.deepinfra.com/v1/openai",
+    "inference_base_url": "https://api.deepseek.com",
+    "model_gateway_provider": "openrouter",
+    "model_gateway_base_url": "https://openrouter.ai/api/v1",
     "inference_api_key": "test-credential-0123456789abcdef",
+    "model_gateway_api_key": "test-credential-0123456789abcdef",
 }
 
 
 class _Judges:
-    """The three preregistered judges on DeepInfra's chat route, in its wire shape.
+    """The three preregistered judges on the gateway's chat route, in its wire shape.
 
     Each answers the schema it was asked for: requirements from the question, a review that
     supports the first clause from the first blinded source, and an adjudication that disposes
@@ -502,7 +505,8 @@ class _Judges:
         self.finish = "stop"
 
     def answer(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/openai/chat/completions"
+        assert request.url.host == "openrouter.ai"
+        assert request.url.path == "/api/v1/chat/completions"
         body = json.loads(request.content)
         self.requests.append(body)
         if self.status != 200:
@@ -550,8 +554,8 @@ class _Judges:
 
 def _sdk(judges: _Judges) -> openai.AsyncOpenAI:
     return openai.AsyncOpenAI(
-        api_key=REGISTERED["inference_api_key"],
-        base_url=REGISTERED["inference_base_url"],
+        api_key=REGISTERED["model_gateway_api_key"],
+        base_url=REGISTERED["model_gateway_base_url"],
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(judges.answer)),
         max_retries=0,
     )
@@ -562,7 +566,7 @@ def _panel(
 ) -> Panel:
     panel = Panel(tmp_path / "journal.jsonl", Decimal(budget), 42)
     panel.settings = panel.settings.model_copy(update=REGISTERED)
-    monkeypatch.setattr(clients, "model", lambda settings: _sdk(judges))
+    monkeypatch.setattr(clients, "gateway", lambda settings: _sdk(judges))
     return panel
 
 
@@ -775,7 +779,7 @@ async def test_only_the_registered_route_may_judge(tmp_path: Path) -> None:
     panel.settings = panel.settings.model_copy(
         update={**REGISTERED, "inference_service_tier": "priority"}
     )
-    with pytest.raises(ValueError, match="registered DeepInfra standard route"):
+    with pytest.raises(ValueError, match="registered DeepSeek and gateway routes"):
         await panel.run([_case()])
 
 

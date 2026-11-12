@@ -7,7 +7,7 @@ may do so it can render honestly (§26.2's capabilities endpoint exists precisel
 client hardcodes a tier rule) — but being told is not being granted, and every gate is
 re-checked where the capability is actually used.
 
-**Dormancy is computed, never materialised** (§32.58, §19.5). A paused Escape subscriber
+**Dormancy is computed, never materialised** (§32.58, §19.5). A paused Max subscriber
 keeps every row they had: their scheduled tasks, their user-created skills, their
 in-flight Deep Research. What changes is the answer this module gives. No job rewrites a
 student's data on downgrade, because a resume has to be *exact* rather than
@@ -36,34 +36,35 @@ from typing import Final
 from config.base import AppSettings
 from eulen.accounts.buckets import Capacities
 from eulen.accounts.metering import Action, Pool
-from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.reasoning import ReasoningLevels
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 
 
 class ReasoningCeiling(StrEnum):
-    """The highest reasoning setting a tier may select (§9.5).
+    """How far up the served model's levels a tier may select (§9.5).
 
-    Idle gets Low/Medium; Mach and Escape get the full range. On Idle, High is
-    **visible but locked**, not hidden — the API returns the option with an entitlement
-    flag and the server refuses the parameter if it is sent anyway. Phase 5 owns the
-    dial and the refusal; this is the entitlement the capabilities endpoint publishes so
-    the client can render the lock rather than guess at it.
+    Relative to the levels the served model offers rather than naming one, because the
+    provider decides the set (`accounts.reasoning`): Idle gets every level but the most
+    intensive, Plus, Pro and Max get them all — the same split the tiers had when the levels
+    were a fixed ladder. On Idle the top level is **visible but locked**, not hidden — the API
+    publishes the permitted levels beside the full set and the server refuses the parameter
+    if it is sent anyway.
     """
 
-    MEDIUM = "medium"
-    HIGH = "high"
+    BELOW_HIGHEST = "below_highest"
+    ALL = "all"
 
 
 class DeepResearchAccess(StrEnum):
     """§10.2's "Not included / Limited / Full" split (`EULEN_UX_BLUEPRINT.md`).
 
     The three-way shape is economically necessary rather than a tier convention:
-    simulated under heavy usage, unrestricted Deep Research on Mach costs roughly 21
-    percentage points of gross margin, enough to push Mach below its target
+    simulated under heavy usage, unrestricted Deep Research on Plus costs roughly 21
+    percentage points of gross margin, enough to push Plus below its target
     (`EULEN_UNIT_ECONOMICS.md` §10.2).
 
     **`LIMITED` carries a number, and it lives in configuration, not here.** §33.2 item 2
-    is closed (founder, 2026-09-27): Mach's allowance is `deep_research_mach_run_cap_per_5d`
+    is closed (founder, 2026-09-27): Plus's allowance is `deep_research_plus_run_cap_per_5d`
     = 1 run per rolling 5 days (`config/base.py`), enforced in `eulen.agent.deep_research`.
     This enum is the three-way *shape* and deliberately holds no number, so the value can
     never drift from the one place it is configured.
@@ -135,10 +136,10 @@ class TierEntitlements:
     agent_tasks: bool
     scheduled_tasks: bool
     study_groups: bool
-    """Whether this tier may **create** a study group — Escape only (§16.5, §32.55)."""
+    """Whether this tier may **create** a study group — Max only (§16.5, §32.55)."""
 
     study_group_membership: bool
-    """Whether this tier may **join** one, by invite — Mach and Escape, never Idle
+    """Whether this tier may **join** one, by invite — Plus, Pro and Max, never Idle
     (founder, 2026-08-21; §16.5, §32.55).
 
     A separate field rather than folded into `study_groups`, because the two gates differ
@@ -162,7 +163,7 @@ class TierEntitlements:
 MATRIX: Final[dict[Tier, TierEntitlements]] = {
     Tier.IDLE: TierEntitlements(
         tier=Tier.IDLE,
-        reasoning_ceiling=ReasoningCeiling.MEDIUM,
+        reasoning_ceiling=ReasoningCeiling.BELOW_HIGHEST,
         queue_priority=QueuePriority.STANDARD,
         deep_research=DeepResearchAccess.NONE,
         council=False,
@@ -178,9 +179,9 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         grounded_retrieval=True,
     ),
-    Tier.MACH: TierEntitlements(
-        tier=Tier.MACH,
-        reasoning_ceiling=ReasoningCeiling.HIGH,
+    Tier.PLUS: TierEntitlements(
+        tier=Tier.PLUS,
+        reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.PRIORITY,
         deep_research=DeepResearchAccess.LIMITED,
         council=False,
@@ -196,14 +197,34 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         reference_manager_import=True,
         grounded_retrieval=True,
     ),
-    Tier.ESCAPE: TierEntitlements(
-        tier=Tier.ESCAPE,
-        reasoning_ceiling=ReasoningCeiling.HIGH,
+    # The middle plan: Plus's capabilities with about twice its usage and twice its Deep Research.
+    # Everything that a third plan was added to protect stays on Max.
+    Tier.PRO: TierEntitlements(
+        tier=Tier.PRO,
+        reasoning_ceiling=ReasoningCeiling.ALL,
+        queue_priority=QueuePriority.PRIORITY,
+        deep_research=DeepResearchAccess.LIMITED,
+        council=False,
+        agent_tasks=False,
+        scheduled_tasks=False,
+        study_groups=False,
+        study_group_membership=True,
+        weekly_recap=True,
+        dashboard=DashboardAccess.BASIC,
+        skills=SkillAccess.AGENT_CREATED,
+        writer=WriterAccess.STRUCTURED,
+        export=True,
+        reference_manager_import=True,
+        grounded_retrieval=True,
+    ),
+    Tier.MAX: TierEntitlements(
+        tier=Tier.MAX,
+        reasoning_ceiling=ReasoningCeiling.ALL,
         queue_priority=QueuePriority.HIGHEST,
         deep_research=DeepResearchAccess.FULL,
-        # Council stays Escape-exclusive as a **product** decision, not a cost-driven
-        # one: its simulated margin impact is within ±0.1 percentage points on both Mach
-        # and Escape (`EULEN_UNIT_ECONOMICS.md` §10.2). Recorded so the gate is never
+        # Council stays Max-exclusive as a **product** decision, not a cost-driven
+        # one: its simulated margin impact is within ±0.1 percentage points on both Plus
+        # and Max (`EULEN_UNIT_ECONOMICS.md` §10.2). Recorded so the gate is never
         # later defended as economically necessary when it is not.
         council=True,
         agent_tasks=True,
@@ -231,7 +252,7 @@ _ENTITLED_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
 """Statuses that still carry their tier's entitlements.
 
 `past_due` is here and `paused` is not — see this module's docstring. `institutional` is
-here because §19.6 is explicit that a seat *is* a full Mach or Escape subscription and
+here because §19.6 is explicit that a seat *is* a full Plus, Pro or Max subscription and
 every entitlement applies to an institutional student exactly as it does to anyone else
 on that tier.
 """
@@ -258,7 +279,7 @@ def entitlements_for(subscription: Subscription) -> TierEntitlements:
 def is_dormant(subscription: Subscription) -> bool:
     """Whether the account holds a tier it is not currently drawing on (§19.5).
 
-    True for a paused Mach or Escape subscriber, and false for a student who is
+    True for a paused Plus, Pro or Max subscriber, and false for a student who is
     genuinely on Idle. The distinction is what lets a client say "your tasks are paused,
     not gone" to the first and say nothing to the second.
     """
@@ -267,14 +288,16 @@ def is_dormant(subscription: Subscription) -> bool:
 
 _GENERAL_CAPACITY: Final[dict[Tier, tuple[str, str]]] = {
     Tier.IDLE: ("credits_idle_5h", "credits_idle_5d"),
-    Tier.MACH: ("credits_mach_5h", "credits_mach_5d"),
-    Tier.ESCAPE: ("credits_escape_5h", "credits_escape_5d"),
+    Tier.PLUS: ("credits_plus_5h", "credits_plus_5d"),
+    Tier.PRO: ("credits_pro_5h", "credits_pro_5d"),
+    Tier.MAX: ("credits_max_5h", "credits_max_5d"),
 }
 
 _WEB_SEARCH_CAPACITY: Final[dict[Tier, tuple[str, str]]] = {
     Tier.IDLE: ("web_search_credits_idle_5h", "web_search_credits_idle_5d"),
-    Tier.MACH: ("web_search_credits_mach_5h", "web_search_credits_mach_5d"),
-    Tier.ESCAPE: ("web_search_credits_escape_5h", "web_search_credits_escape_5d"),
+    Tier.PLUS: ("web_search_credits_plus_5h", "web_search_credits_plus_5d"),
+    Tier.PRO: ("web_search_credits_pro_5h", "web_search_credits_pro_5d"),
+    Tier.MAX: ("web_search_credits_max_5h", "web_search_credits_max_5d"),
 }
 """Which configuration field holds each tier's capacity, per pool.
 
@@ -301,38 +324,48 @@ def capacities_for(settings: AppSettings, tier: Tier, pool: Pool) -> Capacities:
     )
 
 
-_REASONING_CEILING: Final[dict[ReasoningCeiling, frozenset[ReasoningTemperature]]] = {
-    ReasoningCeiling.MEDIUM: frozenset({ReasoningTemperature.LOW, ReasoningTemperature.MEDIUM}),
-    ReasoningCeiling.HIGH: frozenset(
-        {ReasoningTemperature.LOW, ReasoningTemperature.MEDIUM, ReasoningTemperature.HIGH}
-    ),
-}
-"""Which dial positions each ceiling admits (§9.5).
+def permitted_levels(entitlements: TierEntitlements, levels: ReasoningLevels) -> tuple[str, ...]:
+    """The levels this tier may select, least to most intensive (§9.5's tier gate).
 
-A table rather than an ordering comparison. The three positions have a natural order and
-a `>=` would read fine today, but the gate is about *which settings a plan includes*
-rather than about how intense they are — and a table is what keeps a future fourth
-position from silently becoming available to Idle because it sorted low.
-"""
-
-
-def permits_reasoning(entitlements: TierEntitlements, temperature: ReasoningTemperature) -> bool:
-    """Whether this tier may select `temperature` (§9.5's tier gate).
-
-    Idle gets Low and Medium; Mach and Escape get the full range. On Idle, High is
-    **visible but locked, never hidden** — the capabilities endpoint returns the ceiling
-    so a client can render the lock honestly, and the server refuses the parameter if it
-    is sent anyway. Both halves are required: publishing the lock without enforcing it
-    would make the gate client-trusted (§5.3), and enforcing it without publishing it
-    would make a locked option look like a bug.
-
-    Deliberately separate from `permits` above. That one answers "may this tier perform
-    this metered action"; this one answers "may this tier select this intensity of the
-    action it is already entitled to". Folding them together would make an Idle student's
-    attempt at High reasoning indistinguishable from an Idle student's attempt at Deep
-    Research, and the two are different refusals with different remedies.
+    The most intensive level is the one Idle does without; a served model with a single level
+    leaves Idle that one, because a tier that could select nothing could not send a turn.
     """
-    return temperature in _REASONING_CEILING[entitlements.reasoning_ceiling]
+    if entitlements.reasoning_ceiling is ReasoningCeiling.ALL or len(levels.levels) == 1:
+        return levels.levels
+    return levels.levels[:-1]
+
+
+def permits_reasoning(entitlements: TierEntitlements, level: str, levels: ReasoningLevels) -> bool:
+    """Whether this tier may select `level` (§9.5's tier gate).
+
+    On Idle, the most intensive level is **visible but locked, never hidden** — the
+    capabilities endpoint publishes the permitted levels beside the full set so a client can
+    render the lock honestly, and the server refuses the parameter if it is sent anyway. Both
+    halves are required: publishing the lock without enforcing it would make the gate
+    client-trusted (§5.3), and enforcing it without publishing it would make a locked option
+    look like a bug.
+
+    Deliberately separate from `permits` below. That one answers "may this tier perform this
+    metered action"; this one answers "may this tier select this intensity of the action it
+    is already entitled to". Folding them together would make an Idle student's attempt at
+    the top level indistinguishable from an Idle student's attempt at Deep Research, and the
+    two are different refusals with different remedies.
+    """
+    return level in permitted_levels(entitlements, levels)
+
+
+FREE_SESSION_ACTIONS: Final[frozenset[Action]] = frozenset(
+    {
+        Action.REASONING_MESSAGE,
+        Action.ATTACHMENT_PROCESSING,
+        Action.LIBRARY_INDEXING,
+        Action.WEB_SEARCH_CALL,
+    }
+)
+"""What Idle's one free session is made of: one chat turn, the files it reads and the
+searches its answer makes (founder, 2026-11-11; §32.110). The turn's post-turn work takes no
+hold of its own (`CreditService.charge_post_turn`). Every other metered action is a paid
+plan's."""
 
 
 def permits(entitlements: TierEntitlements, action: Action) -> bool:
@@ -342,7 +375,12 @@ def permits(entitlements: TierEntitlements, action: Action) -> bool:
     conflated: a tier gate and a usage block are different facts with different copy and
     different remedies (§18.8), and telling an Idle student they are "out of credits"
     when Deep Research was never theirs would be the dishonest version of both.
+
+    Idle may perform only what its one free session is made of (`FREE_SESSION_ACTIONS`).
+    Whether that session is still unused is a usage fact, and is answered at admission.
     """
+    if entitlements.tier is Tier.IDLE and action not in FREE_SESSION_ACTIONS:
+        return False
     if action is Action.DEEP_RESEARCH:
         return entitlements.deep_research is not DeepResearchAccess.NONE
     if action is Action.COUNCIL_DELIBERATION:

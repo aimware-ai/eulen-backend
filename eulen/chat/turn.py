@@ -73,11 +73,12 @@ from typing import Any, Final, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.credits import CallClearance
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
-from eulen.accounts.metering import MESSAGE_ACTION, AbsorbedCause, FailureCause
-from eulen.accounts.models import Language, ReasoningTemperature, Role, User
+from eulen.accounts.metering import AbsorbedCause, Action, FailureCause
+from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import attachment_context, compaction, service, streaming
 from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
@@ -102,7 +103,8 @@ from eulen.inference.client import (
 from eulen.inference.metered import MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import ReasoningEffort, effort_for
+from eulen.inference.reasoning import effort_for
+from eulen.inference.runtime import embedding_attempts
 from eulen.inference.tokens import count_text, reconcile
 from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
@@ -229,7 +231,10 @@ class Prepared:
     scope: Scope | None
     user_id: uuid.UUID
     temperature: float | None
-    dial: ReasoningTemperature
+    dial: str
+    """The reasoning level the student's turn is held for and sent at — their stored
+    level, resolved against the levels the served model offers (`ReasoningLevels.resolve`)."""
+
     depth: int
     """This turn's 1-based position in its thread — §25.3's conversation-depth dimension.
 
@@ -488,8 +493,8 @@ class TurnRunner:
         nothing, because their threads are three turns long and `COMPACTION_THRESHOLD` is
         forty."""
 
-    def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
-        """The wire effort this runner sends for a chat turn (§9.5, §32.34).
+    def effort(self, dial: str) -> str:
+        """The reasoning level this runner sends for a chat turn (§9.5, §32.34).
 
         One method rather than three identical calls, because three call sites — the
         `generations` row `prepare` writes, the generation itself, and §10.12's corrective
@@ -501,7 +506,12 @@ class TurnRunner:
         every other step of the turn stays the production one, exactly as
         `tools/gold_answers.py`'s recorder overrides `ground` and `assemble`.
         """
-        return effort_for(Purpose.CHAT, dial)
+        return effort_for(Purpose.CHAT, dial, self._metered.client.levels)
+
+    def level_of(self, user: User) -> str:
+        """The level `user`'s turns are sent at: their stored level where the served
+        model accepts it, the default otherwise (`ReasoningLevels.resolve`)."""
+        return self._metered.client.levels.resolve(user.reasoning_default)
 
     # ------------------------------------------------------------------ preparation ---
 
@@ -520,24 +530,60 @@ class TurnRunner:
         )
 
     async def embedding_for(
-        self, query: str
+        self,
+        query: str,
+        *,
+        user_id: uuid.UUID | None = None,
+        reservation_id: uuid.UUID | None = None,
     ) -> tuple[tuple[float, ...] | None, tuple[ModelCall, ...]]:
-        """The turn's one query vector, or `None`, and the calls it cost (§11.5, §11.6, §10.5).
+        """The turn's one query vector, or `None`, and the calls still to be charged (§11.5,
+        §11.6, §10.5).
 
         Best-effort by design and at both call sites: without it §11.5's memory ranking
         keeps its keyword and recency arms and §10.5's retrieval keeps its lexical arm.
         Degradation, not a disabled layer. The calls are returned whatever the outcome,
         because the provider billed them.
+
+        **Where a hold is open the embedding clears the student's ceiling first** (§32.108), and
+        is charged to that hold here. A student the ceiling refuses at this point could not
+        afford the far larger model call that follows either.
         """
         if self._embed is None:
             return None, ()
+        credits_service = self._metered.credits
+        clearance: CallClearance | None = None
+        if reservation_id is not None and user_id is not None and self._embedding_model is not None:
+            clearance = await credits_service.open_compute_call(
+                user_id=user_id,
+                reservation_id=reservation_id,
+                model=self._embedding_model,
+                estimated_input_tokens=count_text(query)
+                * embedding_attempts(credits_service.settings),
+                now=now(),
+            )
+            if not clearance.allowed:
+                return None, ()
         try:
             embedded = await self._embed(query)
         except Exception:
             logger.warning("Query embedding unavailable; ranking without it", exc_info=True)
-            return None, ()
+            embedded = Embedded(vectors=None, calls=())
         vector = embedded.vectors[0] if embedded.vectors else None
-        return (tuple(vector) if vector is not None else None), embedded.calls
+        calls = embedded.calls
+        if reservation_id is not None:
+            exposure = clearance.exposure if clearance is not None else None
+            for index, call in enumerate(calls):
+                await credits_service.record_use(
+                    reservation_id=reservation_id,
+                    call=call,
+                    resolved=(exposure,) if exposure is not None and index == 0 else (),
+                )
+            if exposure is not None and not calls:
+                await credits_service.conclude_call(
+                    reservation_id=reservation_id, exposure=exposure, billed=True
+                )
+            calls = ()
+        return (tuple(vector) if vector is not None else None), calls
 
     async def memories(
         self,
@@ -601,7 +647,7 @@ class TurnRunner:
         `user` is the **acting** participant, never assumed to be the thread's creator: it
         is who authored both messages and who is metered (§16.5's no pooling).
         """
-        effort = self.effort(user.reasoning_default)
+        effort = self.effort(self.level_of(user))
         await service.hold(session, thread.id)
         if at_tip:
             parent = service.tip(await service.active_path(session, thread.id))
@@ -630,7 +676,7 @@ class TurnRunner:
             user_id=user.id,
             message=assistant_message,
             purpose=Purpose.CHAT.value,
-            reasoning_effort=effort.value,
+            reasoning_effort=effort,
             idempotency_key=idempotency_key,
         )
         if reservation_id is not None:
@@ -687,7 +733,7 @@ class TurnRunner:
         content — never into what is stored — so a skill invocation reads as the student's
         own words prefaced by an instruction (§15.2, §32.50).
         """
-        dial = user.reasoning_default
+        dial = self.level_of(user)
         shared = thread.shared_thread_id is not None
 
         async with self._database.session() as session:
@@ -717,11 +763,9 @@ class TurnRunner:
             carried=carried,
         )
 
-        embedding, embedding_calls = await self.embedding_for(content)
-        if reservation_id is not None:
-            for call in embedding_calls:
-                await self._metered.credits.record_use(reservation_id=reservation_id, call=call)
-            embedding_calls = ()
+        embedding, embedding_calls = await self.embedding_for(
+            content, user_id=user.id, reservation_id=reservation_id
+        )
 
         selected: tuple[str, ...] = ()
         if not shared:
@@ -1054,12 +1098,12 @@ class TurnRunner:
         request = InferenceRequest(
             messages=compaction.request_messages(prepared.history[: pending.covers]),
             purpose=Purpose.COMPACTION,
-            # The turn's own dial, not `None`: compaction is summarisation rather than
-            # classification, so §9.5's internal rung is deliberately not open to it
+            # The turn's own level, not `None`: compaction is summarisation rather than
+            # classification, so §9.5's internal level is deliberately not open to it
             # (`reasoning.UNREASONED_PURPOSES` names exactly router, memory and titling) —
-            # and `effort_for` refuses a reasoned purpose without a temperature rather than
-            # silently serving a Medium student the cheapest possible summary.
-            effort=effort_for(Purpose.COMPACTION, prepared.dial),
+            # and `effort_for` refuses a reasoned purpose without a level rather than
+            # silently serving a student the cheapest possible summary.
+            effort=effort_for(Purpose.COMPACTION, prepared.dial, metered.levels),
         )
         try:
             completion = await metered.complete(request, on_queued=on_queued)
@@ -1141,7 +1185,9 @@ class TurnRunner:
         block = (
             self._metered.adopt(subscription, reservation)
             if reservation is not None
-            else self._metered.turn(subscription, action=MESSAGE_ACTION[prepared.dial])
+            else self._metered.turn(
+                subscription, action=Action.REASONING_MESSAGE, reasoning_level=prepared.dial
+            )
         )
         turn: MeteredTurn | None = None
         """The metered turn, once the hold is open, for the handlers outside its block.
@@ -1191,6 +1237,7 @@ class TurnRunner:
                         thread_depth=prepared.depth,
                         language=prepared.language.value,
                         passage_count=len(grounding.passages),
+                        reasoning_level=self.effort(prepared.dial),
                     )
 
                     if nudge_applies(decision, prepared.profile):
@@ -1262,6 +1309,7 @@ class TurnRunner:
                             input_tokens=assembled.estimated_tokens,
                             output_tokens=count_text(record.answer + (record.trace or "")),
                             started=generation_started,
+                            reasoning_level=self.effort(prepared.dial),
                         )
                     if held and record.answer:
                         # Never verified, so never released with its citation markers.
@@ -1644,7 +1692,7 @@ class TurnRunner:
         # past it. Both the hold and the worst-case cost bound are sized from that cap
         # (`accounts/pricing/bounds`), so an overrun is the one thing §18.5's arithmetic
         # cannot absorb, and until now nothing recorded that it had happened.
-        effort = self.effort(prepared.dial).value
+        effort = self.effort(prepared.dial)
         cap = self._metered.client.max_output_tokens(effort)
         if record.usage_output > cap:
             logger.warning(

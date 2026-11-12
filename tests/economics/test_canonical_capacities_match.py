@@ -5,7 +5,7 @@ the capacities directly. Those two were **1.95x apart** until the 2026-09-24
 reconciliation, when the simulator's assumed ceilings were re-derived from the decided
 capacities (`providers.py`) -- before that, the simulator's own generated report showed
 Idle at 277/85 credits against production's then-541/166 (the capacities moved again to
-123/400 with the 2026-09-27 fixed-dollar credit).
+123/400 with the 2026-09-27 fixed-dollar credit, and Idle's to 69/225 on 2026-11-07).
 
 `economics/` is a separate package with its own test suite, so nothing else would notice
 them drifting apart again. This is the guard, and it lives in the root suite so the
@@ -46,8 +46,9 @@ def test_the_simulator_reproduces_the_decided_general_capacities(capacities: Any
     settings = load_settings(Environment.TEST)
     decided = {
         "idle": (settings.credits_idle_5h, settings.credits_idle_5d),
-        "mach": (settings.credits_mach_5h, settings.credits_mach_5d),
-        "escape": (settings.credits_escape_5h, settings.credits_escape_5d),
+        "plus": (settings.credits_plus_5h, settings.credits_plus_5d),
+        "pro": (settings.credits_pro_5h, settings.credits_pro_5d),
+        "max": (settings.credits_max_5h, settings.credits_max_5d),
     }
     for name, (five_hour, five_day) in decided.items():
         cap = capacities[name]
@@ -59,11 +60,9 @@ def test_the_simulator_reproduces_the_decided_web_search_capacities(capacities: 
     settings = load_settings(Environment.TEST)
     decided = {
         "idle": (settings.web_search_credits_idle_5h, settings.web_search_credits_idle_5d),
-        "mach": (settings.web_search_credits_mach_5h, settings.web_search_credits_mach_5d),
-        "escape": (
-            settings.web_search_credits_escape_5h,
-            settings.web_search_credits_escape_5d,
-        ),
+        "plus": (settings.web_search_credits_plus_5h, settings.web_search_credits_plus_5d),
+        "pro": (settings.web_search_credits_pro_5h, settings.web_search_credits_pro_5d),
+        "max": (settings.web_search_credits_max_5h, settings.web_search_credits_max_5d),
     }
     for name, (five_hour, five_day) in decided.items():
         cap = capacities[name]

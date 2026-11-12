@@ -57,9 +57,14 @@ from eulen.accounts.events.tinybird import (
     build_cost_ledger_stream,
 )
 from eulen.accounts.ledger import CallPurpose, Purpose
-from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
+from eulen.accounts.pricing.catalog import (
+    ModelPrice,
+    PriceCatalog,
+    UnpricedVendorError,
+    default_catalog,
+)
 from eulen.accounts.pricing.meter import Meter
-from eulen.accounts.pricing.readiness import meter_for
+from eulen.accounts.pricing.routes import gateway_models
 from eulen.accounts.pricing.vendors import Vendor, VendorUnit, unit_for
 
 logger = logging.getLogger(__name__)
@@ -361,13 +366,36 @@ class DevelopmentSpend:
         }
 
 
+def evaluation_meter(settings: AppSettings, catalog: PriceCatalog | None = None) -> Meter:
+    """The deployment's meter, widened to every model an evaluation may call.
+
+    The deployment's own meter maps only its configured models to the gateway
+    (`routes.gateway_models`); an evaluation also calls models nothing configures — the
+    judges. Every model the catalog prices under the gateway's provider is billed by the
+    gateway, so a judge is priced where it is actually served, and an uncatalogued one is
+    still refused rather than priced under the chat account."""
+    catalog = catalog if catalog is not None else default_catalog()
+    gateway = settings.model_gateway_provider
+    providers = {
+        entry.key.model: gateway
+        for entry in catalog.entries
+        if isinstance(entry, ModelPrice) and entry.key.provider == gateway
+    }
+    return Meter(
+        catalog,
+        provider=settings.inference_provider,
+        service_tier=settings.inference_service_tier,
+        providers={**providers, **gateway_models(settings)},
+    )
+
+
 def recorder(
     settings: AppSettings, http: httpx2.AsyncClient, activity: Activity
 ) -> DevelopmentSpend:
     """Build a recorder for one offline activity, priced by the deployment's catalog."""
     return DevelopmentSpend(
         build_cost_ledger_stream(settings, http),
-        meter_for(settings, default_catalog()),
+        evaluation_meter(settings),
         activity=activity,
         model=settings.inference_model,
     )

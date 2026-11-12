@@ -201,6 +201,24 @@ a dropped connection. A refusal that is the same on every attempt (a bad key, an
 image) fails the first time."""
 
 RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
+SERVER_ERROR: Final = 500
+
+
+class Unconfirmed:
+    """Page analyses one document's run may have been billed for without a result (§32.110).
+
+    Counted from the worker threads that read the pages, so under a lock.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.count = 0
+
+    def add(self) -> None:
+        with self._lock:
+            self.count += 1
+
+
 """Responses a later attempt can succeed where this one failed — azure-core's own set.
 
 Every other refusal (a bad key, an unreadable image, a quota the account has exhausted) is the
@@ -458,6 +476,7 @@ class AzureDocumentIntelligenceEngine:
         order: list[int] = []
         failure: Exception | None = None
         stop = threading.Event()
+        unconfirmed = Unconfirmed()
         source = iter(images)
         exhausted = False
         running: dict[Future[tuple[ParsedPage, tuple[str, ...]] | None], int] = {}
@@ -475,7 +494,9 @@ class AzureDocumentIntelligenceEngine:
                         stop.set()
                     else:
                         order.append(image.number)
-                        running[pool.submit(self._analyse, image, stop, hooks)] = image.number
+                        running[pool.submit(self._analyse, image, stop, hooks, unconfirmed)] = (
+                            image.number
+                        )
                 if not running:
                     break
                 finished, _ = wait(running, return_when=FIRST_COMPLETED)
@@ -496,6 +517,7 @@ class AzureDocumentIntelligenceEngine:
         if failure is not None:
             if isinstance(failure, DocumentParseError):
                 failure.billed_units += len(completed)
+                failure.estimated_units += unconfirmed.count
             raise failure
 
         ordered = [completed[number] for number in order]
@@ -509,10 +531,15 @@ class AzureDocumentIntelligenceEngine:
             # three-hundred-page scan is one fact about the document, not three hundred lines
             # of ingestion log.
             warnings=tuple(dict.fromkeys(warnings)),
+            estimated_ocr_pages=unconfirmed.count,
         )
 
     def _analyse(
-        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
+        self,
+        image: PageImage,
+        stop: threading.Event,
+        hooks: RecognitionHooks | None,
+        unconfirmed: Unconfirmed,
     ) -> tuple[ParsedPage, tuple[str, ...]] | None:
         """One page, to a result or a `DocumentParseError`, retrying only what can recover.
 
@@ -524,13 +551,17 @@ class AzureDocumentIntelligenceEngine:
         is already lost.
         """
         try:
-            return self._attempts(image, stop, hooks)
+            return self._attempts(image, stop, hooks, unconfirmed)
         except DocumentParseError:
             stop.set()
             raise
 
     def _attempts(
-        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
+        self,
+        image: PageImage,
+        stop: threading.Event,
+        hooks: RecognitionHooks | None,
+        unconfirmed: Unconfirmed,
     ) -> tuple[ParsedPage, tuple[str, ...]] | None:
         from azure.core.exceptions import AzureError, ServiceRequestError, ServiceResponseError
 
@@ -543,8 +574,10 @@ class AzureDocumentIntelligenceEngine:
                 return None
             attempt += 1
             deadline = monotonic() + self._timeout
+            submitted = False
             try:
-                poller = self._submit(image, deadline)
+                poller = self._submit(image, deadline, unconfirmed)
+                submitted = True
                 self._record_submission(poller, image, hooks)
                 result = poller.result(timeout=max(0.0, deadline - monotonic()))
                 # `result(timeout=...)` is not a deadline that raises — the SDK joins its
@@ -553,6 +586,8 @@ class AzureDocumentIntelligenceEngine:
                 # no pages. Unguarded, a hung request would enter a scanned book as a blank
                 # page, which is a lie about a page that was never read.
                 if not poller.done():
+                    # Accepted, so it finishes and is billed whether or not it is read (§32.110).
+                    unconfirmed.add()
                     raise DocumentParseError(
                         self.name, f"the analysis did not finish in {self._timeout:.0f}s"
                     )
@@ -561,6 +596,12 @@ class AzureDocumentIntelligenceEngine:
                 # status code is kept because it is what separates an expired key from a
                 # throttled account from a page the service refused.
                 status = getattr(error, "status_code", None)
+                # The service does not say whether an analysis that ended this way is billed:
+                # one it accepted, one a `5xx` ended and one whose answer was lost on the way
+                # back are each taken to have been (§32.110). A refusal ran nothing.
+                # `_submit` counted its own `5xx`.
+                if submitted or isinstance(error, ServiceResponseError):
+                    unconfirmed.add()
                 transient = status in RETRYABLE_STATUSES or isinstance(
                     error, (ServiceRequestError, ServiceResponseError)
                 )
@@ -723,7 +764,7 @@ class AzureDocumentIntelligenceEngine:
         )
         return buffer.getvalue()
 
-    def _submit(self, image: PageImage, deadline: float) -> Any:
+    def _submit(self, image: PageImage, deadline: float, unconfirmed: Unconfirmed) -> Any:
         """Start one page's analysis, waiting out throttling only while the deadline allows.
 
         A retryable refusal is retried after the wait the service stated, or after a backoff
@@ -740,6 +781,10 @@ class AzureDocumentIntelligenceEngine:
                 return self._session().begin_analyze_document(ANALYSIS_MODEL, self._request(image))
             except HttpResponseError as error:
                 status = getattr(error, "status_code", None)
+                if status is not None and status >= SERVER_ERROR:
+                    # Whether the service billed a submission a `5xx` ended is not documented,
+                    # so it is counted (§32.110). Throttling ran nothing.
+                    unconfirmed.add()
                 if status not in RETRYABLE_STATUSES:
                     raise
                 stated = _stated_wait(error)

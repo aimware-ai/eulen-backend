@@ -21,12 +21,11 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import ReasoningTemperature
 from eulen.accounts.pricing.bounds import output_cap
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import CapabilityState, InferenceRequest
-from eulen.inference.reasoning import INTERNAL_EFFORT, WIRE_EFFORT, ReasoningEffort
+from eulen.inference.reasoning import reasoning_levels
 from eulen.inference.runtime import (
     INFERENCE,
     InferenceRuntime,
@@ -41,7 +40,7 @@ from eulen.observability.health import DependencyRegistry, DependencyState, Read
 CONFIGURED = {
     "inference_base_url": "https://inference.test/v1",
     "inference_api_key": "test-credential-0123456789abcdef",
-    "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "inference_model": "deepseek-flash",
 }
 
 
@@ -63,7 +62,7 @@ def _runtime(settings: AppSettings, metering: CreditService) -> InferenceRuntime
     )
 
 
-def _chat(effort: ReasoningEffort) -> InferenceRequest:
+def _chat(effort: str) -> InferenceRequest:
     return InferenceRequest(
         messages=(Message.user("question"),), purpose=Purpose.CHAT, effort=effort
     )
@@ -182,20 +181,18 @@ def test_the_readiness_name_discloses_no_vendor(
 ) -> None:
     """`/health/ready` is unauthenticated, and §21.2 forbids naming internals on it."""
     assert INFERENCE == "inference"
-    for vendor in ("deepseek", "deepinfra", "openai"):
+    for vendor in ("deepseek", "openrouter", "openai"):
         assert vendor not in INFERENCE
 
 
-# ------------------------------------------------- every rung's clock (§20.5) ---
+# ------------------------------------------------- every level's clock (§20.5) ---
 #
-# **A rung's stream deadline is its own output cap's, not one number for all of them.**
-# The three rungs a student's dial reaches carry three different caps (64,000 / 96,000 /
-# 128,000 tokens), so one clock cannot be both the longest alone and tight at the cheapest.
-# The derivation is fixed by founder decision (2026-11-05): 45 tokens/second, a 12.5%
-# safety margin, rounded up to the nearest 100 s — 64,000 s of output at that rate takes
-# 1,600 s, 96,000 takes 2,400 and 128,000 takes 3,200. These tests hold the settings
-# surface to that arithmetic instead of to the numbers, so a cap that moves without its
-# deadline fails here.
+# **A level's stream deadline is its own output cap's, not one number for all of them.** The levels
+# carry different caps (16,000 / 96,000 / 128,000 tokens), so one clock cannot be both the longest
+# alone and tight at the cheapest. The derivation is fixed by founder decision (2026-11-05): 45
+# tokens/second, a 12.5% safety margin, rounded up to the nearest 100 s — 96,000 tokens of output at
+# that rate takes 2,400 s and 128,000 takes 3,200. These tests hold the settings surface to that
+# arithmetic instead of to the numbers, so a cap that moves without its deadline fails here.
 
 DECODE_TOKENS_PER_SECOND: Final = 45.0
 """The decode rate the deadlines are sized at. Deliberately below the measured floors
@@ -211,35 +208,30 @@ def _deadline_for(cap: int) -> float:
     return float(math.ceil(seconds / 100.0) * 100)
 
 
-def test_every_dial_rung_is_bounded_by_a_clock_sized_to_its_own_output_cap() -> None:
+def test_every_long_level_is_bounded_by_a_clock_sized_to_its_own_output_cap() -> None:
     settings = load_settings(Environment.TEST)
-    rung_deadlines = stream_deadlines(settings)
+    level_deadlines = stream_deadlines(settings)
 
-    assert set(rung_deadlines) == {
-        ReasoningEffort.MEDIUM,
-        ReasoningEffort.HIGH,
-        ReasoningEffort.MAX,
-    }
-    for dial in ReasoningTemperature:
-        wire = WIRE_EFFORT[dial]
-        assert rung_deadlines[wire] == _deadline_for(output_cap(settings, wire)), (
-            f"the {dial.value} dial streams at wire {wire.value}, whose cap "
-            f"{output_cap(settings, wire):,} needs {_deadline_for(output_cap(settings, wire))} s"
+    assert set(level_deadlines) == {"high", "max"}
+    for level, deadline in level_deadlines.items():
+        assert deadline == _deadline_for(output_cap(settings, level)), (
+            f"{level}'s cap {output_cap(settings, level):,} needs "
+            f"{_deadline_for(output_cap(settings, level))} s"
         )
 
 
-def test_the_fallback_covers_the_one_rung_no_student_reaches(settings: AppSettings) -> None:
-    """The internal `low` rung — router, memory judge, titling — and nothing else.
+def test_the_fallback_bounds_every_level_without_a_deadline_of_its_own(
+    settings: AppSettings,
+) -> None:
+    """`none` and `low`, whose 16,000-token caps fill well inside the fallback, so a single
+    fallback is a bound on a stall rather than on their length."""
+    uncovered = set(reasoning_levels(settings).levels) - set(stream_deadlines(settings))
 
-    It is the only effort without a deadline of its own, which is also the only one whose
-    calls no student waits on, so a single fallback is sufficient for it.
-    """
-    uncovered = set(ReasoningEffort) - set(stream_deadlines(settings))
-
-    assert uncovered == {ReasoningEffort.LOW}
-    assert settings.inference_stream_deadline_seconds >= _deadline_for(
-        output_cap(settings, ReasoningEffort.LOW)
-    )
+    assert uncovered == {"none", "low"}
+    for level in uncovered:
+        assert settings.inference_stream_deadline_seconds >= _deadline_for(
+            output_cap(settings, level)
+        )
 
 
 def test_the_client_each_rung_builds_with_is_bounded_by_that_rungs_deadline() -> None:
@@ -247,13 +239,11 @@ def test_the_client_each_rung_builds_with_is_bounded_by_that_rungs_deadline() ->
     settings = load_settings(Environment.TEST)
     client = build_inference_client(settings)
 
-    for dial in ReasoningTemperature:
-        wire = WIRE_EFFORT[dial]
-        assert client.stream_deadline(_chat(wire)) == _deadline_for(output_cap(settings, wire))
+    for level in ("high", "max"):
+        assert client.stream_deadline(_chat(level)) == _deadline_for(output_cap(settings, level))
 
-    assert client.stream_deadline(_chat(INTERNAL_EFFORT)) == (
-        settings.inference_stream_deadline_seconds
-    )
+    for level in ("none", "low"):
+        assert client.stream_deadline(_chat(level)) == settings.inference_stream_deadline_seconds
 
 
 def test_the_non_streamed_bound_clears_the_worst_turn_every_rung_measured() -> None:

@@ -21,7 +21,7 @@ must stay inside if any of them is ever moved behind a Tinybird rollup, and it i
 published in the payload so a client renders "as of" honestly rather than guessing.
 
 **Tier gating is read from `accounts/entitlements.py`, never re-derived here.** §17.1's
-split is Idle none / Mach basic / Escape full, and `DashboardAccess` already carries it.
+split is Idle none / Plus basic / Max full, and `DashboardAccess` already carries it.
 """
 
 from __future__ import annotations
@@ -141,10 +141,10 @@ class Dashboard:
     latest_recap: Recap | None
     suggested_skill: SkillCard | None
     upcoming_deadlines: tuple[DeadlineCard, ...] = ()
-    """Escape only (§17.1). Empty on Mach, because Mach has no agent tasks."""
+    """Max only (§17.1). Empty on Plus, because Plus has no agent tasks."""
 
     monitoring_results: tuple[MonitoringCard, ...] = ()
-    """Escape only (§17.1)."""
+    """Max only (§17.1)."""
 
 
 async def build(
@@ -159,7 +159,7 @@ async def build(
 
     `None` is Idle, and the route turns it into a 404-equivalent. Returning an empty
     `Dashboard` instead would be the fabrication §17.1 rules out — and would also make the
-    Idle case indistinguishable from a Mach student whose every widget happened to be
+    Idle case indistinguishable from a Plus student whose every widget happened to be
     empty, which is a real and different state.
     """
     access = entitlements_for(subscription).dashboard
@@ -176,8 +176,8 @@ async def build(
         recent_threads=await _recent_threads(session, user.id),
         latest_recap=await recaps.latest(session, user.id),
         suggested_skill=await _suggested_skill(session, user.id),
-        # §17.1's two Escape-only widgets. Not queried at all on Mach rather than queried
-        # and discarded: a Mach student has no agent tasks (§10.2's matrix), so both
+        # §17.1's two Max-only widgets. Not queried at all on Plus rather than queried
+        # and discarded: a Plus student has no agent tasks (§10.2's matrix), so both
         # queries would be two round trips guaranteed to return nothing.
         upcoming_deadlines=await _deadlines(session, user.id, now=now) if full else (),
         monitoring_results=await _monitoring(session, user.id, now=now) if full else (),

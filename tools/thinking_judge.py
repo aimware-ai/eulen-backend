@@ -78,19 +78,22 @@ class Judge:
     name: str
     model: str
     rationale: str
+    gateway: bool = False
+    """Whether the model gateway serves this judge rather than the chat model's own account."""
 
 
 JUDGES: Final[tuple[Judge, ...]] = (
     Judge(
         name="A",
-        model="deepseek-ai/DeepSeek-V4-Flash-0731",
+        model="deepseek-flash",
         rationale="The tested model itself, required by the brief. Judges its own output at "
         "every arm, so self-preference is uniform across arms and cannot by itself move the "
         "ranking; the report recomputes the ranking without it as a robustness gate.",
     ),
     Judge(
         name="B",
-        model="Qwen/Qwen3-235B-A22B-Instruct-2507",
+        model="qwen/qwen3-235b-a22b-2507",
+        gateway=True,
         rationale="An independent lab, a different family from judge A, and chosen on "
         "measurement rather than from a price list: zero parse failures across 32 probe "
         "calls where one candidate failed all eight and another could not finish at all, "
@@ -99,7 +102,11 @@ JUDGES: Final[tuple[Judge, ...]] = (
         "`eval/thinking/judge_selection.json` has the full comparison.",
     ),
 )
-"""The DeepInfra half of the panel (`eval/thinking/PREREGISTRATION.md` §5, §12b).
+"""The provider half of the panel (`eval/thinking/PREREGISTRATION.md` §5, §12b).
+
+The panel was registered and run on the previous provider's route, where both judges were
+served from one account. Judge A is now the served model on DeepSeek and judge B the same
+checkpoint on the model gateway; a re-run on them is a new registration, not a continuation.
 
 **Judge C is not here, and that is the point.** The third judgment source is an independent
 Claude sub-agent launched inside the working session, by founder decision of 2026-09-20 —
@@ -440,8 +447,14 @@ async def judge_split(
     settings = load_settings(Environment.LOCAL)
     base_url = settings.inference_base_url
     api_key = settings.inference_api_key
+    gateway_url = settings.model_gateway_base_url
+    gateway_key = settings.model_gateway_api_key
     if not base_url or not api_key:
         return EXIT_UNRUNNABLE, {"error": "INFERENCE_BASE_URL / INFERENCE_API_KEY are not set."}
+    if any(judge.gateway for judge in judges) and (not gateway_url or not gateway_key):
+        return EXIT_UNRUNNABLE, {
+            "error": "MODEL_GATEWAY_BASE_URL / MODEL_GATEWAY_API_KEY are not set."
+        }
 
     rows = load_rows(split)
     if not rows:
@@ -471,7 +484,9 @@ async def judge_split(
     if limit is not None:
         tasks = tasks[:limit]
 
-    provider = Provider(base_url=base_url, api_key=api_key)
+    providers = {False: Provider(base_url=base_url, api_key=api_key)}
+    if gateway_url and gateway_key:
+        providers[True] = Provider(base_url=gateway_url, api_key=gateway_key)
     queue: asyncio.Queue[tuple[dict[str, Any], Judge, str]] = asyncio.Queue()
     for task in tasks:
         queue.put_nowait(task)
@@ -503,7 +518,7 @@ async def judge_split(
             latency = 0.0
             for attempt in (1, 2):
                 try:
-                    reply = await provider.complete(
+                    reply = await providers[judge.gateway].complete(
                         model=judge.model, system=SYSTEM_PROMPT, user=prompt
                     )
                     usage, latency = reply["usage"], reply["latency_seconds"]
@@ -573,7 +588,8 @@ async def judge_split(
     try:
         await asyncio.gather(*(worker(i) for i in range(max(1, concurrency))))
     finally:
-        await provider.aclose()
+        for each in providers.values():
+            await each.aclose()
         await http.aclose()
 
     payload = {

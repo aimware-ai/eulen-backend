@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from config.base import AppSettings
 from eulen.accounts.pricing.units import CREDIT_USD
-from eulen.accounts.subscriptions import BillingInterval, Tier
+from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
 from eulen.billing.service import OverageRate
 from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.redis import Cache, RedisConnection
@@ -45,15 +45,21 @@ def build_stripe_gateway(settings: AppSettings, redis: RedisConnection) -> Strip
     that has created only monthly prices advertises only monthly, and one with no Stripe
     at all advertises nothing — which is the honest state rather than an error (§32.44).
 
-    Only Mach and Escape appear. Idle is free, so there is no price to configure and
+    Only Plus, Pro and Max appear. Idle is free, so there is no price to configure and
     nothing to sell; a price id for it would be a checkout that charges zero, which is a
     confusing way to say "you already have this".
+
+    Each id carries the configured plan price it must be sold at (`plan_price_*`), because
+    that figure, not Stripe's, is what the plan's windows and ceiling are sized from
+    (§32.107): the gateway sells the id only while Stripe charges it (`sellable_price`).
     """
     configured = (
-        (Tier.MACH, BillingInterval.MONTH, settings.stripe_price_mach_month),
-        (Tier.MACH, BillingInterval.YEAR, settings.stripe_price_mach_year),
-        (Tier.ESCAPE, BillingInterval.MONTH, settings.stripe_price_escape_month),
-        (Tier.ESCAPE, BillingInterval.YEAR, settings.stripe_price_escape_year),
+        (Tier.PLUS, BillingInterval.MONTH, settings.stripe_price_plus_month),
+        (Tier.PLUS, BillingInterval.YEAR, settings.stripe_price_plus_year),
+        (Tier.PRO, BillingInterval.MONTH, settings.stripe_price_pro_month),
+        (Tier.PRO, BillingInterval.YEAR, settings.stripe_price_pro_year),
+        (Tier.MAX, BillingInterval.MONTH, settings.stripe_price_max_month),
+        (Tier.MAX, BillingInterval.YEAR, settings.stripe_price_max_year),
     )
     return StripeGateway(
         secret_key=settings.stripe_secret_key,
@@ -61,7 +67,12 @@ def build_stripe_gateway(settings: AppSettings, redis: RedisConnection) -> Strip
         cache=Cache(redis),
         cache_ttl=timedelta(seconds=settings.billing_price_cache_seconds),
         prices=tuple(
-            PriceRef(tier=tier, interval=interval, price_id=price_id)
+            PriceRef(
+                tier=tier,
+                interval=interval,
+                price_id=price_id,
+                amount_usd=plan_price_usd(settings, tier, interval),
+            )
             for tier, interval, price_id in configured
             if price_id is not None
         ),

@@ -38,7 +38,7 @@ from eulen.accounts.subscriptions import (
 from eulen.data.engine import Database
 from tests.conftest import stripe_signature
 from tests.eulen.billing.test_webhook import (
-    MACH_MONTHLY,
+    PLUS_MONTHLY,
     _run,
     billing_app,
     checkout_object,
@@ -47,7 +47,7 @@ from tests.eulen.billing.test_webhook import (
     student,
     subscription_object,
 )
-from tests.eulen.billing.test_webhook_edges import ESCAPE_MONTHLY, two_plan_app
+from tests.eulen.billing.test_webhook_edges import PRO_MONTHLY, two_plan_app
 
 __all__ = ["billing_app", "student", "two_plan_app"]  # fixtures this module requests
 
@@ -100,7 +100,7 @@ def _subscription(
     subscription_id: Any = "sub_test_1",
     customer: Any = "cus_test_1",
     status: str = "active",
-    price_id: str = MACH_MONTHLY,
+    price_id: str = PLUS_MONTHLY,
     period_end: int | None = None,
 ) -> dict[str, Any]:
     obj = subscription_object(user_id, status=status, price_id=price_id)
@@ -150,7 +150,7 @@ async def test_a_returning_student_adopts_the_new_subscription_and_keeps_their_c
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.PAUSED,
             reason=TransitionReason.CANCELLED,
             at=datetime.now(UTC),
@@ -165,7 +165,7 @@ async def test_a_returning_student_adopts_the_new_subscription_and_keeps_their_c
     )
 
     tier, status, customer, subscription_id, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert (customer, subscription_id) == ("cus_test_1", "sub_test_1")
     assert (await _reasons(database, student))[-1] is TransitionReason.CHECKOUT
 
@@ -185,12 +185,12 @@ async def test_a_second_subscription_supersedes_the_one_on_file(
         two_plan_app, api, database, "customer.subscription.created", _subscription(student)
     )
 
-    replacement = _subscription(student, subscription_id="sub_second", price_id=ESCAPE_MONTHLY)
+    replacement = _subscription(student, subscription_id="sub_second", price_id=PRO_MONTHLY)
     with caplog.at_level(logging.WARNING, logger="eulen.accounts.subscriptions"):
         await _deliver(two_plan_app, api, database, "customer.subscription.created", replacement)
 
     tier, status, customer, subscription_id, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.ESCAPE, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.MAX, SubscriptionStatus.ACTIVE)
     assert (customer, subscription_id) == ("cus_test_1", "sub_second")
     # The replaced subscription's period no longer describes anything the student is on,
     # and the replacement's does.
@@ -225,7 +225,7 @@ async def test_an_event_for_a_subscription_the_account_left_changes_nothing(
     await _deliver(billing_app, api, database, event_type, stale)
 
     tier, status, customer, subscription_id, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert (customer, subscription_id) == ("cus_test_1", "sub_test_1")
 
 
@@ -305,7 +305,7 @@ async def test_a_late_invoice_for_an_earlier_period_does_not_walk_the_plan_back(
         _invoice(student, period_end=started + 60 * 86_400),
     )
     tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert period_end == datetime.fromtimestamp(started + 60 * 86_400, tz=UTC)
 
     await _deliver(
@@ -317,7 +317,7 @@ async def test_a_late_invoice_for_an_earlier_period_does_not_walk_the_plan_back(
     )
 
     tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert period_end == datetime.fromtimestamp(started + 60 * 86_400, tz=UTC)
 
 
@@ -338,7 +338,7 @@ async def test_an_invoice_for_a_subscription_the_account_left_changes_nothing(
     )
 
     tier, status, _, _, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
 
 
 async def test_an_invoice_never_revives_a_paused_plan(
@@ -364,7 +364,7 @@ async def test_an_invoice_never_revives_a_paused_plan(
     )
 
     tier, status, _, _, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.PAUSED)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.PAUSED)
 
 
 async def test_an_invoice_never_moves_an_institutional_seat(
@@ -377,7 +377,7 @@ async def test_an_invoice_never_moves_an_institutional_seat(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.INSTITUTIONAL,
             reason=TransitionReason.SEAT_REDEEMED,
             at=datetime.now(UTC),
@@ -393,7 +393,7 @@ async def test_an_invoice_never_moves_an_institutional_seat(
     )
 
     tier, status, customer, subscription_id, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.INSTITUTIONAL)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.INSTITUTIONAL)
     assert (customer, subscription_id) == ("cus_seat", None)
 
 
@@ -407,7 +407,7 @@ async def test_an_invoice_names_its_subscription_from_either_api_shape(
         await transition(
             session,
             student,
-            tier=Tier.MACH,
+            tier=Tier.PLUS,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.CHECKOUT,
             at=datetime.now(UTC),
@@ -419,5 +419,5 @@ async def test_an_invoice_names_its_subscription_from_either_api_shape(
     await _deliver(billing_app, api, database, "invoice.paid", nested)
 
     tier, status, _, subscription_id, _ = await _account(database, student)
-    assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert subscription_id == "sub_nested"

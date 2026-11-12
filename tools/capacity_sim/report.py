@@ -83,15 +83,16 @@ def invariant_rows(run: Mapping[str, Any]) -> list[str]:
 
 def render(runs: Sequence[Mapping[str, Any]], model: Mapping[str, Any]) -> str:
     lines = ["# Capacity simulation report", ""]
-    default = model["by_dial"]["medium"]
+    default = model["by_level"]["high"]
+    slots = model["slots"]
     lines += [
         "## Analytic model (default reasoning setting)",
         "",
         f"- Slot-seconds per turn: {default['slot_seconds']}",
-        f"- Break-even concurrent sessions at 200 slots: {default['break_even_sessions']}",
-        f"- Tokens per minute at all 200 slots: {default['tokens_per_minute_at_all_slots']}",
+        f"- Break-even concurrent sessions at {slots} slots: {default['break_even_sessions']}",
+        f"- Tokens per minute at all {slots} slots: {default['tokens_per_minute_at_all_slots']}",
         "",
-        "| demand | sessions | slots demanded | × of 200 | backlog growth (turns/min) |",
+        f"| demand | sessions | slots demanded | × of {slots} | backlog growth (turns/min) |",
         "|---|---|---|---|---|",
     ]
     for name, row in [

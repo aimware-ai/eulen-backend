@@ -1,19 +1,33 @@
 # `docs/integration-eulen.md` — provenance
 
-The file beside this one is a **verbatim copy** of the v1 Track A↔Eulen webhook contract
-as Track A last published it in `aimware-ai/aimware-backend`. This repository cites it as
-the contract §23 implements against (`EULEN_BACKEND_ARCHITECTURE.md` §23.2; the signature
-scheme in `eulen/analytics/signing.py`), and — because Track A has since removed the file
-— this copy is where that published text remains readable. Nothing in it is this
-repository's to edit.
+The file beside this one is the v1 Track A↔Eulen webhook contract as Track A last
+published it in `aimware-ai/aimware-backend`, **verbatim but for one founder amendment**
+(below). This repository cites it as the contract §23 implements against
+(`EULEN_BACKEND_ARCHITECTURE.md` §23.2; the signature scheme in
+`eulen/analytics/signing.py`), and — because Track A has since removed the file — this copy
+is where that published text remains readable. Nothing in it is this repository's to edit
+on its own initiative: the amendment was the founders' decision for both tracks.
 
 | | |
 |---|---|
 | Source | `aimware-ai/aimware-backend` (private), `docs/integration-eulen.md` |
 | Content revision | `83bd8258974c4738877d3fc087178ec8cde9e964` (2026-09-23; taken 2026-10-16) |
-| Git blob SHA | `8e5df1b7d69a1a2d1eb77b76470be0476578ceb6` |
-| Content SHA-256 | `9aec17734dc4ed3702ddee93e1ce0abf2028a8499c5cd24ed358924969991e99` (LF) |
-| Size | 11,425 bytes |
+| Git blob SHA, as published | `8e5df1b7d69a1a2d1eb77b76470be0476578ceb6` |
+| Content SHA-256, as published | `9aec17734dc4ed3702ddee93e1ce0abf2028a8499c5cd24ed358924969991e99` (LF) |
+| Size, as published | 11,425 bytes |
+| Git blob SHA, as amended | `60fb6ab7f712cfa6fa97458b62e4c265bedbc736` |
+| Content SHA-256, as amended | `5c7da026b40f32c276a865a6ad8588e374f861ba1909f0ee172ca76c1dd0290b` (LF) |
+| Size, as amended | 11,437 bytes |
+
+**Amended 2026-11-12 (founder; `EULEN_BACKEND_ARCHITECTURE.md` §32.111).** §4's
+`user.plan_changed` row names the plans Eulen actually has: `"idle" | "plus" | "pro" |
+"max"` for both `previous_plan` and `new_plan`, in place of the published
+`"idle" | "mach" | "escape"`. Eulen renamed its paid plans (§32.107) and added one
+(§32.109), and sends the new names; the founders chose to standardise both tracks on them
+directly, with no mapping of the old names, since neither environment is in production.
+Track A's receiver and dashboard adopt the same vocabulary in the same change. No other
+byte differs from the published revision. Upstream has no file to republish into, so this
+amended copy is the contract of record for both tracks.
 
 **Removed upstream.** `aimware-ai/aimware-backend` deleted the file at commit
 `5d53a702dff3de4dd97a0ed65c321c19930c9e19` (2026-09-25, "docs: delete the eight obsolete
@@ -45,11 +59,14 @@ this revision on 2026-10-16, not assumed:
   (cadence, cardinality, a component vocabulary), so they are surfaced rather than
   resolved here.
 
-**Verify the copy** — it must hash to the blob above:
+**Verify the copy** — it must hash to the amended blob above:
 
 ```
-git hash-object docs/integration-eulen.md   # 8e5df1b7d69a1a2d1eb77b76470be0476578ceb6
+git hash-object docs/integration-eulen.md   # 60fb6ab7f712cfa6fa97458b62e4c265bedbc736
 ```
+
+`tests/eulen/accounts/test_subscriptions.py` also checks that the amended row lists exactly
+the plans `Tier` can send.
 
 **Check whether upstream has republished or moved the file** — its commit history is the
 place a successor would appear:
@@ -58,9 +75,9 @@ place a successor would appear:
 gh api 'repos/aimware-ai/aimware-backend/commits?path=docs/integration-eulen.md' --jq '.[].sha'
 ```
 
-**Refresh** — `ref=` pins the revision, so this reproduces exactly the copy recorded
-above; a republished successor replaces the SHA, the hashes and the citations in the same
-commit:
+**Refresh** — `ref=` pins the revision, so this reproduces exactly the copy *as published*,
+which would undo the amendment: reapply it, and check the amended blob. A republished
+successor replaces the SHA, the hashes and the citations in the same commit:
 
 ```
 gh api -H 'Accept: application/vnd.github.raw' \

@@ -162,6 +162,9 @@ class MonitoringMeter:
         self._ceiling = ceiling
         self.credits = 0
         """What the hosted rung has billed this check so far, in the vendor's own unit."""
+        self.unconfirmed = 0
+        """What scrape attempts that were never answered may have billed, at each one's bound
+        (§32.110): Eulen's to bear, never the check's."""
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         if vendor is not Vendor.FIRECRAWL:
@@ -170,8 +173,13 @@ class MonitoringMeter:
             return False
         return not await self._fuse.closed(vendor.value, datetime.now(UTC))
 
-    def record(self, vendor: Vendor, units: int) -> None:
-        if vendor is Vendor.FIRECRAWL:
+    def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
+        # A check never opens a browser, so only the hosted scrape files anything here.
+        if vendor is not Vendor.FIRECRAWL:
+            return
+        if estimated:
+            self.unconfirmed += units
+        else:
             self.credits += units
 
 

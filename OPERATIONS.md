@@ -377,7 +377,7 @@ event. There is no second alerting system.
 | Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking with the count of works whose label was corrected, by `declared->resolved`. Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare the rate against the campaign's `language_check_failed` counts; OpenAlex's `ar->en` is the known, expected one |
 | Routing decision | `router_latency_ms`, `router_needs_retrieval`, `router_language_from_model` | The router's own behaviour (C4). `Routing classified` carries its latency, whether it asked for retrieval, the terms and phrases it produced, the language it reported and whether the model or the script measure supplied it | A `router_needs_retrieval` false rate far above the 18.5 % the held-out round measured, or a p50 far above ≈ 7 s, is the router changing — `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §13.8 |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
-| Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is DeepInfra's documented per-model limit of 200 |
+| Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is `INFERENCE_MAX_CONCURRENCY` (400, founder 2026-11-07), beneath DeepSeek's documented 2,500 per account |
 | OCR routing rate / parse confidence | Moving together | The ingestion cost model drifting (§10.3.3) | Confidence falling with a flat routing rate is a parser regression, not a triage one |
 
 **Two of these are reported differently from how §25.3 words them, and both differences are
@@ -592,7 +592,8 @@ seat ending with consent and a card (a monthly subscription, `seat_fallback`); a
 an authentication-required card (`refused`, paused, nothing created); and a late renewal (the
 fallback set to end at its period end). It needs no webhook event beyond those already handled —
 `checkout.session.completed` (setup mode) and `customer.subscription.*` — and the monthly price
-id for each tier (`STRIPE_PRICE_MACH_MONTH`, `STRIPE_PRICE_ESCAPE_MONTH`); a tier with no monthly
+id for each tier (`STRIPE_PRICE_PLUS_MONTH`, `STRIPE_PRICE_PRO_MONTH`,
+`STRIPE_PRICE_MAX_MONTH`); a tier with no monthly
 price always pauses.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
@@ -757,7 +758,7 @@ the vendors whose spend the dollar total omits.
 | Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
 | Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the work around a turn cost per turn beside the answer, from Tinybird — a share, not a coefficient: it is charged exactly (§18.6). Reports the auxiliary calls (the five purposes §9.4 rule 2 names) and the post-turn work no auxiliary purpose can name (the memory embeddings) as separate figures, and `overhead_share` as their sum |
-| The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
+| The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-flash=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
 | The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
 | Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
@@ -919,12 +920,14 @@ peg, no `w_aux` and no safety margin: `CREDIT_WEIGHT_*`, `CREDIT_COST_USD` and e
 in `eulen/accounts/pricing/catalog.toml`. **Remove those variables from every environment**; the
 application no longer reads them.
 
-| | Idle | Mach | Escape |
-|---|---|---|---|
-| General 5h / 5d | 123 / 400 | 203 / 660 | 627 / 2,040 |
-| Web search 5h / 5d | 13 / 45 | 34 / 112 | 83 / 270 |
-| Absorbed budget / 5d | 20 | 33 | 102 |
-| Worst month, exact | $2.88 | **$4.99 of $10** | **$14.95 of $30** |
+| | Idle | Plus | Pro | Max |
+|---|---|---|---|---|
+| General 5h / 5d | one free session | 88 / 289 | 200 / 653 | 422 / 1,374 |
+| Web search 5h / 5d | one free session | 14 / 48 | 28 / 97 | 54 / 181 |
+| Absorbed budget / 5d | n/a | 48 | 48 | 68.7 |
+| Worst 31 days | $0.75 once per account | **$3.62 of $7.42** (48.81%) | **$7.30 of $14.92** (48.93%) | **$14.65 of $29.92** (48.98%) |
+
+Idle is one free session per account, one chat turn with its files, then the paywall, under a $0.75 cap on everything it costs (architecture §32.110). The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Stripe's prices must be exactly $9/$89, $19/$179 and $39/$359**, in US dollars, recurring once a month or once a year as their slot says, and active: a plan whose Stripe price is anything else is withheld from the pricing view, refused at checkout (`billing_unavailable`) and never charged as a seat fallback, and the error log line `A Stripe price is not the plan it is configured as; it is not sold` names the price id and what differs. The overage price must be an active one-off price in US dollars, or overage purchases are refused (`The Stripe overage price cannot be sold`).
 
 **Three things to know operationally.**
 
@@ -962,7 +965,8 @@ environment, because those are the limits that still hold when Eulen's own proce
 
 | Vendor | Set | Why |
 |---|---|---|
-| **DeepInfra** | An account spending limit of about 30× `SPEND_CEILINGS_USD["deepinfra"]` a month | The last stop if the fuse cannot count (Redis down) |
+| **DeepSeek** | Keep the account's balance near 30× `SPEND_CEILINGS_USD["deepseek"]` a month, never far above it | The last stop if the fuse cannot count (Redis down): DeepSeek answers `402` (insufficient balance) when it runs out (`eval/launch/deepseek_pricing.json`) |
+| **Model gateway (OpenRouter)** | The account's own spending bound near 30× `SPEND_CEILINGS_USD["openrouter"]` a month | The same last stop for the embedding, transcription, page-embedding and rerank calls |
 | **Firecrawl** | **Standard** (founder-confirmed 2026-10-06: 100,000 credits a month, 25 concurrent browsers, $5 per 2,000 extra credits), then `tools.firecrawl_plan` (below); auto-recharge **on** with a monthly cap near the plan fee | The Free plan cannot buy credits and answers `402` past 1,000 a month; auto-recharge off does the same at the plan's end; uncapped, it is unbounded. **Eulen holds itself to Free's limits whatever the plan** (`pacing.py`), so the vendor's own limits are never what stops it |
 | **Browserbase** | Nothing, unless `BROWSER_CDP_URL` is set: no deployment path in this repository sets it, and the code names no vendor (a generic CDP URL through Playwright), so Browserbase is a dormant option and not an active dependency. If it is ever set: project session timeout **60 seconds**, keep-alive off | The vendor has **no caps and no cut-offs**, and a session a crashed process leaves open otherwise bills for up to six hours |
 | **Brave** | The dashboard's monthly usage limit near 30× its daily ceiling | Pay-as-you-go, like the next row |
@@ -979,8 +983,11 @@ environment, because those are the limits that still hold when Eulen's own proce
 are sized so one runaway day costs at most about a month of the plan the account runs on;
 the table and the reasoning are in `config/base.py`. **Raise one when the business grows
 into it, not when it trips**: a warning on an ordinary day means the ceiling is near what
-the product now legitimately spends. For `deepinfra` the ceiling should stay above the
-paying cohort's worst day — about $0.48 per Escape student and $0.16 per Mach student.
+the product now legitimately spends. For `deepseek` the ceiling should stay above the
+paying cohort's worst day. The per-student figures this used to quote ($0.48 per Pro
+student, $0.16 per Plus student) were computed at the previous provider's price; DeepSeek's
+peak rates are five times its input and about seven times its output rate, so they must be
+re-derived before the ceiling is sized against them.
 
 **The storage allowance** (`STORAGE_ALLOWANCE_BYTES`, 5 GB) is confirmed product policy
 (founder, 2026-09-28): one allowance per account across chat attachments and Library uploads,
@@ -1013,7 +1020,8 @@ live response read that day; the sources are listed at the end of this section.
 
 | Vendor | Plan | The limits that matter | Eulen's setting | Verdict |
 |---|---|---|---|---|
-| DeepInfra | Pay-as-you-go; the measured key is production | 200 concurrent requests **per model** (docs); `GET /v1/me/rate_limit` returns `rate_limit` 200 and `tpm_rate_limit` 1,100,000 (**a per-model tokens-per-minute limit that DeepInfra's own OpenAPI describes and its docs never state**); `max_tokens` is "model-dependent, 16,384 on most models" in the docs, **384,000 for this model** on OpenRouter's catalogue of DeepInfra's endpoint and 1,048,576 in DeepInfra's own metadata; Whisper: no size or format limit is published and the vendor's two format lists disagree (mp3 and wav; mp3 and flac) — **measured 2026-10-06 (`eval/launch/whisper_limits.json`, $0.041): all six container families and every upload up to Eulen's 200 MiB cap were accepted, at 29 times real time** | `INFERENCE_MAX_CONCURRENCY` 200; output bounds 16k / 64k / 96k / 128k; audio 200 MiB | **Closed** — TPM is not binding (below); one caveat on audio: the 1,200 s call timeout covers about 9.6 hours of audio at that speed, and 200 MB of compressed audio can be longer |
+| DeepSeek (chat) | Pay-as-you-go, prepaid balance (founder, 2026-11-07) | **2,500 concurrent requests** per account for `deepseek-flash`, counted from send until the response completes, `429` above it; keep-alive lines while a request waits, and the connection closed if inference has not started within 10 minutes; context 1,048,576 and `max_output_tokens` 393,216; levels `low` / `high` / `max` declared by `/models`, `none` switching thinking off (`eval/launch/deepseek_pricing.json`) | `INFERENCE_MAX_CONCURRENCY` 400; output bounds `none` 16k / `low` 16k / `high` 96k / `max` 128k; spend fuse $150 a day | **Open** — read from DeepSeek's pages, not yet measured live (no production key in the repository's checks) |
+| Model gateway — OpenRouter (embeddings, transcription, page embeddings, rerank) | Pay-as-you-go | No concurrency limit documented; a model may be served by more than one upstream (Whisper by two, `eval/launch/openrouter_pricing.json`) | Spend fuse $25 a day; audio 200 MiB | **Open** — not measured live. **The 200 MiB audio cap was proven on the previous provider's route** (`eval/launch/whisper_limits.json`, 2026-10-06) **and is unproven on the gateway's**; probe it before relying on it |
 | Azure Document Intelligence | S0 | 15 analyze/s, 500 MB, 2,000 pages, **50 to 10,000 px per side** | One page per call; pages reduced to 10,000 px a side before they are sent | **Closed** |
 | Brave | Search | 50 requests/s, $5 per 1,000, `q` up to 600 characters and 75 words, `count` up to 20 | 5/s; queries ≤ 400 characters; ≤ 8 results | **Closed** |
 | Firecrawl | Standard (held to Free) | Standard: 500 requests/min, 25 browsers, 100,000 credits. Free: 10/min, 2 browsers, 1,000 credits | The Free figures, in code | **Closed** |
@@ -1027,12 +1035,12 @@ live response read that day; the sources are listed at the end of this section.
 
 **Streamed answers and Redis — the one finding that changed a plan.** Every provider delta,
 answer *and* reasoning, is appended to a Redis Stream and its expiry refreshed: **two commands per
-event** (`chat/streaming.py`), and DeepInfra streams "token by token" (its streaming docs). The
+event** (`chat/streaming.py`), and the provider streamed "token by token" (the previous provider's streaming docs, when this was decided). The
 production-path evidence (`eval/thinking`) has a default-dial turn average 5,302 output tokens, so a
 turn is about **10,600 commands: $0.021 at $0.20 per 100,000, against about $0.0011 of inference**.
-At the two hundred streams DeepInfra admits, at a median 32 tokens a second each, the stream alone
-is about 12,900 commands a second against Upstash's cap of 10,000 — Redis would saturate near 155
-simultaneous answers, before DeepInfra does. Two things move it without
+At the two hundred streams the previous provider admitted, at a median 32 tokens a second each, the
+stream alone is about 12,900 commands a second against Upstash's cap of 10,000 — Redis would
+saturate near 155 simultaneous answers, before the provider did. Two things move it without
 leaving a per-command provider: a fixed plan (a flat fee, but the same 10,000 commands/s cap) and,
 in code, coalescing deltas into one stream entry per 50 to 100 ms with the `XADD` and `PEXPIRE`
 pipelined. The founders chose the third way, which removes the per-command price and the cap
@@ -1212,30 +1220,41 @@ not Railway's limits.
 
 - **Connections.** A process holds at most 10 (`engine.py`: 5 pooled plus 5 overflow); sessions are
   short blocks, none spanning a provider stream (checked in `chat/turn.py`). PostgreSQL's default is
-  100 with 3 reserved: **97 usable, 85 once there is room for a migration and an operator**. So at
-  most 8 always-on processes may overflow together.
-- **Throughput.** DeepInfra admits 200 concurrent streams account-wide and one interactive worker
-  runs up to 200 jobs, so one process can host every stream; at 200 streams it is near a core's
-  worth of event handling, which is why two are worth having (headroom, and a deploy that does not
-  stop every answer at once). Launch scale is "hundreds of concurrent users" (§20.4), far below
-  Railway's 10,000 connections a domain.
-- **Recommended at launch — 8 processes, 80 connections at worst:**
+  100 with 3 reserved — too few for the topology below — so **raise `max_connections` to 200
+  before launch** (`ALTER SYSTEM SET max_connections = 200;` then restart the Postgres service; each
+  idle connection costs a few MB of the instance's memory): **197 usable, 185 once there is room for
+  a migration and an operator**.
+- **Throughput.** Eulen admits 400 concurrent model calls (`INFERENCE_MAX_CONCURRENCY`, founder
+  2026-11-07, beneath DeepSeek's 2,500 per account). **What binds a worker is its event loop, not
+  its job count**: the capacity simulation measured an interactive worker at 85–95% of a core while
+  carrying about 100 concurrent streams, and when two workers were asked to carry more, admitted
+  calls sat on their own event loops holding a lease with nothing at the provider
+  (`eval/launch/capacity_sim/REPORT.md` §4.2, §11.2). So a worker runs at most 100 turns
+  (`INTERACTIVE_WORKER_MAX_JOBS`), four workers host every slot, and **a fifth is the headroom**: a
+  crash or a restart of any one leaves all 400 slots hostable. Raising the per-worker limit
+  instead was rejected — it is the measured failure, not a saving (§32.105). Launch scale is
+  "hundreds of concurrent users" (§20.4), far below Railway's 10,000 connections a domain.
+- **Recommended at launch — 11 processes, 110 connections at worst:**
 
 | Service | Replicas | Why |
 |---|---|---|
 | `api` | 2 | Availability across a deploy; stateless; each holds one `XREAD` for every stream it follows |
-| `worker-interactive` | 2 | Headroom at the 200-stream ceiling; every replica adds polling cost, so not more |
+| `worker-interactive` | 5 | 400 slots at 100 turns a worker is four; the fifth keeps all 400 hostable through one replica's crash or restart (above). Each adds 10 connections and a poll that costs a few percent of a core on Railway's Redis |
 | `worker-post-turn` | 1 | Seconds-long jobs and Stripe webhooks, up to `INFERENCE_MAX_CONCURRENCY` at once — admission is the bound; the sweeper is the backstop |
-| `worker-long-running` | 1 | Two pools, one process: ingestion, imports and exports at 10 jobs (memory) — **every attachment and Library-upload ingestion (one-hour ceiling each) is among them**, and a scanned upload holds a slot for minutes, so watch the queue depth, not the CPU; Deep Research and Council at `INFERENCE_MAX_CONCURRENCY ÷ COUNCIL_PANELIST_COUNT` (50). A second replica doubles the first pool — raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it |
+| `worker-long-running` | 1 | Two pools, one process: ingestion, imports and exports at 10 jobs (memory) — **every attachment and Library-upload ingestion (one-hour ceiling each) is among them**, and a scanned upload holds a slot for minutes, so watch the queue depth, not the CPU; Deep Research and Council at `INFERENCE_MAX_CONCURRENCY ÷ COUNCIL_PANELIST_COUNT` (100). A second replica doubles the first pool — raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it |
 | `worker-scheduled` | 1 | One or two, per §1 |
 | `scheduler` | 1 | A second is safe (§32.8) but adds 10 connections and a poll |
-| `ingest` | 0 | Run-and-release; running it adds 10 connections, which is **90** with the table above — over the 85 that leaves room for a migration and an operator, so raise Postgres's `max_connections` to 200 (`ALTER SYSTEM`, restart) before a book run |
+| `ingest` | 0 | Run-and-release; running it adds 10 connections, **120** with the table above, inside the 185 the raised `max_connections` leaves |
 
 Scale `api` or `worker-interactive` first, and only when CPU holds above about 70 % or a queue
-stays deep; re-sum the connections each time (10 a replica) and stay under 85.
+stays deep; re-sum the connections each time (10 a replica) and stay under 185. **Not yet measured
+at 400 slots:** the simulation's evidence is at 200 slots on two workers, and the CI runner's four
+physical cores cannot host five workers without contending, so a `stepped` run on a host with a
+core for each process is owed before the topology is called confirmed (§32.105).
 
-*Sources, all read 2026-10-06:* `docs.deepinfra.com/account/rate-limits` and `/chat/overview`,
-`api.deepinfra.com/openapi.json` and `/v1/me/rate_limit`, `openrouter.ai/api/v1/models/deepseek/deepseek-v4-flash-0731/endpoints`;
+*Sources, read 2026-10-06 unless dated:* DeepSeek's pricing, rate-limit and model-list pages
+(2026-11-07, `eval/launch/deepseek_pricing.json`), OpenRouter's models API (2026-11-07,
+`eval/launch/openrouter_pricing.json`);
 Microsoft Learn *Service quotas and limits* and *Document layout analysis* (Document Intelligence v4.0);
 `brave.com/search/api`; `docs.firecrawl.dev/rate-limits` and `/billing`; `api.core.ac.uk/docs/v3`;
 `resend.com/docs/api-reference/rate-limit` and `/errors`, `resend.com/docs/knowledge-base/account-quotas-and-limits`;
@@ -1247,10 +1266,18 @@ Microsoft Learn *Service quotas and limits* and *Document layout analysis* (Docu
 
 ```
 uv run python -m tools.reconcile_invoice --month 2026-10 \
-    --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --invoice BAAI/bge-m3=3.18 \
+    --invoice deepseek-flash=412.07 --invoice qwen/qwen3-embedding-4b=3.18 \
     --vendor azure_document_intelligence=120.40 --vendor firecrawl=61.20 \
     --vendor brave=18.45 --vendor hosted_browser=4.12
 ```
+
+**DeepSeek's figure is typed in by a person, every month.** Its API has no usage, spend or invoice
+endpoint, only `GET /user/balance`, and a balance moves with top-ups and grants and names no month or
+model; its console refuses automated access. So the invoice cannot be reconciled without someone
+reading it, and nothing partial was built (architecture §32.110). Take the month's total for
+`deepseek-flash` from DeepSeek's invoice and pass it as above. The report lists the
+estimated lines beside it: every attempt a `5xx`, a timeout or a lost connection ended is on the
+ledger at its bound, as Eulen's, so a gap the estimates explain is not spend that escaped metering.
 
 A vendor invoiced above what the ledger recorded is spend that escaped metering — two known
 sources are a Firecrawl scrape a client-side timeout abandoned but the vendor completed, and
@@ -1285,7 +1312,7 @@ a browser session a crashed process left open. Below it, usually a free allowanc
    shortfall before. An exhausted Idle 5-hour window costs **$0.123**; the old model
    believed $0.075.
 3. **The monthly COGS ceilings are derived as of 2026-09-22, and the 1.95× is resolved.**
-   Mach's $2.50 and Escape's $6.00 are corroborated by an independent inference-share
+   Plus's $2.50 and Pro's $6.00 are corroborated by an independent inference-share
    benchmark ($2.30 / $6.90) and are conservative against the AI-native gross-margin band.
    Idle's $1.00 is supported only above ~8% freemium conversion; the base-case range is
    $0.30–$0.50. **The 1.95× describes a student who exhausts every window** — on the
@@ -1295,49 +1322,63 @@ a browser session a crashed process left open. Below it, usually a free allowanc
 
 **Re-measuring** — in CI, where the provider credential is, and never by hand: dispatch the
 workflow with `calibrate` on, on a branch of its own (a second dispatch on the same ref cancels
-the first, and this one runs for hours):
+the first). It spends provider credit, so it needs the founder's approval of the run, and
+`calibrate_ceilings` is required: the job refuses to start without its own spend stop. Dispatch it
+into an off-peak window, so that its real cost is half what the catalogue counts:
 
 ```
-gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing"
+gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests="tests/eulen/accounts/pricing" \
+  -f 'calibrate_ceilings={"deepseek": 3.0, "openrouter": 0.02}' -f calibrate_scenarios="<ids>"
 git fetch origin 'refs/heads/calibration-evidence/*:refs/remotes/origin/calibration-evidence/*'
 ```
 
-The `calibrate` job runs `measure` into `eval/economics/holds/`, `derive` into
-`eulen/accounts/pricing/calibration/`, and `derive --check` over every record. It needs the
-repository secrets `INFERENCE_API_KEY` and `WEB_SEARCH_API_KEY`; **every other setting it runs with
+The `calibrate` job runs `measure` into `eval/economics/holds_deepseek/`, `derive` into
+`eulen/accounts/pricing/calibration/`, and `derive --check` over every record, and reads the
+account's balance before and after so the run can be reconciled against what was charged. It needs
+the repository secrets `INFERENCE_API_KEY` and `MODEL_GATEWAY_API_KEY`; the web-search key is
+deliberately not passed, so a run spends nothing there. **Every other setting it runs with
 is `eval/economics/calibration.env`**, the committed statement of what a record is measured under,
 passed to `uv run --env-file`. The same file is what the suite builds its settings from and what
 the record carries, so the configuration a measurement used is not the machine's.
 
 **The evidence leaves the runner as a commit, not an artifact.** The job commits
-`eval/economics/holds/` and the record to `calibration-evidence/<run id>`, whether the measurement,
+`eval/economics/holds_deepseek/` and the record to `calibration-evidence/<run id>`, whether the measurement,
 the derivation or the check failed — a failed run is evidence of why. A long measurement cannot be
 lost to the organisation's Actions storage quota, which is what an artifact upload is subject to.
 The commit that records a re-measurement carries those bytes; `git show <that branch>:<path>`
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
 it produced is committed here.
 
-**The measurement in force** is run `41823358126` — measured 2026-11-04 at `66231864`
+**The measurement in force** is runs `42795630635` and `42803595322`, measured 2026-11-10 at
+`6512872f` and `32d46498`, whose tracked modules and configuration are identical: 144 units and 432
+turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
+windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
+`deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
+High / Max at DeepSeek's peak price, with a post-turn retention of 3. Holding out each scenario in
+turn, 2.78% of 432 turns went over their hold, at every level
+(`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
+
+**Its re-measurement for `eulen/agent/tasks.py` is deferred by founder decision (2026-11-11).** That
+module changed to file a monitoring check's unanswered scrape as Eulen's estimate, which moves
+nothing a model receives, and a full re-measurement would have cost about $2.02 of DeepSeek, past
+the $8 cap (architecture §32.110). `eval/economics/holds/deferred_remeasurement.json` names exactly
+that staleness; the next authorized measurement replaces the record and the file is deleted.
+
+**The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
+216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.
+
+**The previous measurement** is run `41823358126`, measured 2026-11-04 at `66231864`
 (`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,
-**no failed unit** — for provider `deepinfra`, model `deepseek-ai/DeepSeek-V4-Flash-0731`, tier
-`standard`. It derives to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
-retention of 1. It supersedes run `40890174387` (2026-10-29 at `052e6d40`, PR #64), whose holds were
+**no failed unit**, for provider `deepinfra` (the previous provider), model
+`deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. **It is kept as history and prices nothing.**
+It derived to holds of **4 / 6 / 6** credits at Low / Medium / High, with a post-turn
+retention of 1. It superseded run `40890174387` (2026-10-29 at `052e6d40`, PR #64), whose holds were
 3 / 6 / 7: this branch added `agent/tasks.py`, `workspace/card_generation.py` and
 `workspace/drafting.py` to the fingerprinted modules and corrected a docstring in
 `inference/prompt.py`, which the staleness gate refuses to hold against an older record. 108 real
 turns per dial put the 95th percentile between two of them, so a hold moves by up to a credit from
 one run to the next on either count. The committed record is the number in force rather than any
 figure quoted here.
-
-**That measurement is stale against the configuration the product now ships.** On 2026-11-05 the
-founder doubled the output caps — wire `medium` 32,000 → 64,000, `high` 48,000 → 96,000 and `max`
-64,000 → 128,000; wire `low` stayed 16,000 — and raised the request timeout to 1,200 s. Two
-model-visible modules moved with the change: `workspace/card_generation.py` raises the claim lease
-above the longer call bound, and `workspace/drafting.py` changes a docstring only. The paid
-re-measurement is **deferred until the founder authorizes it explicitly**, and the deferral is
-recorded in `eval/economics/holds/deferred_remeasurement.json`, read by
-`tools.economics_calibration.deferred_remeasurement()`. Until it runs, the holds of 4 / 6 / 6 are
-those of the configuration the record was measured under, not the one the product now runs.
 
 **A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
@@ -1371,7 +1412,7 @@ with its evidence, cannot be the whole gate:
   still shows up as turns charged beyond their hold.
 
 **A third exit exists, and only while a decision stands behind it.** The same test also reads
-`eval/economics/holds/deferred_remeasurement.json` through
+a `deferred_remeasurement.json` beside the evidence, absent while nothing is deferred, through
 `tools.economics_calibration.deferred_remeasurement()`, and skips the comparison only while that
 file names the same record path and `sha256`, the configuration the record itself holds, and exactly
 the drifted module set. Any further change voids it and the gate fails again. **A deferral is not
@@ -1417,7 +1458,7 @@ credit. **Total spend under $2.**
 
 | | |
 |---|---|
-| Outcome | **`DEFAULT_REASONING_TEMPERATURE` stays `MEDIUM` → wire `high`** — **[DECIDED — founder, 2026-09-20]** |
+| Outcome | **`DEFAULT_REASONING_TEMPERATURE` stays `MEDIUM` → wire `high`** — **[DECIDED — founder, 2026-09-20]**; since 2026-11-07 the levels are the served model's and the default is the level `high` (`INFERENCE_DEFAULT_REASONING_LEVEL`) |
 | Quality | No arm separated. Every preregistered comparison null after Holm correction, on both splits |
 | Reliability gate | **FAILED** on English, α = 0.392 against a 0.40 floor, so no winner is declared (§11) |
 | Held-out | The rule's provisional `xhigh` pick shrank 60% out of sample — fitted, not real |
@@ -1708,7 +1749,7 @@ ceiling. Its `OPERATIONS.md` command line (`--concurrency 2 4 8 16`) does not ev
 its own levels (`8 16 32 64 128 200`).
 
 **Measured 2026-09-30** (`eval/launch/load_test_256k/`, `--stream --unique`, `max_tokens 64`),
-`deepseek-ai/DeepSeek-V4-Flash-0731` on DeepInfra, 240 requests, cost **$2.847**:
+`deepseek-ai/DeepSeek-V4-Flash-0731` on the previous provider, 240 requests, cost **$2.847**:
 
 | arm | true in-flight | input (est. / provider) | n | failures | p50 | p95 | max | TTFT p50 |
 |---|---|---|---|---|---|---|---|---|
@@ -1724,16 +1765,16 @@ route as ~257K, which is the safe direction. 0/100 per arm bounds the failure ra
 (95%, rule of three); 0/200 gives ≈1.5%.
 
 **One caveat, stated because it cuts the other way.** A unique per-request nonce defeats
-*prefix* caching, but DeepInfra still matched repeated content blocks: cached share was **0%**
+*prefix* caching, but the provider still matched repeated content blocks: cached share was **0%**
 (control), **2.65%** (primary) and **18.69%** (load). The primary arm is therefore a
 near-cold measurement and its latency is trustworthy; the load arm is **optimistic** — a fully
 cold eight-way load would be slower. A future load arm should vary the filler body itself.
 
 **What it does not set — the §20.2 semaphore, which is not this run's question.**
-`INFERENCE_MAX_CONCURRENCY = 200` is DeepInfra's documented default of **200 concurrent
-requests per model** (`docs.deepinfra.com/account/rate-limits`), adopted directly as the
-account ceiling (§20.2, founder 2026-08-24) — not a figure awaiting a measurement, and load
-beyond it queues (§20.1). The whole dataset is verifiable offline with
+`INFERENCE_MAX_CONCURRENCY` is **400** (founder, 2026-11-07), beneath DeepSeek's documented
+**2,500 concurrent requests per account** for `deepseek-flash` (`eval/launch/deepseek_pricing.json`)
+— a decided figure, not one awaiting a measurement, and load beyond it queues (§20.1). This run
+was on the previous provider at its own 200-request limit. The whole dataset is verifiable offline with
 `uv run python -m tools.load_test --verify-evidence eval/launch/load_test_256k`.
 
 ### Retrieval's descent budget stays at the 8-second default
@@ -1755,19 +1796,22 @@ The cross-encoder rerank is **off until an endpoint is configured** — the hone
 (§32.44), not a broken stage — and the production deployment is expected to configure one. The reason
 is measured: a multilingual cross-encoder on the request host's own CPU costs **~2.4 s per candidate**
 (`eval/launch/free_stack_rerank.json`), so the stage is served where GPU inference is warm and cheap
-rather than run in the API process. It is a second route on the inference account, not a second
-provider relationship.
+rather than run in the API process. It is a route on the model gateway, beside the embedders.
+**Every gateway call that carries a student's content sends `provider.data_collection = deny`** (`GATEWAY_DATA_POLICY`, §32.109), so a provider that stores inputs or trains on them is not routed to. A model that stops qualifying answers 404, and its caller degrades. The OpenRouter account's own privacy settings were set by the founder on 2026-11-11, so nothing depends on one code path. Neither Cohere model offers zero data retention; their terms are reviewed in `eval/reservations/COHERE_TERMS.md`, and whether they suit Eulen is a founder decision (architecture §28, §32.110).
+
+**`cohere/rerank-5-fast` is the reranker and `cohere/embed-5-fast` the page embedder (`VISUAL_EMBEDDING_MODEL`), both required in production, activated on 2026-11-10** after measuring them on the gold sets
+and on production-sized requests (architecture §32.109, `eval/reservations/activation/`).
 
 | Variable | Production value | What it does |
 |---|---|---|
-| `RETRIEVAL_RERANKER_BASE_URL` | `https://api.deepinfra.com/v1/inference` | the rerank route *root*; the client posts to `{base}/{model}` |
-| `RETRIEVAL_RERANKER_MODEL` | `Qwen/Qwen3-Reranker-0.6B` | the multilingual reranker; $0.010 / 1M input tokens on that account, the same as the embedders |
-| `RETRIEVAL_RERANKER_API_KEY` | *(unset)* | falls back to `INFERENCE_API_KEY`; set only if the reranker sits on another account |
-| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `5.0` (default) | per-call ceiling, measured: forty documents take 1.3 s at the median and up to 4.8 s (`eval/launch/rerank_latency.json`). Each call is also bounded by what its rung has left, so a slower route degrades the ordering, never the rung |
+| `MODEL_GATEWAY_BASE_URL` | `https://openrouter.ai/api/v1` | the gateway; the client posts `{model, query, documents, top_n}` to `{base}/rerank` |
+| `MODEL_GATEWAY_API_KEY` | *(secret)* | the gateway's credential, shared with the embedders and transcription |
+| `RETRIEVAL_RERANKER_MODEL` | `cohere/rerank-5-fast` (required in production) | the multilingual reranker; $0.02 / 1M tokens on the gateway (`eval/launch/openrouter_pricing.json`) |
+| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `5.0` (default) | per-call ceiling, measured on this model: forty documents take 0.33 s (English) to 0.42 s (Arabic) at the median and 0.56 s at worst (`eval/reservations/probe/42761682558`). Each call is also bounded by what its rung has left, so a slower route degrades the ordering, never the rung |
 | `RETRIEVAL_RERANK_CANDIDATES` | `40` (default) | candidates scored at most, cut from the ranked order |
 | `RETRIEVAL_RERANKER_MAX_RETRIES` | `2` (default) | transient (429/5xx) retries before the produced order is kept |
 
-**Setting the model without a base URL runs the model in-process** through `rerankers`, which needs a
+**Setting the model without a gateway runs the model in-process** through `rerankers`, which needs a
 transformer runtime on the host (`transformers`/`torch` are not installed on the `api` image) and, on
 CPU, hardware that can finish inside the budget. Leave both unset for the honest absent stage, or set
 both for the hosted route — a route with no model is the same absent state.
@@ -1779,11 +1823,11 @@ Watch that distribution to tell "the reranker is off" from "the reranker is fail
 problem is a logged warning naming the model and the variable, never the key. Reranking is
 platform-borne and recorded to no student's action (§18.9 Group C).
 
-**Self-hosted and third-party rerankers use the same variables.** The endpoint is configuration
-(§30.3): point `RETRIEVAL_RERANKER_BASE_URL` at a HuggingFace TEI server, a dedicated or serverless
-GPU host, or a vendor exposing the `{queries, documents} → {scores}` contract (an indexed
-`{results: [{index, relevance_score}]}` response is understood too), and set
-`RETRIEVAL_RERANKER_API_KEY` when that endpoint needs a different credential.
+**A hosted reranker is a gateway model.** Since 2026-11-07 the hosted route is the model gateway's
+`/rerank` (`{model, query, documents, top_n}` → `{results: [{index, relevance_score}], usage}`), on the
+gateway's credential; there is no separate reranker endpoint or key. A self-hosted or third-party
+endpoint outside the gateway is no longer configuration — restoring that would be a decision, not a
+setting.
 
 ### The free-stack evaluation — running it, reading it, and what it may be used for (C4)
 
