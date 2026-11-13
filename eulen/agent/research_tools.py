@@ -75,7 +75,7 @@ import math
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from eulen.accounts.ledger import ModelCall
 from eulen.agent.runs import LeaseLostError
@@ -540,19 +540,31 @@ def skill_notice(outcome: skill_library.LoadOutcome) -> str:
     return "No skill has that identifier."
 
 
-def build_skill_tool(active: list[str]) -> ToolExecution:
-    """One run's skill tool, over the run's own list of active skills (`RunCheckpoint.skills`).
+class ActiveSkills(Protocol):
+    """Where a run keeps the skills its report follows: `checkpoint.RunCheckpoint`.
 
-    The list is the checkpoint's, changed in place, so a loaded skill is saved with the round
-    that loaded it and the report reads it from the same place it reads every other. The
-    one-per-category rule is `services.skills.load`'s, the same rule a chat turn and a request
-    are held to. Bookkeeping, so a repeated load is answered rather than treated as a loop.
+    A protocol rather than the class, because `checkpoint` imports this module."""
+
+    skills: list[str]
+
+
+def build_skill_tool(state: ActiveSkills) -> ToolExecution:
+    """One run's skill tool, over the run's own active skills (`RunCheckpoint.skills`).
+
+    **It reads and replaces `state.skills` on every load, and never keeps the list.** The run
+    replaces that list itself when the plan's picks are merged (`DeepResearch._plan_run`) after
+    the tool is built, so a tool that kept the list it was given loaded into one nothing read
+    and the report never followed the skill. Through the checkpoint, a loaded skill is saved
+    with the round that loaded it and the report reads it from the same place it reads every
+    other. The one-per-category rule is `services.skills.load`'s, the same rule a chat turn and
+    a request are held to. Bookkeeping, so a repeated load is answered rather than treated as a
+    loop.
     """
 
     async def run(args: dict[str, Any]) -> str:
-        outcome = skill_library.load(skill_library.recall(active), str(args.get("skill", "")))
+        outcome = skill_library.load(skill_library.recall(state.skills), str(args.get("skill", "")))
         if outcome.status is skill_library.LoadStatus.LOADED:
-            active[:] = skill_library.identifiers(outcome.active)
+            state.skills = skill_library.identifiers(outcome.active)
         logger.info("A research run asked for a skill", extra={"skill_load": outcome.status.value})
         return skill_notice(outcome)
 
@@ -577,6 +589,7 @@ __all__ = [
     "SEARCH_TIMEOUT_MARGIN_SECONDS",
     "SEARCH_TOOL_DEFINITION",
     "SEARCH_TOOL_NAME",
+    "ActiveSkills",
     "EmbedFn",
     "ResearchBudget",
     "SearchContext",

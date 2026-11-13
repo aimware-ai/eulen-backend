@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 
+from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.research_tools import LOAD_SKILL_TOOL_DEFINITION, build_skill_tool
 from eulen.agent.toolloop import ToolRunSet
 from eulen.inference.tools import select_tools
@@ -35,8 +36,8 @@ def test_a_research_runs_tools_are_the_same_with_every_skill_active_or_none() ->
     """The run's tool set is declared from its own executions, and the skill tool's declaration
     does not read the run's active skills — so a run with every category filled is offered
     exactly what a run with none is."""
-    none_active = ToolRunSet((build_skill_tool([]),))
-    all_active = ToolRunSet((build_skill_tool(_one_per_category()),))
+    none_active = ToolRunSet((build_skill_tool(RunCheckpoint()),))
+    all_active = ToolRunSet((build_skill_tool(RunCheckpoint(skills=_one_per_category())),))
 
     assert none_active.definitions == all_active.definitions == (LOAD_SKILL_TOOL_DEFINITION,)
     assert [tool.as_wire() for tool in select_tools(none_active._registry)] == [
@@ -47,13 +48,13 @@ def test_a_research_runs_tools_are_the_same_with_every_skill_active_or_none() ->
 async def test_loading_a_skill_changes_what_the_report_follows_and_nothing_the_run_may_call() -> (
     None
 ):
-    active: list[str] = []
-    execution = build_skill_tool(active)
+    state = RunCheckpoint()
+    execution = build_skill_tool(state)
     before = execution.definition
 
     answer = await execution.run({"skill": "apa"})
 
-    assert active == ["apa"]
+    assert state.skills == ["apa"]
     assert "the report will follow it" in answer
     assert execution.definition == before
 

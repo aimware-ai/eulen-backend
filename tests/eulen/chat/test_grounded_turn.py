@@ -310,7 +310,7 @@ async def test_a_numbered_reference_list_keeps_only_the_labels_it_can_prove(
     sent = await api.post(
         f"/v1/threads/{thread}/messages",
         headers=bearer("labels"),
-        json={"content": "Cite your source for mitosis in IEEE."},
+        json={"content": "How does mitosis separate chromosomes?"},
     )
 
     assert sent.status_code == status.HTTP_200_OK, sent.text

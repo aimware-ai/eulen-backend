@@ -14,6 +14,7 @@ import uuid
 from datetime import UTC, datetime
 
 from eulen.agent import research_tools
+from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.runtime import AgentRuntime
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import Embedded
@@ -190,40 +191,55 @@ def test_the_skill_tool_offers_exactly_the_librarys_skills() -> None:
 
 
 async def test_a_load_into_a_free_category_activates_the_skill_for_the_report() -> None:
-    active: list[str] = []
+    state = RunCheckpoint()
 
-    answer = await research_tools.build_skill_tool(active).run({"skill": "harvard"})
+    answer = await research_tools.build_skill_tool(state).run({"skill": "harvard"})
 
-    assert active == ["harvard"]
+    assert state.skills == ["harvard"]
     assert answer == "Harvard is now active: the report will follow it."
 
 
+async def test_a_load_reaches_the_checkpoint_after_the_run_replaced_its_list() -> None:
+    """The plan's picks are merged after the tool is built, and the merge replaces the list
+    (`DeepResearch._plan_run`). A tool that kept the list it was given loaded into the old one,
+    which nothing read, so the report never followed the skill."""
+    state = RunCheckpoint()
+    tool = research_tools.build_skill_tool(state)
+    state.skills = []
+
+    await tool.run({"skill": "ieee"})
+
+    assert state.skills == ["ieee"]
+
+
 async def test_a_load_into_a_taken_category_is_refused_and_the_active_skill_stays() -> None:
-    active = ["apa"]
+    state = RunCheckpoint(skills=["apa"])
 
-    answer = await research_tools.build_skill_tool(active).run({"skill": "ieee"})
+    answer = await research_tools.build_skill_tool(state).run({"skill": "ieee"})
 
-    assert active == ["apa"]
+    assert state.skills == ["apa"]
     assert answer.startswith("APA 7 is already active for this category and stays")
 
 
 async def test_loading_the_active_skill_again_says_so_and_changes_nothing() -> None:
-    active = ["mla"]
+    state = RunCheckpoint(skills=["mla"])
 
-    answer = await research_tools.build_skill_tool(active).run({"skill": "mla"})
+    answer = await research_tools.build_skill_tool(state).run({"skill": "mla"})
 
-    assert active == ["mla"]
+    assert state.skills == ["mla"]
     assert answer == "MLA 9 is already active."
 
 
 async def test_an_identifier_the_library_does_not_have_changes_nothing() -> None:
-    active: list[str] = []
+    state = RunCheckpoint()
 
-    answer = await research_tools.build_skill_tool(active).run({"skill": "vancouver"})
+    answer = await research_tools.build_skill_tool(state).run({"skill": "vancouver"})
 
-    assert active == []
+    assert state.skills == []
     assert answer == "No skill has that identifier."
 
 
 def test_a_repeated_load_is_answered_rather_than_treated_as_a_loop() -> None:
-    assert research_tools.build_skill_tool([]).counts_toward_repeat_guard is False
+    tool = research_tools.build_skill_tool(RunCheckpoint())
+
+    assert tool.counts_toward_repeat_guard is False

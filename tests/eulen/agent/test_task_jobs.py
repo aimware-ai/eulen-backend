@@ -1401,8 +1401,11 @@ async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     await _run_next(agent, task_id, _collaborators(agent))
 
     writing, cards = provider.bodies(AGENT_TASK)
-    assert writing["messages"][-1]["content"].startswith(f"{APA}\n\n")
-    assert "The student is preparing for" in writing["messages"][-1]["content"]
+    content = writing["messages"][-1]["content"]
+    # After the retrieved material, which is data, and ahead of the task's own words.
+    assert content.startswith("[material retrieved for this turn")
+    assert f"\n\n{APA}\n\n" in content
+    assert content.index(APA) < content.index("The student is preparing for")
     assert len(writing["messages"]) == 2
     assert "tools" not in writing
     assert cards["messages"][-1]["content"].startswith(f"{APA}\n\n")
@@ -1435,7 +1438,7 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instr
 
     assert asked == ["my statistics final"]
     assert all(
-        body["messages"][-1]["content"].startswith(APA) for body in provider.bodies(AGENT_TASK)
+        f"{APA}\n\n" in body["messages"][-1]["content"] for body in provider.bodies(AGENT_TASK)
     )
 
 
@@ -1460,7 +1463,7 @@ async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it
 
     [selection] = provider.bodies(SELECTION)
     assert "references in APA" in json.dumps(selection["messages"])
-    assert provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"].startswith(APA)
+    assert f"\n\n{APA}\n\n" in provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
     async with agent.database.session() as session:
         delivered = (
             (

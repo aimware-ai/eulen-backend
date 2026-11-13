@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from config import get_settings
 from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
-from eulen.chat.models import Generation, Message, MessageRole, Thread
+from eulen.chat.models import Generation, Thread
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace.models import (
@@ -1179,16 +1179,14 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             thread = Thread(id=uuid.uuid4(), user_id=user_id, title=None)
             session.add(thread)
             await session.flush()
-            session.add(
-                Message(
-                    id=message_id,
-                    thread_id=thread.id,
-                    role=MessageRole.USER,
-                    content="here",
-                    parent_message_id=None,
-                    branch_root_id=message_id,
-                    sequence=0,
-                )
+            # By hand, as `_old_schema_user` is: `Message` describes head's columns, and the ORM
+            # reads back `skills` (0060), which this revision does not have.
+            await session.execute(
+                text(
+                    "INSERT INTO messages (id, thread_id, role, content, branch_root_id, sequence) "
+                    "VALUES (:id, :thread, 'user', 'here', :id, 0)"
+                ),
+                {"id": message_id, "thread": thread.id},
             )
             # The same dependency order as above: `message_attachments` names both a message and an
             # attachment, and the unit of work orders neither for it.

@@ -897,7 +897,7 @@ class _Execution:
         self.tools = ToolRunSet(
             (
                 build_search_tool(collaborators.knowledge, context=context, budget=self.budget),
-                build_skill_tool(self.checkpoint.skills),
+                build_skill_tool(self.checkpoint),
             )
         )
         self.guard = runs.RunGuard(
@@ -997,7 +997,9 @@ class _Execution:
                 "Deep Research planning call failed; continuing unplanned", exc_info=True
             )
         self.checkpoint.planned = True
-        await self._save(plan=self.plan.model_dump(mode="json"))
+        # The column is what the run researches; the skills it chose are the checkpoint's, read
+        # against the library above — the plan's own list may name identifiers Eulen lacks.
+        await self._save(plan=self.plan.model_dump(mode="json", exclude={"skills"}))
 
     # ------------------------------------------------------------------- statistics ---
 

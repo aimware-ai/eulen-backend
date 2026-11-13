@@ -25,6 +25,7 @@ from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, Coun
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
+from eulen.inference.reasoning import effort_for
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.eulen.agent.harness import Fail, Say, World, build_world
@@ -400,8 +401,14 @@ async def test_a_session_runs_at_the_setting_its_hold_was_sized_for(world: World
 
     await council.execute(session_id, _collaborators(world))
 
-    efforts = {request.effort for request in world.client.requests}
-    assert efforts == {stored}
+    deliberation = {
+        request.effort for request in world.client.requests if request.purpose.value != SELECTION
+    }
+    assert deliberation == {stored}
+    # The skill selection is sized and sent at the internal level, whatever the dial (§15.5).
+    levels = world.client.levels
+    [selection] = world.client.calls(SELECTION)
+    assert selection.effort == effort_for(Purpose.SKILL_SELECTION, levels.internal, levels)
 
 
 async def test_a_session_another_executor_holds_is_left_to_it(world: World) -> None:
