@@ -259,9 +259,6 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "task_schedule_kind",
         "task_status",
         "task_run_status",
-        "skill_provenance",
-        "skill_status",
-        "skill_publication_status",
         "study_group_role",
         "study_group_invite_role",
         # Phase 11 — §16.1–§16.4's workspace: Library, Writer, artifacts & export.
@@ -403,8 +400,6 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "council_takes",
         "scheduled_tasks",
         "task_runs",
-        "skills",
-        "skill_publications",
         "study_groups",
         "study_group_members",
         "study_group_invites",

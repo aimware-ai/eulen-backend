@@ -1226,16 +1226,6 @@ class AppSettings(BaseSettings):
     deployment that performs no administrative operations should not have to carry a
     credential that mints paid subscriptions."""
 
-    skill_review_api_secret: str | None = None
-    """Shared secret authenticating the machine-only community-skill review surface (§15.4).
-
-    **A credential of its own, not the administrative surface's.** The seat-minting
-    operator and the community-library reviewer are different people with different
-    authority; sharing one secret let whoever could mint a paid subscription also list a
-    skill into every student's catalog. Same signed-request scheme, same
-    absent-means-unavailable posture, distinct material — revoking one leaves the other
-    working."""
-
     # ---------------------------------------------------- cost ledger (§25.2) — P4 ---
 
     analytics_cost_ledger_datasource: str = "eulen_cost_ledger"
@@ -1891,37 +1881,6 @@ class AppSettings(BaseSettings):
     A bound on what one account can create, for the reason `study_group_max_owned` is one:
     nothing else stops an account scheduling tasks without end, each of which draws on the
     shared `scheduled` queue and, while its owner is dormant, still ticks."""
-
-    skill_catalog_max_entries: int = Field(default=40, gt=0)
-    """How many skills may appear in one user's region-A catalog (§15.3).
-
-    "A 40-skill catalog at ~30 tokens each is manageable; 40 full bodies loaded eagerly
-    would not be" (§15.3) — this is that working figure, not a hard product limit:
-    additional skills stay adoptable and invocable, they are simply not all offered in
-    one catalog."""
-
-    skill_list_max_entries: int = Field(default=200, gt=0)
-    """How many skills `GET /v1/skills` returns (§15.3).
-
-    Deliberately larger than `skill_catalog_max_entries`: the catalog is region A's
-    per-turn prompt block and is capped for token cost, but the listing is a management
-    view, and capping it at the catalog's figure made a student's own skills past the
-    fortieth undiscoverable — invocable by id alone, which they could not find. Still
-    bounded, because nothing else stops an account accumulating them."""
-
-    skill_description_max_characters: int = Field(default=160, gt=0)
-    """The bound on a skill's catalog description (§15.3).
-
-    Roughly the ~30-token figure §15.3 costs the catalog at, converted to a character
-    ceiling so it can be enforced without a tokenizer call at write time."""
-
-    skill_body_max_characters: int = Field(default=6_000, gt=0)
-    """The bound on a skill's full body (§15.1, §15.2).
-
-    Skill content enters region B as ordinary user-role content on invocation (§32.50),
-    so this is the same kind of bound §8.4 already places on any other region-B content —
-    large enough for a genuinely detailed instruction set, small enough that one skill
-    cannot dominate a turn's budget."""
 
     agent_context_max_messages: int = Field(default=20, gt=0)
     """How many recent messages of a thread an agentic surface carries into its context

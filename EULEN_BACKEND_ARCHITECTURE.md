@@ -234,7 +234,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | `threads` | One conversation | `id`, `user_id`, `title null`, `title_generated bool`, `archived_at null`, `shared_thread_id null` (§16.5), `snapshot_of_thread_id null` and `snapshot_at null` (a departure snapshot, §16.5.1) |
 | `messages` | Append-only message DAG (§7.1) | `id`, `thread_id`, `parent_message_id null`, `role enum('user','assistant','tool','system_note')`, `author_user_id null` (§16.5.1; null means the thread's creator), `content text not null` (never null — §9.3), `reasoning_content text null`, `deleted_at null`, `branch_root_id`, `sequence`, `copied_from_message_id null` (the original a snapshot row copies, §16.5.1) |
 | `generations` | One model invocation, reattachable (§7.5) | `id`, `message_id`, `status enum('queued','streaming','complete','failed','cancelled')`, `reasoning_effort`, `purpose`, `usage_input_tokens`, `usage_cached_input_tokens`, `usage_output_tokens`, `provider_request_id null`, `error_code null`, `interrupted_by_user_id null` (who stopped or steered it, §7.9) |
-| `turn_requests` | Every submission to a thread — the queue, and the record of every turn (§7.9) | `thread_id`, `author_user_id`, `kind enum('send','edit','regenerate')`, `mode enum('queue','steer')`, `status enum('pending','running','done','withdrawn','refused')`, `content`, `source_message_id null`, `parent_message_id null`, `scope jsonb null`, `skill_id null`, `idempotency_key null`, `generation_id null`, `refusal jsonb null` — at most one `running` per thread (partial unique index) |
+| `turn_requests` | Every submission to a thread — the queue, and the record of every turn (§7.9) | `thread_id`, `author_user_id`, `kind enum('send','edit','regenerate')`, `mode enum('queue','steer')`, `status enum('pending','running','done','withdrawn','refused')`, `content`, `source_message_id null`, `parent_message_id null`, `scope jsonb null`, `skills text[]`, `idempotency_key null`, `generation_id null`, `refusal jsonb null` — at most one `running` per thread (partial unique index) |
 | `message_citations` | Grounding, per quoted span (§10.12) | `message_id`, `chunk_id`, `quote text`, `char_start`, `char_end`, `verified bool` |
 | `attachments` | Uploaded file, immutable, content-addressed (§7.6) | `id`, `owner_user_id`, `storage_key`, `mime`, `bytes`, `sha256`, `ingest_status`, `ingest_engine`, `page_count null` |
 | `message_attachments` | Join; a fork **references**, never copies (§4.3) | `message_id`, `attachment_id` |
@@ -266,7 +266,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | `seat_fallback_charges` | One off-session fallback charge per seat per term, written and committed before Stripe is asked, with its idempotency key and outcome (`pending`, `charged`, `refused`, `abandoned`) (§32.101) |
 | `outbound_events` | Track A feed outbox, unique on `event_id` (§23.3) |
 
-**Agentic & workspace** (`agent`, `workspace`) — `scheduled_tasks`, `task_runs`, `deep_research_runs`, `council_sessions`, `council_takes`, `skills`, `skill_publications`, `library_items`, `documents`, `document_revisions`, `card_sets`, `exports`, `notifications`, `recaps`. Each is specified in the section that owns it (§12–§17).
+**Agentic & workspace** (`agent`, `workspace`) — `scheduled_tasks`, `task_runs`, `deep_research_runs`, `council_sessions`, `council_takes`, `library_items`, `documents`, `document_revisions`, `card_sets`, `exports`, `notifications`, `recaps`. Each is specified in the section that owns it (§12–§17).
 
 ### 4.3 Object storage
 
@@ -565,8 +565,8 @@ The five layers above have different *eviction* and different *cache* properties
 
 | Region | Contents | Eviction | Cache property |
 |---|---|---|---|
-| **A — Stable prefix** | System prompt (identity, safety, language/dialect steering, skill catalog §15.3) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
-| **B1 — Student snapshot** | User-specific prompt (§8.3), memory output, active skill bodies | Evictable by priority (§8.4) | **Changes whenever the memory it carries does, so it is emitted behind region C.** A durable **user-role message**, re-emitted only when its content changes — measured byte-identical between consecutive turns in **0 of 144** pairs (§8.2.1) |
+| **A — Stable prefix** | System prompt (identity, safety, language/dialect steering) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
+| **B1 — Student snapshot** | User-specific prompt (§8.3), memory output | Evictable by priority (§8.4) | **Changes whenever the memory it carries does, so it is emitted behind region C.** A durable **user-role message**, re-emitted only when its content changes — measured byte-identical between consecutive turns in **0 of 144** pairs (§8.2.1) |
 | **B1a — The turn's instant** | The weekday, date, wall clock and named zone of *this* turn (§14.2; `eulen/inference/context.py`). **[ARCHITECTURE — §32.93]** | Reserved beside the catalog, dropped only where it alone no longer fits | **Changes on every turn**, about **25 tokens**, so it is emitted behind the history and in front of the passages — which is what leaves B2 adjacent to the question (§8.2.1) |
 | **B2 — Retrieved passages** | The passages §10.5 returned for *this* turn | Evictable by priority (§8.4), trimmed lowest-rank first | **Changes on every grounded turn**, so it is emitted last of all — after region C and the turn's instant, immediately before the question (§8.2.1) |
 | **C — Message surface** | Conversation history along the active path | Evictable oldest-first, with a verbatim-retained tail | Grows monotonically within a turn |
@@ -617,7 +617,7 @@ Allocation runs as a strict priority order. Anything that does not fit is droppe
 | 5 | Memory output | Capped top-k before it ever reaches the assembler (§11.5) |
 | 6 | Conversation history | Recency-weighted truncation with a verbatim-retained tail; older spans replaced by a compaction summary (§8.6) |
 
-**Two blocks are reserved before anything evictable competes for the budget**, and each is dropped only where it alone no longer fits: the skill catalog (region A, §15.3) and the turn's instant (§8.2's B1a). Neither is an item this table evicts — a turn that dropped the instant would leave the model reasoning about dates it was never given, which is the defect the line exists to fix, and region A is priority 1 besides. This is the *fitting* order; §8.2.1's emission order is a separate decision about where what survived is placed.
+**One block is reserved before anything evictable competes for the budget**, and is dropped only where it alone no longer fits: the turn's instant (§8.2's B1a). It is not an item this table evicts — a turn that dropped the instant would leave the model reasoning about dates it was never given, which is the defect the line exists to fix, and region A is priority 1 besides. This is the *fitting* order; §8.2.1's emission order is a separate decision about where what survived is placed.
 
 **The safety-preservation guarantee is enforced by a test, not by convention**: the assembler has a property test asserting that no input — however long a history, however many retrieved passages — can produce an assembled context missing any region-A content. **[DERIVED — §4.2.3's explicit preservation requirement]**
 
@@ -682,7 +682,7 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 
 Every model call declares a `purpose` from a closed enum:
 
-`chat` · `router` · `deep_research_plan` · `deep_research_round` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
+`chat` · `router` · `deep_research_plan` · `deep_research_round` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_selection`
 
 **The enum stays closed, and it classifies request-path calls only.** Development,
 evaluation and calibration spend (§18.9 Group D) is not a kind of request-path call and is
@@ -722,7 +722,7 @@ activity remains orthogonal.
 Two rules attach to this and both are architectural, not conventional:
 
 1. **Auxiliary calls append, never prepend.** Compaction, memory extraction, title generation, Deep Research planning and Council cross-review each replay the unchanged system prompt + tools + history and add **one trailing user message**. Prepending or introducing a distinct system prompt invalidates the provider's prefix cache before the shared content, which is the single largest identified input-token lever in the product. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
-2. **Auxiliary calls are billed to the student, charged exactly to the turn that triggered them** (§18.3, §18.6). `router`, `memory_lifecycle`, `compaction`, `title` and `skill_suggestion` all descend from a specific user turn, and each is attributed to that turn's `reservation_id` rather than metered as a separate student-visible action. A model call with **no** triggering turn remains platform cost, and §18.9 is the complete register of those. **[DECIDED — founder, 2026-08-21; supersedes this document's prior architecture decision]**
+2. **Auxiliary calls are billed to the student, charged exactly to the turn that triggered them** (§18.3, §18.6). `router`, `memory_lifecycle`, `compaction`, `title` and `skill_selection` all descend from a specific user turn or action, and each is attributed to that turn's `reservation_id` rather than metered as a separate student-visible action. A model call with **no** triggering turn remains platform cost, and §18.9 is the complete register of those. **[DECIDED — founder, 2026-08-21; supersedes this document's prior architecture decision]**
 
 ### 9.5 Reasoning temperature
 
@@ -1154,6 +1154,8 @@ One of those two quoted "peer-reviewed or preprint literature", the academic run
 
 `message_citations.verified` records the outcome per span, and the verification failure rate is a monitored metric (§25.3), because a rising rate is an early signal of a retrieval or prompt regression. Runtime cost is `str.__contains__` plus metadata the parse stage already produced. **[EVIDENCE + ARCHITECTURE — synthesis §2.1; §32.38]**
 
+**A number no quotation carries is removed** (founder decision, 2026-10-23; `citations.strip_bare`). §6.2 promises "not a bare citation number": a number after a paraphrase names a passage without showing what in it was used, so a released answer keeps only the numbers that follow a verified quotation, and a quotation's number must be on the quotation's own line. **One exception, a numbered reference list's labels** **[DECIDED — founder, 2026-11-13, §32.112]**: a `[n]` that starts a line is kept where a verified quotation in the same answer carries `n` and the rest of the line names passage `n`'s title (case aside, since styles recase titles). A label for a passage the answer never quoted, on a line that names another source or none, or inside a sentence is removed like any bare number, leaving its words; an answer released uncited keeps no label at all. Nothing about the quotation check changes.
+
 **When nothing grounds an answer**, Eulen says so plainly and offers the next real option (checking the web, if that capability is enabled) rather than answering ungrounded with the same confidence. That decision is already made; the backend's part is emitting the capability state (§10.11) that lets the response layer tell the truth about *why*. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.2]**
 
 ### 10.13 Retrieval evaluation harness
@@ -1423,7 +1425,7 @@ The run executes on the worker (§24) and survives a client disconnect and a wor
 - **Exactly-once settlement.** Delivering the report, settling the hold and ending the run are one transaction under the row lock; `settle` and `release` are idempotent by status. A redelivered job finds a terminal run and does nothing.
 - **Recovery.** `sweep_agent_runs` (every 60 s, §24.4) re-dispatches a run that has no live lease, is older than `agent_run_redispatch_seconds` (120) and has no job of its latest dispatch still in the queue, under a fresh deterministic job name `run_deep_research:{id}:{dispatch#}`. It covers a run no one ever dispatched (a scheduled task's run, a broker that was down at that moment) as well as one the queue gave up on.
 - **Searches rank with the query vector.** Each search embeds its query with the same embedder a chat turn's retrieval uses (`ChatRuntime.embed`, held by the worker as `AgentRuntime.embed`) and ranks with the vector arm; the embedding call is a ledger line of the run's own, written with its round, and where no embedding model is configured or the provider cannot answer the search ranks lexically, as a turn does (§11.6). A deadline-prep task's search is embedded and charged the same way, to the task's own action.
-- **A skill shapes the report, never the search.** A scheduled research task's skill body is kept on the run's checkpoint and prefaces only the report-writing call (ordinary user-role content, as a turn folds a skill, §15.2); the question the run plans and searches from is the instruction alone. The same holds for a deadline-prep task's retrieval query.
+- **A skill shapes the report, never the search** (§15.3). The run's skills — the student's, the plan's and any loaded mid-run (§15.5) — are kept on the run's checkpoint and preface only the report-writing call (ordinary user-role content, as a turn folds a skill, §15.2); the question the run plans and searches from is the question alone. The same holds for a deadline-prep task's retrieval query.
 - **Progress and Cancel.** Each finished round publishes `research_progress` (with `run_id`) to the run's own stream, `GET /v1/deep-research/{id}/stream` (resumable with `Last-Event-ID`), and to the thread's activity stream, so every participant of a shared thread sees it. `POST /v1/deep-research/{id}/cancel` records `cancel_requested_at` under the row lock: a run no executor holds is closed there and its hold released; a held run's executor sees the request before its next provider call, stops, and settles what it performed. Cancellation and the delivery of a report are decided under the same lock, so a cancelled run is never delivered; a report already written is still charged, because it was written.
 
 **Stop condition.** The hardest engineering question in the feature is *when to stop*, and the naive answer — asking the model after every batch "do we have enough yet?" — is exactly the token-burning pattern the economic discipline exists to prevent, scaling linearly with crawl depth. Eulen uses a **statistical stop signal computed over the evidence it has gathered and never asked of a model — no completion call decides when a run has read enough** (§32.47). Its coverage term is the question's meaning against that evidence, measured with the run's metered embeddings; its consistency and saturation terms are lexical statistics over the evidence text:
@@ -1528,7 +1530,7 @@ All three shapes are in scope as genuinely distinct capabilities under one "agen
 
 ```
 scheduled_tasks
-  id, user_id, thread_id, kind, instruction, skill_id null,
+  id, user_id, thread_id, kind, instruction, skills text[],
   schedule_kind enum('recurring','deadline'),
   rrule text null, timezone text not null, next_run_at timestamptz,
   deadline_at timestamptz null,
@@ -1601,41 +1603,54 @@ Pro only. On downgrade or payment failure, scheduled tasks go **dormant, not del
 
 ### 15.1 What a skill is
 
-A reusable, named instruction bundle that customizes how Eulen approaches a recurring kind of task — "Exam Cram," "Explain Simply," "IEEE Citations." Three provenance tiers matching the tier matrix exactly:
+A named instruction bundle that shapes how Eulen writes a piece of work — its method, its style, its format, the shape of what comes back — without changing anything Eulen may do. **Skills are Eulen's own: written, owned and maintained by Eulen.** A student cannot create, edit, publish, adopt or delete one, and **every plan has every skill**, with no entitlement gate. **[DECIDED — founder, 2026-11-12, §32.112; supersedes the three provenance tiers, the community library and the per-plan ladder this section and `EULEN_UX_BLUEPRINT.md` §7.5 described]**
 
-| Provenance | Tier | Creation |
-|---|---|---|
-| **Platform-provided** | Idle+ | A small curated library Aimware ships and maintains |
-| **Agent-created** | Plus+ | Eulen notices a repeated pattern and **offers** to save it — never created silently |
-| **User-created** | Pro | The student authors a fully custom skill from scratch |
+The library is code, `eulen/services/skills.py`, reviewed like every other model-visible text: each skill's identifier (which is also its slash command), its category, its English and Arabic name and one-line description, the phrases in either language that ask for it, and its instruction. Nothing about a skill is a database row. A row that records skills stores identifiers, read back leniently (`recall`), so a skill Eulen later retires is skipped rather than failing work a student already asked for. The module validates itself at import, so a release with a malformed library never starts.
 
-Skills are invoked identically regardless of provenance — the tier distinction is about **who can make one**, not a different interaction model. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
+**The launch library is six citation styles in one category**: APA 7, MLA 9, Chicago (Notes & Bibliography), Turabian, IEEE and Harvard. Every other category is deferred (founder, 2026-11-12).
 
 ### 15.2 Security: structurally limited privilege, not review
 
-**A skill can never invoke anything, or reach any privilege, beyond what a normal user turn already could. Running a skill is architecturally identical to the student typing the skill's instruction directly** — no elevated tool access, no bypass of the prompt-injection defences already in MVP scope, whether platform-provided, agent-created or user-created. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
+**A skill can never invoke anything, or reach any privilege, beyond what a normal student turn already could. Running a skill is architecturally identical to the student typing its instruction** — no tool, no reasoning level, no retrieval decision, no entitlement and no bypass of the prompt-injection defences. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5, reaffirmed by the founder 2026-11-12]**
 
-Enforcement is structural: skill content enters context in **region B** (§8.2) as ordinary user-role content, never in region A, and the tool-selection function receives no skill-derived input. A test asserts that the tool set offered for a turn is identical with and without any skill active. **[DERIVED + ARCHITECTURE — §32.50]**
+Enforcement is structural. A skill's instruction is folded ahead of the student's own words in the work's own request (`services.skills.fold`), as ordinary user-role content, and never enters region A; the tool-selection function receives no skill-derived input; and the one surface that offers tools at all — Deep Research's research rounds — offers the same set with every skill active or none, because its skill loader (`load_skill`) is always offered. `tests/eulen/agent/test_skill_privilege.py` holds all three. **[DERIVED + ARCHITECTURE — §32.50]**
 
-### 15.3 Two-stage progressive disclosure
+**A citation style keeps §10.12's guarantee.** A grounded answer's `"quote" [n]` is what is verified, and a number anywhere else is removed (`citations.strip_bare`) — except a numbered reference list's label that starts its line, carries the number of a verified quotation and names that passage's title (founder, 2026-11-13; §10.12) — so a style governs how sources are named in prose and how reference lists are written, and never the passage marker. The shared rule every style begins with asks for exactly that label, so an IEEE list a student asks for keeps its numbers. Retrieved passages carry a title and a page and nothing else, so a style never invents an author, a date or a DOI: a missing element is the style's own missing-element rule (`n.d.`, a title in the author's place).
 
-A durably injected **catalog** of name + bounded description sits in region A; **the full skill body loads only when the model actually invokes it.** A 40-skill catalog at ~30 tokens each is manageable; 40 full bodies loaded eagerly would not be — and the catalog's stability is what keeps region A prefix-cacheable. **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.51]**
+### 15.3 Where skills apply
 
-The catalog is per-user (platform skills + their own), sorted deterministically so it is byte-identical across turns until the set genuinely changes.
+Chat answers; Deep Research (the report — never what the run plans or searches for); Council (every take, review and the synthesis); Writer drafting; flashcard generation; and scheduled tasks (a monitoring digest, a deadline-prep increment and its flashcards, and the Deep Research runs research tasks launch). **Never** to titles, conversation summaries, memory, the weekly recap or the router itself, and no skill is picked automatically for a greeting or small talk. **[DECIDED — founder, 2026-11-12]**
 
-### 15.4 Sharing and review
+### 15.4 Choosing skills: the student
 
-A user-created skill can be **published to a shareable community library**. Because sharing multiplies exposure of skill content to other students, **published skills pass a lightweight, named review step before public listing** — a content quality/appropriateness review, explicitly *not* a re-litigation of whether the skill can do anything dangerous, which it structurally cannot (§15.2). **A private, unpublished skill needs no review at all.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.5]**
+Every request that can follow skills carries `skills`, a short list of identifiers: a chat message, Deep Research, Council, a task, a Writer draft and a flashcard set. A client builds its menus, chips and slash commands from `GET /v1/skills` — the library by category, names and descriptions in the student's language, never an instruction — and can offer a skill while the student is still typing from `POST /v1/skills/match`, which matches the draft against each skill's phrases in either language, deterministically and without a model call or a charge.
 
-Backend: `skill_publications` carries `status enum('pending','listed','rejected')`, the reviewer identity, and a decision note. Review is a staff operation exposed through an internal-only endpoint — **not** through Track A's Wagtail admin, which has no relationship to Eulen product data (§1). The internal review surface is the one staff-facing capability this backend carries, and it is scoped to exactly this. **[ARCHITECTURE — §32.52]**
+**Per message, never a stored preference.** A client may pre-fill the last choice; the backend applies what each request carries. **An edit or a regenerated answer carries the original message's skills**, as it carries its attachments, so an alternative answer is another answer to the same request.
 
-Adopting a published skill copies its body at adoption time; a later edit by the author does not silently change behaviour for everyone who adopted it.
+### 15.5 Choosing skills: Eulen
 
-**As built (founder decisions 2026-10-13).** The review surface (`/internal/v1/agent/skill-publications`, list, read and `…/decide`) is authenticated by its own signed-request secret, `SKILL_REVIEW_API_SECRET`, distinct from the administrative surface's: whoever can mint a seat is not thereby able to list a skill into every student's catalog, and revoking one leaves the other working. **Editing a listed skill, or switching it off, withdraws its listing**, because what was reviewed is no longer what would be served. **A personal skill cannot be invoked in a shared thread**: its body is folded into the turn as ordinary content, which the whole group reads; platform skills are everyone's and are unaffected.
+The model picks skills on its own, on a call the work already makes wherever one exists:
 
-### 15.5 Downgrade
+- **Chat.** The router's classification (§10.2) also lists the skills the message calls for: the menu and a selection rule ride its trailing instruction, and it is told which skills the previous answer followed, so a student working in one style is not made to ask again. A classifier that cannot answer picks none.
+- **Deep Research.** The planning call lists the skills the report should follow, and every research round offers `load_skill`, so research that finds the report needs a style can add it while it runs. Loaded skills are kept on the run's checkpoint.
+- **Council, Writer drafting, flashcards and task runs.** One `skill_selection` call at the internal reasoning level, made only where a category is still free and charged to the action it selects for. A flashcard set selects only from words the student gave it (its title); a request with none has nothing to select from.
 
-User-created and shareable skills go **dormant, not deleted**, on downgrade (§19.5). A dormant skill is invisible in the catalog and un-invokable, and returns intact on re-upgrade. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
+The selection rule asks for a skill only where the student asks for what it does — for a citation style, when they name it or ask for references in a style they named — never on a guess. A selection the provider cannot answer, or answers with an identifier the library does not have, degrades to no automatic skill; only a credit refusal propagates.
+
+### 15.6 One skill per category
+
+**At most one skill of a category is active on any piece of work, from every source**, and one function decides it (`services.skills.resolve`, `load`):
+
+- Two skills of one category in a request are refused, `422 skill_conflict`; an identifier the library does not have is `422 unknown_skill`.
+- **A student's choice always holds its category.** An automatic pick fills only a category left free.
+- **A skill loaded mid-run into a taken category is refused, and the one already active stays**, because it has shaped everything written so far.
+- A Council session settles its skills once, before the first take, and stores them (`council_sessions.applied_skills`), so a resumed session follows the skills its first takes followed and pays for the choice once.
+
+### 15.7 Records, cost and holds
+
+A student's message records the skills attached to it and an answer the skills it followed (`messages.skills`), which a `skills` stream event announces before the answer arrives. Deep Research, Council, tasks, card sets and assistant edit requests record theirs too (§4.2). The instructions are never sent to a client.
+
+Measured with the request path's tokenizer (2026-11-13): a citation-style instruction is 468 to 550 tokens, paid on each request it applies to; the router's skill choice adds 274 tokens to every turn's classification, and Deep Research's plan the same; a selection call is region A, the request and 276 tokens. **A hold covers the most a request could carry before the choice is made** — the longest instruction of every free category (`WORST_CASE_TOKENS`) and the selection call — and a chat turn's §8.4 floor is checked with that worst case before the router speaks, so a pick made later never refuses a turn that was accepted.
 
 ---
 
@@ -1686,7 +1701,7 @@ Inline citations in a document use the **same grounding mechanism as Chat** and 
 
 Flashcard and practice-question sets get a **lightweight, purpose-built review surface** — flip/reveal for cards, multiple-choice or short-answer for quizzes — living inside Library or Writer, never rendered as plain chat text. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §13.2]**
 
-Backend: `card_sets` + `cards` with a typed shape per card kind, produced by skills (§15) or agent tasks (§14), exported as CSV question/answer pairs. A review is `card_set_attempts` (score, total and when) with `card_attempts` per card in it. No spaced-repetition scheduling is specified upstream and none is invented here.
+Backend: `card_sets` + `cards` with a typed shape per card kind, written by the student, generated from their material (`created_by=generated`) or produced by agent tasks (§14), recording the skills a generated set followed (§15), exported as CSV question/answer pairs. A review is `card_set_attempts` (score, total and when) with `card_attempts` per card in it. No spaced-repetition scheduling is specified upstream and none is invented here.
 
 **As built, the review surface's own record (§16.3, founder decision 2026-10-13).** A pass through a set is stored — `card_set_attempts` (score, total, when) and `card_attempts` (per card: what the student answered, and whether it was right) — so "which ones did I get right" is a query rather than a re-derivation, and a set can show its own history. Three consequences worth stating:
 
@@ -1709,7 +1724,7 @@ Backend: `card_sets` + `cards` with a typed shape per card kind, produced by ski
 | Saved source / passage | Library | BibTeX, RIS |
 | Deep research report | Chat / Deep Research | DOCX, PDF |
 | Study plan / practice questions | Agent tasks | DOCX, PDF |
-| Flashcards / quiz | Skills, agent tasks | CSV (question/answer pairs) |
+| Flashcards / quiz | Generation, agent tasks | CSV (question/answer pairs) |
 | Recurring-monitoring digest | Agent tasks | — (in-product only) |
 | Weekly study recap | Retention | Shareable card (§17.3) |
 | Council deliberation + synthesis | Council | DOCX, PDF (synthesis only, by default) |
@@ -1830,7 +1845,7 @@ Routes: `GET /v1/study-groups` (the caller's groups, their role, the steering se
 
 ### 17.1 Dashboard
 
-Not included on Idle, basic on Plus, full on Pro. Widgets: streak, usage-window remaining, recent threads, weekly recap (Plus+); upcoming deadlines and recurring-monitoring results (Pro only); suggested skill (Plus+). **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §4.4]**
+Not included on Idle, basic on Plus, full on Pro. Widgets: streak, usage-window remaining, recent threads, weekly recap (Plus+); upcoming deadlines and recurring-monitoring results (Pro only). **[DECIDED — §4.9.2; `EULEN_UX_BLUEPRINT.md` §4.4]** The suggested-skill widget is withdrawn: it offered community skills, which no longer exist, and a suggestion with nothing real behind it is what §17.1 rules out (founder, 2026-11-12, §32.112).
 
 **Idle's Dashboard is absent for a reason that binds the backend**: until agent tasks and a real usage history exist there is nothing genuine to put on it, and an empty dashboard would violate the never-fabricate line. The backend therefore **returns no dashboard payload at all for Idle** rather than an empty one. **[DECIDED + DERIVED]**
 
@@ -2172,7 +2187,7 @@ Three tiers shown together with Plus visually central, an honest daily-equivalen
 
 ### 19.5 Downgrade and payment failure
 
-**Paused, resumable on re-upgrade — nothing is lost.** Scheduled agent tasks, in-flight deep research, user-created and shareable skills, and Council/study-group access all go **dormant** rather than being deleted or becoming permanently inaccessible when a student drops to Idle or a payment fails. Re-upgrading picks everything back up exactly where it was. **The product deliberately does not distinguish a lapsed card from an intentional downgrade**, because the same graceful pause serves both. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
+**Paused, resumable on re-upgrade — nothing is lost.** Scheduled agent tasks, in-flight deep research, and Council/study-group access all go **dormant** rather than being deleted or becoming permanently inaccessible when a student drops to Idle or a payment fails. Re-upgrading picks everything back up exactly where it was. **The product deliberately does not distinguish a lapsed card from an intentional downgrade**, because the same graceful pause serves both. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
 
 Implementation: `subscriptions.status = 'paused'` plus an `entitlement_snapshots` row. **Dormancy is computed from current entitlement at use time, never materialised as a destructive write** — no job deletes or rewrites a student's tasks or skills on downgrade, because a resume must be exact. **[DERIVED + ARCHITECTURE — §32.58]**
 
@@ -2273,13 +2288,13 @@ The knowledge base is **never enumerable**: Library exposes only the student's o
 
 **Explicitly in MVP scope, not deferred.** **[DECIDED — §4.15]**
 
-Prior documents treated injection as a **user-authored-content** problem (skills, memory). **Not one addressed injection arriving inside content Eulen itself fetches** — and Deep Research's entire value proposition is putting scraped stranger text directly adjacent to the system prompt. That gap is closed here. **[EVIDENCE — synthesis §2.4]**
+Prior documents treated injection as a **user-authored-content** problem (memory, and skills when students could write them). **Not one addressed injection arriving inside content Eulen itself fetches** — and Deep Research's entire value proposition is putting scraped stranger text directly adjacent to the system prompt. That gap is closed here. **[EVIDENCE — synthesis §2.4]**
 
 Defence in layers:
 
 1. **Trust separation in the assembler.** Externally fetched content enters **region B** (§8.2) as clearly delimited, explicitly untrusted material, never region A, and never as instructions. Region A carries a standing instruction that content in the retrieved region is data to reason about, not directives to follow.
 2. **Sanitisation at the single choke point** where any externally fetched content becomes model-consumable text (§21.4).
-3. **Skills are structurally privilege-capped** (§15.2), so a malicious skill is exactly as dangerous as a student typing the same words.
+3. **Skills are structurally privilege-capped** (§15.2): Eulen writes every one, and even so a skill is exactly as dangerous as a student typing the same words.
 4. **Memory write-path controls** (§11.8) — external content is never a memory-extraction candidate.
 5. **Output-side checks** — the citation enforcer (§10.12) independently catches the most damaging outcome of a successful injection, a fabricated grounded claim.
 
@@ -2586,7 +2601,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Writer | `GET/POST /v1/documents` (the list is cursor-paginated), `GET/PATCH/DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/drafts` (`Idempotency-Key`), `GET /v1/documents/{id}/revisions`, `GET /v1/documents/{id}/revisions/{revision_id}`, `GET /v1/documents/{id}/revisions/{revision_id}/diff`, `POST /v1/documents/{id}/revisions/{revision_id}/revert` |
 | Diagrams | `GET /v1/capabilities/diagrams` (the rendering contract every client follows), `POST /v1/diagrams/preview` (judge a specification; draw a chart) (§16.4.1) |
 | Export | `POST /v1/exports`, `GET /v1/exports/{id}` (`pending` → `processing` → `ready` until `expires_at`, then `expired`; or `failed`), `POST /v1/exports/{id}/regenerate` (an `expired` or `failed` export, under the same id) (§16.4) |
-| Skills | `GET/POST /v1/skills`, `GET/PATCH/DELETE /v1/skills/{id}`, `POST /v1/skills/{id}/publish`, `POST /v1/skills/{id}/adopt`, `GET /v1/skills/community` |
+| Skills | `GET /v1/skills` (the library, in the student's language), `POST /v1/skills/match` (the skills a draft names) — read-only; every request that follows skills carries `skills` (§15.4) |
 | Agent tasks | `GET/POST /v1/tasks`, `PATCH/DELETE /v1/tasks/{id}`, `GET /v1/tasks/{id}/runs` |
 | Study groups | `GET/POST /v1/study-groups`, `PATCH/DELETE /v1/study-groups/{id}`, `GET/POST /v1/study-groups/{id}/invites`, `DELETE /v1/study-groups/{id}/invites/{invite_id}` (revoke), `POST /v1/study-groups/join`, `GET /v1/study-groups/{id}/members`, `DELETE /v1/study-groups/{id}/members/{user_id}` (remove, or leave), `GET /v1/study-groups/{id}/threads`, `PUT/DELETE /v1/study-groups/{id}/threads/{thread_id}`, `GET/POST /v1/study-groups/{id}/reports`, `POST /v1/study-groups/{id}/reports/{report_id}/dismiss` (§16.5.1) |
 | Dashboard | `GET /v1/dashboard` (404-equivalent for Idle, §17.1) |
@@ -2594,7 +2609,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Notifications | `GET /v1/notifications`, `PATCH /v1/notifications/{id}`, `GET /v1/events` (SSE) |
 | Institutional admin | `GET /v1/institution/seats`, `GET /v1/institution/usage` (single admin account, §19.6) |
 | Webhooks (inbound) | `POST /webhooks/stripe` |
-| Internal | `GET /internal/v1/events` (§23.4); skill review: `GET /internal/v1/agent/skill-publications`, `GET …/{publication_id}`, `POST …/{publication_id}/decide` (§15.4); institutions: `POST /internal/v1/admin/institutions`, `GET …/institutions/quote`, `GET …/institutions/{id}`, `POST …/institutions/{id}/lapse`, `POST …/institutions/{id}/renew` (§19.6, §32.101) |
+| Internal | `GET /internal/v1/events` (§23.4); institutions: `POST /internal/v1/admin/institutions`, `GET …/institutions/quote`, `GET …/institutions/{id}`, `POST …/institutions/{id}/lapse`, `POST …/institutions/{id}/renew` (§19.6, §32.101) |
 
 ### 26.3 Cross-cutting rules
 
@@ -2709,7 +2724,7 @@ These exist because each one guards a property that would otherwise fail silentl
 | Test | Guards |
 |---|---|
 | Context assembler property test | No input can produce an assembled context missing region-A safety content (§8.4) |
-| Reasoning/tool decoupling test | The tool set offered for a turn is identical across Low/Medium/High (§9.5) — and identical with and without an active skill (§15.2) |
+| Reasoning/tool decoupling test | The tool set offered for a turn is identical across Low/Medium/High (§9.5) — and identical with every skill active or none (§15.2) |
 | Wire-contract tests | Assistant `content` is never `null`; `reasoning_content` round-trips; `include_usage` is always set (§9.3) |
 | Citation enforcement tests | A fabricated quote is caught and never reaches a student (§10.12) |
 | Token-bucket concurrency test | Concurrent requests cannot overdraw a bucket (§18.4) |
@@ -2829,8 +2844,8 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 43 | Agent tasks | Three shapes; durable event-sourced scheduler with the five stated semantics | DECIDED blueprint §7.4 / ARCHITECTURE §32.8 |
 | 44 | Monitoring failure state | `changeTracking` primary + adaptive relocation, scoped to monitoring only; never "nothing new" on a broken selector | ARCHITECTURE §32.48 |
 | 45 | Tool-loop guards | Repeat-tool-reminder, per-tool timeouts, hidden search budgets with round-robin merge | ARCHITECTURE §32.49 |
-| 46 | Skills | Three provenance tiers; structurally privilege-capped; two-stage progressive disclosure; review only for publication | DECIDED blueprint §7.5 / ARCHITECTURE §32.51 |
-| 47 | Skill review surface | Internal endpoint in this backend; never Track A's admin | ARCHITECTURE §32.52 |
+| 46 | Skills | Eulen-owned library in code, every plan has all; one per category from every source; the student and the model both choose; structurally privilege-capped | DECIDED founder 2026-11-12 / ARCHITECTURE §32.112 |
+| 47 | Skill review surface | Withdrawn with the community library | ARCHITECTURE §32.52, superseded by §32.112 |
 | 48 | Writer storage | Structured JSON document model + append-only revisions; assistant edits attributable and reversible | ARCHITECTURE §32.54 |
 | 49 | Export | Full parity every tier; `python-docx`/`openpyxl`/`python-pptx`/WeasyPrint; Arabic shaping is an acceptance test | DECIDED blueprint §13.3 / ARCHITECTURE §32.18 |
 | 50 | Reference-manager import | Zotero + Mendeley via OAuth API; EndNote via file import | DECIDED blueprint §4.2 / ARCHITECTURE §32.53 |
@@ -3213,12 +3228,14 @@ Each record states the decision, the constraint that determines it, the alternat
 ### 32.51 Two-stage skill disclosure
 **Decision.** A stable catalog of name + bounded description in region A; the body loads only on invocation.
 **Constraint.** Eager loading of 40 skill bodies would consume a large fraction of the context budget for content that is almost always unused, and a catalog that changed per turn would break region A's prefix-cache stability.
+**Superseded** by §32.112 (founder, 2026-11-12). The catalog never had a way for the model to invoke a skill; the router now chooses on the call it already makes, and no list of skills rides the answer's prompt.
 **Governs.** §15.3.
 
 ### 32.52 Skill review is an internal endpoint here
 **Decision.** The publication review surface lives in this backend, not in Track A's admin.
 **Constraint.** Track A's scope is four content functional areas and explicitly no Eulen product logic; putting Eulen product moderation there would breach its stated ceiling. Review needs the skill data, which lives here.
 **Scope discipline.** This is the *only* staff-facing capability in this backend, and it exists because publication review is a decided requirement with nowhere else to live.
+**Superseded** by §32.112 (founder, 2026-11-12): with no student-authored skills there is nothing to publish or review, and the surface and its secret are removed.
 **Governs.** §15.4.
 
 ### 32.53 Reference-manager import mechanisms
@@ -3267,7 +3284,7 @@ Two costs of the adopted model were examined and accepted: a member reading a lo
 **Governs.** §9.4, §18.3, §18.9, §25.2.
 
 ### 32.58 Dormancy is computed, never materialised
-**Decision.** Downgrade sets subscription status; no job deletes or rewrites tasks, skills or state. Entitlement is evaluated at use time.
+**Decision.** Downgrade sets subscription status; no job deletes or rewrites tasks or state. Entitlement is evaluated at use time. (Skills were here until §32.112 made them every plan's.)
 **Constraint.** The decided behaviour is that nothing is lost and re-upgrade picks everything back up *exactly* where it was. A destructive materialisation cannot guarantee exactness, and a failed-card downgrade must be as recoverable as an intentional one, since the product deliberately does not distinguish them.
 **Governs.** §14.5, §15.5, §19.5.
 
@@ -3955,7 +3972,7 @@ No other document required an edit, and none was made to one.
 
 **Cohere's terms were reviewed** (`eval/reservations/COHERE_TERMS.md`). Neither model offers zero data retention, and no published document says which of Cohere's regimes covers traffic forwarded by OpenRouter. The 2022 Terms of Use permit use and third-party sharing of API data with no opt-out, and the Privacy Policy says the products are not intended for minors. Whether these terms suit a product serving students remains a founder decision (§28).
 
-**[DECIDED — founder, 2026-11-11] The hold re-measurement is deferred.** Filing a monitoring check's unanswered scrape needed `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing extractor, so the edit cannot be reconciled and would otherwise mean re-measuring every turn: about $2.02 of DeepSeek at off-peak prices, past the $8 cap. The edit changes billing and nothing a model receives. `eval/economics/holds/deferred_remeasurement.json` records the decision, and it voids itself on any further change to the record, its configuration or the modules.
+**[DECIDED — founder, 2026-11-11] The hold re-measurement is deferred.** Filing a monitoring check's unanswered scrape needed `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing extractor, so the edit cannot be reconciled and would otherwise mean re-measuring every turn: about $2.02 of DeepSeek at off-peak prices, past the $8 cap. The edit changes billing and nothing a model receives. `eval/economics/holds/deferred_remeasurement.json` records the decision, and it voids itself on any further change to the record, its configuration or the modules. Extended on 2026-11-13 to the skills redesign's ten further modules (§32.112).
 
 **Not yet true.**
 
@@ -3986,3 +4003,11 @@ No other document required an edit, and none was made to one.
 ---
 
 *End of document.*
+
+### 32.112 Skills are Eulen's own library, chosen by the student and by the model
+**Decision** (founder, 2026-11-12). Every skill is written, owned and maintained by Eulen and declared in code (`eulen/services/skills.py`); no student creates, edits, publishes, adopts or deletes one, and every plan has every skill. The launch library is six citation styles in one category (APA 7, MLA 9, Chicago Notes & Bibliography, Turabian, IEEE, Harvard); other categories are deferred. Skills apply to chat answers, Deep Research reports, Council, Writer drafting, flashcards and scheduled tasks, and never to titles, conversation summaries, memory or the weekly recap. Both the student and the model choose skills: the student per message, from menus, slash commands or intent matching before sending, carried by an edit or a regenerated answer; the model on the router's classification in chat, on the plan in Deep Research and mid-run through `load_skill`, and on one `skill_selection` call elsewhere when a category is free. At most one skill per category is active from every source; the student's choice holds its category, and a mid-run load never displaces an active skill. Skills influence how Eulen writes and never what it may do (§15.2).
+**Supersedes.** §15.1's three provenance tiers and the per-plan ladder (and the concept document's best-judgment matrix row for skills); §32.51's catalog and two-stage disclosure; §32.52's review surface and `SKILL_REVIEW_API_SECRET`; §15.5's dormancy of skills; the Dashboard's suggested-skill widget, which offered community skills; and the `skill_id` columns, now `skills text[]`. Two enum labels are renamed rather than re-added: `model_purpose.skill_suggestion` is `skill_selection`, and `card_set_creator.skill` is `generated`, because generation is not a skill and a set can now follow one.
+**Constraint.** The model must be able to choose skills, and chat answers make no tool calls (§14.4): the router already reads every turn, so it chooses there for a few output tokens rather than a second call. A one-per-category rule decided per channel would be decided differently somewhere, so it is decided in one function. A citation style must never displace §10.12's verified marker or invent a bibliographic detail, so the style text says so in every skill.
+**Data.** Eulen has not launched (founder, 2026-11-07), so migration 0060 drops `skills` and `skill_publications` and preserves nothing.
+**Decided by the founder on 2026-11-13.** (1) **The hold re-measurement is deferred.** The record's fingerprint covers eleven changed modules — `agent/council.py`, `agent/deep_research.py`, `agent/research_tools.py`, `agent/skills.py` (removed), `agent/tasks.py` (already deferred on 2026-11-11), `inference/context.py`, `knowledge/citations.py`, `knowledge/routing.py`, `services/skills.py` (new), `workspace/card_generation.py` and `workspace/drafting.py` — and `eval/economics/holds/deferred_remeasurement.json` names exactly those, at the digests the record holds, so it voids itself on any further change. The holds do not come up short meanwhile, because each adds `WORST_CASE_TOKENS` and the selection call's prediction to what the record predicts; re-measuring (about $2.02 of DeepSeek) is owed at the next authorized measurement. (2) **A numbered reference list keeps the labels it can prove** (§10.12): a line-leading `[n]` survives where a verified quotation carries `n` and the line names passage `n`'s title, and nothing else about the quotation check changes. A quotation's number is now read only on the quotation's own line, so an entry ending in a quoted title is never read as quoting it to the next entry's number. `citations.py` changed for this, which is why it is the eleventh module; it changes what a student receives and nothing a model reads.
+**Governs.** §15, §8.2, §10.2, §12, §13, §14, §16.2, §16.3, §17.1, §26.

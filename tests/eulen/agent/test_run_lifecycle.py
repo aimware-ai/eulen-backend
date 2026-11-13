@@ -17,6 +17,7 @@ The properties, each stated as what the audit found missing:
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -52,6 +53,7 @@ from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
+from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.agent.harness import (
@@ -59,6 +61,7 @@ from tests.eulen.agent.harness import (
     Embedder,
     Fail,
     Interrupt,
+    Load,
     RecordingNotifier,
     RecordingStream,
     Retrieval,
@@ -115,7 +118,7 @@ async def _start(
     *,
     query: str = QUERY,
     origin: dict[str, str] | None = None,
-    skill_body: str | None = None,
+    skills: tuple[str, ...] = (),
 ) -> uuid.UUID:
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
@@ -131,7 +134,7 @@ async def _start(
             client=world.client,  # type: ignore[arg-type]
             settings=world.settings,
             origin=origin,
-            skill_body=skill_body,
+            skills=skill_library.checked(skills),
         )
         return run.id
 
@@ -233,7 +236,7 @@ def _plan_calls(world: World) -> int:
     return sum(
         1
         for request in world.client.calls(PLAN_PURPOSE)
-        if request.messages[-1].content == PLANNING_INSTRUCTION
+        if request.messages[-1].content.startswith(PLANNING_INSTRUCTION)
     )
 
 
@@ -973,9 +976,11 @@ async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_
 async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(
     world: World,
 ) -> None:
-    skill = "Write it as a one-page revision sheet."
+    """A skill is an instruction about how to write the report (§15.6): it reaches the synthesis,
+    and nothing the run plans, searches for or asks retrieval carries it."""
+    body = skill_library.get("apa").body
     _script_two_rounds(world)
-    run_id = await _start(world, skill_body=skill)
+    run_id = await _start(world, skills=("apa",))
 
     await deep_research.execute(run_id, _collaborators(world))
 
@@ -983,8 +988,7 @@ async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(
     assert (
         report.messages[-1].content.rstrip().endswith(deep_research.SYNTHESIS_INSTRUCTION.rstrip())
     )
-    assert skill + "\n\n" + deep_research.SYNTHESIS_INSTRUCTION in report.messages[-1].content
-    # Nothing else the run said to the model, or asked of retrieval, carries the skill.
+    assert body + "\n\n" + deep_research.SYNTHESIS_INSTRUCTION in report.messages[-1].content
     others = [
         request
         for purpose in (PLAN_PURPOSE, ROUND_PURPOSE)
@@ -992,9 +996,81 @@ async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(
     ]
     assert others
     for request in others:
-        assert all(skill not in message.content for message in request.messages)
+        assert all(body not in message.content for message in request.messages)
     assert _index(world).asked == ["mitosis", "nuclei"]
-    assert (await _run(world, run_id)).query == QUERY
+    run = await _run(world, run_id)
+    assert run.query == QUERY
+    assert deep_research.skills_of(run) == ("apa",)
+
+
+async def test_the_plan_picks_a_skill_for_a_free_category_and_the_report_follows_it(
+    world: World,
+) -> None:
+    """The run's automatic choice rides the plan it already makes (§15.6): the planning call is
+    offered the skill menu, and what it names — read against the library — shapes the report."""
+    world.client.say("plan", Say(json.dumps({"angles": ["mitosis"], "skills": ["MLA", "nope"]})))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    [plan] = world.client.calls(PLAN_PURPOSE)
+    assert skill_library.MENU in plan.messages[-1].content
+    report = world.client.calls(SYNTHESIS_PURPOSE)[0]
+    assert report.messages[-1].content.find(skill_library.get("mla").body) >= 0
+    assert deep_research.skills_of(await _run(world, run_id)) == ("mla",)
+
+
+async def test_a_round_loads_a_skill_mid_run_and_the_report_follows_it(world: World) -> None:
+    """Dynamic loading (§15.6): research that finds the report needs a style loads it while it
+    runs. The tool answers like any other, the searches go on, and the report follows the skill."""
+    world.client.say("plan", Say(PLAN))
+    world.client.say(ROUND_PURPOSE, Load("ieee"), Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    tool_answers = [
+        message.content
+        for request in world.client.calls(ROUND_PURPOSE)
+        for message in request.messages
+        if message.role.value == "tool"
+    ]
+    assert "IEEE is now active: the report will follow it." in tool_answers
+    assert _index(world).asked == ["mitosis"]
+    report = world.client.calls(SYNTHESIS_PURPOSE)[0]
+    assert skill_library.get("ieee").body in report.messages[-1].content
+    assert deep_research.skills_of(await _run(world, run_id)) == ("ieee",)
+
+
+async def test_neither_the_plan_nor_a_load_displaces_the_students_own_skill(world: World) -> None:
+    """One active skill per category, whatever proposes the second (§15.6): the student chose
+    Harvard, so the plan's pick and a mid-run load of another style are both refused."""
+    world.client.say("plan", Say(json.dumps({"angles": ["mitosis"], "skills": ["apa"]})))
+    world.client.say(ROUND_PURPOSE, Load("ieee"), Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world, skills=("harvard",))
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    tool_answers = [
+        message.content
+        for request in world.client.calls(ROUND_PURPOSE)
+        for message in request.messages
+        if message.role.value == "tool"
+    ]
+    refused = "Harvard is already active for this category"
+    assert any(answer.startswith(refused) for answer in tool_answers)
+    report = world.client.calls(SYNTHESIS_PURPOSE)[0].messages[-1].content
+    assert skill_library.get("harvard").body in report
+    assert skill_library.get("apa").body not in report
+    assert skill_library.get("ieee").body not in report
+    assert deep_research.skills_of(await _run(world, run_id)) == ("harvard",)
 
 
 async def test_a_search_ranks_with_its_query_vector_and_the_embedding_is_charged_to_the_run(

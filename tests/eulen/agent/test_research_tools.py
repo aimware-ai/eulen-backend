@@ -1,5 +1,5 @@
-"""Deep Research's search tool and its hidden budgets (§14.4), and the skill catalog's
-two-stage disclosure (§15.3).
+"""Deep Research's search tool and its hidden budgets (§14.4), and its skill tool's one rule
+per category (§15.6).
 
 **The budgets are not on the tool's schema, by design** (§14.4): the model sees one
 `query` parameter whatever the budget is, and a spent budget reaches it as the ordinary text
@@ -13,13 +13,12 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from eulen.agent import research_tools, skills
-from eulen.agent.models import Skill, SkillProvenance, SkillStatus
+from eulen.agent import research_tools
 from eulen.agent.runtime import AgentRuntime
-from eulen.inference.wire import WireRole
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.models import DocumentKind
+from eulen.services import skills
 
 PASSAGE = (
     "Mitosis is the process by which a eukaryotic cell separates the chromosomes in its "
@@ -181,35 +180,50 @@ async def test_a_second_search_for_what_was_already_shown_says_so(agent: AgentRu
     assert len(budget.gathered) == 1
 
 
-# ---------------------------------------------------------------------- the catalog ---
+# ------------------------------------------------------------------- the skill tool ---
 
 
-def _skill(name: str, description: str) -> Skill:
-    return Skill(
-        owner_user_id=None,
-        provenance=SkillProvenance.PLATFORM,
-        name=name,
-        description=description,
-        body="b",
-        status=SkillStatus.ACTIVE,
-    )
+def test_the_skill_tool_offers_exactly_the_librarys_skills() -> None:
+    parameters = research_tools.LOAD_SKILL_TOOL_DEFINITION.parameters
+    assert parameters["properties"]["skill"]["enum"] == [skill.id for skill in skills.LIBRARY]
+    assert skills.MENU in research_tools.LOAD_SKILL_TOOL_DEFINITION.description
 
 
-def test_an_empty_catalog_costs_nothing() -> None:
-    """No framing around no content (§15.3)."""
-    assert skills.catalog_message((), description_limit=80) is None
+async def test_a_load_into_a_free_category_activates_the_skill_for_the_report() -> None:
+    active: list[str] = []
+
+    answer = await research_tools.build_skill_tool(active).run({"skill": "harvard"})
+
+    assert active == ["harvard"]
+    assert answer == "Harvard is now active: the report will follow it."
 
 
-def test_the_catalog_is_one_user_message_of_bounded_descriptions() -> None:
-    entries = (_skill("Exam Cram", "x" * 500), _skill("Explain Simply", "Plain words."))
+async def test_a_load_into_a_taken_category_is_refused_and_the_active_skill_stays() -> None:
+    active = ["apa"]
 
-    message = skills.catalog_message(entries, description_limit=10)
+    answer = await research_tools.build_skill_tool(active).run({"skill": "ieee"})
 
-    assert message is not None
-    assert message.role is WireRole.USER
-    assert message.content.splitlines() == [
-        skills.CATALOG_OPEN,
-        "- Exam Cram: " + "x" * 10,
-        "- Explain Simply: Plain word",
-        skills.CATALOG_CLOSE,
-    ]
+    assert active == ["apa"]
+    assert answer.startswith("APA 7 is already active for this category and stays")
+
+
+async def test_loading_the_active_skill_again_says_so_and_changes_nothing() -> None:
+    active = ["mla"]
+
+    answer = await research_tools.build_skill_tool(active).run({"skill": "mla"})
+
+    assert active == ["mla"]
+    assert answer == "MLA 9 is already active."
+
+
+async def test_an_identifier_the_library_does_not_have_changes_nothing() -> None:
+    active: list[str] = []
+
+    answer = await research_tools.build_skill_tool(active).run({"skill": "vancouver"})
+
+    assert active == []
+    assert answer == "No skill has that identifier."
+
+
+def test_a_repeated_load_is_answered_rather_than_treated_as_a_loop() -> None:
+    assert research_tools.build_skill_tool([]).counts_toward_repeat_guard is False

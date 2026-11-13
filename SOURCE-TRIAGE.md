@@ -108,7 +108,7 @@ Pre-screening only. Nothing below was run, installed, tested, benchmarked or imp
 
 ### 6 — MEDIUM — https://github.com/K-Dense-AI/scientific-agent-skills
 - MIT repository; each skill carries its own `license` field in `SKILL.md` and the README states these can differ. Version 2.72.0, 177 skills, Agent Skills standard. The scientific-communication group lists 23 skills including literature review, evidence-traceable scientific writing, peer review, citation management and paper lookup.
-- Eulen need: `eulen/agent/skills.py` serves a platform-provided library described as "a small curated library Aimware ships and maintains" (§15.1); a skill body prefaces only the report-writing call of a scheduled Deep Research run (§12.3).
+- Eulen need: `eulen/services/skills.py` holds Eulen's own skill library — written and owned by Eulen, every plan has all of it (§15, §32.112, founder decision 2026-11-12); in Deep Research a skill prefaces only the report-writing call, never what the run searches for (§12.3).
 - Integration cost: most skills target hosts with shell and Python execution; no code-execution tool was found in `eulen/agent` or `eulen/inference`, and a skill cannot add one (§15.2); bodies need review against `EULEN_VOICE.md`; per-skill licences need reading before use.
 
 ### 7 — MEDIUM — https://github.com/AkariAsai/OpenScholar
@@ -161,7 +161,7 @@ Pre-screening only. Nothing below was run, installed, tested, benchmarked or imp
 
 ### 18 — MEDIUM — https://github.com/langchain-ai/deepagents
 - MIT. PyPI `deepagents` 0.7.29 (2026-10-20), 141 releases; requires `langchain>=1.4.6`, `langchain-anthropic`, `langchain-google-genai`; built on LangGraph. Advertises sub-agents with isolated context, a pluggable filesystem for offloading tool output, context summarization, on-demand skills, persistent memory backends and human approval of tool calls.
-- Benefit: patterns to compare with `eulen/agent/council.py`, `eulen/agent/deep_research.py`, `eulen/agent/toolloop.py` and `eulen/agent/skills.py`. Trade-offs: §11.1 (dependencies, and persistent memory per §4.5.3).
+- Benefit: patterns to compare with `eulen/agent/council.py`, `eulen/agent/deep_research.py`, `eulen/agent/toolloop.py` and `eulen/services/skills.py`. Trade-offs: §11.1 (dependencies, and persistent memory per §4.5.3).
 
 ### 19 — MEDIUM — https://www.open-notebook.ai/
 - Site unreachable from this session (403); unverified. Third-party listings repeat the README (self-hosted NotebookLM alternative, podcasts, REST API, MIT). The elements and trade-offs are those of rank 9.

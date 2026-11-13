@@ -1,11 +1,11 @@
 """`AgentReads` over `agent`'s own tables (B6).
 
 **The interface is declared beneath `chat` (`eulen/chat/agent_reads.py`) and implemented
-here.** The blocks that display agent work — the Dashboard, the recap, the export writer
-and a chat turn's skill catalogue — sit in or beside `agent`'s own layer and may not
-import it. The contract they call lives below them, and the composition root registers
-this implementation into it (`register_agent_reads`): `agent` importing that contract is a
-downward import, which is why the vocabulary is shared and the queries stay here.
+here.** The blocks that display agent work — the Dashboard, the recap and the export
+writer — sit in or beside `agent`'s own layer and may not import it. The contract they call
+lives below them, and the composition root registers this implementation into it
+(`register_agent_reads`): `agent` importing that contract is a downward import, which is why
+the vocabulary is shared and the queries stay here.
 
 **These are the queries those callers used to write.** Each moved out of the module that
 needed the answer (`retention/dashboard.py`, `retention/recap.py`,
@@ -23,17 +23,12 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.subscriptions import Subscription
-from eulen.agent import skills
 from eulen.agent.models import (
     CouncilSession,
     CouncilStage,
     CouncilTake,
     DeepResearchRun,
     ScheduledTask,
-    Skill,
-    SkillPublication,
-    SkillPublicationStatus,
     StudyGroupMember,
     TaskRun,
     TaskRunStatus,
@@ -42,11 +37,9 @@ from eulen.agent.models import (
 from eulen.chat.agent_reads import (
     AgentReads,
     CouncilDeliberation,
-    SkillSuggestion,
     TaskDeadline,
     TaskResult,
 )
-from eulen.inference.wire import Message
 
 __all__ = ["AgentQueries"]
 
@@ -55,81 +48,6 @@ class AgentQueries(AgentReads):
     """`AgentReads` over the caller's session. Stateless: every query runs in the
     transaction the caller already owns, so an answer is read from the snapshot it is
     being rendered beside."""
-
-    async def catalog(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: uuid.UUID,
-        subscription: Subscription,
-        max_entries: int,
-        personal: bool,
-        description_limit: int,
-    ) -> Message | None:
-        """A turn's region-A skill catalogue, or `None` where the student has none (§15.3).
-
-        The selection, the region and the personal filtering are `agent.skills`'; this
-        makes the two calls a turn made directly before B6, in the caller's session.
-        """
-        entries = await skills.catalog_for(
-            session,
-            user_id,
-            subscription=subscription,
-            max_entries=max_entries,
-            personal=personal,
-        )
-        return skills.catalog_message(entries, description_limit=description_limit)
-
-    async def invoke_skill(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: uuid.UUID,
-        skill_id: uuid.UUID,
-        subscription: Subscription,
-        shared: bool,
-    ) -> str:
-        """The one skill body a student explicitly invoked (§15.2).
-
-        Raises `SkillNotInvocableError` where the skill is not theirs to invoke; the check
-        and the body are `agent.skills`'.
-        """
-        return await skills.resolve_invocation(
-            session,
-            user_id=user_id,
-            skill_id=skill_id,
-            subscription=subscription,
-            shared=shared,
-        )
-
-    async def suggested_skill(
-        self, session: AsyncSession, *, user_id: uuid.UUID
-    ) -> SkillSuggestion | None:
-        """The newest listed community skill this student has not already adopted (§15.4).
-
-        `None` where the library is empty or the student has adopted everything in it — a
-        "suggested skill" card with nothing to suggest is a card about nothing, and §17.1's
-        never-fabricate line applies to a widget as much as to the dashboard as a whole.
-        """
-        adopted = (
-            select(Skill.adopted_from_skill_id)
-            .where(Skill.owner_user_id == user_id)
-            .where(Skill.adopted_from_skill_id.is_not(None))
-            .scalar_subquery()
-        )
-        found = await session.execute(
-            select(Skill)
-            .join(SkillPublication, SkillPublication.skill_id == Skill.id)
-            .where(SkillPublication.status == SkillPublicationStatus.LISTED)
-            .where(Skill.owner_user_id != user_id)
-            .where(Skill.id.not_in(adopted))
-            .order_by(Skill.created_at.desc())
-            .limit(1)
-        )
-        skill = found.scalars().first()
-        if skill is None:
-            return None
-        return SkillSuggestion(skill_id=skill.id, name=skill.name, description=skill.description)
 
     async def shared_group_ids(
         self, session: AsyncSession, *, user_id: uuid.UUID

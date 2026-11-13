@@ -52,6 +52,7 @@ import asyncio
 import json
 import sys
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -73,6 +74,7 @@ from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge import passages as passage_blocks
 from eulen.knowledge import retrieval, routing
 from eulen.knowledge.runtime import build_knowledge_runtime
+from eulen.services.skills import Skill
 from tools.evaluation import gold as gold_set
 from tools.evaluation import tier1
 from tools.evaluation.gold import GoldPair, GoldSet
@@ -131,8 +133,13 @@ class RecordingRunner(TurnRunner):
         self._decision = decision
         return grounding
 
-    def assemble(self, prepared: Prepared, grounding: retrieval.Grounding) -> assembly.Assembly:
-        assembled = super().assemble(prepared, grounding)
+    def assemble(
+        self,
+        prepared: Prepared,
+        grounding: retrieval.Grounding,
+        applied: Sequence[Skill] = (),
+    ) -> assembly.Assembly:
+        assembled = super().assemble(prepared, grounding, applied)
         self._assembly = assembled
         return assembled
 

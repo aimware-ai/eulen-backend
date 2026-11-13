@@ -101,10 +101,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/tasks/{task_id}",
         "/v1/tasks/{task_id}/runs",
         "/v1/skills",
-        "/v1/skills/{skill_id}",
-        "/v1/skills/{skill_id}/publish",
-        "/v1/skills/{skill_id}/adopt",
-        "/v1/skills/community",
+        "/v1/skills/match",
         "/v1/study-groups",
         "/v1/study-groups/{group_id}",
         "/v1/study-groups/{group_id}/invites",
@@ -179,7 +176,6 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     for path in (
         "/webhooks/stripe",
         "/internal/v1/admin/institutions",
-        "/internal/v1/agent/skill-publications",
         # Phase 12: §23.4's reconciliation counterpart and §25.4's account export. Neither
         # is product API either — one is Track A's, one is an operator's.
         "/internal/v1/events",
@@ -190,10 +186,9 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     # Mounted, though: each answers its own refusal rather than a `404`. The webhook has
     # no signing secret in this profile, so it is honestly unavailable (§32.44); the
     # administrative endpoints have no signature on the request, so they are refused
-    # (§15.4, §19.6, §23.4, §25.4).
+    # (§19.6, §23.4, §25.4).
     assert client.post("/webhooks/stripe", content=b"{}").status_code == 503
     assert client.post("/internal/v1/admin/institutions", json={}).status_code == 401
-    assert client.get("/internal/v1/agent/skill-publications").status_code == 401
     assert client.get("/internal/v1/events?since=2026-01-01&until=2026-01-02").status_code == 401
     assert client.get("/internal/v1/exports/accounts").status_code == 401
 

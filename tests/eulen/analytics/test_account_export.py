@@ -125,8 +125,6 @@ EXPECTED_TABLES = {
     "deep_research_runs",
     "council_sessions",
     "council_takes",
-    "skills",
-    "skill_publications",
     # What it was charged, and what it was told.
     "credit_ledger",
     "ledger_lines",
@@ -669,7 +667,7 @@ async def test_the_card_reference_and_writer_tables_are_the_subjects_own(
             user_id=owner,
             title=f"{marker} set",
             kind=CardSetKind.FLASHCARDS,
-            created_by=CardSetCreator.SKILL,
+            created_by=CardSetCreator.GENERATED,
         )
         session.add(card_set)
         await session.flush()

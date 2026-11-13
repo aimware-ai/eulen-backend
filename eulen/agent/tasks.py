@@ -31,13 +31,18 @@ changed page's digest: `MONITORING_DIGEST_TEMPLATE`, with the page's address and
 deadline-prep run: the passage block retrieval returned (`knowledge/passages.py`), then
 `DEADLINE_PREP_INSTRUCTION_TEMPLATE` around the student's instruction, then the run's clock line
 and, for a deadline-scheduled task, the deadline between `DEADLINE_OPEN` and `DEADLINE_CLOSE`
-(`_prep_framing`). Either is prefaced by the task's skill body when the task invokes one (§15.2).
+(`_prep_framing`). Either is prefaced by the instructions of the skills the run follows
+(`services.skills.fold`, §15.2) — the task's own and any Eulen picks for a category left free, on
+one selection call (`services.skills.selection_request`) made where a category is free. A
+deadline-prep run's flashcards follow the same skills.
 
 **Token effect:** measured with the request path's own tokenizer (`inference/tokens.py`). The
 digest's fixed text is 88 tokens around an excerpt of at most about 150. The prep run's fixed
 instruction is 45 tokens and its framing 37 without a deadline or 73 with one, beside the
 student's instruction and the passages, which dominate. One call per run that reaches the model,
-charged to the task (§18.9).
+charged to the task (§18.9), plus the selection call where it is made — region A, the instruction
+and 276 tokens of menu, at the internal level — and each followed skill's body (468 to 550
+tokens).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and
 everything here is one trailing user message, so the prefix is read from cache (§9.4, §32.32).
@@ -47,7 +52,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -70,7 +75,7 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import deep_research, monitoring, runs, scheduling, skills
+from eulen.agent import deep_research, monitoring, runs, scheduling
 from eulen.agent.jobs import RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     ScheduledTask,
@@ -101,9 +106,11 @@ from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
+from eulen.services import skills as skill_library
 from eulen.services.labels import label
 from eulen.services.models import NotificationCategory
 from eulen.services.notifications import Notifier
+from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +280,7 @@ async def create(
     deadline_at: datetime | None,
     prepare_before_minutes: int,
     monitoring_target_url: str | None,
-    skill_id: uuid.UUID | None,
+    skills: Sequence[Skill] = (),
     max_active: int,
     now: datetime | None = None,
 ) -> ScheduledTask:
@@ -399,7 +406,7 @@ async def create(
         thread_id=thread_id,
         kind=kind,
         instruction=instruction,
-        skill_id=skill_id,
+        skills=skill_library.identifiers(skills),
         schedule_kind=schedule_kind,
         rrule=rrule,
         timezone=timezone_name,
@@ -565,9 +572,16 @@ class TaskCardSets[Draft](Protocol):
         ...
 
     async def generate(
-        self, turn: MeteredTurn, *, source_text: str, count: int, language: Language
+        self,
+        turn: MeteredTurn,
+        *,
+        source_text: str,
+        count: int,
+        language: Language,
+        skills: Sequence[Skill] = (),
     ) -> Draft:
-        """`count` flashcards from `source_text`, on the run's own metered `turn`."""
+        """`count` flashcards from `source_text`, on the run's own metered `turn`, following
+        `skills` — the run's own, already chosen (§15.6)."""
         ...
 
     async def store(
@@ -578,8 +592,10 @@ class TaskCardSets[Draft](Protocol):
         task_id: uuid.UUID,
         run_id: uuid.UUID,
         generated: Draft,
+        skills: Sequence[str] = (),
     ) -> None:
-        """Write `generated`, tagged with the task and keyed on the run."""
+        """Write `generated`, tagged with the task, keyed on the run, and recording the skills
+        it followed."""
         ...
 
 
@@ -709,11 +725,8 @@ async def run_scheduled_task(
         if thread_id is not None:
             thread = await session.get(Thread, thread_id)
             shared = thread is not None and thread.shared_thread_id is not None
-        skill_body = (
-            await _skill_body(session, task, task.skill_id, subscription)
-            if task.skill_id is not None
-            else None
-        )
+        # Read back leniently: a skill Eulen has since retired is skipped, never the run (§15.6).
+        chosen = skill_library.recall(task.skills)
 
     if checkpoint.done:
         logger.info(
@@ -772,7 +785,8 @@ async def run_scheduled_task(
                     author=user.id,
                     language=language,
                     subscription=subscription,
-                    skill_body=skill_body,
+                    instruction=instruction,
+                    chosen=chosen,
                     shared=shared,
                 )
             elif kind is TaskKind.DEADLINE_PREP:
@@ -787,7 +801,7 @@ async def run_scheduled_task(
                     timezone_name=timezone_name,
                     language=language,
                     subscription=subscription,
-                    skill_body=skill_body,
+                    chosen=chosen,
                     university_id=university_id,
                     major_id=major_id,
                     shared=shared,
@@ -799,7 +813,7 @@ async def run_scheduled_task(
                     task_id=task_id,
                     thread_id=thread_id,
                     instruction=instruction,
-                    skill_body=skill_body,
+                    chosen=chosen,
                     label=label(instruction),
                     user=user,
                     subscription=subscription,
@@ -867,38 +881,51 @@ async def run_scheduled_task(
     return "ok"
 
 
-async def _skill_body(
-    session: AsyncSession, task: ScheduledTask, skill_id: uuid.UUID, subscription: Subscription
-) -> str | None:
-    """The body of the skill this task was created with, if it may still be invoked.
-
-    Resolved through `skills.resolve_invocation`, the same gate a chat turn's invocation
-    passes (§15.2): active, the owner's own or a platform skill, and not dormant on the
-    owner's current tier (§15.5). A skill the student has since switched off is not
-    applied, and the task runs on its own instruction exactly as one created without a
-    skill does — the student's switching it off is the instruction to stop using it.
-    """
-    try:
-        return await skills.resolve_invocation(
-            session, user_id=task.user_id, skill_id=skill_id, subscription=subscription
-        )
-    except skills.SkillNotInvocableError:
-        logger.info(
-            "A task's skill is no longer invocable; running on the instruction alone",
-            extra={"scheduled_task_id": str(task.id)},
-        )
-        return None
+def _selection(
+    collaborators: TaskCollaborators, instruction: str, language: Language
+) -> InferenceRequest:
+    """A run's skill selection: region A and the task's standing instruction (§15.6)."""
+    return skill_library.selection_request(
+        language=language,
+        content=instruction,
+        levels=collaborators.client.levels,
+        output_bound=collaborators.settings.inference_max_output_tokens_router,
+    )
 
 
-def _with_skill(skill_body: str | None, text: str) -> str:
-    """`text` as the model reads it with the task's skill invoked (§15.2).
+def _selection_hold(
+    collaborators: TaskCollaborators,
+    chosen: Sequence[Skill],
+    instruction: str,
+    language: Language,
+) -> Decimal:
+    """What a run's selection call is predicted to cost, or nothing where none will be made."""
+    if not skill_library.selectable(chosen):
+        return Decimal(0)
+    return request_prediction(
+        collaborators.credits,
+        collaborators.client,
+        _selection(collaborators, instruction, language),
+        datetime.now(UTC),
+    )
 
-    Exactly `eulen/chat/turn.py`'s folding: the skill's body prefaces the student's own
-    words as ordinary user-role content — no new message, no region of its own, nothing
-    tool selection could see — which is what "architecturally identical to the student
-    typing it" means taken literally.
-    """
-    return f"{skill_body}\n\n{text}" if skill_body else text
+
+async def _applied(
+    collaborators: TaskCollaborators,
+    turn: MeteredTurn,
+    chosen: Sequence[Skill],
+    *,
+    instruction: str,
+    language: Language,
+) -> tuple[Skill, ...]:
+    """The skills one run follows: the task's own, then Eulen's pick for any category still free,
+    chosen on the run's own turn and charged to it (§15.6, §18.6). Chosen per run, as a chat turn
+    chooses per message — the instruction is the student's standing request, and what it calls
+    for is judged each time it is acted on."""
+    if not skill_library.selectable(chosen):
+        return tuple(chosen)
+    picked = await skill_library.select(turn, _selection(collaborators, instruction, language))
+    return skill_library.combine(chosen, skill_library.identifiers(picked))
 
 
 @dataclass(frozen=True, slots=True)
@@ -987,7 +1014,8 @@ async def _run_monitoring(
     author: uuid.UUID,
     language: Language,
     subscription: Subscription,
-    skill_body: str | None,
+    instruction: str,
+    chosen: Sequence[Skill],
     shared: bool,
 ) -> _RunOutcome:
     """One check, charged exactly when it completed and its result reached the student.
@@ -1116,14 +1144,17 @@ async def _run_monitoring(
     # A change is put in front of the student before anything is charged, and the digest that
     # phrases it is charged on the check's own action, topped up by its bound — so a check is
     # one action, settled once, and a failure anywhere before that releases the whole of it.
-    request = _digest_request(
+    # Held at the most skill text the digest could follow, with the selection that would choose
+    # it; the digest itself is written with the skills actually chosen.
+    held_request = _digest_request(
         url=url,
         excerpt=result.excerpt or "",
         language=language,
-        skill_body=skill_body,
+        skills=skill_library.worst_case(chosen),
         levels=collaborators.client.levels,
     )
     turn: MeteredTurn | None = None
+    applied: tuple[Skill, ...] = tuple(chosen)
     text: str | None = None
     message_id: str | None = None
     try:
@@ -1133,8 +1164,12 @@ async def _run_monitoring(
             amount=hold_credits(
                 usd_of(
                     request_prediction(
-                        collaborators.credits, collaborators.client, request, datetime.now(UTC)
+                        collaborators.credits,
+                        collaborators.client,
+                        held_request,
+                        datetime.now(UTC),
                     )
+                    + _selection_hold(collaborators, chosen, instruction, language)
                 )
             ),
             # The digest is this check's one extra step, so a check re-run for any reason
@@ -1144,7 +1179,19 @@ async def _run_monitoring(
         )
         if extended is not None:
             turn = _turn(collaborators, subscription, extended)
-            text = await _phrase(turn, request)
+            applied = await _applied(
+                collaborators, turn, chosen, instruction=instruction, language=language
+            )
+            text = await _phrase(
+                turn,
+                _digest_request(
+                    url=url,
+                    excerpt=result.excerpt or "",
+                    language=language,
+                    skills=applied,
+                    levels=collaborators.client.levels,
+                ),
+            )
         if text and thread_id is not None:
             async with collaborators.database.session() as session:
                 # Delivered, not extended: a thread shared since the task was created must not
@@ -1157,6 +1204,7 @@ async def _run_monitoring(
                     content=text,
                     title=None,
                     private=shared,
+                    skills=skill_library.identifiers(applied),
                 )
                 message_id = str(message.id)
     except BaseException:
@@ -1183,15 +1231,21 @@ async def _run_monitoring(
 
 
 def _digest_request(
-    *, url: str, excerpt: str, language: Language, skill_body: str | None, levels: ReasoningLevels
+    *,
+    url: str,
+    excerpt: str,
+    language: Language,
+    skills: Sequence[Skill],
+    levels: ReasoningLevels,
 ) -> InferenceRequest:
-    """The one short model call that turns a raw excerpt into §16.4's monitoring digest."""
+    """The one short model call that turns a raw excerpt into §16.4's monitoring digest, behind
+    the instructions of the skills it follows."""
     return InferenceRequest(
         messages=(
             region_a(language),
             WireMessage.user(
-                _with_skill(
-                    skill_body,
+                skill_library.fold(
+                    skills,
                     MONITORING_DIGEST_TEMPLATE.format(
                         url=url,
                         excerpt=passages.defang(excerpt),
@@ -1234,7 +1288,7 @@ async def _run_deadline_prep(
     timezone_name: str,
     language: Language,
     subscription: Subscription,
-    skill_body: str | None,
+    chosen: Sequence[Skill],
     university_id: uuid.UUID | None,
     major_id: uuid.UUID | None,
     shared: bool,
@@ -1249,18 +1303,17 @@ async def _run_deadline_prep(
     (§21.3, `_prep_framing`).
     """
     knowledge = collaborators.knowledge
-    prompt = _with_skill(
-        skill_body,
-        "\n\n".join(
-            (
-                DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction),
-                _prep_framing(at=now(), deadline_at=deadline_at, timezone_name=timezone_name),
-            )
-        ),
+    framed = "\n\n".join(
+        (
+            DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction),
+            _prep_framing(at=now(), deadline_at=deadline_at, timezone_name=timezone_name),
+        )
     )
     # Held before retrieval, so what the retrieval rungs spend is charged to this task too
     # (§18.9). The prompt is not assembled yet, so it is bounded by what it can at most
-    # contain: the instruction and the passage block at its most.
+    # contain: the instruction with the most skill text it could follow, and the passage block
+    # at its most — and the selection call that would choose those skills, where one is made.
+    held_prompt = skill_library.fold(skill_library.worst_case(chosen), framed)
     admission = await _hold(
         collaborators,
         subscription,
@@ -1271,7 +1324,7 @@ async def _run_deadline_prep(
             input_tokens=input_bound(
                 count_messages(
                     serialise(
-                        (region_a(language), WireMessage.user(prompt)),
+                        (region_a(language), WireMessage.user(held_prompt)),
                         attachment_byte_budget=(
                             collaborators.settings.inference_attachment_byte_budget
                         ),
@@ -1289,7 +1342,8 @@ async def _run_deadline_prep(
                 collaborators.client.levels,
             ),
             at=datetime.now(UTC),
-        ),
+        )
+        + _selection_hold(collaborators, chosen, instruction, language),
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -1299,10 +1353,15 @@ async def _run_deadline_prep(
     failed = False
     failure_reason: str | None = None
     result_ref: str | None = None
+    applied: tuple[Skill, ...] = tuple(chosen)
     # The increment reaches the thread before anything is charged, and a failure anywhere
     # before that releases the hold rather than stranding it: a student is charged for an
     # increment they were given, never for one that was lost between the model and the thread.
     try:
+        applied = await _applied(
+            collaborators, turn, chosen, instruction=instruction, language=language
+        )
+        prompt = skill_library.fold(applied, framed)
         vector: tuple[float, ...] | None = None
         model = collaborators.credits.settings.embedding_model
         if collaborators.embed is not None and (
@@ -1380,6 +1439,7 @@ async def _run_deadline_prep(
                     content=text,
                     title=None,
                     private=shared,
+                    skills=skill_library.identifiers(applied),
                 )
                 result_ref = str(message.id)
 
@@ -1392,6 +1452,7 @@ async def _run_deadline_prep(
                 author=author,
                 source=body,
                 language=language,
+                skills=applied,
             )
     except BaseException:
         await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=True)
@@ -1431,8 +1492,10 @@ async def _store_cards(
     author: uuid.UUID,
     source: str,
     language: Language,
+    skills: Sequence[Skill] = (),
 ) -> None:
-    """Store the flashcards a deadline-prep run also produced (§16.3, §14).
+    """Store the flashcards a deadline-prep run also produced (§16.3, §14), following the skills
+    the run follows (§15.6).
 
     **A second structured call, on the run's own hold.** The task has already made the call
     that wrote its increment and holds the reservation for it; this runs on the same `turn`, so
@@ -1468,14 +1531,19 @@ async def _store_cards(
         return
     try:
         generated = await sets.generate(
-            turn, source_text=source, count=CARD_COUNT, language=language
+            turn, source_text=source, count=CARD_COUNT, language=language, skills=skills
         )
     except Exception:
         logger.warning("Deadline-prep cards could not be generated", exc_info=True)
         return
     async with collaborators.database.session() as session:
         await sets.store(
-            session, owner_user_id=author, task_id=task_id, run_id=run_id, generated=generated
+            session,
+            owner_user_id=author,
+            task_id=task_id,
+            run_id=run_id,
+            generated=generated,
+            skills=skill_library.identifiers(skills),
         )
 
 
@@ -1579,7 +1647,7 @@ async def _run_parallel_research(
     task_id: uuid.UUID,
     thread_id: uuid.UUID | None,
     instruction: str,
-    skill_body: str | None,
+    chosen: Sequence[Skill],
     label: str,
     user: User,
     subscription: Subscription,
@@ -1618,7 +1686,7 @@ async def _run_parallel_research(
                 client=collaborators.client,
                 settings=collaborators.settings,
                 origin={"task_id": str(task_id), "task_run_id": str(run_id), "label": label},
-                skill_body=skill_body,
+                skills=chosen,
             )
             research_id = research.id
             await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)

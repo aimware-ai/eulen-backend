@@ -29,6 +29,7 @@ from eulen.knowledge import routing
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.routing import Router, RoutingDecision
 from eulen.knowledge.sources import SourceKind
+from eulen.services import skills
 from tests.eulen.inference.conftest import LEVELS
 
 REGISTERED = (SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL, SourceKind.ACADEMIC)
@@ -377,3 +378,61 @@ async def test_the_classification_is_sent_with_the_routers_own_output_bound() ->
 
     (request,) = turn.requests
     assert request.max_output_tokens == 4_096
+
+
+# ------------------------------------------------------------------- the skill choice ---
+
+
+def test_the_instruction_offers_every_skill_after_what_retrieval_needs() -> None:
+    """The turn picks its skills on the call it already makes (§15.6, §32.112)."""
+    asked = routing.instruction(REGISTERED, escalation=False)
+
+    assert asked.index(routing.ROUTING_INSTRUCTION) < asked.index(skills.MENU)
+    assert asked.endswith(skills.selection_clause())
+    assert routing.SKILL_LEAD in asked
+
+
+def test_the_previous_answers_skills_are_named_in_the_instruction_and_the_key() -> None:
+    apa = (skills.get("apa"),)
+
+    assert skills.selection_clause(apa) in routing.instruction(
+        REGISTERED, escalation=False, previous=apa
+    )
+    assert routing.cache_key("t", "more", registered=frozenset(REGISTERED)) != routing.cache_key(
+        "t", "more", registered=frozenset(REGISTERED), previous=apa
+    )
+
+
+async def test_skills_the_model_names_are_read_against_the_library() -> None:
+    """An invented identifier is dropped, a second pick in a category is dropped, and neither
+    fails the classification the turn's retrieval rides on."""
+    decision = await classify(
+        _router(_Cache()),
+        _Turn(RoutingDecision(skills=["Vancouver", "IEEE", "apa"])),
+        ENGLISH_QUESTION,
+    )
+
+    assert decision.skills == ["ieee"]
+
+
+async def test_the_previous_answers_skills_reach_the_classifier() -> None:
+    turn = _Turn(RoutingDecision())
+
+    await _router(_Cache()).classify(
+        turn,  # type: ignore[arg-type]
+        replay=(),
+        registered=REGISTERED,
+        escalation=False,
+        thread_id="thread",
+        content=ENGLISH_QUESTION,
+        previous_skills=(skills.get("harvard"),),
+    )
+
+    (request,) = turn.requests
+    assert "previous answer followed harvard" in request.messages[-1].content
+
+
+async def test_a_classifier_that_is_down_picks_no_skill() -> None:
+    decision = await classify(_router(_Cache()), _Turn(None), ENGLISH_QUESTION)
+
+    assert decision.skills == []

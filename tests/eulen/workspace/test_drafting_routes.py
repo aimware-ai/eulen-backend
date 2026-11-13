@@ -34,6 +34,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.services import skills as skill_library
 from eulen.workspace.models import DocumentEditRequest, EditRequestStatus
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
@@ -89,10 +90,13 @@ async def _draft(
     target: dict[str, Any] | None = None,
     key: str | None = None,
     token: str = TOKEN,
+    skills: list[str] | None = None,
 ) -> httpx2.Response:
     body: dict[str, Any] = {"instruction": instruction}
     if target is not None:
         body["target"] = target
+    if skills is not None:
+        body["skills"] = skills
     headers = bearer(token)
     if key is not None:
         headers["Idempotency-Key"] = key
@@ -490,3 +494,75 @@ async def test_another_students_document_is_not_draftable(
 
     assert refused.status_code == status.HTTP_404_NOT_FOUND
     assert answering.bodies(PURPOSE) == []
+
+
+# ------------------------------------------------------------------------------ skills ---
+
+SELECTION = "skill_selection"
+
+
+async def test_a_draft_follows_the_students_skill_and_records_what_was_asked_and_applied(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """The skill's instruction precedes the draft request as though the student had typed it
+    (§15.2), with the only category filled nothing is selected, and the request row records the
+    choice beside the instruction (§15.7)."""
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    drafted = await _draft(api, document_id, key="edit-1", skills=["apa"])
+
+    assert drafted.status_code == status.HTTP_200_OK, drafted.text
+    [body] = answering.bodies(PURPOSE)
+    assert body["messages"][-1]["content"].startswith(skill_library.get("apa").body)
+    assert answering.bodies(SELECTION) == []
+    [recorded] = await _requests(workspace, student)
+    assert (recorded.skills, recorded.applied_skills) == (["apa"], ["apa"])
+
+
+async def test_a_draft_with_a_free_category_lets_eulen_pick_from_the_instruction(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    document_id = await _create(api)
+    answering.say(SELECTION, answer(json.dumps({"skills": ["harvard"]})))
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    drafted = await _draft(
+        api, document_id, instruction="Add references in Harvard style.", key="edit-1"
+    )
+
+    assert drafted.status_code == status.HTTP_200_OK, drafted.text
+    [selection] = answering.bodies(SELECTION)
+    assert "Harvard style" in json.dumps(selection["messages"])
+    [body] = answering.bodies(PURPOSE)
+    assert body["messages"][-1]["content"].startswith(skill_library.get("harvard").body)
+    [recorded] = await _requests(workspace, student)
+    assert (recorded.skills, recorded.applied_skills) == ([], ["harvard"])
+    [entry] = await _actions(workspace, student)
+    # The selection is the draft's own call, charged with it (§18.6).
+    assert sorted(line.purpose for line in await _lines(workspace, entry.reservation_id)) == [
+        PURPOSE,
+        SELECTION,
+    ]
+
+
+async def test_a_draft_naming_two_citation_styles_is_refused_before_anything_is_asked(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    document_id = await _create(api)
+
+    refused = await _draft(api, document_id, key="edit-1", skills=["apa", "ieee"])
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert refused.json()["error"]["code"] == "skill_conflict"
+    assert answering.requests == []
+    assert await _requests(workspace, student) == []

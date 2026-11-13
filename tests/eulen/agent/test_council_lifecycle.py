@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import select
 
 from config.base import AppSettings
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
 from eulen.accounts.models import User
 from eulen.agent import council
@@ -24,12 +25,14 @@ from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, Coun
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
+from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.eulen.agent.harness import Fail, Say, World, build_world
 
 TAKE = "council_take"
 REVIEW = "council_review"
 SYNTHESIS = "council_synthesis"
+SELECTION = Purpose.SKILL_SELECTION.value
 QUESTION = "Is dark matter a particle?"
 
 
@@ -52,7 +55,7 @@ def _collaborators(world: World) -> council.RunCollaborators:
     )
 
 
-async def _start(world: World) -> uuid.UUID:
+async def _start(world: World, *, skills: tuple[str, ...] = ()) -> uuid.UUID:
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
         assert user is not None
@@ -63,6 +66,7 @@ async def _start(world: World) -> uuid.UUID:
             question=QUESTION,
             credit_service=world.credits,
             client=world.client,  # type: ignore[arg-type]
+            skills=skill_library.checked(skills),
         )
         return row.id
 
@@ -143,7 +147,10 @@ async def test_a_session_completes_stores_every_call_in_order_and_notifies_once(
         assert sum(f"take {i}" in text for i in range(count)) == count - 1
     lines = await _lines(world, row)
     entry = await _entry(world, row)
-    assert len(lines) == 2 * count + 1
+    # Every take, every review, the synthesis — and the one skill selection made before the
+    # first take, because the student left the citation-style category free (§15.6).
+    assert len(lines) == 2 * count + 2
+    assert len(world.client.calls(SELECTION)) == 1
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == sum(line.credits for line in lines)
     assert [raised["category"] for raised in world.notifier.raised] == [
@@ -247,12 +254,12 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     assert [(t.stage, t.content) for t in await _takes(world, session_id)] == [
         (CouncilStage.TAKE, "take 0")
     ]
-    assert len(await _lines(world, row)) == 1
+    assert len(await _lines(world, row)) == 2  # the selection, then the one stored take
     assert row.status is CouncilStatus.RUNNING and row.lease_token is None
     # Give the cancelled calls the time they would have needed (0.2 s after the failure):
     # nothing more appears.
     await asyncio.sleep(0.6)
-    assert len(await _lines(world, row)) == 1
+    assert len(await _lines(world, row)) == 2  # the selection, then the one stored take
 
 
 async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World) -> None:
@@ -554,3 +561,74 @@ async def test_a_session_whose_stream_and_push_are_down_still_completes_and_is_r
         )
         [notice] = found.scalars().all()
     assert notice.category is NotificationCategory.COUNCIL_READY
+
+
+# ------------------------------------------------------------------------------ skills ---
+
+
+def _questions(world: World) -> list[str]:
+    """The shared question every take, review and synthesis was sent — the last message before
+    each call's own trailing one."""
+    return [
+        request.messages[-2].content
+        for purpose in (TAKE, REVIEW, SYNTHESIS)
+        for request in world.client.calls(purpose)
+    ]
+
+
+async def test_a_students_skill_shapes_every_call_and_leaves_nothing_to_select(
+    world: World,
+) -> None:
+    """A skill the student chose is folded into the question every call rereads (§15.2), and with
+    the only category filled there is nothing for a selection call to add, so none is made."""
+    _script(world)
+    session_id = await _start(world, skills=("apa",))
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    assert world.client.calls(SELECTION) == []
+    folded = skill_library.fold((skill_library.get("apa"),), QUESTION)
+    questions = _questions(world)
+    assert questions and all(question == folded for question in questions)
+    row = await _row(world, session_id)
+    assert row.skills == ["apa"]
+    assert row.applied_skills == ["apa"]
+
+
+async def test_eulens_pick_for_a_free_category_is_made_once_and_kept_across_a_resume(
+    world: World,
+) -> None:
+    """The selection runs before the first take and is stored, so a session that fails part-way
+    and is resumed follows the skill its first takes followed — and pays for the choice once."""
+    count = world.settings.council_panelist_count
+    world.client.say(SELECTION, Say('{"skills": ["harvard"]}'))
+    world.client.say(TAKE, Say("take 0"), Fail(), *(Say(f"take {i}") for i in range(2, count)))
+    world.client.say(REVIEW, Say("a review"))
+    world.client.say(SYNTHESIS, Say("The considered answer."))
+    session_id = await _start(world)
+
+    with pytest.raises(ProviderError):
+        await council.execute(session_id, _collaborators(world), final_attempt=False)
+    assert (await _row(world, session_id)).applied_skills == ["harvard"]
+
+    outcome = await council.execute(session_id, _collaborators(world), final_attempt=False)
+
+    assert outcome.status == "completed"
+    assert len(world.client.calls(SELECTION)) == 1
+    body = skill_library.get("harvard").body
+    assert all(question.startswith(body) for question in _questions(world))
+
+
+async def test_a_selection_the_provider_cannot_answer_leaves_the_session_to_run_without_one(
+    world: World,
+) -> None:
+    _script(world)
+    world.client.say(SELECTION, Fail())
+    session_id = await _start(world)
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    assert (await _row(world, session_id)).applied_skills == []
+    assert all(question == QUESTION for question in _questions(world))

@@ -271,6 +271,78 @@ class TestBareMarkers:
         assert '"a quote"' in citations.strip_all(answer)
 
 
+class TestReferenceLabels:
+    """A numbered reference list keeps the numbers it can prove (founder decision 2026-11-13,
+    §32.112): a label survives where it starts its line, a verified quotation carries its number,
+    and the line names that passage's title. Anything less is a bare marker and goes."""
+
+    QUOTED = 'Mitosis "separates the chromosomes in its nucleus" [1].'
+
+    def test_a_proved_label_stays_and_the_style_may_recase_the_title(self) -> None:
+        answer = f'{self.QUOTED}\n\nReferences\n[1] "Introduction to cell biology," p. 41.'
+
+        assert citations.strip_bare(answer, [passage()]) == answer
+
+    def test_a_label_no_quotation_carries_goes(self) -> None:
+        other = Passage(
+            chunk_id=uuid.uuid4(),
+            document_id=uuid.uuid4(),
+            document_title="Genetics Today",
+            text="Genes are inherited.",
+            disclosure="web page",
+            score=0.5,
+        )
+        answer = f"{self.QUOTED}\n[1] Introduction to Cell Biology.\n[2] Genetics Today."
+
+        assert citations.strip_bare(answer, [passage(), other]) == (
+            f"{self.QUOTED}\n[1] Introduction to Cell Biology.\n Genetics Today."
+        )
+
+    def test_a_line_that_does_not_name_the_passage_keeps_no_number(self) -> None:
+        """A paragraph that opens with a number is a claim, not that passage's entry."""
+        answer = f"{self.QUOTED}\n[1] Cells then rest before dividing again."
+
+        assert citations.strip_bare(answer, [passage()]) == (
+            f"{self.QUOTED}\n Cells then rest before dividing again."
+        )
+
+    def test_a_number_inside_a_sentence_goes_even_beside_the_title(self) -> None:
+        answer = f"{self.QUOTED} See [1] Introduction to Cell Biology."
+
+        assert citations.strip_bare(answer, [passage()]) == (
+            f"{self.QUOTED} See Introduction to Cell Biology."
+        )
+
+    def test_without_the_material_no_label_survives(self) -> None:
+        """`strip_all` passes none, so an answer released uncited carries no number at all."""
+        answer = f"{self.QUOTED}\n[1] Introduction to Cell Biology."
+
+        assert citations.strip_bare(answer) == f"{self.QUOTED}\n Introduction to Cell Biology."
+        assert "[" not in citations.strip_all(answer)
+
+    def test_an_arabic_entry_keeps_its_label(self) -> None:
+        arabic = Passage(
+            chunk_id=CHUNK_ID,
+            document_id=uuid.uuid4(),
+            document_title="مقدمة في علم الخلية",
+            text=ARABIC_BODY,
+            disclosure="مادة المقرر",
+            score=1.0,
+        )
+        answer = "«تفصل بها الخلية الكروموسومات» [1].\nالمراجع\n[1] «مقدمة في علم الخلية»."
+
+        assert citations.strip_bare(answer, [arabic]) == answer
+
+    def test_an_entry_ending_in_a_quoted_title_does_not_cite_the_next_entry(self) -> None:
+        """Read across the line break, `"...cell biology."` and the next line's `[2]` would be a
+        quotation cited to passage 2: a failed check, and in the end an uncited answer."""
+        answer = '[1] "Introduction to cell biology."\n[2] "Genetics today."'
+
+        assert citations.extract(answer) == ()
+        assert citations.extract('"the exact words"\n[2]') == ()
+        assert citations.extract('"the exact words" \t[2]')[0].index == 2
+
+
 def test_an_answer_with_no_citations_passes() -> None:
     """Not a loophole: §10.12's terminal degradation *is* an explicitly uncited answer, so
     treating "no citations" as a failure would make the fallback unreachable."""

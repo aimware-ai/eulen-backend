@@ -104,20 +104,6 @@ class MonitoringCard:
 
 
 @dataclass(frozen=True, slots=True)
-class SkillCard:
-    """One community skill this student has not adopted (§15.4, §17.1).
-
-    A real published row, never a generated recommendation. §17.1 calls the widget
-    "suggested skill"; the honest suggestion available without inventing a
-    recommendation model is the newest listed skill the student does not already have.
-    """
-
-    skill_id: uuid.UUID
-    name: str
-    description: str
-
-
-@dataclass(frozen=True, slots=True)
 class Dashboard:
     """§17.1's payload, assembled for one student at one instant.
 
@@ -139,7 +125,6 @@ class Dashboard:
 
     recent_threads: tuple[ThreadCard, ...]
     latest_recap: Recap | None
-    suggested_skill: SkillCard | None
     upcoming_deadlines: tuple[DeadlineCard, ...] = ()
     """Max only (§17.1). Empty on Plus, because Plus has no agent tasks."""
 
@@ -175,7 +160,6 @@ async def build(
         usage=await metering.usage(session, subscription, now),
         recent_threads=await _recent_threads(session, user.id),
         latest_recap=await recaps.latest(session, user.id),
-        suggested_skill=await _suggested_skill(session, user.id),
         # §17.1's two Max-only widgets. Not queried at all on Plus rather than queried
         # and discarded: a Plus student has no agent tasks (§10.2's matrix), so both
         # queries would be two round trips guaranteed to return nothing.
@@ -264,24 +248,6 @@ async def _monitoring(
     )
 
 
-async def _suggested_skill(session: AsyncSession, user_id: uuid.UUID) -> SkillCard | None:
-    """The newest listed community skill this student has not already adopted (§15.4).
-
-    `None` where the library is empty or the student has adopted everything in it — a
-    "suggested skill" card with nothing to suggest is a card about nothing, and §17.1's
-    never-fabricate line applies to a widget as much as to the dashboard as a whole.
-
-    The query lives in `agent.queries` (B6), beside the skills tables it reads; this is
-    the card shape.
-    """
-    suggested = await agent_reads().suggested_skill(session, user_id=user_id)
-    if suggested is None:
-        return None
-    return SkillCard(
-        skill_id=suggested.skill_id, name=suggested.name, description=suggested.description
-    )
-
-
 async def recap_weeks(session: AsyncSession, user_id: uuid.UUID) -> Sequence[date]:
     """Which weeks this student already has a recap for.
 
@@ -304,7 +270,6 @@ __all__ = [
     "Dashboard",
     "DeadlineCard",
     "MonitoringCard",
-    "SkillCard",
     "ThreadCard",
     "build",
     "now",

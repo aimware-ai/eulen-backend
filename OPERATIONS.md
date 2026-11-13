@@ -693,7 +693,6 @@ presented — those rows say so.
 | `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
 | `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
-| `SKILL_REVIEW_API_SECRET` | `api` | Change and redeploy | The community-skill review surface (§15.4) refuses until reviewers have the new value; unset, it is unavailable. Deliberately not `ADMIN_API_SECRET`: rotating one leaves the other working |
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Rotate in Resend, redeploy | Notification email is skipped; **the durable row still exists** (§17.4) |
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
@@ -1360,11 +1359,14 @@ High / Max at DeepSeek's peak price, with a post-turn retention of 3. Holding ou
 turn, 2.78% of 432 turns went over their hold, at every level
 (`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
 
-**Its re-measurement for `eulen/agent/tasks.py` is deferred by founder decision (2026-11-11).** That
-module changed to file a monitoring check's unanswered scrape as Eulen's estimate, which moves
-nothing a model receives, and a full re-measurement would have cost about $2.02 of DeepSeek, past
-the $8 cap (architecture §32.110). `eval/economics/holds/deferred_remeasurement.json` names exactly
-that staleness; the next authorized measurement replaces the record and the file is deleted.
+**Its re-measurement is deferred by two founder decisions.** On 2026-11-11 for
+`eulen/agent/tasks.py`, which changed to file a monitoring check's unanswered scrape as Eulen's
+estimate and moves nothing a model receives (architecture §32.110); and on 2026-11-13 for the
+skills redesign's ten further modules, which do change what a turn sends (architecture §32.112).
+A full re-measurement costs about $2.02 of DeepSeek off-peak. Until it runs, every hold adds the
+longest skill instruction a request could still pick and the selection call's own prediction.
+`eval/economics/holds/deferred_remeasurement.json` names exactly those eleven modules; the next
+authorized measurement replaces the record and the file is deleted.
 
 **The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
 216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.

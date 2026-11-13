@@ -100,9 +100,12 @@ what it writes back. `retrieval_top_k` decides how many passages arrive; the chu
 decide how large each is; `inference_attachment_byte_budget` how much of an upload; the
 context budget and the output caps how far a turn may go. What is *deliberately absent* is the
 rest of the surface — credentials, endpoints, rate limits, queue depths, the calibration of
-actions whose hold is a hard bound rather than a measurement (`deep_research_*`, `skill_*`) —
-because a change to those cannot move a measured turn's token shape, and a fingerprint that
-fired on them would be turned off.
+actions whose hold is a hard bound rather than a measurement (`deep_research_*`) — because a
+change to those cannot move a measured turn's token shape, and a fingerprint that fired on them
+would be turned off. **Skills are absent because they are not settings**: Eulen's library is
+model-visible code (`services/skills.py`), so a change to a skill's text, the menu or the selection
+call changes the bytes a turn sends through the hold record's module fingerprint
+(`[tool.eulen.model_experience].paths`), not through this list.
 
 `divergences` and the pricing suite both read this list; the latter asserts every name still
 exists on `AppSettings`, so a rename fails the build instead of quietly dropping a field out

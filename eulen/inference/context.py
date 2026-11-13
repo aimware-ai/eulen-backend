@@ -30,7 +30,7 @@ principle — putting per-turn-varying content before shared content invalidates
 — and it applies at every boundary, not only at the system prompt's.
 
 The stable part is longer than it first looks. Region A is byte-identical for a given
-student; so is the skill catalog; **and so is the history**, because it is append-only:
+student, **and so is the history**, because it is append-only:
 turn k+1's history is turn k's with two messages added, which is exactly the shape a
 prefix cache rewards. The student-knowledge snapshot is *not* among them — it carries
 §11.5's per-message ranking, so on a student with a memory it changes whenever they say
@@ -40,8 +40,8 @@ anything (§32.93).
 student-knowledge snapshot and the turn's own instant change from turn to turn, so both
 sit **after the history**, in front of the retrieved passages. The retrieved-passage block
 changes on every grounded turn and goes **last**, immediately before the question it was
-retrieved to answer. Everything byte-stable — region A, the catalog, the append-only
-history — stays in front of all three.
+retrieved to answer. Everything byte-stable — region A and the append-only history — stays
+in front of all three.
 
 That placement was measured rather than reasoned into. With the passages emitted before the
 history, a grounded turn invalidated the entire conversation behind them: grounded turns
@@ -606,7 +606,6 @@ def assemble(
     summary: str | None = None,
     grounding: GroundingFn | None = None,
     passage_count: int = 0,
-    catalog: Message | None = None,
     situation: Situation | None = None,
     moment: Moment | None = None,
 ) -> Assembly:
@@ -615,21 +614,22 @@ def assemble(
     The order below is the priority table, executed:
 
     1. **Region A and the current turn** are reserved together and neither is ever
-       dropped, so if they do not fit there is no assembly to attempt.
-    2. **The skill catalog** (§8.2, §15.3), reserved immediately after — see below.
-    3. **The profile** (priority 3) is reserved next. It is never dropped and it is small
+       dropped, so if they do not fit there is no assembly to attempt. The current turn carries
+       the skills this answer follows, folded ahead of the student's words (§15.2), so they are
+       never evicted either.
+    2. **The profile** (priority 3) is reserved next. It is never dropped and it is small
        and bounded, so reserving it costs almost nothing and guarantees a student is
        recognised on a turn where everything else had to give.
-    4. **Retrieved passages** (priority 4) take what is left, trimmed from the
+    3. **Retrieved passages** (priority 4) take what is left, trimmed from the
        lowest-ranked end.
-    5. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
-    6. **History** (priority 6) is evicted oldest-first: as much of the newest end as fits.
+    4. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
+    5. **History** (priority 6) is evicted oldest-first: as much of the newest end as fits.
 
     **The fitting order is the priority order; the emission order is not.** Passages are
     fitted before memory because §8.4 ranks them above it, and emitted **last of everything
     except the question itself** because they are what changes on every grounded turn.
     Emission is decided by cache property instead (§32.93): everything byte-stable for a
-    given student — region A, the catalog, the append-only history — is emitted first, and
+    given student — region A and the append-only history — is emitted first, and
     everything that changes from turn to turn is emitted behind the history and in front of
     the passages, which is first the snapshot (it carries §11.5's per-message ranking, so on
     a student with a memory it changes whenever they say anything) and then the turn's
@@ -637,13 +637,9 @@ def assemble(
     being invalidated by it. Those are two different questions and this function answers
     both.
 
-    **`catalog` is §15.3's stable skill catalog, optional and additive** (Phase 10). It
-    sits in region A's own row of §8.2's table — "never evictable", per-user but
-    byte-identical across that user's own turns until their skill set genuinely
-    changes — so it is reserved right after region A, before anything the priority
-    table allows to be dropped, exactly as the profile already is. Every existing
-    caller that passes nothing here gets exactly the assembly it always did; this
-    parameter changes no behaviour it does not opt into.
+    **No skill list rides the answer's prompt** (§15.6, §32.112). Which skills a turn follows is
+    the router's choice, made before this runs; what reaches this function is the chosen skills'
+    instructions, already folded into `turn`.
 
     Raises `ContextTooLargeError` where priorities 1 and 2 do not fit. That is the whole
     of §8.4's safety-preservation guarantee, and `tests/eulen/inference/test_context.py`
@@ -657,17 +653,7 @@ def assemble(
     floor = ensure_floor_fits(language=language, turn=turn, budget=budget)
     state = _Budget(limit=budget, spent=floor)
 
-    # The skill catalog, reserved next and treated exactly like the profile below: never
-    # dropped, small and bounded by `skill_catalog_max_entries`, so reserving it costs
-    # almost nothing. Falls back to omitted only in the same degenerate case the profile
-    # does — a budget too small even for a few dozen tokens of catalog.
-    catalog_cost = count_message(_wire(catalog)) if catalog is not None else 0
-    if catalog_cost > state.remaining:
-        catalog_cost = 0
-        catalog = None
-    state.spent += catalog_cost
-
-    # The turn's own instant, reserved beside the catalog and treated the same way: Eulen's
+    # The turn's own instant, reserved next: Eulen's
     # own framing rather than anything the priority table allows to be evicted, about 25
     # tokens, and never dropped while it fits — a turn that dropped it would leave the model
     # reasoning about dates it was never given, which is the defect the line exists to fix.
@@ -714,7 +700,7 @@ def assemble(
 
     # The emission order is a cache decision, and this is the whole of it: everything
     # byte-stable from one turn to the next goes first, everything that changes on every
-    # turn goes last. Region A and the catalog are stable for a given student; the history is
+    # turn goes last. Region A is stable for a given student; the history is
     # append-only, so it is stable too -- turn k+1's history is turn k's with two messages
     # added. The snapshot, the clock and the passages all change from turn to turn, so all
     # three sit behind the history.
@@ -733,8 +719,6 @@ def assemble(
     # measured property intact: B2 is what has to be adjacent to the question it was
     # retrieved to answer, and nothing was measured about what may follow it.
     assembled: list[Message] = [prefix]
-    if catalog is not None:
-        assembled.append(catalog)
     assembled.extend(kept)
     if snapshot is not None:
         assembled.append(snapshot)

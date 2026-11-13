@@ -1,18 +1,22 @@
-"""Deep Research's one tool: search, over the same hierarchy Chat grounds against
-(§12.1, §12.3, §14.4).
+"""Deep Research's two tools: search, over the same hierarchy Chat grounds against
+(§12.1, §12.3, §14.4), and loading one of Eulen's skills into the run (§15.6).
 
 ## Model Experience
 
-**Model-visible text:** the tool's `name`/`description`/`parameters` declaration
-(costed and reviewed under `inference/tools.py`'s own block), and each call's result —
+**Model-visible text:** each tool's `name`/`description`/`parameters` declaration
+(costed and reviewed under `inference/tools.py`'s own block) — the skill tool's description
+carries `services.skills.MENU` — and each call's result: for a search,
 `eulen/knowledge/passages.py::block`'s numbered passage block, or one of the honest notices
-below when a query is empty, redundant, refused for want of allowance, or found nothing.
-Every notice says what happened and what to do next; none is an empty string.
+below when a query is empty, redundant, refused for want of allowance, or found nothing; for a
+skill, one of the four short notices `skill_notice` writes. Every notice says what happened and
+what to do next; none is an empty string.
 
 **Token effect:** proportional to how many searches a run actually makes, each one bounded by
 the hidden budgets below — `deep_research_output_character_budget` per round, and the run's
 query and result allowances shared fairly across its rounds — so the tool's own schema never
-has to change to express a tighter one (§14.4).
+has to change to express a tighter one (§14.4). The skill tool's declaration is 266 tokens on
+every research request, read from the provider's cache after the first, since the offered set
+never changes within a run; a load answers in at most 22.
 
 **KV cache effect:** none. The tool's own declaration is stable across a run's whole
 tool-calling loop (`toolloop.py` never varies the offered set mid-run), but each
@@ -66,6 +70,7 @@ budget — while still adding the hidden passages to the bibliography.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import uuid
 from collections.abc import Awaitable, Callable
@@ -84,6 +89,9 @@ from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
 from eulen.knowledge.text import query_language
+from eulen.services import skills as skill_library
+
+logger = logging.getLogger(__name__)
 
 SEARCH_TOOL_NAME: Final = "search"
 
@@ -485,10 +493,80 @@ def build_search_tool(
     )
 
 
+# ------------------------------------------------------------------- the skill tool ---
+
+LOAD_SKILL_TOOL_NAME: Final = "load_skill"
+
+LOAD_SKILL_TOOL_DEFINITION: Final = ToolDefinition(
+    name=LOAD_SKILL_TOOL_NAME,
+    description=(
+        "Apply one of Eulen's skills to the report you will write — for example a citation style "
+        "the student asked for. Load a skill only when the student's request calls for it, never "
+        "on a guess. One skill per category can be active, and one already active stays.\n\n"
+        + skill_library.MENU
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "skill": {
+                "type": "string",
+                "enum": [skill.id for skill in skill_library.LIBRARY],
+                "description": "The skill's identifier.",
+            }
+        },
+        "required": ["skill"],
+        "additionalProperties": False,
+    },
+)
+"""Loading a skill while research is under way (§15.6, founder decision 2026-11-12).
+
+**Offered on every round, whatever is active**, so the tool set a run offers is the same with
+every skill active or none (§15.2, §32.50) and the declaration sits in the cached prefix. A skill
+grants the run nothing through it: loading one records which instructions the report follows,
+and the searches go on exactly as before."""
+
+
+def skill_notice(outcome: skill_library.LoadOutcome) -> str:
+    """What a load answers, in a sentence the model can act on."""
+    if outcome.status is skill_library.LoadStatus.LOADED and outcome.skill is not None:
+        return f"{outcome.skill.name.en} is now active: the report will follow it."
+    if outcome.status is skill_library.LoadStatus.ALREADY_ACTIVE and outcome.skill is not None:
+        return f"{outcome.skill.name.en} is already active."
+    if outcome.status is skill_library.LoadStatus.CATEGORY_TAKEN and outcome.occupant is not None:
+        return (
+            f"{outcome.occupant.name.en} is already active for this category and stays; only one "
+            "skill of a category can be active."
+        )
+    return "No skill has that identifier."
+
+
+def build_skill_tool(active: list[str]) -> ToolExecution:
+    """One run's skill tool, over the run's own list of active skills (`RunCheckpoint.skills`).
+
+    The list is the checkpoint's, changed in place, so a loaded skill is saved with the round
+    that loaded it and the report reads it from the same place it reads every other. The
+    one-per-category rule is `services.skills.load`'s, the same rule a chat turn and a request
+    are held to. Bookkeeping, so a repeated load is answered rather than treated as a loop.
+    """
+
+    async def run(args: dict[str, Any]) -> str:
+        outcome = skill_library.load(skill_library.recall(active), str(args.get("skill", "")))
+        if outcome.status is skill_library.LoadStatus.LOADED:
+            active[:] = skill_library.identifiers(outcome.active)
+        logger.info("A research run asked for a skill", extra={"skill_load": outcome.status.value})
+        return skill_notice(outcome)
+
+    return ToolExecution(
+        definition=LOAD_SKILL_TOOL_DEFINITION, run=run, counts_toward_repeat_guard=False
+    )
+
+
 __all__ = [
     "ALREADY_FOUND",
     "BLOCK_OVERHEAD",
     "EMPTY_QUERY_NOTICE",
+    "LOAD_SKILL_TOOL_DEFINITION",
+    "LOAD_SKILL_TOOL_NAME",
     "NOTHING_FOUND",
     "QUERY_BUDGET_EXHAUSTED",
     "RESULTS_PER_QUERY",
@@ -503,7 +581,9 @@ __all__ = [
     "ResearchBudget",
     "SearchContext",
     "build_search_tool",
+    "build_skill_tool",
     "evidence_of",
     "passage_cost",
     "run_searches",
+    "skill_notice",
 ]

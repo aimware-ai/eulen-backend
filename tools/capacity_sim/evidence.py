@@ -107,7 +107,7 @@ STUDENT_EFFORT_PURPOSES: Final = frozenset(
         "council_synthesis",
         "compaction",
         "agent_task",
-        "skill_suggestion",
+        "skill_selection",
     }
 )
 """Every other generating purpose. Only `chat` was measured at production lengths, so each of

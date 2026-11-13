@@ -116,7 +116,9 @@ from eulen.knowledge.scope import Scope
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import SourceRequest
 from eulen.memory import service as memory_service
+from eulen.services import skills as skill_library
 from eulen.services.diagrams import inline_diagrams
+from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +167,10 @@ class TurnRecord:
     usage_output: int = 0
     usage_reasoning: int | None = None
     provider_request_id: str | None = None
+    skills: list[str] = field(default_factory=list)
+    """The skills the answer followed, by identifier, once the router has spoken (§15.6). Written
+    onto the answer's message, which is what the next turn's router is told about."""
+
     finish_reason: str | None = None
     """The provider's own terminal reason for the generation (§9.3).
 
@@ -263,9 +269,14 @@ class Prepared:
     The profile's university and major still steer retrieval, because they narrow *which*
     shared material ranks first rather than disclosing any of the student's own."""
 
-    catalog: WireMessage | None = None
-    """§15.3's stable skill catalog for this student, or `None` (Phase 10). Reserved
-    in region A's own row rather than region B's, alongside the profile."""
+    skills: tuple[Skill, ...] = ()
+    """The skills the student attached to this message (§15.6). The router may add one for a
+    category left empty; it never replaces one of these (`services.skills.resolve`)."""
+
+    previous_skills: tuple[Skill, ...] = ()
+    """The skills the answer before this message followed, which the router is told about so a
+    student working in one style is not made to ask for it again (§15.6). Empty at a thread's
+    first turn and after an answer that followed none."""
 
     situation: assembly.Situation | None = None
     """Where the turn is happening beyond who is asking (§16.5.1, §7.9): the group and its
@@ -520,8 +531,10 @@ class TurnRunner:
 
         Asked before a submission is stored (`chat/conductor.py`), so a message too long to
         ever be answered is refused while the student still has it in front of them —
-        nothing written, nothing reserved — and asked again when the turn is composed,
-        because a skill's instruction folded in then can be what tips it over.
+        nothing written, nothing reserved — and asked again when the turn is composed. Callers
+        pass the content with the most skill text it could still carry folded in
+        (`services.skills.worst_case`), so a skill the router picks later can never be what
+        tips a turn over.
         """
         assembly.ensure_floor_fits(
             language=language_of(user),
@@ -626,6 +639,7 @@ class TurnRunner:
         at_tip: bool = False,
         reservation_id: uuid.UUID | None = None,
         attachment_ids: Sequence[uuid.UUID] = (),
+        skills: Sequence[str] = (),
     ) -> Opened:
         """§7.2's durability ordering: the student's message, the empty assistant message
         and the `generations` row, written **before** anything expensive happens.
@@ -645,7 +659,8 @@ class TurnRunner:
         reservation findable by the sweeper that closes it.
 
         `user` is the **acting** participant, never assumed to be the thread's creator: it
-        is who authored both messages and who is metered (§16.5's no pooling).
+        is who authored both messages and who is metered (§16.5's no pooling). `skills` are the
+        identifiers the student attached, recorded on their message (§15.6).
         """
         effort = self.effort(self.level_of(user))
         await service.hold(session, thread.id)
@@ -659,6 +674,8 @@ class TurnRunner:
             parent=parent,
             author=user.id,
         )
+        if skills:
+            user_message.skills = list(skills)
         if attachment_ids:
             # The message points at the files it carries and never copies them (§4.3): an edit
             # or a regenerated answer references its parent's rows.
@@ -699,8 +716,7 @@ class TurnRunner:
         major: str | None,
         alternative: bool = False,
         scope: Scope | None = None,
-        catalog: WireMessage | None = None,
-        content_prefix: str | None = None,
+        skills: Sequence[Skill] = (),
         situation: assembly.Situation | None = None,
         label: Callable[[MessageRow], str] | None = None,
         reservation_id: uuid.UUID | None = None,
@@ -726,12 +742,13 @@ class TurnRunner:
         conductor's); the query embedding is charged to it the moment it is made, so no
         failure between here and the answer can lose that cost.
 
-        **`catalog` and `content_prefix` are already-resolved, generic inputs** (Phase 10).
-        This module knows nothing about skills as a concept; what is guaranteed here is
-        only where each lands. `catalog` sits in region A's own row, stable and never
-        evictable (§8.2, §15.3). `content_prefix` is folded into the turn's model-facing
-        content — never into what is stored — so a skill invocation reads as the student's
-        own words prefaced by an instruction (§15.2, §32.50).
+        **`skills` are the student's own choice, already checked** (§15.6). They are not folded
+        in here: the router may add one for a category they left empty, so the turn's skills are
+        known only once it has classified (`run`). What is checked here is that the floor fits
+        with the most skill text the turn could still carry (`services.skills.worst_case`), and
+        what `Prepared.content` keeps is the student's own words — which is what is classified,
+        embedded and searched. A skill's instruction reaches only the answer's own call, and is
+        never stored (§15.2, §32.50).
         """
         dial = self.level_of(user)
         shared = thread.shared_thread_id is not None
@@ -748,12 +765,16 @@ class TurnRunner:
                 byte_budget=self._attachment_byte_budget,
             )
         depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
+        answered = [row for row in history if row.role is MessageRole.ASSISTANT]
+        previous_skills = skill_library.recall(answered[-1].skills) if answered else ()
 
-        effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
+        effective_content = content
         if label is not None and situation is not None and situation.asker is not None:
             effective_content = assembly.attributed(effective_content, situation.asker)
         language = language_of(user)
-        self.ensure_fits(user, effective_content)
+        self.ensure_fits(
+            user, skill_library.fold(skill_library.worst_case(skills), effective_content)
+        )
 
         summary, summarised, pending = await self._compaction_plan(
             thread_id=str(thread.id),
@@ -791,7 +812,8 @@ class TurnRunner:
             dial=dial,
             depth=depth,
             shared=shared,
-            catalog=catalog,
+            skills=tuple(skills),
+            previous_skills=previous_skills,
             situation=situation,
             embedding_calls=embedding_calls,
             moment=assembly.Moment(at=now(), timezone_name=user.timezone),
@@ -813,8 +835,7 @@ class TurnRunner:
         at_tip: bool = False,
         alternative: bool = False,
         scope: Scope | None = None,
-        catalog: WireMessage | None = None,
-        content_prefix: str | None = None,
+        skills: Sequence[Skill] = (),
     ) -> Prepared:
         """`open_turn` and `compose` in one, for a caller running a turn in its own process.
 
@@ -835,6 +856,7 @@ class TurnRunner:
                 parent=parent,
                 idempotency_key=idempotency_key,
                 at_tip=at_tip,
+                skills=skill_library.identifiers(skills),
             )
         try:
             return await self.compose(
@@ -846,8 +868,7 @@ class TurnRunner:
                 major=major,
                 alternative=alternative,
                 scope=scope,
-                catalog=catalog,
-                content_prefix=content_prefix,
+                skills=skills,
             )
         except assembly.ContextTooLargeError:
             await self.refuse(opened.generation_id, opened.assistant_message_id)
@@ -926,6 +947,7 @@ class TurnRunner:
             thread_id=str(prepared.thread.id),
             content=prepared.content,
             on_queued=on_queued,
+            previous_skills=prepared.previous_skills,
         )
 
     async def ground(
@@ -969,13 +991,22 @@ class TurnRunner:
             top_k=self._knowledge.top_k,
         )
 
-    def assemble(self, prepared: Prepared, grounding: retrieval.Grounding) -> assembly.Assembly:
+    def assemble(
+        self,
+        prepared: Prepared,
+        grounding: retrieval.Grounding,
+        applied: Sequence[Skill] = (),
+    ) -> assembly.Assembly:
         """§8's three regions, with §10's passages at priority 4.
 
         Cannot raise: `prepare` has already proved that region A plus the current turn fit,
         and everything this adds — the profile, the passages, memory, history — is
         evictable beneath them. That is not an assumption about the inputs; it is §8.4's
-        priority order, which is why the floor check is the only one that can refuse.
+        priority order, which is why the floor check is the only one that can refuse — and
+        `compose` checked it with the most skill text `applied` could hold.
+
+        **`applied` is folded ahead of the student's words in the current turn** (§15.2): the
+        skills' instructions read as though the student had typed them, in this call only.
 
         **The history is what compaction left of it** (§8.6): a summary standing in for the
         spans it covers, then whatever came after them. Both arrive on `prepared`, which
@@ -992,11 +1023,13 @@ class TurnRunner:
             profile=prepared.profile,
             memories=prepared.memories,
             history_messages=prepared.history[prepared.summarised_prefix :],
-            turn=assembly.Turn(content=prepared.content, attachments=prepared.attachments),
+            turn=assembly.Turn(
+                content=skill_library.fold(applied, prepared.content),
+                attachments=prepared.attachments,
+            ),
             budget=self._budget,
             grounding=render if grounding.needed else None,
             passage_count=len(grounding.passages),
-            catalog=prepared.catalog,
             situation=prepared.situation,
             moment=prepared.moment,
             summary=prepared.summary,
@@ -1227,7 +1260,14 @@ class TurnRunner:
                         self.ground(prepared, decision, metered.reservation.id), interrupt
                     )
                     marks.retrieved_at = now()
-                    assembled = self.assemble(prepared, grounding)
+                    # The student's skills, then the router's for any category they left empty
+                    # (§15.6) — applied to this answer's own call and to nothing else.
+                    applied = skill_library.resolve(
+                        skill_library.identifiers(prepared.skills),
+                        skill_library.automatic(decision.skills),
+                    )
+                    record.skills = skill_library.identifiers(applied)
+                    assembled = self.assemble(prepared, grounding, applied)
                     await self._record_preflight(prepared, assembled, grounding, decision)
 
                     # Set once retrieval has run, because the passage count is not knowable
@@ -1240,6 +1280,8 @@ class TurnRunner:
                         reasoning_level=self.effort(prepared.dial),
                     )
 
+                    if record.skills:
+                        yield await self._publish(generation_id, streaming.skills(record.skills))
                     if nudge_applies(decision, prepared.profile):
                         yield await self._publish(generation_id, streaming.course_context_missing())
                     if research_suggestion_applies(
@@ -1420,7 +1462,9 @@ class TurnRunner:
                 recorded = {_span(citation): citation for citation in verification.citations}
                 for span, citation in failed.items():
                     recorded.setdefault(span, citation)
-                return citation_rules.strip_bare(current), tuple(recorded.values())
+                return citation_rules.strip_bare(current, grounding.passages), tuple(
+                    recorded.values()
+                )
             for citation in citation_rules.withdrawn(verification.citations):
                 failed[_span(citation)] = citation
             if attempt == MAX_CITATION_ATTEMPTS:
@@ -1682,6 +1726,7 @@ class TurnRunner:
             if message is not None:
                 message.content = record.answer
                 message.reasoning_content = record.trace
+                message.skills = list(record.skills)
                 await session.flush()
                 await service.complete_copies(session, message)
 

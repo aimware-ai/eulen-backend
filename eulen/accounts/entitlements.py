@@ -8,8 +8,8 @@ client hardcodes a tier rule) — but being told is not being granted, and every
 re-checked where the capability is actually used.
 
 **Dormancy is computed, never materialised** (§32.58, §19.5). A paused Max subscriber
-keeps every row they had: their scheduled tasks, their user-created skills, their
-in-flight Deep Research. What changes is the answer this module gives. No job rewrites a
+keeps every row they had: their scheduled tasks, their study groups, their in-flight
+Deep Research. What changes is the answer this module gives. No job rewrites a
 student's data on downgrade, because a resume has to be *exact* rather than
 reconstructed — and a destructive write is a resume you cannot make exact afterwards.
 
@@ -73,15 +73,6 @@ class DeepResearchAccess(StrEnum):
     NONE = "none"
     LIMITED = "limited"
     FULL = "full"
-
-
-class SkillAccess(StrEnum):
-    """§10.2's skills ladder: platform-provided, then agent-created, then user-created
-    and shareable."""
-
-    PLATFORM = "platform"
-    AGENT_CREATED = "agent_created"
-    USER_CREATED = "user_created"
 
 
 class WriterAccess(StrEnum):
@@ -148,7 +139,6 @@ class TierEntitlements:
 
     weekly_recap: bool
     dashboard: DashboardAccess
-    skills: SkillAccess
     writer: WriterAccess
     export: bool
     reference_manager_import: bool
@@ -173,7 +163,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_group_membership=False,
         weekly_recap=False,
         dashboard=DashboardAccess.NONE,
-        skills=SkillAccess.PLATFORM,
         writer=WriterAccess.DOCUMENT,
         export=True,
         reference_manager_import=True,
@@ -191,7 +180,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_group_membership=True,
         weekly_recap=True,
         dashboard=DashboardAccess.BASIC,
-        skills=SkillAccess.AGENT_CREATED,
         writer=WriterAccess.STRUCTURED,
         export=True,
         reference_manager_import=True,
@@ -211,7 +199,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_group_membership=True,
         weekly_recap=True,
         dashboard=DashboardAccess.BASIC,
-        skills=SkillAccess.AGENT_CREATED,
         writer=WriterAccess.STRUCTURED,
         export=True,
         reference_manager_import=True,
@@ -233,7 +220,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_group_membership=True,
         weekly_recap=True,
         dashboard=DashboardAccess.FULL,
-        skills=SkillAccess.USER_CREATED,
         writer=WriterAccess.HIGH_THROUGHPUT,
         export=True,
         reference_manager_import=True,

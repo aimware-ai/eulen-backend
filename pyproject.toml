@@ -1033,7 +1033,6 @@ paths = [
     "eulen/agent/council.py",
     "eulen/agent/deep_research.py",
     "eulen/agent/research_tools.py",
-    "eulen/agent/skills.py",
     "eulen/agent/toolloop.py",
     "eulen/chat/compaction.py",
     "eulen/chat/titles.py",
@@ -1044,6 +1043,9 @@ paths = [
     "eulen/agent/tasks.py",
     "eulen/workspace/card_generation.py",
     "eulen/workspace/drafting.py",
+    # The skills redesign (§32.112): every skill's instruction, the menu the router, the Deep
+    # Research plan and the selection call choose from, and the selection call's own text.
+    "eulen/services/skills.py",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1430,7 +1432,6 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.security.ratelimit",
     "eulen.knowledge.** -> eulen.security.ratelimit",
     "eulen.workspace.** -> eulen.security.secretbox",
-    "eulen.agent.** -> eulen.security.signed_requests",
     "eulen.analytics.** -> eulen.security.signed_requests",
     "eulen.billing.** -> eulen.security.signed_requests",
     "eulen.accounts.** -> eulen.security.turnstile",
@@ -1513,6 +1514,7 @@ ignore_imports = [
     "eulen.knowledge.** -> eulen.accounts.ledger",
     "eulen.memory.** -> eulen.accounts.ledger",
     "eulen.retention.** -> eulen.accounts.ledger",
+    "eulen.services.** -> eulen.accounts.ledger",
     "eulen.workspace.** -> eulen.accounts.ledger",
     "eulen.agent.** -> eulen.accounts.metering",
     "eulen.analytics.** -> eulen.accounts.metering",
@@ -1586,6 +1588,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.inference.client",
     "eulen.knowledge.** -> eulen.inference.client",
     "eulen.retention.** -> eulen.inference.client",
+    "eulen.services.** -> eulen.inference.client",
     "eulen.workspace.** -> eulen.inference.client",
     "eulen.agent.** -> eulen.inference.context",
     "eulen.chat.** -> eulen.inference.context",
@@ -1593,14 +1596,17 @@ ignore_imports = [
     "eulen.chat.** -> eulen.inference.metered",
     "eulen.knowledge.** -> eulen.inference.metered",
     "eulen.retention.** -> eulen.inference.metered",
+    "eulen.services.** -> eulen.inference.metered",
     "eulen.workspace.** -> eulen.inference.metered",
     "eulen.agent.** -> eulen.inference.prompt",
     "eulen.chat.** -> eulen.inference.prompt",
+    "eulen.services.** -> eulen.inference.prompt",
     "eulen.workspace.** -> eulen.inference.prompt",
     "eulen.agent.** -> eulen.inference.reasoning",
     "eulen.chat.** -> eulen.inference.reasoning",
     "eulen.knowledge.** -> eulen.inference.reasoning",
     "eulen.retention.** -> eulen.inference.reasoning",
+    "eulen.services.** -> eulen.inference.reasoning",
     "eulen.workspace.** -> eulen.inference.reasoning",
     "eulen.agent.** -> eulen.inference.runtime",
     "eulen.chat.** -> eulen.inference.runtime",
@@ -1611,6 +1617,7 @@ ignore_imports = [
     "eulen.agent.** -> eulen.inference.tokens",
     "eulen.chat.** -> eulen.inference.tokens",
     "eulen.knowledge.** -> eulen.inference.tokens",
+    "eulen.services.** -> eulen.inference.tokens",
     "eulen.agent.** -> eulen.inference.tools",
     "eulen.blocks -> eulen.inference.tools",
     "eulen.knowledge.** -> eulen.inference.visual_embedding",
@@ -1618,6 +1625,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.inference.wire",
     "eulen.knowledge.** -> eulen.inference.wire",
     "eulen.retention.** -> eulen.inference.wire",
+    "eulen.services.** -> eulen.inference.wire",
     "eulen.workspace.** -> eulen.inference.wire",
 ]
 
@@ -1664,6 +1672,11 @@ ignore_imports = [
     # and card sets and `agent`'s Council sessions. Two blocks, and it imports nothing but
     # `accounts.errors` (lazy and `TYPE_CHECKING` imports included), so the admission rule holds.
     "eulen.** -> eulen.services.pagination",
+    # Eulen's skill library (§15.6, §32.112): the instructions, the one-per-category rule and the
+    # selection call every channel applies them through — `knowledge`'s router, `chat`'s turn,
+    # `agent`'s Deep Research, Council and tasks, and `workspace`'s drafting and flashcards. Four
+    # blocks, and it imports only the kernel, so the admission rule holds.
+    "eulen.** -> eulen.services.skills",
     # B5: the characters an XML-backed writer refuses, removed — needed by `workspace`'s export
     # writers and by the tier's own renderer above, which draws a chart's SVG. One block and one
     # admitted service: the founder's 2026-10-30 ruling counts an admitted service's need as one

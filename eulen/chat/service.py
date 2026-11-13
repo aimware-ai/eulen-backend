@@ -330,9 +330,13 @@ async def deliver(
     content: str,
     title: str | None,
     private: bool = False,
+    skills: Sequence[str] = (),
 ) -> Message:
     """Deliver work a student paid for into the thread they asked for it in — or, where
     they can no longer reach that thread, into their own copy of it (§16.5.1).
+
+    `skills` are the identifiers of the skills the work followed, recorded on the message as
+    a chat answer records its own (§15.6).
 
     **Paid work belongs to the payer.** A Deep Research run takes minutes, and in that
     time its student may have left the group, been removed from it, or seen the thread
@@ -362,7 +366,13 @@ async def deliver(
         )
         session.add(thread)
         await session.flush()
-    return await extend(session, thread, role=MessageRole.ASSISTANT, content=content, author=author)
+    message = await extend(
+        session, thread, role=MessageRole.ASSISTANT, content=content, author=author
+    )
+    if skills:
+        message.skills = list(skills)
+        await session.flush()
+    return message
 
 
 async def _latest_snapshot(
