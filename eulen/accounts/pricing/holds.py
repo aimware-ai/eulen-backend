@@ -129,6 +129,21 @@ TURN_AUXILIARY_CALLS: Final = 3
 otherwise: the router before it, the memory judge and the title after it (§11.3, §9.5).
 Compaction runs at the student's level and is bounded with the answer."""
 
+TURN_SKILL_TOKENS: Final = 550
+"""The most skill text one chat answer can read on top of what the student wrote (§15.6): the
+longest instruction of every category, as `services.skills.WORST_CASE_TOKENS` counts it.
+
+**Stated here, and held equal to the library by `tests/eulen/services/test_skills.py`.** The
+library sits above the kernel, so this module cannot read it; a skill whose text changes that
+figure fails the build until this one follows.
+
+**A measured turn's hold adds it** (`HoldPolicy.turn_usd`), at the uncached input price. Which
+skills a turn follows is the student's choice or the router's, and the router's is made after
+the hold is taken, so the hold carries the most either could pick — as Council's, Deep
+Research's, a task run's, a draft's and a card set's do. A turn held at its hard bounds needs
+no addition: its answer is already held at the whole context budget, which a turn with its
+skills must fit (`chat.turn.TurnRunner.ensure_fits`)."""
+
 POST_TURN_CALLS: Final = 4
 """The calls a turn's retention covers (§11.3): the memory judge, the title, the message
 embedding the judge compares against, and the embedding of the fact it remembers.
@@ -480,12 +495,15 @@ class HoldPolicy:
     def turn_usd(self, price: ModelPrice, level: str, calibration: Calibration | None) -> Decimal:
         """The predicted cost a turn at reasoning `level` holds, in dollars.
 
-        A record that measured `level` predicts it; otherwise the turn holds every call it can
+        A record that measured `level` predicts it, with the most skill text the answer could
+        still be given on top (`TURN_SKILL_TOKENS`); otherwise the turn holds every call it can
         make at its hard bound — including when the record is for this model but measured a
         different set of levels, because a level it never saw has no measurement to stand on.
         """
         if calibration is not None and level in calibration.turns:
-            return held_quantile([shape.cost_usd(price) for shape in calibration.turns[level]])
+            return held_quantile(
+                [shape.cost_usd(price) for shape in calibration.turns[level]]
+            ) + price.cost_usd(input_tokens=TURN_SKILL_TOKENS)
         internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens
         answer = call_bound_usd(

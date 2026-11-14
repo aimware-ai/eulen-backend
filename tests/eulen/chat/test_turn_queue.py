@@ -29,7 +29,7 @@ import httpx2
 import pytest
 from arq.constants import job_key_prefix
 from fastapi import FastAPI, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from eulen.accounts import credits as credit_service
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
@@ -49,6 +49,7 @@ from eulen.chat.streaming import EventKind
 from eulen.data.scheduling import DueWork
 from eulen.inference import context as assembly
 from eulen.registry import MANIFESTS
+from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import ANSWER, InlineQueue, answering, install, paused
 
@@ -98,16 +99,16 @@ def _send(
     *,
     mode: str = "queue",
     key: str | None = None,
+    skills: list[str] | None = None,
 ) -> asyncio.Task[httpx2.Response]:
     """Send, as a task: a queued message's response is its stream, which ends only once it
     has been answered."""
     headers = bearer(TOKEN) | ({"Idempotency-Key": key} if key else {})
+    body: dict[str, Any] = {"content": content, "mode": mode}
+    if skills is not None:
+        body["skills"] = skills
     return asyncio.create_task(
-        api.post(
-            f"/v1/threads/{thread_id}/messages",
-            json={"content": content, "mode": mode},
-            headers=headers,
-        )
+        api.post(f"/v1/threads/{thread_id}/messages", json=body, headers=headers)
     )
 
 
@@ -349,6 +350,45 @@ async def test_a_waiting_message_can_be_reworded_until_it_starts(
     assert started.status_code == status.HTTP_409_CONFLICT
     assert started.json()["error"]["code"] == "turn_already_started"
     assert await _asked(api, thread_id) == [ALPHA, CHARLIE]
+
+
+async def test_a_waiting_message_whose_skill_was_retired_is_answered_without_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """§15.6: a waiting message keeps the identifiers it was sent with, and the library can
+    lose one before its turn comes — a release that retires a skill. The message is still
+    rewordable and still answered, as the student wrote it, following the skills that remain;
+    it is never refused for a choice that was valid when they made it."""
+    gate = asyncio.Event()
+    bodies: list[dict[str, Any]] = []
+    runtime = install(api_app, paused(gate, ["Mitosis is "], bodies=bodies))
+    thread_id = await _thread(api)
+    first = _send(api, thread_id, ALPHA)
+    await _answering(runtime, ALPHA)
+    queued = _send(api, thread_id, BRAVO, skills=["apa"])
+    [waiting] = await _waiting(runtime, 1)
+    assert waiting.skills == ["apa"]
+    async with runtime.database.session() as session:
+        await session.execute(
+            update(TurnRequest)
+            .where(TurnRequest.id == waiting.id)
+            .values(skills=["retired-style", "ieee"])
+        )
+
+    reworded = await api.patch(
+        f"/v1/turn-requests/{waiting.id}", json={"content": CHARLIE}, headers=bearer(TOKEN)
+    )
+    gate.set()
+    _, answered = await asyncio.gather(first, queued)
+
+    assert reworded.status_code == status.HTTP_200_OK, reworded.text
+    assert answered.status_code == status.HTTP_200_OK, answered.text
+    assert _kinds(answered)[-1] == EventKind.DONE.value
+    assert ("skills", {"skills": ["ieee"]}) in _events(answered.text)
+    asked = json.loads(_streamed(bodies)[1])["messages"][-1]["content"]
+    assert asked == f"{skill_library.get('ieee').body}\n\n{CHARLIE}"
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    assert [message["skills"] for message in detail["messages"][2:]] == [["ieee"], ["ieee"]]
 
 
 async def test_a_withdrawn_message_is_never_asked_and_never_charged(

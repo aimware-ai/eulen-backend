@@ -27,6 +27,7 @@ from eulen.accounts.pricing.holds import (
     TokenShape,
     calibration_for,
     calibration_path,
+    held_quantile,
     parse_calibration,
     quantile,
 )
@@ -189,6 +190,21 @@ def test_a_hold_covers_ninety_five_percent_of_measured_turns() -> None:
         costs = [shape.cost_usd(price) for shape in shapes]
         covered = sum(1 for cost in costs if cost <= hold)
         assert covered / len(costs) >= 0.95, level
+
+
+def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() -> None:
+    """§15.6: which skills an answer follows is settled after the hold is taken, so the hold
+    carries the longest instruction it could be given, at the uncached input price."""
+    policy = HoldPolicy(load_settings(Environment.TEST))
+    calibration = calibration_for(MEASURED)
+    assert calibration is not None
+    price = _price()
+    skill_text = price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS)
+    assert skill_text > 0
+    for level, shapes in calibration.turns.items():
+        predicted = held_quantile([shape.cost_usd(price) for shape in shapes])
+        assert policy.turn_usd(price, level, calibration) == predicted + skill_text, level
+        assert policy.turn(_measured_price(), level) == hold_credits(predicted + skill_text)
 
 
 def test_holds_follow_the_price_and_never_the_other_way_round() -> None:

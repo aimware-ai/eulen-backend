@@ -193,6 +193,55 @@ async def test_a_bad_choice_is_refused_before_anything_is_stored(
     assert await _messages(api, thread) == []
 
 
+@pytest.mark.parametrize(
+    ("skills", "kind", "place"),
+    [
+        (["apa"] * 9, "too_long", ["body", "skills"]),
+        (["a" * 33], "string_too_long", ["body", "skills", 0]),
+        ([""], "string_too_short", ["body", "skills", 0]),
+    ],
+)
+async def test_a_list_past_its_bounds_is_refused_before_the_library_is_asked(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    skills: list[str],
+    kind: str,
+    place: list[str | int],
+) -> None:
+    """`SkillChoice`'s bounds: eight identifiers, each of one to 32 characters. A body past
+    them is refused as malformed — never cut down to what fits — and nothing is stored."""
+    bodies: list[dict[str, Any]] = []
+    install(api_app, _provider(bodies, RoutingDecision(needs_retrieval=False)))
+    thread = await _thread(api)
+
+    refused = await _send(api, thread, "Explain entropy.", skills)
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    [problem] = refused.json()["detail"]
+    assert (problem["type"], problem["loc"]) == (kind, place)
+    assert bodies == []
+    assert await _messages(api, thread) == []
+
+
+async def test_a_list_at_its_bounds_reaches_the_library(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """Eight identifiers of 32 characters are well-formed, so it is the library that answers:
+    none of them is a skill."""
+    bodies: list[dict[str, Any]] = []
+    install(api_app, _provider(bodies, RoutingDecision(needs_retrieval=False)))
+    thread = await _thread(api)
+    named = [f"{index}" * 32 for index in range(8)]
+
+    refused = await _send(api, thread, "Explain entropy.", named)
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert refused.json()["error"]["code"] == "unknown_skill"
+    assert refused.json()["error"]["details"] == {"skills": named}
+    assert bodies == []
+
+
 async def test_a_regenerated_answer_follows_the_original_messages_skills(
     api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
