@@ -11,11 +11,13 @@ import uuid
 
 import pytest
 
+from eulen.accounts.models import Language
 from eulen.workspace.export.message_content import (
     RUN_CHARACTERS,
     StoredCitation,
     document_from,
 )
+from eulen.workspace.export.references import collect
 from eulen.workspace.writer_content import (
     DIAGRAM_SPEC_CHARACTERS,
     MAX_CITATION_QUOTE,
@@ -23,10 +25,12 @@ from eulen.workspace.writer_content import (
     MAX_LIST_ITEMS,
     Citation,
     DiagramBlock,
+    DocContent,
     HeadingBlock,
     ListBlock,
     ParagraphBlock,
     Run,
+    run_groups,
 )
 
 CHUNK = uuid.uuid4()
@@ -389,3 +393,131 @@ def test_a_quote_too_long_to_cite_keeps_its_words_and_loses_its_number() -> None
     assert isinstance(paragraph, ParagraphBlock)
     assert paragraph.runs[0].citation is None
     assert "after." in "".join(run.text for run in paragraph.runs)
+
+
+# ------------------------------------------------- a reference list's own labels ---
+
+CELLS = uuid.uuid4()
+GENES = uuid.uuid4()
+CITED = [
+    StoredCitation(quote="separates the chromosomes", chunk_id=CELLS, page=None),
+    StoredCitation(quote="genes are inherited", chunk_id=GENES, page=None),
+]
+BODY = 'Mitosis "separates the chromosomes" [4]. Also "genes are inherited" [2].'
+"""Passage 4 is cited first and passage 2 second, so the export prints them as [1] and [2]."""
+
+
+def _lines(content: DocContent) -> list[str]:
+    """The document as a reader meets it: one string per paragraph and per list item."""
+    return ["".join(run.text for run in runs) for runs in run_groups(content)]
+
+
+def _printed(content: DocContent) -> dict[uuid.UUID, int]:
+    """The number each source is printed with — the renderers' own numbering."""
+    return collect(content, sources={}, language=Language.EN).numbers
+
+
+def test_a_reference_lists_labels_take_the_numbers_the_export_prints() -> None:
+    """The answer's labels are its passage numbers and the export numbers by first citation.
+    Left as written, the source the body cites as [1] was listed as [4]."""
+    content = document_from(
+        f'{BODY}\n\nReferences\n[2] B. Author, "Genetics today."\n[4] A. Author, "Cell biology."',
+        CITED,
+    )
+
+    assert _printed(content) == {CELLS: 1, GENES: 2}
+    assert _lines(content)[1] == (
+        'References [2] B. Author, "Genetics today." [1] A. Author, "Cell biology."'
+    )
+
+
+@pytest.mark.parametrize("marker", ["- ", "* ", "+ ", "1. ", "1) ", "  - "])
+def test_a_label_in_a_list_item_is_renumbered_too(marker: str) -> None:
+    content = document_from(
+        f'{BODY}\n\n## References\n\n{marker}[4] A. Author, "Cell biology."\n'
+        f'{marker}[2] B. Author, "Genetics today."',
+        CITED,
+    )
+
+    assert _lines(content)[1:] == [
+        '[1] A. Author, "Cell biology."',
+        '[2] B. Author, "Genetics today."',
+    ]
+
+
+def test_an_entry_ending_in_a_quoted_title_keeps_the_next_entrys_label() -> None:
+    """Read across the line break, `"Genetics today."` and the next line's `[4]` were a marker
+    with nothing verified behind it — dropped, and the next entry left without its number."""
+    content = document_from(
+        f'{BODY}\n\n[2] B. Author, "Genetics today."\n[4] A. Author, "Cell biology."', CITED
+    )
+
+    assert _lines(content)[1] == '[2] B. Author, "Genetics today." [1] A. Author, "Cell biology."'
+
+
+def test_a_marker_that_wrapped_onto_the_next_line_is_still_lifted_where_it_verified() -> None:
+    """An answer stored when a marker could follow its quotation across a line break."""
+    content = document_from('Mitosis "separates the chromosomes"\n[4] in every cell.', CITED)
+
+    assert _printed(content) == {CELLS: 1}
+    assert _lines(content) == ['Mitosis "separates the chromosomes" in every cell.']
+
+
+def test_a_label_whose_source_the_export_does_not_number_is_dropped() -> None:
+    """Its in-text marker lost its number here — nothing verified stands behind it — so the
+    label would name a source the body does not cite, under a number that is another's."""
+    content = document_from(
+        'Mitosis "separates the chromosomes" [4]. It "was never in any passage" [3].\n\n'
+        "[4] A. Author.\n[3] C. Author.",
+        CITED,
+    )
+
+    assert _lines(content)[1] == "[1] A. Author. C. Author."
+
+
+def test_a_number_no_quotation_carries_is_the_reports_own_and_stays() -> None:
+    content = document_from(f"{BODY}\n\n[9] A note the report numbered itself.", CITED)
+
+    assert _lines(content)[1] == "[9] A note the report numbered itself."
+
+
+def test_a_report_with_no_verified_citation_keeps_its_own_numbering() -> None:
+    text = "As Smith argues [1], cells divide.\n\n[1] J. Smith, Cells, 2020."
+
+    assert _lines(document_from(text, [])) == text.split("\n\n")
+
+
+def test_a_number_inside_inline_code_is_the_codes() -> None:
+    content = document_from(f"{BODY}\n\n`[4] = first` and then prose.", CITED)
+
+    assert _lines(content)[1] == "[4] = first and then prose."
+
+
+def test_a_number_inside_a_sentence_is_not_a_label() -> None:
+    content = document_from(f"{BODY}\n\nSee entry [4] A. Author.", CITED)
+
+    assert _lines(content)[1] == "See entry [4] A. Author."
+
+
+def test_a_label_keeps_the_emphasis_it_was_written_in() -> None:
+    content = document_from(f"{BODY}\n\n**[4] A. Author**, Cell biology.", CITED)
+
+    [first, second] = content.blocks[1].runs  # type: ignore[union-attr]
+    assert (first.text, first.bold) == ("[1] A. Author", True)
+    assert (second.text, second.bold) == (", Cell biology.", False)
+
+
+def test_labels_survive_a_report_longer_than_the_document_holds() -> None:
+    """The bounding that folds a long report's tail splits text wherever a run ends; a label is
+    written before it, so none is cut and nothing but its number is ever printed."""
+    filler = "\n\n".join(f"paragraph {index}" for index in range(MAX_DOC_BLOCKS + 500))
+    entries = "\n".join(f'[4] A. Author, "Cell biology," copy {index}.' for index in range(200))
+
+    content = document_from(f"{BODY}\n\n{filler}\n\n{entries}", CITED)
+
+    text = "\n".join(_lines(content))
+    assert len(content.blocks) <= MAX_DOC_BLOCKS
+    assert _printed(content) == {CELLS: 1, GENES: 2}
+    assert "\x00" not in text
+    assert "[4]" not in text
+    assert text.count('[1] A. Author, "Cell biology,"') == 200

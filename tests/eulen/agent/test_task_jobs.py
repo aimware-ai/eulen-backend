@@ -40,6 +40,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
+from eulen.accounts.models import Language
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import monitoring, recovery, runs, tasks
@@ -60,7 +61,13 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
+from eulen.inference.client import (
+    CostCeilingReachedError,
+    FreeAllowanceSpentError,
+    HoldExhaustedError,
+)
 from eulen.inference.context import CLOCK_CLOSE, CLOCK_OPEN
+from eulen.inference.metered import Turn as MeteredTurn
 from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
@@ -82,6 +89,7 @@ from tests.eulen.agent.conftest import (
     open_thread,
     signed_in_fresh,
 )
+from tests.eulen.inference.conftest import LEVELS
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -1539,6 +1547,133 @@ async def test_a_skill_eulen_has_retired_is_skipped_and_never_fails_the_run(
     assert len(provider.bodies(SELECTION)) == 1
     for request in provider.bodies(AGENT_TASK):
         assert "a-retired-style" not in json.dumps(request)
+
+
+class _SelectionTurn:
+    """A run's turn as its selection call meets it: one structured call, which fails."""
+
+    def __init__(self, failure: Exception) -> None:
+        self.failure = failure
+
+    async def parse(self, request: object, model: type, *, on_queued: object = None) -> Any:
+        raise self.failure
+
+
+def _free_selection(chosen: tuple[skill_library.Skill, ...] = ()) -> skill_library.Selection:
+    return skill_library.selection(
+        chosen,
+        language=Language.EN,
+        content="my statistics final, references in APA",
+        levels=LEVELS,
+        output_bound=512,
+    )
+
+
+@pytest.mark.parametrize(
+    "refusal", [HoldExhaustedError, CostCeilingReachedError, FreeAllowanceSpentError]
+)
+async def test_a_selection_refused_for_credit_leaves_a_run_its_own_skills(
+    refusal: type[Exception],
+) -> None:
+    """The refusal is on a call that only chooses a style. The run's own call meets the same
+    ceiling next and has its own answer to it; ended here, the run was an internal error."""
+    selection = _free_selection()
+
+    applied = await tasks._applied(_SelectionTurn(refusal("refused")), selection)  # type: ignore[arg-type]
+
+    assert selection.request is not None
+    assert applied == ()
+
+
+async def test_a_selection_that_breaks_for_any_other_reason_still_stops_the_run() -> None:
+    """Only a credit refusal is answered here: a provider failure already selects nothing
+    (`services.skills.select`), and a defect is a defect."""
+    with pytest.raises(RuntimeError):
+        await tasks._applied(_SelectionTurn(RuntimeError("a defect")), _free_selection())  # type: ignore[arg-type]
+
+
+def _ceiling_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every model call's worst case is refused by the student's 31-day ceiling, as
+    `MeteredTurn._clear` refuses it — the selection call's, then the run's own."""
+
+    async def refused(self: MeteredTurn, *args: Any, **kwargs: Any) -> None:
+        raise CostCeilingReachedError(
+            "This call's worst case does not fit the student's 31-day cost ceiling."
+        )
+
+    monkeypatch.setattr(MeteredTurn, "_clear", refused)
+
+
+async def test_a_change_found_at_the_cost_ceiling_still_surfaces_its_raw_excerpt(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task that names no skill selects one before its digest (§15.6). At the ceiling that
+    selection is refused first, and the run used to end there as "An internal error stopped this
+    run", the fingerprint unremembered — so every later check found the same change and failed
+    the same way. The change is the fact: it is surfaced as the raw excerpt, remembered and
+    charged, exactly as when the digest call alone is refused."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api)
+    firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    collaborators = _collaborators(agent, firecrawl, priced)
+    await _baseline(agent, task_id, collaborators)
+    before = (await _task_row(agent, task_id)).monitoring_fingerprint
+
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
+    _ceiling_reached(monkeypatch)
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    [_, run, _] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.surfaced is True
+    assert run.failure_reason is None
+    assert run.result_ref is not None and "The midterm moves to week nine" in run.result_ref
+    assert provider.bodies(SELECTION) == []
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
+    after = (await _task_row(agent, task_id)).monitoring_fingerprint
+    assert after is not None and after != before
+
+    # Remembered, so the same page is silence next time rather than the same failure again.
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+    quiet = (await _runs(agent, task_id))[2]
+    assert quiet.status is TaskRunStatus.SUCCEEDED
+    assert quiet.surfaced is False
+
+
+async def test_a_deadline_prep_at_the_cost_ceiling_says_why_it_wrote_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refused selection used to end this run as an internal error too. It is the run's own
+    writing call that could not be made, and the student is told that (§14.1)."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    _ceiling_reached(monkeypatch)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    run = (await _runs(agent, task_id))[0]
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.surfaced is False
+    assert run.failure_reason is not None
+    assert run.failure_reason != "An internal error stopped this run."
+    assert "could not build the study material" in run.failure_reason
+    assert provider.bodies(SELECTION) == []
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
+    [notified] = await _notifications(agent, user_id)
+    assert notified.payload["degraded"] is True
 
 
 # ---------------------------------------------------------------------- what a check costs ---

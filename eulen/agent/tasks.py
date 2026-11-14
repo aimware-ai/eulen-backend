@@ -92,7 +92,13 @@ from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.inference.admission import AdmissionController
-from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
+from eulen.inference.client import (
+    HoldExhaustedError,
+    InferenceClient,
+    InferenceError,
+    InferenceRequest,
+    answer_of,
+)
 from eulen.inference.context import Moment, clock_message
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.metered import predicted_cost, request_prediction
@@ -110,7 +116,7 @@ from eulen.services import skills as skill_library
 from eulen.services.labels import label
 from eulen.services.models import NotificationCategory
 from eulen.services.notifications import Notifier
-from eulen.services.skills import Skill
+from eulen.services.skills import Selection, Skill
 
 logger = logging.getLogger(__name__)
 
@@ -882,10 +888,15 @@ async def run_scheduled_task(
 
 
 def _selection(
-    collaborators: TaskCollaborators, instruction: str, language: Language
-) -> InferenceRequest:
-    """A run's skill selection: region A and the task's standing instruction (§15.6)."""
-    return skill_library.selection_request(
+    collaborators: TaskCollaborators,
+    chosen: Sequence[Skill],
+    instruction: str,
+    language: Language,
+) -> Selection:
+    """A run's skill selection: region A and the task's standing instruction, where the task's
+    own skills leave a category free (§15.6)."""
+    return skill_library.selection(
+        chosen,
         language=language,
         content=instruction,
         levels=collaborators.client.levels,
@@ -893,39 +904,35 @@ def _selection(
     )
 
 
-def _selection_hold(
-    collaborators: TaskCollaborators,
-    chosen: Sequence[Skill],
-    instruction: str,
-    language: Language,
-) -> Decimal:
+def _selection_hold(collaborators: TaskCollaborators, selection: Selection) -> Decimal:
     """What a run's selection call is predicted to cost, or nothing where none will be made."""
-    if not skill_library.selectable(chosen):
+    if selection.request is None:
         return Decimal(0)
     return request_prediction(
-        collaborators.credits,
-        collaborators.client,
-        _selection(collaborators, instruction, language),
-        datetime.now(UTC),
+        collaborators.credits, collaborators.client, selection.request, datetime.now(UTC)
     )
 
 
-async def _applied(
-    collaborators: TaskCollaborators,
-    turn: MeteredTurn,
-    chosen: Sequence[Skill],
-    *,
-    instruction: str,
-    language: Language,
-) -> tuple[Skill, ...]:
+async def _applied(turn: MeteredTurn, selection: Selection) -> tuple[Skill, ...]:
     """The skills one run follows: the task's own, then Eulen's pick for any category still free,
     chosen on the run's own turn and charged to it (§15.6, §18.6). Chosen per run, as a chat turn
     chooses per message — the instruction is the student's standing request, and what it calls
-    for is judged each time it is acted on."""
-    if not skill_library.selectable(chosen):
-        return tuple(chosen)
-    picked = await skill_library.select(turn, _selection(collaborators, instruction, language))
-    return skill_library.combine(chosen, skill_library.identifiers(picked))
+    for is judged each time it is acted on.
+
+    **A selection the student's credit cannot clear picks nothing, and the run goes on.** The
+    refusal is the 31-day ceiling's or the free allowance's, on a call that only chooses a
+    style; the run's own call meets the same ceiling next and answers it the way it always has —
+    a digest falls back to the raw excerpt (`_phrase`), an increment records why it could not
+    be written. Re-raised here, it ended the run as an internal error before either could.
+    """
+    try:
+        return await selection.applied(turn)
+    except HoldExhaustedError:
+        logger.warning(
+            "Skill selection was refused for credit; the run keeps the task's own skills",
+            exc_info=True,
+        )
+        return selection.chosen
 
 
 @dataclass(frozen=True, slots=True)
@@ -1146,11 +1153,12 @@ async def _run_monitoring(
     # one action, settled once, and a failure anywhere before that releases the whole of it.
     # Held at the most skill text the digest could follow, with the selection that would choose
     # it; the digest itself is written with the skills actually chosen.
+    selection = _selection(collaborators, chosen, instruction, language)
     held_request = _digest_request(
         url=url,
         excerpt=result.excerpt or "",
         language=language,
-        skills=skill_library.worst_case(chosen),
+        skills=selection.held,
         levels=collaborators.client.levels,
     )
     turn: MeteredTurn | None = None
@@ -1169,7 +1177,7 @@ async def _run_monitoring(
                         held_request,
                         datetime.now(UTC),
                     )
-                    + _selection_hold(collaborators, chosen, instruction, language)
+                    + _selection_hold(collaborators, selection)
                 )
             ),
             # The digest is this check's one extra step, so a check re-run for any reason
@@ -1179,9 +1187,7 @@ async def _run_monitoring(
         )
         if extended is not None:
             turn = _turn(collaborators, subscription, extended)
-            applied = await _applied(
-                collaborators, turn, chosen, instruction=instruction, language=language
-            )
+            applied = await _applied(turn, selection)
             text = await _phrase(
                 turn,
                 _digest_request(
@@ -1313,7 +1319,8 @@ async def _run_deadline_prep(
     # (§18.9). The prompt is not assembled yet, so it is bounded by what it can at most
     # contain: the instruction with the most skill text it could follow, and the passage block
     # at its most — and the selection call that would choose those skills, where one is made.
-    held_prompt = skill_library.fold(skill_library.worst_case(chosen), framed)
+    selection = _selection(collaborators, chosen, instruction, language)
+    held_prompt = skill_library.fold(selection.held, framed)
     admission = await _hold(
         collaborators,
         subscription,
@@ -1343,7 +1350,7 @@ async def _run_deadline_prep(
             ),
             at=datetime.now(UTC),
         )
-        + _selection_hold(collaborators, chosen, instruction, language),
+        + _selection_hold(collaborators, selection),
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -1358,9 +1365,7 @@ async def _run_deadline_prep(
     # before that releases the hold rather than stranding it: a student is charged for an
     # increment they were given, never for one that was lost between the model and the thread.
     try:
-        applied = await _applied(
-            collaborators, turn, chosen, instruction=instruction, language=language
-        )
+        applied = await _applied(turn, selection)
         prompt = skill_library.fold(applied, framed)
         vector: tuple[float, ...] | None = None
         model = collaborators.credits.settings.embedding_model

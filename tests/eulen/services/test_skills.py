@@ -145,11 +145,13 @@ def test_a_skill_the_library_does_not_have_is_refused() -> None:
 
 
 def test_an_automatic_pick_fills_a_free_category() -> None:
-    assert skills.identifiers(skills.resolve([], skills.automatic(["harvard"]))) == ["harvard"]
+    assert skills.identifiers(skills.combine((), skills.automatic(["harvard"]))) == ["harvard"]
 
 
 def test_an_automatic_pick_never_displaces_the_students_choice() -> None:
-    assert skills.identifiers(skills.resolve(["mla"], skills.automatic(["apa"]))) == ["mla"]
+    chosen = skills.resolve(["mla"])
+
+    assert skills.identifiers(skills.combine(chosen, skills.automatic(["apa"]))) == ["mla"]
 
 
 def test_a_stored_skill_the_library_has_retired_is_skipped() -> None:
@@ -375,5 +377,108 @@ def test_a_chat_turns_hold_carries_exactly_the_librarys_worst_case() -> None:
 
 
 def test_combining_keeps_the_students_choice_and_fills_free_categories() -> None:
-    assert skills.identifiers(skills.combine((skills.get("mla"),), ["apa"])) == ["mla"]
-    assert skills.identifiers(skills.combine((), ["APA", "vancouver"])) == ["apa"]
+    """Skills in, skills out: both sources arrive already read against the library, so the merge
+    takes what `checked`, `recall`, `automatic` and `select` return and nothing is looked up
+    twice."""
+    mla, apa = skills.get("mla"), skills.get("apa")
+
+    assert skills.combine((mla,), (apa,)) == (mla,)
+    assert skills.combine((), (apa,)) == (apa,)
+    assert skills.combine((), skills.automatic(["APA", "vancouver"])) == (apa,)
+    assert skills.combine((), ()) == ()
+
+
+# ------------------------------------------------------------ one selection, every channel ---
+
+
+def _selection(chosen: tuple[skills.Skill, ...] = (), content: str | None = "بنظام APA") -> Any:
+    return skills.selection(
+        chosen, language=Language.AR, content=content, levels=LEVELS, output_bound=512
+    )
+
+
+def test_a_free_category_makes_a_selection_and_holds_the_most_it_could_add() -> None:
+    selection = _selection()
+
+    assert selection.request == _request()
+    assert selection.held == skills.worst_case(())
+    assert selection.chosen == ()
+
+
+def test_a_full_choice_makes_no_selection_and_holds_exactly_what_was_chosen() -> None:
+    shortest = min(LIBRARY, key=lambda skill: len(skill.body))
+
+    selection = _selection((shortest,))
+
+    assert selection.request is None
+    assert selection.held == (shortest,)
+
+
+@pytest.mark.parametrize("content", [None, ""])
+def test_nothing_to_select_from_makes_no_selection_and_holds_no_worst_case(
+    content: str | None,
+) -> None:
+    """A flashcard set with no title (§15.5): no call, so no instruction a call could add."""
+    selection = _selection(content=content)
+
+    assert selection.request is None
+    assert selection.held == ()
+
+
+async def test_a_selection_applies_the_students_skills_then_the_models_pick() -> None:
+    turn = _Turn(skills.SkillSelection(skills=["ieee"]))
+
+    assert skills.identifiers(await _selection().applied(turn)) == ["ieee"]
+    assert turn.models == [skills.SkillSelection]
+
+
+async def test_no_selection_makes_no_call() -> None:
+    turn = _Turn(skills.SkillSelection(skills=["ieee"]))
+    mla = skills.get("mla")
+
+    assert await _selection((mla,)).applied(turn) == (mla,)
+    assert turn.models == []
+
+
+async def test_a_selections_credit_refusal_reaches_the_work() -> None:
+    """Re-raised by the shared sequence; only a task run answers it differently, in its own
+    module (`agent.tasks._applied`)."""
+    with pytest.raises(CostCeilingReachedError):
+        await _selection().applied(_Turn(CostCeilingReachedError()))
+
+
+# ----------------------------------------------------------------- matching a long draft ---
+
+
+def test_a_long_draft_is_matched_at_its_opening_and_its_closing() -> None:
+    """A draft of any length gets suggestions (`POST /v1/skills/match`): the style is named where
+    the student says what they want, before or after what they pasted."""
+    window = skills.MATCH_WINDOW_CHARACTERS
+    essay = "lorem ipsum " * (3 * window // 12)
+
+    assert skills.identifiers(skills.match(f"{essay} references in APA please")) == ["apa"]
+    assert skills.identifiers(skills.match(f"Cite this in IEEE: {essay}")) == ["ieee"]
+    assert skills.identifiers(skills.match(f"In MLA: {essay} or Harvard")) == ["mla"]
+
+
+def test_a_long_drafts_middle_is_not_read_and_no_phrase_spans_the_cut() -> None:
+    window = skills.MATCH_WINDOW_CHARACTERS
+    filler = "x" * window
+
+    assert skills.match(f"{filler} {filler} use apa {filler} {filler}") == ()
+    # `notes and` closes the opening window and `bibliography` opens the closing one.
+    opening = "x" * (window - len(" notes and")) + " notes and"
+    closing = "bibliography " + "x" * (window - len("bibliography "))
+    assert skills.match(f"{opening} {filler} {closing}") == ()
+    assert skills.identifiers(skills.match("notes and bibliography")) == ["chicago"]
+
+
+def test_a_draft_up_to_two_windows_is_read_whole() -> None:
+    window = skills.MATCH_WINDOW_CHARACTERS
+    middle = "use apa"
+    padding = "x" * (window - len(middle) // 2 - 2)
+
+    draft = f"{padding} {middle} {padding}"
+
+    assert len(draft) <= 2 * window
+    assert skills.identifiers(skills.match(draft)) == ["apa"]

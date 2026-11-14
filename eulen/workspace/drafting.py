@@ -210,15 +210,12 @@ async def draft_document(
         return await writer.get_document(session, owner_user_id, document_id)
 
     levels = metered.client.levels
-    selection = (
-        skill_library.selection_request(
-            language=language,
-            content=instruction,
-            levels=levels,
-            output_bound=metered.credits.settings.inference_max_output_tokens_router,
-        )
-        if skill_library.selectable(skills)
-        else None
+    selection = skill_library.selection(
+        skills,
+        language=language,
+        content=instruction,
+        levels=levels,
+        output_bound=metered.credits.settings.inference_max_output_tokens_router,
     )
     # Held at the most skill text the draft could follow, and for the selection that would
     # choose it; the call itself is made with the skills actually chosen.
@@ -229,12 +226,12 @@ async def draft_document(
         instruction=instruction,
         language=language,
         levels=levels,
-        skills=skill_library.worst_case(skills),
+        skills=selection.held,
     )
     now = datetime.now(UTC)
     predicted = request_prediction(metered.credits, metered.client, held, now)
-    if selection is not None:
-        predicted += request_prediction(metered.credits, metered.client, selection, now)
+    if selection.request is not None:
+        predicted += request_prediction(metered.credits, metered.client, selection.request, now)
     admission = await metered.credits.reserve(
         subscription,
         action=Action.WRITER_DRAFT,
@@ -258,10 +255,7 @@ async def draft_document(
     )
     try:
         async with metered.adopt(subscription, admission.reservation) as turn:
-            applied = tuple(skills)
-            if selection is not None:
-                picked = await skill_library.select(turn, selection)
-                applied = skill_library.combine(skills, skill_library.identifiers(picked))
+            applied = await selection.applied(turn)
             request = _request(
                 document=document,
                 current=current,

@@ -20,6 +20,7 @@ from eulen.agent.models import (
     TaskKind,
     TaskStatus,
 )
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillCategory, SkillChoice
 
@@ -287,11 +288,17 @@ class SkillLibraryResponse(BaseModel):
 
 
 class SkillMatchRequest(BaseModel):
-    """`POST /v1/skills/match` — what a student has typed so far."""
+    """`POST /v1/skills/match` — what a student has typed so far.
+
+    Bounded as a chat message is (`chat.schemas.MAX_MESSAGE_CHARACTERS`), not as a request this
+    block tokenises: a composer sends its draft as it stands, and a draft a student may send must
+    not be refused the suggestions for it. What matching costs is bounded where it is done
+    (`services.skills.MATCH_WINDOW_CHARACTERS`), not by refusing the text.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(max_length=MAX_REQUEST_CHARACTERS)
+    text: str = Field(max_length=MAX_MESSAGE_CHARACTERS)
 
 
 class SkillMatchResponse(BaseModel):

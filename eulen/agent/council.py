@@ -118,7 +118,7 @@ from eulen.inference.wire import serialise
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
-from eulen.services.skills import Skill
+from eulen.services.skills import Selection, Skill
 
 logger = logging.getLogger(__name__)
 
@@ -225,14 +225,13 @@ def opening_hold(
     take and review, each at the size such calls have measurably been.
     """
     panelists = metering.settings.council_panelist_count
+    choice = _selection(skills, language, question, context, metering, client)
     selection = (
-        request_prediction(
-            metering, client, _selection(language, question, context, metering, client), at
-        )
-        if skill_library.selectable(skills)
+        request_prediction(metering, client, choice.request, at)
+        if choice.request is not None
         else Decimal(0)
     )
-    held_question = skill_library.fold(skill_library.worst_case(skills), question)
+    held_question = skill_library.fold(choice.held, question)
     prefix: tuple[WireMessage, ...] = (
         region_a(language),
         *context,
@@ -292,14 +291,17 @@ def opening_hold(
 
 
 def _selection(
+    skills: Sequence[Skill],
     language: Language,
     question: str,
     context: Sequence[WireMessage],
     metering: CreditService,
     client: InferenceClient,
-) -> InferenceRequest:
-    """The session's skill selection: region A, its conversation, its question (§15.6)."""
-    return skill_library.selection_request(
+) -> Selection:
+    """The session's skill selection: region A, its conversation, its question, where the
+    student's own skills leave a category free (§15.6)."""
+    return skill_library.selection(
+        skills,
         language=language,
         content=question,
         levels=client.levels,
@@ -703,20 +705,17 @@ class _Execution:
         """
         applied = self.claimed.applied
         if applied is None:
-            picked: tuple[Skill, ...] = ()
-            if skill_library.selectable(self.claimed.skills):
+            selection = _selection(
+                self.claimed.skills,
+                self.claimed.language,
+                self.claimed.question,
+                self.claimed.context,
+                self.c.credits,
+                self.c.client,
+            )
+            if selection.request is not None:
                 await self.guard.check()
-                picked = await skill_library.select(
-                    self.turn,
-                    _selection(
-                        self.claimed.language,
-                        self.claimed.question,
-                        self.claimed.context,
-                        self.c.credits,
-                        self.c.client,
-                    ),
-                )
-            applied = skill_library.combine(self.claimed.skills, skill_library.identifiers(picked))
+            applied = await selection.applied(self.turn)
             await self.turn.persist()
             async with self.c.database.session() as session:
                 row = await self._lock(session)

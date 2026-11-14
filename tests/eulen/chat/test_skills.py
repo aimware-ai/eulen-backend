@@ -19,8 +19,11 @@ import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
+from pydantic import ValidationError
 
 from eulen.accounts.subscriptions import Tier
+from eulen.agent.schemas import MAX_REQUEST_CHARACTERS, SkillMatchRequest
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.knowledge.routing import RoutingDecision
 from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
@@ -341,3 +344,28 @@ async def test_intent_matching_offers_the_styles_a_draft_names(
 
     assert matched.status_code == status.HTTP_200_OK
     assert matched.json() == {"skills": ["harvard"]}
+
+
+async def test_intent_matching_answers_for_a_draft_longer_than_a_research_query(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """The route was bounded as a research query is (12,000 characters), so a composer holding
+    a pasted essay was answered `422` on every pause in typing — and offered no style for the
+    draft where one matters most."""
+    essay = "lorem ipsum dolor sit amet " * 2_000
+
+    matched = await api.post(
+        "/v1/skills/match",
+        json={"text": f"{essay}\n\nFormat the references in APA."},
+        headers=bearer(TOKEN),
+    )
+
+    assert len(essay) > 4 * MAX_REQUEST_CHARACTERS
+    assert matched.status_code == status.HTTP_200_OK, matched.text
+    assert matched.json() == {"skills": ["apa"]}
+
+
+def test_a_draft_is_bounded_as_the_message_it_will_become() -> None:
+    assert SkillMatchRequest(text="x" * MAX_MESSAGE_CHARACTERS).text
+    with pytest.raises(ValidationError):
+        SkillMatchRequest(text="x" * (MAX_MESSAGE_CHARACTERS + 1))

@@ -194,13 +194,17 @@ def test_a_hold_covers_ninety_five_percent_of_measured_turns() -> None:
 
 def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() -> None:
     """§15.6: which skills an answer follows is settled after the hold is taken, so the hold
-    carries the longest instruction it could be given, at the uncached input price."""
+    carries the longest instruction it could be given — and the skill choice its router call
+    carries, which the record's turns were measured without — at the uncached input price."""
     policy = HoldPolicy(load_settings(Environment.TEST))
     calibration = calibration_for(MEASURED)
     assert calibration is not None
     price = _price()
-    skill_text = price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS)
-    assert skill_text > 0
+    skill_text = price.cost_usd(
+        input_tokens=holds.TURN_SKILL_TOKENS + holds.TURN_SKILL_CHOICE_TOKENS
+    )
+    assert skill_text > price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS) > 0
+    assert holds.TURN_SKILL_CHOICE_TOKENS == 296
     for level, shapes in calibration.turns.items():
         predicted = held_quantile([shape.cost_usd(price) for shape in shapes])
         assert policy.turn_usd(price, level, calibration) == predicted + skill_text, level

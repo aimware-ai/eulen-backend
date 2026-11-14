@@ -53,6 +53,7 @@ from eulen.chat.models import (
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
+from eulen.services import skills as skill_library
 from tests.conftest import until_waiting_on_a_lock
 
 
@@ -588,6 +589,65 @@ async def test_an_answer_that_never_came_is_hidden_in_the_copy_as_in_the_origina
     assert [row.content for row in await chat_service.active_path(session, copy.id)] == [
         "Explain anaphase"
     ]
+
+
+async def test_a_copy_keeps_the_skills_of_every_message_it_keeps_the_words_of(
+    session: AsyncSession,
+) -> None:
+    """§15.6: a message's skills are what an edit or a regeneration re-asks it with, what the
+    next turn's router is told the last answer followed, and what a client shows beside it. A
+    copy that dropped them re-asked a copied request with no style and showed none. They travel
+    with the words: a message copied without its words — hidden, or another participant's still
+    being written — carries none."""
+    owner, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    asked = await talk.say(member, "Cite mitosis in APA", parent=None)
+    asked.skills = ["apa"]
+    answered = await talk.answer(member, "Cell division (Smith, 2020).", to=asked)
+    answered.skills = ["apa"]
+    hidden = await talk.say(owner, "Something the owner took back", parent=answered)
+    hidden.skills = ["ieee"]
+    await chat_service.soft_delete(session, hidden, datetime.now(UTC))
+    pending = await talk.say(owner, "And in MLA?", parent=answered)
+    pending.skills = ["mla"]
+    unfinished = await talk.answer(owner, "", to=pending)
+    unfinished.skills = ["mla"]
+    await _in_flight(session, unfinished, owner)
+    await session.flush()
+
+    copy = await chat_service.snapshot(session, thread, member.id, datetime.now(UTC))
+
+    copied = {row.copied_from_message_id: row for row in await _rows(session, copy.id)}
+    assert copied[asked.id].skills == ["apa"]
+    assert copied[answered.id].skills == ["apa"]
+    assert copied[pending.id].skills == ["mla"]
+    assert copied[hidden.id].skills == []
+    assert copied[unfinished.id].skills == []
+    # What the copy's own edit and regenerate routes re-ask the message with (`chat.router`).
+    assert skill_library.identifiers(skill_library.recall(copied[asked.id].skills)) == ["apa"]
+
+
+async def test_the_members_own_answer_in_flight_completes_with_the_skills_it_followed(
+    session: AsyncSession,
+) -> None:
+    """An answer records its skills as it finishes (`chat.turn`), after the copy was made, so
+    the copy is completed with them as it is with the words."""
+    _, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    asked = await talk.say(member, "Explain anaphase, IEEE references", parent=None)
+    answer = await talk.answer(member, "", to=asked)
+    await _in_flight(session, answer, member)
+    copy = await chat_service.snapshot(session, thread, member.id, datetime.now(UTC))
+
+    answer.content = "Sister chromatids separate [1]."
+    answer.skills = ["ieee"]
+    await session.flush()
+    await chat_service.complete_copies(session, answer)
+
+    [_, completed] = await chat_service.active_path(session, copy.id)
+    assert (completed.content, completed.skills) == ("Sister chromatids separate [1].", ["ieee"])
 
 
 async def test_a_departure_copies_for_those_who_took_part_and_withdraws_what_they_queued(

@@ -1355,7 +1355,7 @@ files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` re
 turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
 windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
 `deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
-High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **9 / 20 / 19 / 44**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens; architecture §15.6). Holding out each scenario in
+High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **9 / 20 / 19 / 45**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens) and the skill choice its router call carries (`TURN_SKILL_CHOICE_TOKENS`, 296; architecture §15.6). Holding out each scenario in
 turn, 2.78% of 432 turns went over their hold, at every level
 (`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
 
@@ -1365,10 +1365,10 @@ estimate and moves nothing a model receives (architecture §32.110); and on 2026
 skills redesign's ten further modules, which do change what a turn sends (architecture §32.112).
 A full re-measurement costs about $2.02 of DeepSeek off-peak. Until it runs, every hold adds the
 longest skill instruction a request could still pick, and the selection call's own prediction
-where the channel makes one. One shortfall remains: the skill menu adds 274 tokens to the chat
-router's call, about 0.08 credits a turn at peak price, which no hold adds because that call is
-part of the measured turn. A turn past its hold is debited the difference, so this can raise the
-overrun rate (§25.3) and cannot misbill.
+where the channel makes one. A chat turn's hold also adds the skill choice its router call
+carries — the menu and its rule, 274 tokens, 296 where it names the previous answer's skill —
+because that call is part of the measured turn and was measured without it
+(`TURN_SKILL_CHOICE_TOKENS`). No known shortfall remains.
 `eval/economics/holds/deferred_remeasurement.json` names exactly those eleven modules; the next
 authorized measurement replaces the record and the file is deleted.
 

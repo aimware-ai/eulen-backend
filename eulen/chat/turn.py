@@ -271,7 +271,7 @@ class Prepared:
 
     skills: tuple[Skill, ...] = ()
     """The skills the student attached to this message (§15.6). The router may add one for a
-    category left empty; it never replaces one of these (`services.skills.resolve`)."""
+    category left empty; it never replaces one of these (`services.skills.combine`)."""
 
     previous_skills: tuple[Skill, ...] = ()
     """The skills the answer before this message followed, which the router is told about so a
@@ -948,6 +948,7 @@ class TurnRunner:
             content=prepared.content,
             on_queued=on_queued,
             previous_skills=prepared.previous_skills,
+            chosen_skills=prepared.skills,
         )
 
     async def ground(
@@ -1262,9 +1263,8 @@ class TurnRunner:
                     marks.retrieved_at = now()
                     # The student's skills, then the router's for any category they left empty
                     # (§15.6) — applied to this answer's own call and to nothing else.
-                    applied = skill_library.resolve(
-                        skill_library.identifiers(prepared.skills),
-                        skill_library.automatic(decision.skills),
+                    applied = skill_library.combine(
+                        prepared.skills, skill_library.automatic(decision.skills)
                     )
                     record.skills = skill_library.identifiers(applied)
                     assembled = self.assemble(prepared, grounding, applied)

@@ -799,6 +799,10 @@ async def match_skills(principal: PrincipalDep, body: SkillMatchRequest) -> Skil
     on every pause in typing. At most one per category, in the order the student named them; what
     the student then attaches is theirs to decide, and Eulen's own judgement of the sent message is
     the router's.
+
+    A draft may be as long as a chat message may be. A long one is read at its opening and its
+    closing (`services.skills.match`), where a student says what they want done, so the answer
+    costs the same however much was pasted between them.
     """
     del principal  # Authenticated like every `/v1` read; the answer depends on the text alone.
     return SkillMatchResponse(skills=skill_library.identifiers(skill_library.match(body.text)))

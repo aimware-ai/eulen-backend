@@ -283,6 +283,35 @@ class TestReferenceLabels:
 
         assert citations.strip_bare(answer, [passage()]) == answer
 
+    @pytest.mark.parametrize(
+        "marker", ["- ", "* ", "+ ", "1. ", "12) ", "  - ", "\t* ", "    3. ", "-   "]
+    )
+    def test_a_proved_label_behind_a_list_marker_stays(self, marker: str) -> None:
+        """A reference list is as often written as a list — the IEEE instruction's own examples
+        are bullets — and every such label was removed as a bare marker."""
+        answer = f'{self.QUOTED}\n\nReferences\n{marker}[1] "Introduction to cell biology," p. 41.'
+
+        assert citations.strip_bare(answer, [passage()]) == answer
+
+    @pytest.mark.parametrize("marker", ["- ", "1. "])
+    def test_a_list_marker_proves_nothing_by_itself(self, marker: str) -> None:
+        """Behind a marker or at the margin, the label still needs its quotation and its title."""
+        unquoted = f"{self.QUOTED}\n{marker}[2] Introduction to Cell Biology."
+        unnamed = f"{self.QUOTED}\n{marker}[1] Cells then rest before dividing again."
+
+        assert citations.strip_bare(unquoted, [passage()]) == (
+            f"{self.QUOTED}\n{marker.rstrip()} Introduction to Cell Biology."
+        )
+        assert citations.strip_bare(unnamed, [passage()]) == (
+            f"{self.QUOTED}\n{marker.rstrip()} Cells then rest before dividing again."
+        )
+
+    @pytest.mark.parametrize("lead", ["> ", "a) ", "-", "1.", "— ", "See "])
+    def test_only_a_list_marker_may_stand_in_front_of_a_label(self, lead: str) -> None:
+        answer = f"{self.QUOTED}\n{lead}[1] Introduction to Cell Biology."
+
+        assert "[1] Introduction" not in citations.strip_bare(answer, [passage()])
+
     def test_a_label_no_quotation_carries_goes(self) -> None:
         other = Passage(
             chunk_id=uuid.uuid4(),

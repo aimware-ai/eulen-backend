@@ -13,9 +13,10 @@ pick skills on the call they already make.
 **Token effect:** measured with `inference/tokens.py` (2026-11-13): a citation-style body is 468
 to 550 tokens, paid on each request of the work it applies to and on none other; at most one
 skill per category applies, so a request carries at most one body today. The menu is 174 tokens
-and the selection rule 86 (105 with a previous answer's skills named), paid on every router call
-and every Deep Research plan. A selection call's trailing message is 276 tokens — the instruction,
-the menu and the rule — behind region A and the student's request (at most
+and the selection rule 86 (up to 108 with a previous answer's skill named), paid on every router
+call and every Deep Research plan whose student left a category free, and on none whose student
+chose a skill in every category (`selectable`). A selection call's trailing message is 276
+tokens — the instruction, the menu and the rule — behind region A and the student's request (at most
 `SELECTION_CONTENT_CHARACTERS`), and it answers with a short list of identifiers at the internal
 reasoning level.
 
@@ -33,11 +34,11 @@ is no table to seed or keep in step. A body is never sent to a client: a student
 name and description, and Eulen's instruction stays Eulen's.
 
 **One active skill per category, from every source, decided here alone** (§15.6). A student's
-explicit choice, the model's automatic pick and a skill loaded mid-run all pass through `resolve`
-or `load`: two explicit skills in one category are refused (`SkillConflictError`), an automatic
-pick never displaces an explicit one, and a later load into a taken category is refused while the
-skill already there stays. No channel decides exclusivity on its own, so no channel can decide it
-differently.
+explicit choice, the model's automatic pick and a skill loaded mid-run all pass through `resolve`,
+`combine` or `load`: two explicit skills in one category are refused (`SkillConflictError`), an
+automatic pick never displaces an explicit one, and a later load into a taken category is refused
+while the skill already there stays. No channel decides exclusivity on its own, so no channel can
+decide it differently.
 
 **A skill grants nothing** (§15.2, §32.50). Its body is ordinary user-role content in the work's
 own request; nothing here touches tool selection, a reasoning level, a retrieval decision or an
@@ -46,7 +47,9 @@ entitlement, and the tool set a request is offered is the same with every skill 
 **Automatic selection degrades, it never fails the work.** A selection call that the provider
 cannot answer, or answers with something unusable, leaves the work to run with the student's own
 choices; an identifier the model invents is dropped rather than trusted. Only a credit refusal
-propagates, because it refuses the work itself.
+propagates, because it refuses the work itself — except from a task run, whose own call answers
+the same refusal more gently than failing, and which therefore keeps the task's own skills and
+goes on (`agent.tasks`).
 """
 
 from __future__ import annotations
@@ -553,16 +556,14 @@ def _ordered(chosen: Mapping[SkillCategory, Skill]) -> tuple[Skill, ...]:
     return tuple(sorted(chosen.values(), key=lambda skill: _CATEGORY_ORDER[skill.category]))
 
 
-def resolve(requested: Sequence[str], automatic: Sequence[Skill] = ()) -> tuple[Skill, ...]:
-    """The skills a piece of work runs with: the student's, then the model's where a category
-    is still free (§15.6).
+def resolve(requested: Sequence[str]) -> tuple[Skill, ...]:
+    """The skills a student chose, as skills (§15.6).
 
-    `requested` is what the student chose, and is held to the rule strictly: an identifier the
-    library does not have is `UnknownSkillError`, and two in one category are
-    `SkillConflictError` — a client that let a student pick both has a bug the student should not
-    be answered around. The same identifier twice is one choice. `automatic` is the model's,
-    already checked against the library (`automatic`, `select`); a pick in a category the student
-    filled is dropped, because an explicit choice always outranks an inferred one.
+    `requested` is held to the rule strictly: an identifier the library does not have is
+    `UnknownSkillError`, and two in one category are `SkillConflictError` — a client that let a
+    student pick both has a bug the student should not be answered around. The same identifier
+    twice is one choice. What the model picks joins them through `combine`, which drops a pick in
+    a category the student filled, because an explicit choice always outranks an inferred one.
 
     Returned in category order, so the same set always folds into the same bytes.
     """
@@ -576,8 +577,6 @@ def resolve(requested: Sequence[str], automatic: Sequence[Skill] = ()) -> tuple[
         if held is not None:
             raise SkillConflictError(skill.category, (held.id, skill.id))
         chosen[skill.category] = skill
-    for skill in automatic:
-        chosen.setdefault(skill.category, skill)
     return _ordered(chosen)
 
 
@@ -627,11 +626,15 @@ def automatic(named: Iterable[str]) -> tuple[Skill, ...]:
     return _ordered(chosen)
 
 
-def combine(chosen: Sequence[Skill], picked: Iterable[str]) -> tuple[Skill, ...]:
+def combine(chosen: Sequence[Skill], picked: Sequence[Skill]) -> tuple[Skill, ...]:
     """A piece of work's skills once the model has spoken: `chosen` — the student's, already
-    checked or read back — then what the model `picked`, for any category still free (§15.6).
+    checked or read back (`checked`, `recall`) — then what the model `picked`, already read
+    against the library (`automatic`, `select`), for any category still free (§15.6).
     The one merge every channel makes, so none can rank the two sources differently."""
-    return resolve(identifiers(chosen), automatic(picked))
+    held: dict[SkillCategory, Skill] = {}
+    for skill in (*chosen, *picked):
+        held.setdefault(skill.category, skill)
+    return _ordered(held)
 
 
 def identifiers(skills: Iterable[Skill]) -> list[str]:
@@ -833,30 +836,107 @@ async def select(turn: Turn, request: InferenceRequest) -> tuple[Skill, ...]:
     return automatic(result.value.skills)
 
 
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """One piece of work's automatic selection, settled before its hold is sized (§15.6).
+
+    The one sequence every channel with no call of its own to choose on follows — Council, a
+    Writer draft, a flashcard set, a task run: size the work at `held`, hold `request` beside it
+    where there is one, then run with what `applied` returns.
+    """
+
+    chosen: tuple[Skill, ...]
+    """The student's own skills, already checked or read back."""
+
+    request: InferenceRequest | None
+    """The selection call, or `None` where none is made: no category is free, or the student
+    wrote nothing to select from."""
+
+    @property
+    def held(self) -> tuple[Skill, ...]:
+        """The skills to size the work's hold at: with a selection to come, the most it could
+        add (`worst_case`); with none, `chosen` exactly."""
+        return worst_case(self.chosen) if self.request is not None else self.chosen
+
+    async def applied(self, turn: Turn) -> tuple[Skill, ...]:
+        """The skills the work follows: `chosen`, then the model's pick for any category still
+        free, made on the work's own `turn` (`select`)."""
+        if self.request is None:
+            return self.chosen
+        return combine(self.chosen, await select(turn, self.request))
+
+
+def selection(
+    chosen: Sequence[Skill],
+    *,
+    language: Language,
+    content: str | None,
+    levels: ReasoningLevels,
+    output_bound: int,
+    context: Sequence[Message] = (),
+) -> Selection:
+    """The selection a piece of work makes: a call over `content` where `chosen` leaves a
+    category free (`selectable`) and the student wrote something to select from, none otherwise."""
+    if not content or not selectable(chosen):
+        return Selection(tuple(chosen), None)
+    return Selection(
+        tuple(chosen),
+        selection_request(
+            language=language,
+            content=content,
+            levels=levels,
+            output_bound=output_bound,
+            context=context,
+        ),
+    )
+
+
 # ------------------------------------------------------------------- intent matching ---
+
+MATCH_WINDOW_CHARACTERS: Final = 12_000
+"""How much of each end of a draft `match` reads. A student names a style where they say what
+they want done — ahead of the text they pasted, or after it — so both ends are read and a long
+middle is not: the route runs on every pause in typing, and what it costs must not grow with the
+draft."""
 
 
 def match(text: str) -> tuple[Skill, ...]:
     """The skills `text` asks for by name, found without a model call.
 
-    What a composer offers while a student is still typing (`GET /v1/skills/match`): whole-word
+    What a composer offers while a student is still typing (`POST /v1/skills/match`): whole-word
     phrases in either language, compared after `normalise`. The first mention in a category wins,
     and the result is in the order the student mentioned them. Deterministic and free, so it can
     run on every pause in typing; the model's own judgement on submit is `select` and the router.
+
+    **A draft of any length is read, at a bounded cost.** Up to twice `MATCH_WINDOW_CHARACTERS`
+    it is read whole; past that, its opening and its closing window are read separately — so no
+    phrase is assembled across the cut — and the opening's mentions come first.
     """
+    if len(text) <= 2 * MATCH_WINDOW_CHARACTERS:
+        mentions = _mentioned(text)
+    else:
+        mentions = [
+            *_mentioned(text[:MATCH_WINDOW_CHARACTERS]),
+            *_mentioned(text[-MATCH_WINDOW_CHARACTERS:]),
+        ]
+    taken: set[SkillCategory] = set()
+    matched: list[Skill] = []
+    for skill in mentions:
+        if skill.category not in taken:
+            taken.add(skill.category)
+            matched.append(skill)
+    return tuple(matched)
+
+
+def _mentioned(text: str) -> list[Skill]:
+    """Every skill one stretch of text names, in the order it first names each."""
     normalised = normalise(text)
     found: list[tuple[int, Skill]] = []
     for pattern, skill in _INTENTS:
         hit = pattern.search(normalised)
         if hit is not None:
             found.append((hit.start(), skill))
-    taken: set[SkillCategory] = set()
-    matched: list[Skill] = []
-    for _, skill in sorted(found, key=lambda pair: pair[0]):
-        if skill.category not in taken:
-            taken.add(skill.category)
-            matched.append(skill)
-    return tuple(matched)
+    return [skill for _, skill in sorted(found, key=lambda pair: pair[0])]
 
 
 __all__ = [
@@ -864,6 +944,7 @@ __all__ = [
     "CATEGORIES",
     "DESCRIPTION_MAX_CHARACTERS",
     "LIBRARY",
+    "MATCH_WINDOW_CHARACTERS",
     "MENU",
     "MENU_DIGEST",
     "SELECTION_CONTENT_CHARACTERS",
@@ -873,6 +954,7 @@ __all__ = [
     "LibraryError",
     "LoadOutcome",
     "LoadStatus",
+    "Selection",
     "Skill",
     "SkillCategory",
     "SkillChoice",
@@ -893,6 +975,7 @@ __all__ = [
     "resolve",
     "select",
     "selectable",
+    "selection",
     "selection_clause",
     "selection_request",
     "worst_case",

@@ -5,8 +5,9 @@
 
 **Model-visible text:** `PLANNING_INSTRUCTION` (one structured call, appended after
 region A and the triggering query, with `PLAN_SKILL_LEAD`, `services.skills.MENU` and its
-selection rule), `BATCH_INSTRUCTION_TEMPLATE` (appended once per batch, naming the plan's
-angles), and `SYNTHESIS_INSTRUCTION` (the final write-up call, carrying the run's whole
+selection rule where the student left a skill category free), `BATCH_INSTRUCTION_TEMPLATE`
+(appended once per batch, naming the plan's angles), and `SYNTHESIS_INSTRUCTION` (the final
+write-up call, carrying the run's whole
 deduplicated bibliography exactly as a grounded chat turn's passage block does, behind the
 instructions of the skills the run follows).
 
@@ -286,24 +287,24 @@ def _planning_request(
     dial: str,
     levels: ReasoningLevels,
     context: Sequence[WireMessage] = (),
+    *,
+    skill_choice: bool = True,
 ) -> InferenceRequest:
     """The plan call, with the thread's conversation ahead of the query where the run carries
-    one (§12.2). No region B and no memory — see `eulen/agent/context.py`."""
+    one (§12.2). No region B and no memory — see `eulen/agent/context.py`.
+
+    The skill choice rides it unless `skill_choice` is false: a run whose student chose a skill
+    in every category has nothing left to pick (§15.6). A hold is sized with it, which is the
+    most the call can carry."""
+    asked = [PLANNING_INSTRUCTION]
+    if skill_choice:
+        asked.extend((PLAN_SKILL_LEAD, skill_library.MENU, skill_library.selection_clause()))
     return InferenceRequest(
         messages=(
             region_a(language),
             *context,
             WireMessage.user(query),
-            WireMessage.user(
-                "\n\n".join(
-                    (
-                        PLANNING_INSTRUCTION,
-                        PLAN_SKILL_LEAD,
-                        skill_library.MENU,
-                        skill_library.selection_clause(),
-                    )
-                )
-            ),
+            WireMessage.user("\n\n".join(asked)),
         ),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
         effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial, levels),
@@ -981,6 +982,7 @@ class _Execution:
             self.dial,
             self.c.client.levels,
             self.checkpoint.context,
+            skill_choice=skill_library.selectable(skill_library.recall(self.checkpoint.skills)),
         )
         try:
             planned = await self.turn.parse(request, DeepResearchPlan)
@@ -989,7 +991,8 @@ class _Execution:
             # The plan's skill choice, under the student's own (§15.6).
             self.checkpoint.skills = skill_library.identifiers(
                 skill_library.combine(
-                    skill_library.recall(self.checkpoint.skills), planned.value.skills
+                    skill_library.recall(self.checkpoint.skills),
+                    skill_library.automatic(planned.value.skills),
                 )
             )
         except InferenceError:

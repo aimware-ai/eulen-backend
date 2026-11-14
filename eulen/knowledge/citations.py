@@ -353,11 +353,18 @@ parenthesis, so `items[2]` and `f(x)[1]` are not markers."""
 _CODE: Final = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 """Fenced and inline code, where a bracketed number is the code's, not a citation."""
 
-_REFERENCE_LABEL: Final = re.compile(
-    r"^[^\S\r\n]*(?P<label>\[[ \t]*(?P<index>\d+)[ \t]*\])[^\S\r\n]+(?P<entry>\S[^\r\n]*)",
+REFERENCE_LABEL: Final = re.compile(
+    r"^[^\S\r\n]*(?:(?:[-*+]|\d+[.)])[^\S\r\n]+)?"
+    r"(?P<label>\[[ \t]*(?P<index>\d+)[ \t]*\])[^\S\r\n]+(?P<entry>\S[^\r\n]*)",
     re.MULTILINE,
 )
-"""A number that starts a line and has an entry after it: `[1] J. A. Smith, "Title," 2020.`"""
+"""A number that starts a line and has an entry after it: `[1] J. A. Smith, "Title," 2020.`
+
+**A list marker may stand in front of it**, at any indentation: `- [1] …`, `* [1] …`, `+ [1] …`,
+`1. [1] …`, `1) [1] …`. A reference list is a list, and a model writes it as one as often as
+not — the IEEE instruction's own examples are bullets — so a label behind a marker starts its
+entry exactly as one at the margin does. Nothing else may: a number further into the line is a
+bare marker."""
 
 
 def _reference_labels(answer: str, passages: Sequence[Passage]) -> list[tuple[int, int]]:
@@ -371,9 +378,9 @@ def _reference_labels(answer: str, passages: Sequence[Passage]) -> list[tuple[in
     - **The number must already be proved.** It is the number of a quotation this answer keeps
       (`extract`), which by the time this runs has verified — so a label never names a passage the
       answer has not quoted, nor one the retrieved material does not hold.
-    - **It starts its line.** A number in a sentence is the bare marker the 2026-10-23 rule
-      removes, whatever it names (`CITATION_PATTERN` keeps a line-leading number from being read
-      as a quotation's marker).
+    - **It starts its line**, or its list item (`REFERENCE_LABEL`). A number in a sentence is the
+      bare marker the 2026-10-23 rule removes, whatever it names (`CITATION_PATTERN` keeps a
+      line-leading number from being read as a quotation's marker).
     - **The rest of the line names that passage's title** — the title the passage block showed the
       model (`passages.MAX_TITLE_CHARACTERS`), compared as §10.12 compares text but ignoring case,
       because a style's capitalisation rules recase titles. A line that names some other source,
@@ -385,7 +392,7 @@ def _reference_labels(answer: str, passages: Sequence[Passage]) -> list[tuple[in
     """
     quoted = {citation.index for citation in extract(answer)}
     kept: list[tuple[int, int]] = []
-    for match in _REFERENCE_LABEL.finditer(answer):
+    for match in REFERENCE_LABEL.finditer(answer):
         index = int(match.group("index"))
         if index not in quoted or not 1 <= index <= len(passages):
             continue
@@ -546,6 +553,7 @@ __all__ = [
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
     "QUOTE_IN_CORRECTION",
+    "REFERENCE_LABEL",
     "Citation",
     "Verdict",
     "Verification",
