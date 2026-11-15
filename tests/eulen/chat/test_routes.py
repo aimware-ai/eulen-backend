@@ -265,8 +265,8 @@ async def test_an_answers_diagrams_are_judged_before_it_is_declared_finished(
     events = _events(await _send(api, thread_id, "show me the cell cycle"))
     kinds = [kind for kind, _ in events]
 
-    assert kinds[-2:] == [EventKind.DIAGRAMS.value, EventKind.DONE.value]
-    streamed = events[-2][1]["diagrams"]
+    assert kinds[-3:] == [EventKind.DIAGRAMS.value, BUDGET, EventKind.DONE.value]
+    streamed = events[-3][1]["diagrams"]
     assert [
         (entry["ordinal"], entry["format"], entry["status"], entry["reason"]) for entry in streamed
     ] == [

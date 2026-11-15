@@ -35,19 +35,19 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import select
 
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import Budget, CreditService
 from eulen.accounts.entitlements import effective_tier
 from eulen.accounts.events import memory_outbox
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.events.streams import AnalyticsStreams, UsageRollup
-from eulen.accounts.metering import Pool
+from eulen.accounts.metering import Pool, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
 from eulen.analytics import account_export, metrics, reconciliation
@@ -58,7 +58,7 @@ from eulen.data.objects import ObjectStorage
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference.admission import AdmissionController
 from eulen.services import notifications
-from eulen.services.models import NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 
 logger = logging.getLogger(__name__)
@@ -485,7 +485,7 @@ async def roll_usage_windows(
 
         rows: list[UsageRollup] = []
         summaries: list[dict[str, Any]] = []
-        approaching: list[tuple[uuid.UUID, str]] = []
+        budgets: list[tuple[uuid.UUID, Budget]] = []
         for subscription in subscriptions:
             usage = await jobs.credits.usage(session, subscription, now)
             tier = effective_tier(subscription).value
@@ -503,13 +503,7 @@ async def roll_usage_windows(
                         capacity_5d=budget.capacity_5d,
                     )
                 )
-                # Either window, because §18.8's block names the **binding** one: a student
-                # comfortable on the 5-day window and nearly out on the 5-hour one is about
-                # to be stopped, and saying otherwise would be true and useless.
-                if notifications.approaching(
-                    budget.remaining_5h, budget.capacity_5h
-                ) or notifications.approaching(budget.remaining_5d, budget.capacity_5d):
-                    approaching.append((subscription.user_id, pool.value))
+                budgets.append((subscription.user_id, budget))
             summaries.append(
                 {
                     "user_id": str(subscription.user_id),
@@ -527,10 +521,12 @@ async def roll_usage_windows(
     # **The durable event is written first, and it gates the two best-effort halves.**
     # The event is the only one of the three that cannot be replayed: it is committed to
     # Postgres under a window-derived id, so recording it twice is impossible by
-    # construction, whereas the stream append has no dedupe key and `_warn_approaching`
-    # promises one notice per student, per pool, per window. Putting the stream first —
+    # construction, whereas the stream append has no dedupe key. Putting the stream first —
     # which this did — meant a retry re-streamed every row before colliding on the event
-    # and failing the whole job, so the rollup was both duplicated and never recorded.
+    # and failing the whole job, so the rollup was both duplicated and never recorded. The
+    # notices need no gate of their own (each names its descent, `_disclose_windows`), so a
+    # pass that died between the event and its notices loses nothing: the next pass, an hour
+    # later, finds the same windows in the same state and tells them then.
     event_id = _summary_event_id(window, after)
     async with jobs.database.session() as session:
         published = (
@@ -551,37 +547,124 @@ async def roll_usage_windows(
         return f"{len(summaries)}"
 
     await jobs.streams.usage.append(*rows)
-    await _warn_approaching(jobs, approaching, window=window, at=now)
+    await _disclose_windows(jobs, budgets, window=window, at=now)
     return f"{len(summaries)}"
 
 
-async def _warn_approaching(
+def _low_windows(budget: Budget) -> list[str]:
+    """The windows of one pool close enough to empty to say so (§18.8), by their §18.1 names.
+
+    Either window, because §18.8's block names the **binding** one: a student comfortable on
+    the 5-day window and nearly out on the 5-hour one is about to be stopped, and saying
+    otherwise would be true and useless."""
+    return [
+        window.value
+        for window, remaining, capacity in (
+            (Window.FIVE_HOURS, budget.remaining_5h, budget.capacity_5h),
+            (Window.FIVE_DAYS, budget.remaining_5d, budget.capacity_5d),
+        )
+        if notifications.approaching(remaining, capacity)
+    ]
+
+
+def _refilled(budget: Budget, windows: Sequence[str]) -> bool:
+    """Whether every window a warning named is full again.
+
+    Full is the honest reading of "refilled": a bucket's refill stops at its capacity
+    (`accounts/buckets.py`), so a window reads exactly its capacity once it has refilled and
+    never before. A window with no capacity is one this plan no longer has, and a window that
+    is not there has not refilled — the warning stays open until it is, rather than telling a
+    student something that refilled which they cannot spend."""
+    state = {
+        Window.FIVE_HOURS.value: (budget.remaining_5h, budget.capacity_5h),
+        Window.FIVE_DAYS.value: (budget.remaining_5d, budget.capacity_5d),
+    }
+    return all(
+        capacity > 0 and remaining >= capacity
+        for remaining, capacity in (state[window] for window in windows)
+    )
+
+
+async def _latest_notices(
+    database: Database, user_ids: Iterable[uuid.UUID]
+) -> dict[tuple[uuid.UUID, str], Notification]:
+    """The most recent usage-window notice for each of `user_ids`' pools, by `(user, pool)`.
+
+    One statement for the whole batch: `DISTINCT ON` the pair, newest first. A pool with no
+    notice is absent from the answer."""
+    pool = Notification.payload["pool"].astext
+    async with database.session() as session:
+        found = await session.execute(
+            select(Notification)
+            .where(
+                Notification.user_id.in_(tuple(user_ids)),
+                Notification.category == NotificationCategory.USAGE_WINDOW,
+            )
+            .order_by(Notification.user_id, pool, Notification.created_at.desc())
+            .distinct(Notification.user_id, pool)
+        )
+        return {(row.user_id, row.payload["pool"]): row for row in found.scalars().all()}
+
+
+async def _disclose_windows(
     jobs: AnalyticsJobs,
-    approaching: Sequence[tuple[uuid.UUID, str]],
+    budgets: Sequence[tuple[uuid.UUID, Budget]],
     *,
     window: str,
     at: datetime,
 ) -> None:
-    """§18.8's disclosure, delivered before the wall rather than after it (§17.4).
+    """§17.4's usage-window category, both of its facts: a pool running low, and that pool
+    refilled — the first delivered before the wall rather than after it (§18.8).
 
-    **One notice per student per pool per rollup window.** The 5-hour window refills
-    continuously, so a student who is genuinely near the end stays near it for a while —
-    and an hourly reminder of the same fact is precisely the re-engagement noise §17.4's
-    "rare and factual by default" forecloses. The window key is the guard.
+    **Once per descent, per pool.** A window that has run low stays low for hours — a 5-day
+    window refills a fifth of itself a day — and an hourly reminder of the same fact is
+    precisely the re-engagement noise §17.4's "rare and factual by default" forecloses. So a
+    warning opens a descent, the descent is closed by the notice that the windows it named
+    are full again (which is what the warning promised: "I'll tell you exactly when it
+    refills"), and only a closed descent can be warned of again. A student who runs low a
+    second time before refilling has already been told, in this descent, that they are near
+    the end.
 
-    A deployment with no notifier does the rollup and skips the notice, which is honest:
-    the summary and the stream are still produced, and nothing claims a student was warned.
+    **The state is the notices themselves**, the latest per pool (`_latest_notices`): a
+    warning with no refill after it is an open descent. Each notice names its place in that
+    sequence as its occurrence — a warning, the refill before it; a refill, the warning it
+    closes — so `(user_id, category, occurrence)` refuses a second copy of either from a
+    retried or overlapping pass, rather than a key that repeats every hour.
+
+    A student who switched the category off is recorded nothing (`Notifier.record_for`), so
+    no descent opens on their behalf and nothing is sent; switched back on, they are told the
+    state their windows are in then. A deployment with no notifier does the rollup and skips
+    every notice, which is honest: the summary and the stream are still produced, and nothing
+    claims a student was told.
     """
     if jobs.notifier is None:
         return
-    for user_id, pool in approaching:
+    latest = await _latest_notices(jobs.database, {user_id for user_id, _ in budgets})
+    for user_id, budget in budgets:
+        pool = budget.pool.value
+        previous = latest.get((user_id, pool))
+        payload: dict[str, Any]
+        if previous is None or previous.payload.get("reset"):
+            low = _low_windows(budget)
+            if not low:
+                continue
+            payload = {"pool": pool, "window": window, "reset": False, "windows": low}
+            after = "first" if previous is None else str(previous.id)
+            occurrence = f"{pool}:approaching:{after}"
+        else:
+            # A warning recorded before warnings named their windows names neither, and either
+            # may have been the one.
+            named = previous.payload.get("windows") or [w.value for w in Window]
+            if not _refilled(budget, named):
+                continue
+            payload = {"pool": pool, "window": window, "reset": True, "windows": named}
+            occurrence = f"{pool}:refilled:{previous.id}"
         await jobs.notifier.raise_for(
             user_id,
             category=NotificationCategory.USAGE_WINDOW,
-            # `reset` is false: this is the approach, not the refill. §17.4's category
-            # carries both facts and the copy chooses on this flag.
-            payload={"pool": pool, "window": window, "reset": False},
+            payload=payload,
             at=at,
+            occurrence=occurrence,
         )
 
 

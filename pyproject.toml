@@ -1453,6 +1453,9 @@ ignore_imports = [
     "eulen.billing.** -> eulen.accounts.buckets",
     "eulen.knowledge.** -> eulen.accounts.buckets",
     "eulen.memory.** -> eulen.accounts.buckets",
+    # §18.8's budget, returned on every generation response in the one shape `GET /v1/usage`
+    # serves (`usage_snapshot`), so the stream and the route cannot answer it differently.
+    "eulen.chat.** -> eulen.accounts.capabilities",
     "eulen.billing.** -> eulen.accounts.copy",
     "eulen.services.** -> eulen.accounts.copy",
     "eulen.workspace.** -> eulen.accounts.copy",

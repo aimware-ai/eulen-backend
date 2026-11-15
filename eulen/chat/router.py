@@ -639,7 +639,7 @@ async def reattach(
     Exclusive of `Last-Event-ID`, so a client receives what it missed and nothing it
     already has. Anyone who can read the thread may follow — in a shared thread, that is
     how the group watches a member's answer arrive (§7.9) — and only the turn's author sees
-    its reasoning there (§16.5.1).
+    its reasoning there (§16.5.1), or the budget it left them (§18.8).
     """
     runtime = runtime_of(request)
     generation, thread = await _generation_in_view(runtime, generation_id, principal)
@@ -649,6 +649,7 @@ async def reattach(
             generation_id,
             after=last_event_id,
             reasoning=_sees_reasoning(thread, generation.user_id, principal.user_id),
+            budget=generation.user_id == principal.user_id,
         )
     )
 

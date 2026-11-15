@@ -168,6 +168,20 @@ class EventKind(StrEnum):
     USAGE = "usage"
     """Token counts, emitted before completion (§9.3)."""
 
+    BUDGET = "budget"
+    """What the student has left, in both windows of both pools, once this generation has
+    settled (§18.8).
+
+    §18.8's first obligation: remaining budget is returned on every generation response, so
+    the composer can surface a lighter signal once a window is mostly spent rather than at the
+    wall. Emitted once, immediately before the stream's terminal event, whichever that is, and
+    after the turn settled — so it already counts what this answer cost. Carries exactly what
+    `GET /v1/usage` returns (`accounts.capabilities.usage_snapshot`), and never a price.
+
+    **The asker's own account.** In a shared thread only the turn's author is sent it
+    (`conductor.follow_generation`): the group watching a member's answer arrive reads the
+    answer, not how much that member has left to spend."""
+
     RESEARCH_PROGRESS = "research_progress"
     """One Deep Research batch finished (§12.3, Phase 10).
 
@@ -685,6 +699,11 @@ def usage(*, input_tokens: int, cached_input_tokens: int, output_tokens: int) ->
             "output_tokens": output_tokens,
         },
     )
+
+
+def budget(snapshot: Mapping[str, Any]) -> Event:
+    """§18.8's remaining budget, as `GET /v1/usage` serialises it (`EventKind.BUDGET`)."""
+    return Event(kind=EventKind.BUDGET, data=dict(snapshot))
 
 
 def research_progress(

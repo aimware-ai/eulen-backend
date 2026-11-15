@@ -37,6 +37,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts.credits import Budget, CreditService, FreeAllowance, Usage
@@ -55,7 +56,7 @@ from eulen.accounts.entitlements import (
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.pricing.vendors import billed_as
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
-from eulen.accounts.subscriptions import BillingInterval, SubscriptionStatus, Tier
+from eulen.accounts.subscriptions import BillingInterval, Subscription, SubscriptionStatus, Tier
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,20 @@ def _usage(usage: Usage, allowance: FreeAllowance | None) -> UsageResponse:
     )
 
 
+async def usage_snapshot(
+    metering: CreditService, session: AsyncSession, subscription: Subscription, now: datetime
+) -> UsageResponse:
+    """§18.8's first obligation as one value: both pools, overage and Idle's free session.
+
+    One builder for every place it is returned — `GET /v1/usage`, and the `budget` event that
+    ends each generation's stream (`chat/streaming.py`) — so the two can never answer the same
+    question differently. Reads without spending anything (`CreditService.usage`).
+    """
+    usage = await metering.usage(session, subscription, now)
+    allowance = await metering.free_allowance(session, subscription, now)
+    return _usage(usage, allowance)
+
+
 @router.get("/capabilities", summary="Entitlements, caps and limits")
 async def read_capabilities(request: Request, principal: PrincipalDep) -> CapabilitiesResponse:
     """§26.2's capabilities endpoint.
@@ -394,9 +409,6 @@ async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse
     drift from the first.
     """
     runtime = runtime_of(request)
-    now = datetime.now(UTC)
     subscription = principal.entitlements.subscription
     async with runtime.database.session() as session:
-        usage = await runtime.credits.usage(session, subscription, now)
-        allowance = await runtime.credits.free_allowance(session, subscription, now)
-    return _usage(usage, allowance)
+        return await usage_snapshot(runtime.credits, session, subscription, datetime.now(UTC))

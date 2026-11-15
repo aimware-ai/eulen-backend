@@ -73,7 +73,8 @@ from typing import Any, Final, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.credits import CallClearance
+from eulen.accounts.capabilities import usage_snapshot
+from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
@@ -1382,7 +1383,10 @@ class TurnRunner:
                 marks=marks,
                 facts=failure_facts(failure),
             ):
-                yield await self._publish(generation_id, streaming.error(code.value))
+                for event in await self._end(
+                    generation_id, subscription, streaming.error(code.value)
+                ):
+                    yield event
             return
         except TurnSupersededError:
             logger.warning(
@@ -1399,12 +1403,14 @@ class TurnRunner:
             yield await self._publish(generation_id, streaming.diagrams(judged))
 
         if stopped_by is not None:
-            yield await self._publish(
+            for event in await self._end(
                 generation_id,
+                subscription,
                 streaming.stopped(
                     message_id=str(prepared.assistant_message_id), by=str(stopped_by)
                 ),
-            )
+            ):
+                yield event
             return
         if truncated(record.finish_reason):
             # §18.5's output bound, reached — and the one thing that was missing was telling
@@ -1415,13 +1421,27 @@ class TurnRunner:
             # exactly as it would on `done` and no new event kind is introduced for it. The
             # turn is charged for what it generated: this was the student's dial's choice, and
             # `config/base.py` records the same rule for the cap itself.
-            yield await self._publish(
-                generation_id, streaming.error(ErrorCode.OUTPUT_TRUNCATED.value)
-            )
+            for event in await self._end(
+                generation_id, subscription, streaming.error(ErrorCode.OUTPUT_TRUNCATED.value)
+            ):
+                yield event
             return
-        yield await self._publish(
-            generation_id, streaming.done(message_id=str(prepared.assistant_message_id))
-        )
+        for event in await self._end(
+            generation_id,
+            subscription,
+            streaming.done(message_id=str(prepared.assistant_message_id)),
+        ):
+            yield event
+
+    async def _end(
+        self, generation_id: str, subscription: Subscription, terminal: Event
+    ) -> list[Event]:
+        """Publish how this generation's stream ends: the budget it left the student (§18.8,
+        `EventKind.BUDGET`), then `terminal`. After the hold has settled, so the budget counts
+        what this turn was charged — or, for a turn that failed, that it was charged nothing."""
+        budget = await remaining_budget(self._database, self._metered.credits, subscription)
+        ending = [terminal] if budget is None else [budget, terminal]
+        return [await self._publish(generation_id, event) for event in ending]
 
     async def _enforce(
         self,
@@ -1971,6 +1991,29 @@ async def _next_pumped(received: asyncio.Queue[object], pumping: asyncio.Future[
     pumping.result()
     # The pump finished cleanly before this read began: its end marker is waiting.
     return await received.get()
+
+
+async def remaining_budget(
+    database: Database, metering: CreditService, subscription: Subscription
+) -> Event | None:
+    """§18.8's `budget` event for `subscription`'s student, as of now; `None` where it cannot
+    be read.
+
+    Read in a session of its own, once whatever the generation charged or returned has
+    committed, so it counts this generation. **It can never cost a stream its end**: a budget
+    that cannot be read — Redis briefly unreachable, say — is logged and left out, the
+    terminal event is sent as it would have been, and `GET /v1/usage` answers the same
+    question whenever the client next asks.
+    """
+    try:
+        async with database.session() as session:
+            snapshot = await usage_snapshot(metering, session, subscription, now())
+    except Exception:
+        logger.warning(
+            "The remaining budget could not be read; the stream ends without it", exc_info=True
+        )
+        return None
+    return streaming.budget(snapshot.model_dump(mode="json"))
 
 
 def now() -> datetime:

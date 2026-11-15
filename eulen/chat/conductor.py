@@ -82,7 +82,7 @@ from eulen.chat.streaming import (
     GenerationStream,
     ThreadActivity,
 )
-from eulen.chat.turn import Interrupt, Opened
+from eulen.chat.turn import Interrupt, Opened, remaining_budget
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
@@ -1183,15 +1183,22 @@ async def _close_failed(
         if message is not None and not message.content:
             await service.soft_delete(session, message, datetime.now(UTC))
             await service.complete_copies(session, message)
+        subscription = await resolve_subscription(session, claimed.user_id)
         if claimed.reservation_id is not None:
-            subscription = await resolve_subscription(session, claimed.user_id)
             await runtime.metered.credits.release_by_id(
                 session,
                 subscription,
                 reservation_id=claimed.reservation_id,
                 at=datetime.now(UTC),
             )
-    await runtime.stream.publish(str(generation_id), streaming.error(code.value))
+    # Like every other end of a generation, with the budget it left (§18.8) — read once the
+    # release above has committed, so it is the whole of what was held.
+    budget = await remaining_budget(runtime.database, runtime.metered.credits, subscription)
+    ending = (
+        [streaming.error(code.value)] if budget is None else [budget, streaming.error(code.value)]
+    )
+    for event in ending:
+        await runtime.stream.publish(str(generation_id), event)
 
 
 async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: bool = True) -> None:
@@ -1401,13 +1408,21 @@ _ENDED: Final = frozenset({*ANSWERED, GenerationStatus.FAILED, GenerationStatus.
 
 
 async def follow_generation(
-    runtime: ChatRuntime, generation_id: uuid.UUID, *, after: str | None, reasoning: bool
+    runtime: ChatRuntime,
+    generation_id: uuid.UUID,
+    *,
+    after: str | None,
+    reasoning: bool,
+    budget: bool,
 ) -> AsyncIterator[str]:
     """A generation's events as SSE frames, live, from `after` to its end (§7.5).
 
     `reasoning` is whether this viewer may see the reasoning trace: always the turn's own
-    author; in a shared thread, nobody else (§16.5.1). A generation whose buffer has
-    expired is told by its recorded outcome, so a late reattachment still ends.
+    author; in a shared thread, nobody else (§16.5.1). `budget` is whether this viewer is the
+    turn's author, whose remaining budget the stream reports and nobody else's business
+    (`EventKind.BUDGET`). A generation whose buffer has expired is told by its recorded
+    outcome — after its author's budget as it stands now, as every end is — so a late
+    reattachment still ends.
     """
     async with runtime.database.session() as session:
         generation = await session.get(Generation, generation_id)
@@ -1415,6 +1430,14 @@ async def follow_generation(
             return
         session.expunge(generation)
     if generation.status in _ENDED and not await runtime.stream.exists(str(generation_id)):
+        if budget:
+            async with runtime.database.session() as session:
+                subscription = await resolve_subscription(session, generation.user_id)
+            remaining = await remaining_budget(
+                runtime.database, runtime.metered.credits, subscription
+            )
+            if remaining is not None:
+                yield remaining.sse()
         yield _terminal(generation).sse()
         return
     events = runtime.hub.follow(GenerationStream.key(str(generation_id)), after=after)
@@ -1424,6 +1447,8 @@ async def follow_generation(
                 yield KEEP_ALIVE
                 continue
             if event.kind is EventKind.REASONING and not reasoning:
+                continue
+            if event.kind is EventKind.BUDGET and not budget:
                 continue
             yield event.sse()
             if event.kind in TERMINAL:
@@ -1479,7 +1504,7 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
         return
     assert current.generation_id is not None
     async for frame in follow_generation(
-        runtime, current.generation_id, after=None, reasoning=True
+        runtime, current.generation_id, after=None, reasoning=True, budget=True
     ):
         yield frame
 

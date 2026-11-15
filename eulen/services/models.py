@@ -190,8 +190,9 @@ class Notification(Base, UserScopedMixin):
     Unique with `(user_id, category)`, so a notification raised for the same occurrence again
     — a retried job, a second turn on the same day, two workers at once — is refused by the
     database rather than delivered twice. A streak milestone names the streak's first day and
-    the rung it reached (`retention.jobs.record_activity`); a category whose rows are already
-    unique by other means leaves it null.
+    the rung it reached (`retention.jobs.record_activity`), and a usage-window notice its place
+    in its pool's descent (`analytics.jobs._disclose_windows`); a category whose rows are
+    already unique by other means leaves it null.
     """
 
     emailed_at: Mapped[datetime | None] = mapped_column(default=None)
