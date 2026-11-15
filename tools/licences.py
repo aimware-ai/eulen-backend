@@ -232,17 +232,26 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="pypdfium2",
-        version="5.14.0",
+        version="5.15.0",
         licence="Apache-2.0 AND BSD-3-Clause",
         evidence=(
-            "5.14.0's License field is 'BSD-3-Clause, Apache-2.0, dependency licenses'; "
+            "5.15.0's License field is 'BSD-3-Clause, Apache-2.0, dependency licenses'; "
             "every file under licenses/ in the manylinux_2_17_x86_64 wheel the lock pins was "
-            "read (read 2026-10-18): LICENSES/ holds Apache-2.0 and BSD-3-Clause for the code "
-            "and CC-BY-4.0 for the data files its REUSE.toml names; BUILD_LICENSES/ holds "
-            "abseil and llvm-libc Apache-2.0, fast_float, simdutf, pdfium-binaries and lcms "
-            "MIT, pdfium and openjpeg BSD, freetype FTL, ICU Unicode-3.0, libjpeg-turbo IJG "
-            "and BSD, libpng, zlib, and Anti-Grain Geometry 2.3's notice-only grant — all "
-            "permissive. 5.13.0 bundled libtiff as well; 5.14.0 does not"
+            "read (read 2026-11-15, sha256 837520be…aea5 as locked): LICENSES/ holds "
+            "Apache-2.0 and BSD-3-Clause for the code and CC-BY-4.0 for the data files its "
+            "REUSE.toml names; BUILD_LICENSES/ holds abseil, llvm-libc and highway Apache-2.0, "
+            "dragonbox Apache-2.0 with the LLVM exception or Boost-1.0, fast_float, simdutf, "
+            "pdfium-binaries, lcms and HarfBuzz's 'Old MIT', pdfium and openjpeg BSD, freetype "
+            "FTL, ICU Unicode-3.0, libjpeg-turbo IJG and BSD, libpng, zlib, libtiff's notice "
+            "licence and Anti-Grain Geometry 2.3's notice-only grant — all permissive. 5.15.0 "
+            "ships every platform's notices in every wheel: android/ (catapult BSD, "
+            "cpu_features Apache-2.0 and BSD, libunwind Apache-2.0 with the LLVM exception), "
+            "v8_xfa/ (V8, inspector_protocol and strongtalk BSD, fp16 MIT, fdlibm's notice "
+            "grant, bigint public domain), pdfium-binaries_musl/ (musl MIT, parts BSD) and "
+            "cibw_musl/ (libgcc and libstdc++, GPL-3.0 with the GCC Runtime Library "
+            "Exception) — and none of the GCC or musl code is in this wheel: it bundles one "
+            "library, pypdfium2_raw/libpdfium.so, built against LLVM's libc++ and linking the "
+            "system's libgcc_s dynamically rather than carrying it"
         ),
     ),
     Verified(
