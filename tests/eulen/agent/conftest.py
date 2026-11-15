@@ -26,6 +26,7 @@ import pytest
 from fastapi import FastAPI, status
 
 from config.base import AppSettings
+from eulen.accounts.ledger import Purpose
 from eulen.agent.runtime import STATE_ATTRIBUTE, AgentRuntime
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.inference.client import PURPOSE_HEADER, CredentialReference, InferenceClient
@@ -65,6 +66,11 @@ class Provider:
     non-streamed completions and differ only in what they are for. Each purpose holds a queue
     of answers; the last one repeats, so a loop that asks more often than a test scripted
     still gets a coherent answer rather than an index error.
+
+    **An unscripted skill selection selects nothing** (`NO_SKILLS`): a run whose student left a
+    skill category free makes one selection call (§15.6), and a test about something else should
+    see that call answered the way an ordinary request is — with no skill — rather than with
+    prose its structured parse would reject and retry at Eulen's cost.
     """
 
     answers: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -98,6 +104,8 @@ class Provider:
             return httpx.Response(503, json={"error": "unavailable"})
         queue = self.answers.get(purpose)
         if not queue:
+            if purpose == SKILL_SELECTION:
+                return httpx.Response(200, json=completion_payload(content=NO_SKILLS))
             return httpx.Response(200, json=completion_payload(content=f"{purpose} answer"))
         payload = queue.pop(0) if len(queue) > 1 else queue[0]
         if UNAVAILABLE in payload:
@@ -112,6 +120,11 @@ class Provider:
             if request.headers.get(PURPOSE_HEADER) == purpose
         ]
 
+
+SKILL_SELECTION = Purpose.SKILL_SELECTION.value
+
+NO_SKILLS = json.dumps({"skills": []})
+"""What an unscripted selection call answers: a valid selection naming no skill."""
 
 UNAVAILABLE = "__unavailable__"
 """A scripted answer that is a `503` rather than a completion — one failed call in a queue."""

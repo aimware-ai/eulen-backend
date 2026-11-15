@@ -86,9 +86,6 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions/{institution_id}",
         "/internal/v1/admin/institutions/{institution_id}/lapse",
         "/internal/v1/admin/institutions/{institution_id}/renew",
-        "/internal/v1/agent/skill-publications",
-        "/internal/v1/agent/skill-publications/{publication_id}",
-        "/internal/v1/agent/skill-publications/{publication_id}/decide",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
         "/internal/v1/exports/accounts/{export_id}",
@@ -114,18 +111,6 @@ sales-assisted provisioning reaches this backend through. They take no bearer to
 because their caller is an operator's tooling rather than a student, they sit outside
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
-
-The three `/internal/v1/agent` paths are §15.4's skill-publication review surface
-(§32.52) — "the one staff-facing capability this backend carries". They use the same
-signed-request *scheme* as the admin surface above and a **separate secret**
-(`SKILL_REVIEW_API_SECRET`, `billing/admin.py`): listing a community skill and minting
-paid subscription seats are two authorities, and one credential should not carry both.
-The read path exists because a reviewer decides on the skill's content and a listing that
-named only ids made a real review a direct database read. All three are listed here rather
-than the listing and the decision alone: a route added to this surface without joining
-this set fails `tests/eulen/accounts/test_authorization.py`'s sweep, which is the point
-of the sweep, and one that joins it without a signature of its own would answer `401`
-to its own test.
 
 `/internal/v1/events` is §23.4's reconciliation counterpart. It is signed with **Track A's
 own shared secret** rather than the operator one above, because its counterparty is Track

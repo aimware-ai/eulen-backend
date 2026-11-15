@@ -92,7 +92,13 @@ class Purpose(StrEnum):
     COMPACTION = "compaction"
     TITLE = "title"
     AGENT_TASK = "agent_task"
-    SKILL_SUGGESTION = "skill_suggestion"
+    SKILL_SELECTION = "skill_selection"
+    """Choosing which of Eulen's skills a piece of work calls for, on a call of its own
+    (`services.skills.select`) — Council, Writer drafting, flashcards and agent-task runs. A chat
+    turn and a Deep Research plan choose on the call they already make, so their choice is
+    recorded under `router` and `deep_research_plan`. Renamed from `skill_suggestion` with the
+    founder's skills redesign of 2026-11-12 (§32.112), which removed the agent-created skills that
+    name described; no row had ever carried it."""
 
 
 class ComputePurpose(StrEnum):
@@ -119,11 +125,11 @@ AUXILIARY_PURPOSES: Final[frozenset[Purpose]] = frozenset(
         Purpose.MEMORY_LIFECYCLE,
         Purpose.COMPACTION,
         Purpose.TITLE,
-        Purpose.SKILL_SUGGESTION,
+        Purpose.SKILL_SELECTION,
     }
 )
 """The work a turn causes but did not ask for (§32.57): routing, remembering, compacting,
-titling and suggesting a skill.
+titling and selecting a skill.
 
 A classification for reporting — `tools.ledger`'s depth report splits a turn's cost into its
 answer and this — and nothing more. Since 2026-09-27 every one of these is charged to the turn

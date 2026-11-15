@@ -37,7 +37,6 @@ from eulen.accounts.dependencies import (
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
-from eulen.agent.router import require_skill_review_request
 from eulen.analytics.router import require_operator, require_track_a
 from eulen.billing.admin import require_signed_request
 from eulen.main import create_app
@@ -56,7 +55,7 @@ INTERNAL_PREFIX = "/internal/"
 """The machine-facing surface: operator tooling and Track A, never a student (§5.3, §23.4)."""
 
 INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
-    {require_signed_request, require_skill_review_request, require_track_a, require_operator}
+    {require_signed_request, require_track_a, require_operator}
 )
 """Every authenticator the internal surface uses, each over its own secret.
 
@@ -159,7 +158,7 @@ def test_the_sweep_found_the_product_routes() -> None:
     assert {"/v1/me", "/v1/me/profile", "/v1/me/preferences"} <= paths
     assert {"/health", "/health/ready"} <= paths
     # And the machine surface, so the internal rules below cannot pass vacuously either.
-    assert {"/internal/v1/admin/institutions", "/internal/v1/agent/skill-publications"} <= paths
+    assert {"/internal/v1/admin/institutions", "/internal/v1/events"} <= paths
 
 
 def test_every_public_path_that_is_declared_is_mounted() -> None:

@@ -22,10 +22,8 @@ from sqlalchemy import select
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent.models import (
+    ScheduledTask,
     ScheduleKind,
-    Skill,
-    SkillProvenance,
-    SkillStatus,
     TaskKind,
     TaskRun,
     TaskRunStatus,
@@ -290,41 +288,52 @@ async def test_a_task_hands_off_only_from_the_callers_own_thread(
     assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
-async def test_a_task_cannot_name_a_skill_the_student_could_not_invoke(
+async def test_a_task_keeps_the_skills_it_was_given(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    """Another student's private skill, a switched-off one, and one that does not exist
-    are refused identically (§21.2) — the same gate a turn's own invocation passes."""
-    other_id = await signed_in(api, identity, OTHER)
-    user_id = await _escape(api, identity, subscribe)
+    """Eulen's skills are every plan's (§32.112): a task names any of them by identifier, and the
+    task and its response carry them (§15.6)."""
+    await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
-    async with agent.database.session() as session:
-        theirs = Skill(
-            owner_user_id=other_id,
-            provenance=SkillProvenance.USER_CREATED,
-            name="Theirs",
-            description="d",
-            body="b",
-            status=SkillStatus.ACTIVE,
-        )
-        switched_off = Skill(
-            owner_user_id=user_id,
-            provenance=SkillProvenance.USER_CREATED,
-            name="Off",
-            description="d",
-            body="b",
-            status=SkillStatus.DORMANT,
-        )
-        session.add_all([theirs, switched_off])
-        await session.flush()
-        refused = [theirs.id, switched_off.id, uuid.uuid4()]
 
-    for skill_id in refused:
-        response = await _create(api, _monitoring(thread_id, skill_id=str(skill_id)))
-        assert response.status_code == status.HTTP_404_NOT_FOUND
+    response = await _create(api, _monitoring(thread_id, skills=["ieee"]))
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.json()["skills"] == ["ieee"]
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, uuid.UUID(response.json()["id"]))
+        assert task is not None
+        assert task.skills == ["ieee"]
+
+
+async def test_a_task_naming_an_unknown_skill_or_two_of_one_category_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The one rule every request is held to (§15.6): an identifier the library does not have, and
+    two skills of one category, are typed `422`s — and nothing is created."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+
+    unknown = await _create(api, _monitoring(thread_id, skills=["vancouver"]))
+    conflict = await _create(api, _monitoring(thread_id, skills=["apa", "mla"]))
+
+    assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert unknown.json()["error"]["code"] == "unknown_skill"
+    assert unknown.json()["error"]["details"] == {"skills": ["vancouver"]}
+    assert conflict.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert conflict.json()["error"]["code"] == "skill_conflict"
+    assert conflict.json()["error"]["details"] == {
+        "category": "citation_style",
+        "skills": ["apa", "mla"],
+    }
+    listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
+    assert listed.json() == []
 
 
 async def test_pause_withdraws_the_pending_run_and_resume_schedules_a_fresh_one(

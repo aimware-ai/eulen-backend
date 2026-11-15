@@ -53,11 +53,12 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
@@ -320,6 +321,20 @@ class Message(Base):
     Null on every message written before the router ran, and on any turn the classifier
     could not answer for — §10.2's classification degrades rather than failing a turn, and
     an absent detection ranks on the account's own language instead.
+    """
+
+    skills: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    """Eulen's skills on this message, by identifier (§15.6).
+
+    On a student's message, the skills they attached to it — what an edit or a regenerated answer
+    carries again, as it carries the message's attachments. On an answer, the skills it followed:
+    the student's and any the model picked, one per category, which the next turn's router is
+    told about so a student working in one style is not made to ask for it again, and which a
+    client shows beside the answer. Empty on Eulen's own notes and on everything written before
+    skills existed. Identifiers, not keys: the library is code (`services.skills`), and a skill
+    Eulen later retires leaves this record of what was followed intact.
     """
 
 
@@ -796,7 +811,13 @@ class TurnRequest(Base):
     null (§7.6, §7.7). Becomes `message_attachments` rows when the request becomes a message;
     kept here because the message does not exist until the turn starts (§7.9)."""
 
-    skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    skills: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    """The skills the student attached to this message, by identifier, in the order the library
+    lists them (§15.6). Checked against the library when submitted; read back leniently when the
+    turn starts (`services.skills.recall`), so a skill Eulen retired in between is skipped rather
+    than failing a turn the student already sent. Becomes the user message's own `skills`."""
 
     idempotency_key: Mapped[str | None] = mapped_column(default=None)
 

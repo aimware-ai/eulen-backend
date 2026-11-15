@@ -13,6 +13,8 @@ from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.accounts.pricing.holds import HoldPolicy
 from eulen.accounts.pricing.units import hold_credits
 from eulen.agent.council import opening_hold
+from eulen.services import skills as skill_library
+from eulen.services.skills import Skill
 from tests.eulen.inference.conftest import build_client
 
 SERVED = ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
@@ -40,7 +42,13 @@ class Metering:
         return self.holds.predicted_output(self.model_price(at), purpose, level, cap=cap)
 
 
-def held(question: str = QUESTION, *, dial: str = "high", **overrides: Any) -> Decimal:
+def held(
+    question: str = QUESTION,
+    *,
+    dial: str = "high",
+    skills: tuple[Skill, ...] = (),
+    **overrides: Any,
+) -> Decimal:
     return opening_hold(
         cast("CreditService", Metering(**overrides)),
         build_client(),
@@ -48,15 +56,33 @@ def held(question: str = QUESTION, *, dial: str = "high", **overrides: Any) -> D
         question=question,
         dial=dial,
         at=AT,
+        skills=skills,
     )
 
 
-def test_an_ordinary_question_holds_the_costliest_measured_session() -> None:
+APA = (skill_library.get("apa"),)
+"""A citation style the student chose — which fills the only category, so nothing is selected."""
+
+
+def test_an_ordinary_question_holds_the_costliest_measured_session_and_its_skill() -> None:
+    """The measured sessions followed no skill; a session that follows one rereads its instruction
+    in every call (§15.7), so the hold adds that, and nothing else when nothing is left to
+    select."""
     metering = Metering()
     session = metering.predicted_session("council:4", "high", AT)
     assert session is not None
 
-    assert held() == hold_credits(session)
+    chosen = held(skills=APA)
+
+    assert chosen >= hold_credits(session)
+    # At most 550 tokens of instruction, reread by nine calls at $0.30 per million.
+    assert chosen - hold_credits(session) <= Decimal(2)
+
+
+def test_a_free_category_holds_the_selection_call_and_the_longest_instruction() -> None:
+    """With the category free, the session may yet select a skill (§15.5): the hold covers that
+    call and the costliest instruction it could pick, never less than a chosen skill's hold."""
+    assert held() > held(skills=APA)
 
 
 def test_an_ordinary_session_fits_the_window_of_the_plan_that_has_council() -> None:

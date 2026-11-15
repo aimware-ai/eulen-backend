@@ -13,21 +13,29 @@ gate, the tenant filter, current chunks only — so a generation can no more quo
 or another student's document than a turn can. Reusing that function rather than restating its
 predicates is the point: a second copy of the gate is a second place for it to be got wrong.
 
-**A set is `created_by=skill`.** Generation is a platform capability rather than a student's own
-typing and rather than an agent task's output, and §16.3's `CardSetCreator` exists precisely so
+**A set is `created_by=generated`.** Generation is a platform capability rather than a student's
+own typing and rather than an agent task's output, and §16.3's `CardSetCreator` exists precisely so
 a client can say which of the three produced a set. A set an agent task produces carries its
-`source_task_id`; one a skill produces carries no task.
+`source_task_id`; one generated on request carries no task.
+
+**A set follows Eulen's skills** (§15.6): the student's, and — where a category is free and the
+student gave the set a title of their own — whatever one selection call over that title picks. A
+request with no words of the student's in it has nothing to select from, so none is made. The
+skills a set followed are recorded on it (`CardSet.skills`).
 
 ## Model Experience
 
-**Model-visible text:** Region A's stable prefix, then one user message (`_request`): the source
-passages in a fenced block (at most `MAX_SOURCE_CHARACTERS`), how many cards and of which kind,
-and the rules a card keeps. `GeneratedSet`'s schema rides in `response_format`, or in a trailing
-user message on the structured-call fallback (`inference/structured.py`).
+**Model-visible text:** Region A's stable prefix, then one user message (`_request`): the
+instructions of the skills the set follows (`services.skills.fold`), the source passages in a
+fenced block (at most `MAX_SOURCE_CHARACTERS`), how many cards and of which kind, and the rules a
+card keeps. Where a selection runs, one call before it (`services.skills.selection_request`).
+`GeneratedSet`'s schema rides in `response_format`, or in a trailing user message on the
+structured-call fallback (`inference/structured.py`).
 
 **Token effect:** measured with `inference/tokens.py`: 93 tokens of instruction around the
 source, which dominates (up to 40,000 characters). The schema is 323 tokens, paid only on the
-fallback. One call per generated set.
+fallback. One call per generated set, plus each followed skill's body (468 to 550 tokens) and,
+where it runs, the selection call — region A, the title and 276 tokens of menu.
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.
@@ -37,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, Literal
 
@@ -59,6 +68,8 @@ from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import ranking
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk
+from eulen.services import skills as skill_library
+from eulen.services.skills import Skill
 from eulen.workspace import cards, writer_content
 from eulen.workspace.models import (
     CardKind,
@@ -204,8 +215,14 @@ async def generate(
     count: int,
     language: Language,
     idempotency_key: str | None = None,
+    skills: Sequence[Skill] = (),
+    request_text: str | None = None,
 ) -> CardSet:
     """One structured call, and the set it produced (§16.3, §18.5).
+
+    `skills` are the student's own choice, already checked (§15.6). `request_text` is what the
+    student wrote for this set — its title, where they gave one — which is all a selection call
+    for a free category has to go on; with none, no selection is made.
 
     Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
     admission every other model call uses. `WRITER_DRAFT` rather than `AGENT_TASK` because
@@ -224,24 +241,49 @@ async def generate(
     source = source_text[:MAX_SOURCE_CHARACTERS]
     if not source.strip():
         raise GenerationRefusedError("there is nothing to make cards from.")
-    request = _request(
-        source=source, kind=kind, count=count, language=language, levels=metered.client.levels
+    levels = metered.client.levels
+    selection = skill_library.selection(
+        skills,
+        language=language,
+        content=request_text,
+        levels=levels,
+        output_bound=metered.credits.settings.inference_max_output_tokens_router,
+    )
+    # Held at the most skill text the set could follow, and for the selection that would choose
+    # it; the call itself is made with the skills actually chosen.
+    held = _request(
+        source=source,
+        kind=kind,
+        count=count,
+        language=language,
+        levels=levels,
+        skills=selection.held,
     )
 
     now = datetime.now(UTC)
+    predicted = request_prediction(metered.credits, metered.client, held, now)
+    if selection.request is not None:
+        predicted += request_prediction(metered.credits, metered.client, selection.request, now)
     admission = await metered.credits.reserve(
         subscription,
         action=Action.WRITER_DRAFT,
         now=now,
-        hold=hold_credits(
-            usd_of(request_prediction(metered.credits, metered.client, request, now))
-        ),
+        hold=hold_credits(usd_of(predicted)),
     )
     if admission.reservation is None:
         raise refusal_error(admission)
 
     try:
         async with metered.adopt(subscription, admission.reservation) as turn:
+            applied = await selection.applied(turn)
+            request = _request(
+                source=source,
+                kind=kind,
+                count=count,
+                language=language,
+                levels=levels,
+                skills=applied,
+            )
             result = await turn.parse(request, GeneratedSet)
             generated = result.value
             rows, set_kind = rows_for(generated)
@@ -250,7 +292,8 @@ async def generate(
                 owner_user_id,
                 title=generated.title.strip()[:300] or title[:300],
                 kind=set_kind,
-                created_by=CardSetCreator.SKILL,
+                created_by=CardSetCreator.GENERATED,
+                skills=skill_library.identifiers(applied),
                 cards=rows,
                 idempotency_key=idempotency_key,
             )
@@ -281,8 +324,10 @@ async def generate_on_turn(
     kind: CardSetKind,
     count: int,
     language: Language,
+    skills: Sequence[Skill] = (),
 ) -> GeneratedSet:
-    """One structured call for a set, on a metered turn the caller already holds (§16.3).
+    """One structured call for a set, on a metered turn the caller already holds (§16.3),
+    following `skills` — the caller's, already chosen (§15.6).
 
     The seam an **agent task** uses (`agent/tasks.py`): a task that has already made its own
     call and holds its own reservation runs this on the *same* turn, so the set's cost is
@@ -295,6 +340,7 @@ async def generate_on_turn(
         count=count,
         language=language,
         levels=turn.levels,
+        skills=skills,
     )
     result = await turn.parse(request, GeneratedSet)
     return result.value
@@ -308,6 +354,7 @@ async def store_task_set(
     run_id: uuid.UUID,
     title: str,
     generated: GeneratedSet,
+    skills: Sequence[str] = (),
 ) -> CardSet | None:
     """Write the set an agent task produced, tagged with the task it came from (§16.3, §14).
 
@@ -329,6 +376,7 @@ async def store_task_set(
             kind=set_kind,
             created_by=CardSetCreator.AGENT_TASK,
             source_task_id=task_id,
+            skills=skills,
             cards=rows,
             idempotency_key=task_set_key(task_id, run_id),
         )
@@ -389,7 +437,13 @@ class TaskCards:
         return await cards.by_idempotency_key(session, owner_user_id, key) is not None
 
     async def generate(
-        self, turn: MeteredTurn, *, source_text: str, count: int, language: Language
+        self,
+        turn: MeteredTurn,
+        *,
+        source_text: str,
+        count: int,
+        language: Language,
+        skills: Sequence[Skill] = (),
     ) -> GeneratedSet:
         return await generate_on_turn(
             turn,
@@ -397,6 +451,7 @@ class TaskCards:
             kind=CardSetKind.FLASHCARDS,
             count=count,
             language=language,
+            skills=skills,
         )
 
     async def store(
@@ -407,6 +462,7 @@ class TaskCards:
         task_id: uuid.UUID,
         run_id: uuid.UUID,
         generated: GeneratedSet,
+        skills: Sequence[str] = (),
     ) -> None:
         await store_task_set(
             session,
@@ -415,6 +471,7 @@ class TaskCards:
             run_id=run_id,
             title=generated.title,
             generated=generated,
+            skills=skills,
         )
 
 
@@ -451,9 +508,16 @@ def rows_for(
 
 
 def _request(
-    *, source: str, kind: CardSetKind, count: int, language: Language, levels: ReasoningLevels
+    *,
+    source: str,
+    kind: CardSetKind,
+    count: int,
+    language: Language,
+    levels: ReasoningLevels,
+    skills: Sequence[Skill] = (),
 ) -> InferenceRequest:
-    """One structured call asking for a set in §16.3's shape.
+    """One structured call asking for a set in §16.3's shape, behind the instructions of the
+    skills it follows (`services.skills.fold`).
 
     The schema is not restated: `Turn.parse` appends `GeneratedSet`'s own JSON schema, so what
     the model is asked for and what this module validates are one object.
@@ -467,13 +531,16 @@ def _request(
         messages=(
             region_a(language),
             WireMessage.user(
-                "Build a set of study material from the passages below.\n\n"
-                f"```\n{source}\n```\n\n"
-                f"Write at most {count} {expected}, each testing one thing the passages "
-                "actually say. Give the set a short, specific title. Ask about what matters "
-                "rather than about trivia, and never ask about something the passages do not "
-                "state. For a multiple-choice card, give at least two plausible choices with "
-                "exactly one of them correct."
+                skill_library.fold(
+                    skills,
+                    "Build a set of study material from the passages below.\n\n"
+                    f"```\n{source}\n```\n\n"
+                    f"Write at most {count} {expected}, each testing one thing the passages "
+                    "actually say. Give the set a short, specific title. Ask about what matters "
+                    "rather than about trivia, and never ask about something the passages do not "
+                    "state. For a multiple-choice card, give at least two plausible choices with "
+                    "exactly one of them correct.",
+                )
             ),
         ),
         purpose=Purpose.AGENT_TASK,

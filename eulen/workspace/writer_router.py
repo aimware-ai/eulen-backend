@@ -15,6 +15,8 @@ from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
 from eulen.services import pagination
+from eulen.services import skills as skill_library
+from eulen.services.skills import SkillChoice
 from eulen.workspace import drafting, writer, writer_content
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
@@ -224,6 +226,11 @@ class DraftRequest(BaseModel):
     omitting it is a whole-document draft, which is refused for a document too large to re-emit
     in one answer (`drafting.WHOLE_DOCUMENT_CHARACTERS`)."""
 
+    skills: SkillChoice = ()
+    """Eulen's skills for this draft, by identifier, at most one per category (§15.6) — a
+    citation style the draft's references are to follow, for instance. Eulen may add one for a
+    category left free from what the instruction asks for."""
+
 
 @router.post(
     "/documents/{document_id}/drafts",
@@ -272,6 +279,7 @@ async def draft_into_document(
                 max_content_bytes=runtime.document_content_max_bytes,
                 target=body.target,
                 idempotency_key=idempotency_key,
+                skills=skill_library.checked(body.skills),
             )
             session.expunge_all()
     except drafting.DraftInFlightError as error:

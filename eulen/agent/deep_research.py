@@ -4,16 +4,20 @@
 ## Model Experience
 
 **Model-visible text:** `PLANNING_INSTRUCTION` (one structured call, appended after
-region A and the triggering query), `BATCH_INSTRUCTION_TEMPLATE` (appended once per
-batch, naming the plan's angles), and `SYNTHESIS_INSTRUCTION` (the final write-up call,
-carrying the run's whole deduplicated bibliography exactly as a grounded chat turn's
-passage block does).
+region A and the triggering query, with `PLAN_SKILL_LEAD`, `services.skills.MENU` and its
+selection rule where the student left a skill category free), `BATCH_INSTRUCTION_TEMPLATE`
+(appended once per batch, naming the plan's angles), and `SYNTHESIS_INSTRUCTION` (the final
+write-up call, carrying the run's whole
+deduplicated bibliography exactly as a grounded chat turn's passage block does, behind the
+instructions of the skills the run follows).
 
 **Token effect:** the largest single generation this backend produces — up to
 `deep_research_batch_ceiling` batches, each a tool-calling loop whose searches are bounded by
 the run's hidden budgets (`research_tools.py`), plus one synthesis pass over the accumulated
 bibliography. Charged exactly what every call it made cost at catalogued prices (§18.6), like
-an ordinary turn.
+an ordinary turn. The plan's skill choice adds 274 tokens to the planning call (measured with
+`inference/tokens.py`, 2026-11-12), and each skill the run follows adds its body — 468 to 550
+tokens — to the synthesis and its corrective regeneration only.
 
 **KV cache effect:** each batch's own tool-calling loop appends only (§9.4,
 `toolloop.py`); across batches, each batch's instruction is itself appended to the
@@ -110,7 +114,12 @@ from eulen.agent.models import (
     DeepResearchStopReason,
     TaskRun,
 )
-from eulen.agent.research_tools import ResearchBudget, SearchContext, build_search_tool
+from eulen.agent.research_tools import (
+    ResearchBudget,
+    SearchContext,
+    build_search_tool,
+    build_skill_tool,
+)
 from eulen.agent.runs import Outcome
 from eulen.agent.stopcondition import (
     Evidence,
@@ -152,8 +161,10 @@ from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.text import query_language
+from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
+from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +180,11 @@ class DeepResearchPlan(BaseModel):
     """A handful of distinct angles or sub-questions worth researching, in the
     student's own framing."""
 
+    skills: list[str] = Field(default_factory=list)
+    """The skills the report should follow, by identifier — the run's automatic choice, made on
+    the call the plan already is (§15.6). Read against the library and merged under the student's
+    own choice (`services.skills.combine`); an invented identifier is dropped."""
+
 
 PLANNING_INSTRUCTION: Final = (
     "The student wants a deep, multi-source research pass on the question above. "
@@ -177,6 +193,10 @@ PLANNING_INSTRUCTION: Final = (
     "thorough researcher would sketch before starting. Do not answer the question "
     "itself yet."
 )
+
+PLAN_SKILL_LEAD: Final = "Also list in `skills` the skills the report should follow."
+"""Where the run's skill choice joins the plan (§15.6): the lead-in to `services.skills.MENU`
+and its selection rule, appended to `PLANNING_INSTRUCTION` in the same message."""
 
 BATCH_INSTRUCTION_TEMPLATE: Final = (
     "Continue researching the student's question using the search tool. "
@@ -267,15 +287,24 @@ def _planning_request(
     dial: str,
     levels: ReasoningLevels,
     context: Sequence[WireMessage] = (),
+    *,
+    skill_choice: bool = True,
 ) -> InferenceRequest:
     """The plan call, with the thread's conversation ahead of the query where the run carries
-    one (§12.2). No region B and no memory — see `eulen/agent/context.py`."""
+    one (§12.2). No region B and no memory — see `eulen/agent/context.py`.
+
+    The skill choice rides it unless `skill_choice` is false: a run whose student chose a skill
+    in every category has nothing left to pick (§15.6). A hold is sized with it, which is the
+    most the call can carry."""
+    asked = [PLANNING_INSTRUCTION]
+    if skill_choice:
+        asked.extend((PLAN_SKILL_LEAD, skill_library.MENU, skill_library.selection_clause()))
     return InferenceRequest(
         messages=(
             region_a(language),
             *context,
             WireMessage.user(query),
-            WireMessage.user(PLANNING_INSTRUCTION),
+            WireMessage.user("\n\n".join(asked)),
         ),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
         effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial, levels),
@@ -294,6 +323,10 @@ def synthesis_reserve(
     prompt does not exist yet, so its size is the measured one, and only where nothing was
     measured the context budget — a ceiling a real synthesis never approaches, since it reads
     at most `deep_research_search_result_budget` passages. Refunded when the run settles.
+
+    A measured report carries the most skill text a report can (`services.skills.
+    WORST_CASE_TOKENS`) on top: which skills it follows is decided as the run goes (§15.6), and
+    the reports that were measured followed none.
     """
     effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels)
     measured = metering.predicted_input(Purpose.DEEP_RESEARCH_SYNTHESIS.value, effort, at)
@@ -301,7 +334,9 @@ def synthesis_reserve(
         metering,
         client,
         input_tokens=(
-            measured if measured is not None else metering.settings.context_budget_tokens
+            measured + skill_library.WORST_CASE_TOKENS
+            if measured is not None
+            else metering.settings.context_budget_tokens
         ),
         purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
         effort=effort,
@@ -346,7 +381,7 @@ async def start(
     settings: AppSettings,
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
-    skill_body: str | None = None,
+    skills: Sequence[Skill] = (),
     idempotency_key: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
@@ -359,8 +394,9 @@ async def start(
     The reasoning dial and language the hold was sized for are recorded on the run's
     checkpoint, so the run executes at the setting its hold covers whatever the student
     changes while it waits. `origin` names the scheduled-task occurrence that launched the run,
-    if one did, so the run can report back to it when it ends. `skill_body` is that task's skill,
-    if it has one: it shapes the report the run writes and nothing the run searches for.
+    if one did, so the run can report back to it when it ends. `skills` are the student's own
+    choice, already checked (§15.6): they shape the report the run writes and nothing the run
+    searches for, and the plan and the research may add to them, never replace them.
 
     **A retried request with the same `idempotency_key` is the same run** (§26.3): a
     double-click, or a client that resends after a dropped response, finds the run it already
@@ -443,12 +479,19 @@ async def start(
             language=user.preferred_language.value,
             context=list(context),
             origin=origin,
-            skill=skill_body,
+            skills=skill_library.identifiers(skills),
         ).to_json(),
     )
     session.add(run)
     await session.flush()
     return run
+
+
+def skills_of(run: DeepResearchRun) -> tuple[str, ...]:
+    """The skills a run follows so far, by identifier, as its checkpoint records them (§15.6) —
+    read without parsing the rest of the checkpoint, which a status read has no use for."""
+    stored = (run.checkpoint or {}).get("skills", [])
+    return tuple(str(item) for item in stored) if isinstance(stored, list) else ()
 
 
 class RunCollaborators:
@@ -853,7 +896,10 @@ class _Execution:
             record=None,  # `_meter_embedding` writes the receipt before returning.
         )
         self.tools = ToolRunSet(
-            (build_search_tool(collaborators.knowledge, context=context, budget=self.budget),)
+            (
+                build_search_tool(collaborators.knowledge, context=context, budget=self.budget),
+                build_skill_tool(self.checkpoint),
+            )
         )
         self.guard = runs.RunGuard(
             collaborators.database,
@@ -936,17 +982,27 @@ class _Execution:
             self.dial,
             self.c.client.levels,
             self.checkpoint.context,
+            skill_choice=skill_library.selectable(skill_library.recall(self.checkpoint.skills)),
         )
         try:
             planned = await self.turn.parse(request, DeepResearchPlan)
             if planned.value.angles:
                 self.plan = planned.value
+            # The plan's skill choice, under the student's own (§15.6).
+            self.checkpoint.skills = skill_library.identifiers(
+                skill_library.combine(
+                    skill_library.recall(self.checkpoint.skills),
+                    skill_library.automatic(planned.value.skills),
+                )
+            )
         except InferenceError:
             logger.warning(
                 "Deep Research planning call failed; continuing unplanned", exc_info=True
             )
         self.checkpoint.planned = True
-        await self._save(plan=self.plan.model_dump(mode="json"))
+        # The column is what the run researches; the skills it chose are the checkpoint's, read
+        # against the library above — the plan's own list may name identifiers Eulen lacks.
+        await self._save(plan=self.plan.model_dump(mode="json", exclude={"skills"}))
 
     # ------------------------------------------------------------------- statistics ---
 
@@ -1201,10 +1257,8 @@ class _Execution:
         gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
         rendered = passages.block(list(gathered))
         body = rendered if rendered is not None else "No passages were retrieved."
-        instruction = (
-            f"{checkpoint.skill}\n\n{SYNTHESIS_INSTRUCTION}"
-            if checkpoint.skill
-            else SYNTHESIS_INSTRUCTION
+        instruction = skill_library.fold(
+            skill_library.recall(checkpoint.skills), SYNTHESIS_INSTRUCTION
         )
         base = (*self.prefix, WireMessage.user(f"{body}\n\n{instruction}"))
         effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial, self.c.client.levels)
@@ -1259,7 +1313,7 @@ class _Execution:
             checkpoint.draft = current
             checkpoint.draft_attempts += 1
             await self._save()
-        return _Report(text=citation_rules.strip_bare(current), citations=checked)
+        return _Report(text=citation_rules.strip_bare(current, gathered), citations=checked)
 
     # ------------------------------------------------------------------------ endings ---
 
@@ -1307,6 +1361,7 @@ class _Execution:
                     content=report.text,
                     title=run.query,
                     private=private,
+                    skills=skill_library.identifiers(skill_library.recall(self.checkpoint.skills)),
                 )
                 # A span naming no retrieved passage has no chunk and so no row; it spends no
                 # ordinal either, so the rows are numbered contiguously in the report's own
@@ -1478,6 +1533,7 @@ __all__ = [
     "execute",
     "opening_hold",
     "request_cancel",
+    "skills_of",
     "start",
     "synthesis_reserve",
 ]

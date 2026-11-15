@@ -39,11 +39,6 @@ from eulen.agent.models import (
     GroupRole,
     ScheduledTask,
     ScheduleKind,
-    Skill,
-    SkillProvenance,
-    SkillPublication,
-    SkillPublicationStatus,
-    SkillStatus,
     StudyGroup,
     StudyGroupMember,
     TaskKind,
@@ -280,7 +275,9 @@ async def test_a_widget_with_no_source_is_absent_rather_than_zeroed(
 
     assert built is not None
     assert built.latest_recap is None
-    assert built.suggested_skill is None
+    # No community-skill card: the library is Eulen's, and a suggestion with nothing real behind
+    # it would be the fabrication §17.1 rules out (§32.112).
+    assert not hasattr(built, "suggested_skill")
     assert built.recent_threads == ()
     # The streak is the one exception: zero is genuinely true for a student who has not
     # studied, and §17.2 requires it to be stated plainly.
@@ -352,81 +349,6 @@ async def test_a_shared_conversation_the_student_takes_part_in_is_theirs_to_come
 
     assert built is not None
     assert [card.title for card in built.recent_threads] == ["Taken part"]
-
-
-async def test_the_suggested_skill_is_a_real_published_row_the_student_lacks(
-    session: AsyncSession, api_settings: AppSettings
-) -> None:
-    """§17.1's "suggested skill", without inventing a recommendation model."""
-    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
-    author = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
-    skill = Skill(
-        owner_user_id=author.id,
-        provenance=SkillProvenance.USER_CREATED,
-        name="Exam drill",
-        description="Turns a syllabus into a drill",
-        body="Instructions",
-        status=SkillStatus.ACTIVE,
-    )
-    session.add(skill)
-    await session.flush()
-    session.add(SkillPublication(skill_id=skill.id, status=SkillPublicationStatus.LISTED))
-    await session.flush()
-
-    built = await dashboards.build(
-        session,
-        metering(api_settings),
-        user=user,
-        subscription=await subscription_of(session, user),
-        now=NOW,
-    )
-
-    assert built is not None
-    assert built.suggested_skill is not None
-    assert built.suggested_skill.name == "Exam drill"
-
-
-async def test_a_skill_the_student_already_adopted_is_not_suggested(
-    session: AsyncSession, api_settings: AppSettings
-) -> None:
-    """Adoption copies the body (§15.4), so `adopted_from_skill_id` is the only record that
-    the student already has it — and a suggestion they already took is not a suggestion."""
-    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
-    author = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
-    published = Skill(
-        owner_user_id=author.id,
-        provenance=SkillProvenance.USER_CREATED,
-        name="Exam drill",
-        description="Turns a syllabus into a drill",
-        body="Instructions",
-        status=SkillStatus.ACTIVE,
-    )
-    session.add(published)
-    await session.flush()
-    session.add(SkillPublication(skill_id=published.id, status=SkillPublicationStatus.LISTED))
-    session.add(
-        Skill(
-            owner_user_id=user.id,
-            provenance=SkillProvenance.USER_CREATED,
-            name="Exam drill",
-            description="Turns a syllabus into a drill",
-            body="Instructions",
-            status=SkillStatus.ACTIVE,
-            adopted_from_skill_id=published.id,
-        )
-    )
-    await session.flush()
-
-    built = await dashboards.build(
-        session,
-        metering(api_settings),
-        user=user,
-        subscription=await subscription_of(session, user),
-        now=NOW,
-    )
-
-    assert built is not None
-    assert built.suggested_skill is None
 
 
 # ------------------------------------------------------------ the streak and recap ---

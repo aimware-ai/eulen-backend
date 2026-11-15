@@ -63,6 +63,7 @@ from eulen.inference.context import (
 from eulen.inference.prompt import system_prompt
 from eulen.inference.tokens import count_message, count_messages, count_text
 from eulen.inference.wire import Attachment, Message, WireRole, serialise
+from eulen.services import skills
 
 BUDGET = 262_144
 """§8.1's ceiling, which is also the configured operating point (founder, 2026-08-25)."""
@@ -165,7 +166,6 @@ class _Generated:
     memories: tuple[str, ...]
     history: tuple[Message, ...]
     summary: str | None
-    catalog: Message | None
     turn: Turn
     budget: int
     grounding: GroundingFn | None
@@ -233,7 +233,7 @@ def _generated(draw: st.DrawFn) -> _Generated:
 
     **The budget is what makes this a test rather than a demonstration.** §8.4's refusal
     boundary is a few tokens wide — the floor itself — and §8.1's total is a sum of small
-    parts (a skill catalog, a profile, a passage block, some history), so a budget drawn
+    parts (a profile, a passage block, some history, the turn's instant), so a budget drawn
     from a wide range would sit far from every one of them almost every time and never ask
     the question the property is about. Drawing a signed slack around the floor puts each
     case at the boundary where an uncharged part or a lenient comparison shows up as an
@@ -260,7 +260,6 @@ def _generated(draw: st.DrawFn) -> _Generated:
         memories=tuple(draw(st.lists(_generated_text(80), max_size=6))),
         history=tuple(draw(st.lists(_history_message(), max_size=10))),
         summary=draw(st.one_of(st.none(), _generated_text(200))),
-        catalog=draw(st.one_of(st.none(), _generated_text(60).map(Message.user))),
         turn=turn,
         budget=max(0, floor + draw(st.integers(min_value=-120, max_value=2_048))),
         grounding=(
@@ -287,7 +286,6 @@ def _outcome(case: _Generated) -> Assembly | ContextTooLargeError:
             summary=case.summary,
             grounding=case.grounding,
             passage_count=case.passage_count,
-            catalog=case.catalog,
         )
     except ContextTooLargeError as refused:
         return refused
@@ -406,8 +404,8 @@ def test_the_regions_appear_in_the_order_the_architecture_fixes() -> None:
 
 
 def test_every_block_is_emitted_in_the_order_the_architecture_fixes() -> None:
-    """§8.2.1 and §32.93's decided emission order, pinned as one fact: region A → catalog →
-    region C history → B1 snapshot → the turn's instant → B2 passages → the question.
+    """§8.2.1 and §32.93's decided emission order, pinned as one fact: region A → region C
+    history → B1 snapshot → the turn's instant → B2 passages → the question.
 
     Each neighbouring pair is asserted somewhere near here on its own; this is the whole
     order at once, because that is the thing the module's documentation used to contradict
@@ -415,12 +413,10 @@ def test_every_block_is_emitted_in_the_order_the_architecture_fixes() -> None:
     goes first, and everything that changes from one turn to the next goes behind the
     history — the snapshot among them, which is not byte-stable once a student has a memory.
     """
-    catalog = Message.user("[skills available to invoke]\n- Exam Cram: ...")
     moment = Moment(at=datetime(2026, 10, 16, 11, 37, tzinfo=UTC), timezone_name="Asia/Amman")
     assembled = _assemble(
         profile=Profile(display_name="Layla"),
         memories=("prefers worked examples",),
-        catalog=catalog,
         history_messages=(Message.user("earlier"), Message.assistant("earlier answer")),
         grounding=_passages(2),
         passage_count=2,
@@ -428,7 +424,6 @@ def test_every_block_is_emitted_in_the_order_the_architecture_fixes() -> None:
     )
 
     contents = [message.content for message in assembled.messages]
-    at_catalog = contents.index(catalog.content)
     at_history = contents.index("earlier")
     at_snapshot = next(index for index, text in enumerate(contents) if CONTEXT_OPEN in text)
     at_instant = next(index for index, text in enumerate(contents) if CLOCK_OPEN in text)
@@ -437,7 +432,7 @@ def test_every_block_is_emitted_in_the_order_the_architecture_fixes() -> None:
 
     assert assembled.messages[0].role is WireRole.SYSTEM
     assert contents[at_question] == "what is mitosis?"
-    assert 0 < at_catalog < at_history < at_snapshot < at_instant < at_passages < at_question, (
+    assert 0 < at_history < at_snapshot < at_instant < at_passages < at_question, (
         f"emission order is wrong: {contents!r}"
     )
 
@@ -526,40 +521,34 @@ def test_a_compaction_summary_leads_the_history_it_stands_in_for() -> None:
     assert assembled.messages[2].content == "the exchange still visible"
 
 
-def test_the_skill_catalog_sits_right_after_region_a_before_the_profile() -> None:
-    """§15.3, Phase 10: the catalog is region A's own row — "never evictable" — so it
-    must land immediately after the system prompt, ahead of the profile/memory
-    snapshot and the retrieved-passage block."""
-    catalog = Message.user("[skills available to invoke]\n- Exam Cram: ...")
+def test_no_skill_list_rides_the_answers_prompt() -> None:
+    """§15.6, §32.112: which skills a turn follows is the router's choice, made before assembly.
+    The answer's own prompt carries the chosen skills' instructions inside the turn and no list
+    of skills anywhere — region A is followed directly by the student's own context."""
+    assembled = _assemble(profile=Profile(display_name="Layla"))
+
+    assert [message.role for message in assembled.messages] == [
+        WireRole.SYSTEM,
+        WireRole.USER,
+        WireRole.USER,
+    ]
+    assert all(skills.MENU not in message.content for message in assembled.messages)
+
+
+def test_a_skill_folded_into_the_turn_is_never_evicted_even_under_a_tight_budget() -> None:
+    """A skill's instruction is part of the current turn (§15.2), and the current turn is §8.4's
+    floor: a budget that leaves room for nothing else still carries it whole."""
+    folded = skills.fold((skills.get("apa"),), "what is mitosis?")
+    floor = _assemble(turn=Turn(content=folded))
+
     assembled = _assemble(
+        turn=Turn(content=folded),
         profile=Profile(display_name="Layla"),
-        catalog=catalog,
+        history_messages=_long_history(40),
+        budget=floor.estimated_tokens,
     )
 
-    roles = [message.role for message in assembled.messages]
-    assert roles[0] is WireRole.SYSTEM
-    assert assembled.messages[1] is catalog
-    assert roles[2] is WireRole.USER  # the profile/memory snapshot, right after it
-
-
-def test_a_turn_with_no_catalog_assembles_exactly_as_it_always_did() -> None:
-    """A caller that never opts in gets exactly the assembly it always did — the
-    additive-parameter guarantee `context.py::assemble`'s own docstring makes."""
-    with_none = _assemble(profile=Profile(display_name="Layla"), catalog=None)
-    without_argument = _assemble(profile=Profile(display_name="Layla"))
-    assert with_none.messages == without_argument.messages
-
-
-def test_the_catalog_is_never_dropped_even_under_a_tight_budget() -> None:
-    """The catalog is reserved immediately after region A and the current turn,
-    exactly like the profile — never dropped, because §15.3 requires the catalog to
-    stay "never evictable"."""
-    catalog = Message.user("[skills available to invoke]\n- Exam Cram: ...")
-    floor = _assemble(catalog=catalog)
-    tight_budget = floor.estimated_tokens + 5
-
-    assembled = _assemble(catalog=catalog, budget=tight_budget)
-    assert assembled.messages[1] is catalog
+    assert assembled.messages[-1].content == folded
 
 
 def test_region_b_is_absent_for_a_student_eulen_knows_nothing_about() -> None:
@@ -715,8 +704,8 @@ ESTIMATE_CASES: tuple[tuple[str, dict[str, object]], ...] = (
     ("a bare first turn", {}),
     ("a profile and a memory", {"profile": Profile(display_name="Layla"), "memories": ("fact",)}),
     (
-        "a skill catalog",
-        {"catalog": Message.system("[skills you can use]\n- cite\n[end of skills]")},
+        "a turn following a skill",
+        {"turn": Turn(content=skills.fold((skills.get("ieee"),), "what is mitosis?"))},
     ),
     ("the turn's instant", {"moment": Moment(at=datetime(2026, 10, 23, 9, 30, tzinfo=UTC))}),
     (
@@ -741,7 +730,7 @@ def test_the_estimate_is_exactly_what_the_assembly_costs(
 
     Re-serialising the assembled list on the turn's hottest path would only reproduce the
     same number — so the number has to *be* that number, on every shape the assembler
-    produces: catalogued, clocked, shared, compacted. A discrepancy is a budget that either
+    produces: with a skill, clocked, shared, compacted. A discrepancy is a budget that either
     overruns (the estimate ran low) or evicts real context to hold nothing (it ran high).
     """
     assembled = _assemble(**overrides)

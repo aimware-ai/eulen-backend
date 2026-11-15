@@ -69,10 +69,12 @@ class RunCheckpoint:
     `label`), or none for a run a student started. The run reports back to it when it ends
     (`deep_research._report_origin`)."""
 
-    skill: str | None = None
-    """The body of the skill a scheduled task was created with, if the task is a research
-    task. It shapes the report only: the searches run on the question alone, because a style
-    instruction in a search query is search text (`deep_research._report`)."""
+    skills: list[str] = field(default_factory=list)
+    """The skills the run follows, by identifier (§15.6): the student's, the plan's, and any the
+    research loaded since (`research_tools.build_skill_tool`). They shape the report only: the
+    searches run on the question alone, because a style instruction in a search query is search
+    text (`deep_research._report`). Stored, so a resumed run writes the report its first executor
+    would have."""
 
     read_private: bool = False
     """Whether any executor of this run searched while its thread was private, and so may have
@@ -141,7 +143,7 @@ class RunCheckpoint:
             "language": self.language,
             "context": [message_to_json(message) for message in self.context],
             "origin": self.origin,
-            "skill": self.skill,
+            "skills": list(self.skills),
             "read_private": self.read_private,
             "planned": self.planned,
             "rounds": [
@@ -183,7 +185,7 @@ class RunCheckpoint:
             language=data.get("language"),
             context=[message_from_json(item) for item in data.get("context", [])],
             origin=data.get("origin"),
-            skill=data.get("skill"),
+            skills=[str(item) for item in data.get("skills", [])],
             read_private=bool(data.get("read_private", bool(data.get("rounds")))),
             planned=bool(data.get("planned", False)),
             rounds=[

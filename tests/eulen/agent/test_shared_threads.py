@@ -68,6 +68,7 @@ from eulen.knowledge.routing import RoutingDecision
 from eulen.knowledge.sources import SourceKind
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
+from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh, tool_call
 from tests.eulen.agent.conftest import install as install_agent
@@ -93,8 +94,6 @@ PASSAGE = (
 )
 PRIVATE_NOTE = "Private revision note on mitosis chromosomes nucleus separation for Lina only."
 PRIVATE_FACT = "Preparing privately for the organic chemistry resit exam"
-PRIVATE_SKILL = "My private resit crammer"
-PRIVATE_SKILL_DESCRIPTION = "A private revision routine nobody else should see."
 
 
 # ---------------------------------------------------------------------- the provider ---
@@ -806,43 +805,35 @@ async def test_a_turn_in_a_shared_thread_is_shown_none_of_the_students_memory(
     assert PRIVATE_FACT in shown_in_private
 
 
-async def test_a_turn_in_a_shared_thread_is_shown_none_of_the_students_skills(
+async def test_a_skill_attached_in_a_shared_thread_shapes_the_answer_the_group_reads(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    """§15.3: the skill catalog is the student's own — names and descriptions they wrote for
-    themselves. A shared turn is read by the group, so the catalog stays out of it. The same
-    student's private thread shows it is otherwise there."""
+    """Eulen's skills are everyone's (§32.112): there are no private skills to keep out of a group,
+    so a skill a participant attaches applies in a shared thread exactly as in a private one — its
+    instruction reaches the answer's own call, and the answer every participant reads records it
+    (§15.6)."""
     bodies: list[dict[str, Any]] = []
     install_chat(
         api_app, provider_for(routing=RoutingDecision(needs_retrieval=False), bodies=bodies)
     )
-    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
-    authored = await api.post(
-        "/v1/skills",
-        json={
-            "name": PRIVATE_SKILL,
-            "description": PRIVATE_SKILL_DESCRIPTION,
-            "body": "Summarise the material as a one-page revision sheet.",
-        },
+    circle = await _circle(api, identity, subscribe)
+    shared = await _shared_thread(api, circle)
+
+    sent = await api.post(
+        f"/v1/threads/{shared}/messages",
+        json={"content": "organic chemistry resit", "skills": ["apa"]},
         headers=bearer(MEMBER),
     )
-    assert authored.status_code == status.HTTP_200_OK, authored.text
-    shared = await _shared_thread(api, circle)
-    private = await _thread(api, MEMBER)
 
-    assert (await _send(api, shared, MEMBER, "organic chemistry resit")).status_code == 200
-    shown_in_group = json.dumps(bodies, ensure_ascii=False)
-    bodies.clear()
-    assert (await _send(api, private, MEMBER, "organic chemistry resit")).status_code == 200
-    shown_in_private = json.dumps(bodies, ensure_ascii=False)
-
-    assert PRIVATE_SKILL not in shown_in_group
-    assert PRIVATE_SKILL_DESCRIPTION not in shown_in_group
-    assert PRIVATE_SKILL in shown_in_private
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+    [streamed] = [body for body in bodies if body.get("stream")]
+    assert streamed["messages"][-1]["content"].startswith(skill_library.get("apa").body)
+    messages = await _messages(api, shared, OWNER)
+    assert [message["skills"] for message in messages[-2:]] == [["apa"], ["apa"]]
 
 
 async def test_a_turn_in_a_shared_thread_leaves_the_students_uploads_unread(

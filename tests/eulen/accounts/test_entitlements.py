@@ -20,7 +20,6 @@ from eulen.accounts.entitlements import (
     DeepResearchAccess,
     QueuePriority,
     ReasoningCeiling,
-    SkillAccess,
     WriterAccess,
     capacities_for,
     effective_tier,
@@ -92,7 +91,6 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert idle.study_group_membership is False
     assert idle.weekly_recap is False
     assert idle.dashboard is DashboardAccess.NONE
-    assert idle.skills is SkillAccess.PLATFORM
     assert idle.writer is WriterAccess.DOCUMENT
 
     plus = MATRIX[Tier.PLUS]
@@ -107,7 +105,6 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert plus.study_group_membership is True
     assert plus.weekly_recap is True
     assert plus.dashboard is DashboardAccess.BASIC
-    assert plus.skills is SkillAccess.AGENT_CREATED
     assert plus.writer is WriterAccess.STRUCTURED
 
     escape = MATRIX[Tier.MAX]
@@ -121,7 +118,6 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert escape.study_group_membership is True
     assert escape.weekly_recap is True
     assert escape.dashboard is DashboardAccess.FULL
-    assert escape.skills is SkillAccess.USER_CREATED
     assert escape.writer is WriterAccess.HIGH_THROUGHPUT
 
 
@@ -278,3 +274,12 @@ def test_the_web_search_pool_is_smaller_than_the_general_one_on_every_tier() -> 
         search = capacities_for(settings, tier, Pool.WEB_SEARCH)
         assert search.five_hour < general.five_hour
         assert search.five_day < general.five_day
+
+
+def test_no_plan_holds_back_any_of_eulens_skills() -> None:
+    """Every plan has the whole skill library (founder decision 2026-11-12, §32.112): the matrix
+    carries no skills dimension at all, so no gate can be written against one."""
+    for tier in Tier:
+        assert not hasattr(
+            entitlements_for(Subscription(user_id=uuid.uuid4(), tier=tier)), "skills"
+        )

@@ -287,6 +287,44 @@ async def test_a_bare_number_spends_no_ordinal_and_is_never_stored(
     ]
 
 
+async def test_a_numbered_reference_list_keeps_only_the_labels_it_can_prove(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A reference list's label survives where a verified quotation carries its number and the
+    line names that passage (founder decision 2026-11-13, §32.112). The entry for a source the
+    answer never quoted keeps its words and loses its number."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1, p. 41].\n\nReferences\n'
+                '[1] "Introduction to cell biology," p. 41.\n[2] "A source it never quoted."'
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("labels", email="labels@example.edu.jo")
+    thread = await _thread(api, "labels")
+
+    sent = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("labels"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("labels"))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+    assert assistant[-1]["content"] == (
+        'It says "separates the chromosomes" [1, p. 41].\n\nReferences\n'
+        '[1] "Introduction to cell biology," p. 41.\n "A source it never quoted."'
+    )
+    assert [citation["quote"] for citation in assistant[-1]["citations"]] == [
+        "separates the chromosomes"
+    ]
+
+
 async def test_every_consulted_and_skipped_rung_is_recorded(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:

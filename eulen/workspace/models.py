@@ -599,6 +599,17 @@ class DocumentEditRequest(Base, UserScopedMixin):
     error_reason: Mapped[str | None] = mapped_column(default=None)
     idempotency_key: Mapped[str | None] = mapped_column(default=None)
 
+    skills: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=sql_text("'{}'"), nullable=False
+    )
+    """The skills the student asked this draft to follow, by identifier (§15.6) — part of what
+    was asked, beside the instruction."""
+
+    applied_skills: Mapped[list[str] | None] = mapped_column(ARRAY(Text), default=None)
+    """The skills the draft followed — the student's, then any Eulen picked for a category left
+    free — once it was applied; null until then (§15.6). What makes a revision written in a
+    citation style attributable to the choice that asked for it."""
+
 
 # --------------------------------------------------------------- Flashcards & quizzes ---
 
@@ -609,10 +620,15 @@ class CardSetKind(StrEnum):
 
 
 class CardSetCreator(StrEnum):
-    """Who produced a card set (§16.3)."""
+    """Who produced a card set (§16.3): the student writing it, Eulen generating it from their
+    material, or an agent task's run.
+
+    `generated` was `skill` until the skills redesign of 2026-11-12 (§32.112): generation is a
+    platform capability, not one of Eulen's skills, and once a set could also *follow* skills
+    (`CardSet.skills`) the old name said something about the set that was not true."""
 
     USER = "user"
-    SKILL = "skill"
+    GENERATED = "generated"
     AGENT_TASK = "agent_task"
 
 
@@ -645,10 +661,15 @@ class CardSet(Base, UserScopedMixin):
         native_enum(CardSetCreator, "card_set_creator"), nullable=False
     )
     source_task_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    source_skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """Which agent task or skill produced this set, or null for one the student wrote
-    directly. Not foreign keys, for the same cross-package reason `deep_research_runs.
+    """Which agent task produced this set, or null for one the student wrote or generated
+    directly. Not a foreign key, for the same cross-package reason `deep_research_runs.
     message_id` is not one — `workspace` does not depend on `agent`."""
+
+    skills: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=sql_text("'{}'"), nullable=False
+    )
+    """The skills a generated set followed, by identifier (§15.6): the student's, then any Eulen
+    picked. Empty for a set the student wrote and for one generated without a skill."""
 
     idempotency_key: Mapped[str | None] = mapped_column(default=None)
     """What makes generating this set once mean once (§16.3, §24.3).

@@ -110,14 +110,6 @@ class MonitoringCardResponse(BaseModel):
     result_ref: str | None
 
 
-class SkillCardResponse(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    skill_id: uuid.UUID
-    name: str
-    description: str
-
-
 class RecapResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -143,7 +135,6 @@ class DashboardResponse(BaseModel):
     usage: UsageResponse
     recent_threads: list[ThreadCardResponse]
     latest_recap: RecapResponse | None
-    suggested_skill: SkillCardResponse | None
     upcoming_deadlines: list[DeadlineCardResponse]
     monitoring_results: list[MonitoringCardResponse]
 
@@ -210,15 +201,6 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             for card in built.recent_threads
         ],
         latest_recap=latest,
-        suggested_skill=(
-            None
-            if built.suggested_skill is None
-            else SkillCardResponse(
-                skill_id=built.suggested_skill.skill_id,
-                name=built.suggested_skill.name,
-                description=built.suggested_skill.description,
-            )
-        ),
         upcoming_deadlines=[
             DeadlineCardResponse(
                 task_id=card.task_id, instruction=card.instruction, due_at=card.due_at

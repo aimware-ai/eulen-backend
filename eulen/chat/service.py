@@ -330,9 +330,13 @@ async def deliver(
     content: str,
     title: str | None,
     private: bool = False,
+    skills: Sequence[str] = (),
 ) -> Message:
     """Deliver work a student paid for into the thread they asked for it in — or, where
     they can no longer reach that thread, into their own copy of it (§16.5.1).
+
+    `skills` are the identifiers of the skills the work followed, recorded on the message as
+    a chat answer records its own (§15.6).
 
     **Paid work belongs to the payer.** A Deep Research run takes minutes, and in that
     time its student may have left the group, been removed from it, or seen the thread
@@ -362,7 +366,13 @@ async def deliver(
         )
         session.add(thread)
         await session.flush()
-    return await extend(session, thread, role=MessageRole.ASSISTANT, content=content, author=author)
+    message = await extend(
+        session, thread, role=MessageRole.ASSISTANT, content=content, author=author
+    )
+    if skills:
+        message.skills = list(skills)
+        await session.flush()
+    return message
 
 
 async def _latest_snapshot(
@@ -404,8 +414,8 @@ async def snapshot(
     """`member`'s private copy of a shared thread, exact to the instant `at` (§16.5.1).
 
     **Exactly what they could see, and nothing they could not.** Every message visible at
-    that instant is copied with its author, its words and its verified sources. A message
-    hidden by then keeps its place and nothing else — copied without its words, and hidden
+    that instant is copied with its author, its words, its skills and its verified sources. A
+    message hidden by then keeps its place and nothing else — copied without its words, and hidden
     in the copy too — so the conversation has the same shape, the same branches and the
     same active path as the original, without a hidden word leaving it. Another
     participant's answer still being written is kept the same way, hidden as of `at`: its
@@ -461,6 +471,7 @@ async def snapshot(
         hidden_at = row.deleted_at or (at if row.id in in_flight and author != member else None)
         if hidden_at is None:
             shown.append(row.id)
+        worded = hidden_at is None and row.id not in in_flight
         session.add(
             Message(
                 id=new_ids[row.id],
@@ -470,7 +481,11 @@ async def snapshot(
                 else None,
                 role=row.role,
                 author_user_id=author,
-                content="" if hidden_at is not None or row.id in in_flight else row.content,
+                content=row.content if worded else "",
+                # The skills travel with the words (§15.6): what a copied request is re-asked
+                # with on an edit or a regeneration, and what a copied answer says it followed.
+                # A message copied without its words carries none either.
+                skills=list(row.skills) if worded else [],
                 reasoning_content=row.reasoning_content
                 if hidden_at is None and author == member
                 else None,
@@ -510,7 +525,7 @@ def _copied_citation(citation: MessageCitation, message_id: uuid.UUID) -> Messag
 
 async def complete_copies(session: AsyncSession, message: Message) -> None:
     """Finish a departed participant's copy of their own answer as the original finishes
-    (§16.5.1): its words, its reasoning and its sources — or, for an answer that never
+    (§16.5.1): its words, its skills, its reasoning and its sources — or, for an answer that never
     came and was hidden for it, hidden the same way.
 
     Only a copy still shown is touched. The placeholder a snapshot keeps for another
@@ -540,6 +555,7 @@ async def complete_copies(session: AsyncSession, message: Message) -> None:
     )
     for copy in copies:
         copy.content = message.content
+        copy.skills = list(message.skills)
         copy.reasoning_content = message.reasoning_content
         copy.deleted_at = message.deleted_at
         for citation in cited:

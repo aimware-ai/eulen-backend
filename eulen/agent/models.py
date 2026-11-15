@@ -1,5 +1,6 @@
-"""The agentic-capability tables of §4.2: Deep Research, Council, agent tasks, skills
-and study groups (§12–§16.5).
+"""The agentic-capability tables of §4.2: Deep Research, Council, agent tasks and study
+groups (§12–§16.5). Skills have no table: Eulen's library is code (`services.skills`), and a
+row records which skills it carries by identifier (§32.112).
 
 **One package, five surfaces, one convention each already set by earlier phases.**
 Every table here follows §4.2's two standing rules (`created_at` via `Base`, an indexed
@@ -13,12 +14,12 @@ without invalidating the task itself. `council_takes.provider_request_id` is the
 provider's correlation id for one model call, not a row this package could join against
 (§13.2). Every genuine
 structural reference — `deep_research_runs.thread_id`, `council_sessions.user_id`,
-`scheduled_tasks.skill_id`, `study_group_members.group_id` — is a real constraint.
+`study_group_members.group_id` — is a real constraint.
 
 **Dormancy is never a stored status** (§32.58). No table below carries a "paused" or
 "suspended" flag a job would have to set and unset — `scheduled_tasks.status` is the
 *task's own* lifecycle (a student pausing or cancelling it), never a projection of the
-owner's subscription tier. Whether a dormant task, skill or membership may currently act
+owner's subscription tier. Whether a dormant task or membership may currently act
 is computed at the point of use from the live subscription, exactly as
 `eulen/accounts/entitlements.py` already computes it for everything else.
 """
@@ -36,10 +37,11 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    Text,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UserScopedMixin, native_enum
@@ -253,6 +255,19 @@ class CouncilSession(Base, UserScopedMixin):
     `generations.reasoning_effort` is (§9.5's ladder has already been corrected once
     against the route's real vocabulary)."""
 
+    skills: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    """The skills the student asked this session to follow, by identifier (§15.6)."""
+
+    applied_skills: Mapped[list[str] | None] = mapped_column(ARRAY(Text), default=None)
+    """The skills the deliberation follows — the student's, then any Eulen picked for a
+    category they left empty — or null until that choice has been made (§15.6).
+
+    Written once, by the first executor to reach the takes, and read back by any that resumes the
+    session, so a resumed deliberation follows the skills its first takes followed and the
+    selection call is paid for once."""
+
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     credits_reserved: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
     credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
@@ -367,9 +382,6 @@ class ScheduledTask(Base, UserScopedMixin):
     __tablename__ = "scheduled_tasks"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_scheduled_tasks_user_id_users"),
-        ForeignKeyConstraint(
-            ["skill_id"], ["skills.id"], name="fk_scheduled_tasks_skill_id_skills"
-        ),
         Index("ix_scheduled_tasks_user_id_status", "user_id", "status"),
         Index("ix_scheduled_tasks_next_run_at", "next_run_at"),
     )
@@ -386,8 +398,12 @@ class ScheduledTask(Base, UserScopedMixin):
     instruction: Mapped[str] = mapped_column(nullable=False)
     """The standing instruction, in the student's own words."""
 
-    skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """A skill this task runs under, or null (§14.2)."""
+    skills: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    """The skills the student chose for this task, by identifier (§15.6). Every run follows them,
+    plus any Eulen picks for a category they left empty; read back leniently, so a skill Eulen
+    retires later is skipped rather than failing the task."""
 
     schedule_kind: Mapped[ScheduleKind] = mapped_column(
         native_enum(ScheduleKind, "task_schedule_kind"), nullable=False
@@ -507,116 +523,6 @@ class TaskRun(Base):
     read as "nothing new" — the two are different facts, and §14.3 forbids reporting the
     first when the truth is the second. Null with `surfaced` false is a completed check
     that found nothing, which is charged."""
-
-
-# --------------------------------------------------------------------------- Skills ---
-
-
-class SkillProvenance(StrEnum):
-    """§15.1's three-tier matrix, matching the tier matrix exactly."""
-
-    PLATFORM = "platform"
-    AGENT_CREATED = "agent_created"
-    USER_CREATED = "user_created"
-
-
-class SkillStatus(StrEnum):
-    ACTIVE = "active"
-    DORMANT = "dormant"
-    """A user-created or shareable skill on a downgraded account (§15.5, §32.58).
-    Invisible in the catalog and un-invokable; restored intact on re-upgrade. Set by
-    the same computed-at-use-time check every other dormancy state is, never
-    materialised by a background sweep — this column exists only because, unlike a
-    subscription tier, a skill genuinely can be user-toggled off independent of any
-    downgrade, and the two states must not be conflated at the schema level either."""
-
-
-class Skill(Base):
-    """§15's `skills`. Not user-scoped in §4.2's sense: a platform skill has no owner,
-    and `owner_user_id` (nullable) is where an agent-created or user-created one's does
-    live — the same `owner_user_id`-not-`user_id` naming `attachments` uses for exactly
-    the same reason (§4.2, §32.22): the column is not "whose data is this" but "who may
-    author it," and a platform skill answers "nobody."""
-
-    __tablename__ = "skills"
-    __table_args__ = (
-        ForeignKeyConstraint(["owner_user_id"], ["users.id"], name="fk_skills_owner_user_id_users"),
-        ForeignKeyConstraint(
-            ["adopted_from_skill_id"], ["skills.id"], name="fk_skills_adopted_from_skill_id_skills"
-        ),
-        Index("ix_skills_owner_user_id", "owner_user_id"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-
-    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-
-    provenance: Mapped[SkillProvenance] = mapped_column(
-        native_enum(SkillProvenance, "skill_provenance"), nullable=False
-    )
-
-    name: Mapped[str] = mapped_column(nullable=False)
-
-    description: Mapped[str] = mapped_column(nullable=False)
-    """The bounded, catalog-facing description (§15.3) — region A's stable text.
-    Bounded at the application layer by `SKILL_DESCRIPTION_MAX_CHARACTERS`, so the
-    catalog's per-skill cost stays the ~30 tokens §15.3 costs it at."""
-
-    body: Mapped[str] = mapped_column(nullable=False)
-    """The full instruction, loaded only on invocation (§15.3) and entering context in
-    region B as ordinary user-role content (§15.2, §32.50)."""
-
-    status: Mapped[SkillStatus] = mapped_column(
-        native_enum(SkillStatus, "skill_status"), nullable=False
-    )
-
-    adopted_from_skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The published skill this one was adopted from, or null (§15.4). **Provenance
-    only — adoption copies the body at adoption time**, so this column never changes
-    what an adopter's own row means; a later edit by the original author leaves every
-    adopter's copy exactly as it was."""
-
-    updated_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When a user-created skill's own author last edited it, or null. Distinct from
-    `created_at`, which never changes and is what an adoption's own timestamp is."""
-
-
-class SkillPublicationStatus(StrEnum):
-    PENDING = "pending"
-    LISTED = "listed"
-    REJECTED = "rejected"
-
-
-class SkillPublication(Base):
-    """§15.4's `skill_publications`: the lightweight content review a skill passes
-    before public listing — never a re-litigation of whether it can do anything
-    dangerous, which it structurally cannot (§15.2)."""
-
-    __tablename__ = "skill_publications"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["skill_id"], ["skills.id"], name="fk_skill_publications_skill_id_skills"
-        ),
-        ForeignKeyConstraint(
-            ["reviewer_id"], ["users.id"], name="fk_skill_publications_reviewer_id_users"
-        ),
-        Index("ix_skill_publications_status", "status"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-
-    skill_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-
-    status: Mapped[SkillPublicationStatus] = mapped_column(
-        native_enum(SkillPublicationStatus, "skill_publication_status"), nullable=False
-    )
-
-    reviewer_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The staff account that decided this, or null while `pending` (§15.4)."""
-
-    decision_note: Mapped[str | None] = mapped_column(default=None)
-
-    decided_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 # ---------------------------------------------------------------------- Study groups ---
@@ -904,11 +810,6 @@ __all__ = [
     "ReportResolution",
     "ScheduleKind",
     "ScheduledTask",
-    "Skill",
-    "SkillProvenance",
-    "SkillPublication",
-    "SkillPublicationStatus",
-    "SkillStatus",
     "StudyGroup",
     "StudyGroupEvent",
     "StudyGroupEventKind",

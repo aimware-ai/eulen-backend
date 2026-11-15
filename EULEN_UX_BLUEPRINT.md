@@ -146,7 +146,7 @@ assistant at all, not a premium add-on. Idle gets:
 - Reasoning temperature at Low/Medium (`AIMWARE_CONCEPT.md` §4.9.2 tier matrix).
 - The memory panel, visible and editable.
 - Web search, capped.
-- Platform-provided skills (§7.5).
+- Every one of Eulen's skills (§7.5) — every plan has them all.
 - A usage window that's real but honestly disclosed (§10.3) — generous enough to
   build a real habit, per `AIMWARE_CONCEPT.md` §4.8.1's own calibration principle,
   not a crippled trial.
@@ -155,14 +155,14 @@ assistant at all, not a premium add-on. Idle gets:
 
 Elevated usage multiplier, priority queue, higher attachment/web-search caps,
 limited deep-research escalation, document/spreadsheet/slide working support in the
-Writer surface, agent-created skills, Low/Medium/High reasoning, a basic Dashboard.
+Writer surface, Low/Medium/High reasoning, a basic Dashboard.
 The step from Idle to Plus is "the same Eulen, with more room" — not new
 capabilities gated for their own sake.
 
 ### 3.4 What Pro ($60) adds
 
 Highest usage multiplier and priority, full deep-research access, agent
-multi-tasking and scheduled tasks (§7.4), user-created skills, the full Dashboard,
+multi-tasking and scheduled tasks (§7.4), the full Dashboard,
 prioritized compute. The step from Plus to Pro is "Eulen doing work in the
 background, not just answering when asked" — the agentic layer is what's actually
 being paid for at this tier.
@@ -274,7 +274,6 @@ elsewhere in this document:
 | Weekly study recap (§11.4) | — | ✓ | ✓ |
 | Upcoming deadlines (from deadline-prep agent tasks, §7.4) | — | — | ✓ |
 | Recurring-monitoring task results (§7.4) | — | — | ✓ |
-| Suggested skill (§7.5, agent-created) | — | ✓ | ✓ |
 
 The Dashboard is deliberately absent on Idle — not as a punishment, but because
 until agent tasks and a real usage history exist, there's nothing genuine to put on
@@ -622,20 +621,20 @@ doesn't explicitly scope.
 Conversational chat with always-on grounded retrieval (`AIMWARE_CONCEPT.md`
 §4.4.2), memory panel, Library (personal uploads + saved sources + reference-manager
 import), Writer (document canvas only — prose and academic writing, per §4.3's tier
-gate), reasoning Low/Medium, capped web search, platform-provided skills, standard
+gate), reasoning Low/Medium, capped web search, all of Eulen's skills, standard
 queue.
 
 ### 7.2 Plus adds
 
 Elevated usage multiplier and priority queue, higher attachment/web-search caps,
 *limited* deep-research escalation access, the spreadsheet and slide sub-editors in
-Writer (full document/spreadsheet/slide throughput), agent-created skills,
+Writer (full document/spreadsheet/slide throughput),
 Low/Medium/High reasoning, basic Dashboard, and joining a study group by invite (§7.7).
 
 ### 7.3 Pro adds
 
 Highest usage multiplier and priority, *full* deep-research access, agent
-multi-tasking and scheduled tasks (§7.4), user-created and shareable skills, full
+multi-tasking and scheduled tasks (§7.4), full
 Dashboard, prioritized compute, **Council** (§7.6), and creating study groups with
 shared threads (§7.7).
 
@@ -668,49 +667,44 @@ running (never invisible background magic), always gets a real result or an hone
 "nothing worth surfacing yet" rather than silence with no explanation if asked, and
 can cancel or edit a standing task at any time from the Dashboard.
 
-### 7.5 Skills — concrete specification (`[BEST-JUDGMENT]`, undefined in the concept doc's tier matrix)
+### 7.5 Skills — concrete specification (`[DECIDED — founder, 2026-11-12]`)
 
-A **skill** is a reusable, named instruction bundle that customizes how Eulen
-approaches a recurring kind of task — "Exam Cram," "Explain Simply," "IEEE
-Citations." Three provenance tiers, matching the concept doc's tier-matrix row
-exactly:
+A **skill** is a named instruction bundle that shapes how Eulen writes a piece of work —
+its method, style, format, the shape of what comes back — without changing anything Eulen
+may do. **Skills are Eulen's own**: written, owned and maintained by Eulen, never created,
+edited, published or deleted by a student, and **every plan has every skill**. The first
+library is six citation styles — APA 7, MLA 9, Chicago (Notes & Bibliography), Turabian,
+IEEE and Harvard — with other kinds of skill to follow. (This replaces the earlier
+best-judgment design of platform-provided, agent-created and user-created skills and a
+shared community library.)
 
-- **Platform-provided (Idle+):** a small, curated library Aimware ships and
-  maintains — the safe, always-available default set.
-- **Agent-created (Plus+):** Eulen can notice a pattern in how the student
-  repeatedly asks for something and offer to save it as a skill — "Want me to save
-  this as something you can reuse?" — never created silently, always an offer the
-  student accepts or dismisses.
-- **User-created (Pro):** the student authors and saves a fully custom skill from
-  scratch, reusable across every future conversation.
+**Choosing a skill, as the student.** Before sending, from the composer: a skill menu
+beside the existing controls (reasoning, web search), a slash command (`/apa`), or a
+suggestion the composer offers as the student types a style's name ("…in APA"). Several
+skills can ride one message, one per kind — a second citation style replaces the first
+in the composer rather than both being sent. The choice belongs to the message: the
+composer may keep it pre-selected for the next one, and editing or regenerating a
+message keeps its skills.
 
-Skills are invoked the same way regardless of provenance — typed or selected inline
-in the composer — so the tier distinction is about *who can make one*, not a
-different interaction model per tier.
+**Eulen choosing a skill.** Eulen also picks a skill itself when the request calls for
+one — a student who writes "cite these in IEEE" gets IEEE without opening a menu — and,
+in a long research task, can take one up part-way through. It never guesses a style the
+student has not asked for and never applies one to small talk, and a student's own
+choice always wins: Eulen only fills a kind of skill the student left empty.
 
-**Security, per the founder's decision: structurally limited privilege, not
-review.** A skill is persistent, student-authored instruction content that fires
-automatically on future turns without being re-stated — functionally close to a
-small, student-written system-prompt fragment, and `AIMWARE_CONCEPT.md` §4.15 names
-prompt-injection/jailbreak defense as explicit MVP security scope. Rather than a
-moderation queue, a skill is constrained by construction: it can never invoke
-anything, or reach any privilege, beyond what a normal user turn already could.
-Running a skill is architecturally identical to the student typing the skill's
-instruction directly — no elevated tool access, no bypass of the same
-prompt-injection defenses already scoped for MVP generally, whether the skill is
-platform-provided, agent-created, or user-created.
+**One per kind, always.** At most one skill of each kind (one citation style) is active
+on any piece of work, whoever chose it. The answer shows which skills it followed, so a
+student who asked for nothing in particular sees why their references arrived in APA.
 
-**Sharing, per the founder's decision: a shareable community library.** A
-user-created skill isn't strictly private — a student can publish one for other
-students to discover and use, a genuinely differentiated feature (nothing in the
-competitive set has shareable, user-authored AI-behavior "recipes"). Because
-sharing multiplies exposure of skill content to other users, published skills sit
-behind a lightweight, named review step before they're publicly listed (distinct
-from the *security* posture above, which needs no review because privilege is
-already structurally capped) — this review is about content quality and
-appropriateness for a shared, discoverable library, not about re-litigating whether
-the skill can do anything dangerous, which it structurally can't. A private,
-unpublished skill needs no review at all.
+**Where skills apply.** Chat answers, Deep Research reports, Council, Writer drafting,
+flashcards and scheduled tasks. Not titles, summaries, memory or the weekly recap.
+
+**Security: structurally limited privilege, not review** (unchanged from the founder's
+original decision). A skill can never invoke anything, or reach any privilege, beyond
+what a normal turn already could. Running a skill is architecturally identical to the
+student typing its instruction directly — no elevated tool access and no bypass of the
+prompt-injection defenses scoped for MVP. A citation style never invents a source's
+details and never weakens the checkable-citation guarantee (§6.2).
 
 ### 7.6 Council — concrete specification
 
@@ -851,7 +845,6 @@ consistent with the same line Anara and Perplexity's memory controls draw
 | Memory | The full "what I remember" panel (§6.6) |
 | Notifications | Category toggles (§9.6) |
 | Billing | Plan (Idle/Plus/Pro, or institutional seat, §5.9), usage window status, overage credits, payment method (Stripe) — a personal card is addable even on an institutional seat, as a standing overage/fallback method |
-| Skills | Saved skills (§7.5), organized by provenance; published/shared skills (Pro) |
 
 ### 9.6 Notification categories
 
@@ -941,7 +934,7 @@ tier-comparison view described above.
 | Dashboard | Not included | Basic | Full |
 | Scheduled/recurring tasks | Not included | Not included | Included |
 | Reasoning range | Low/Medium | Low/Medium/High | Low/Medium/High, prioritized |
-| Skills | Platform-provided | + agent-created | + user-created, shareable |
+| Skills (§7.5) | All of Eulen's skills | All of Eulen's skills | All of Eulen's skills |
 | Council (§7.6) | Not included | Not included | Included |
 | Study groups (§7.7) | Not included | Join by invite | Create, and join by invite |
 | Weekly study recap (§11.4) | Not included | Included | Included, with agent-task highlights |
@@ -1033,8 +1026,8 @@ needed on top of it.
 ### 10.8 Downgrade & payment failure
 
 Per the founder's decision: **paused, resumable on re-upgrade — nothing is lost.**
-Scheduled agent tasks (§7.4), in-flight deep research, user-created and shareable
-skills (§7.5), and Council/study-group access (§7.6, §7.7) all go dormant rather
+Scheduled agent tasks (§7.4), in-flight deep research, and Council/study-group
+access (§7.6, §7.7) all go dormant rather
 than being deleted or becoming permanently inaccessible when a student drops from
 Pro/Plus to Idle or a payment fails. Re-upgrading picks everything back up
 exactly where it was. This is the most generous of the three options considered and
@@ -1298,7 +1291,7 @@ handful the founder settled directly.
 | Saved source / passage | Library (§4.2) | Library item | BibTeX, RIS |
 | Deep research report | Chat, Deep Research (§6.3) | Structured report in-thread | DOCX, PDF |
 | Study plan / practice questions | Agent tasks (§7.4) | Dashboard + notification | DOCX, PDF |
-| Flashcards / quiz | Skills (§7.5), agent tasks (§7.4) | **A lightweight dedicated viewer** (§13.2) | CSV (question/answer pairs) |
+| Flashcards / quiz | Generated from the student's material, agent tasks (§7.4) | **A lightweight dedicated viewer** (§13.2) | CSV (question/answer pairs) |
 | Recurring-monitoring digest | Agent tasks (§7.4) | Dashboard + notification | N/A (in-product only) |
 | Weekly study recap | Retention (§11.4) | Dashboard + notification | Shareable card (§11.4) |
 | Council deliberation + synthesis | Council (§7.6) | Council surface | DOCX, PDF (synthesis only, by default) |

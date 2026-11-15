@@ -25,6 +25,7 @@ from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.redis import Claims
+from eulen.services import skills as skill_library
 from eulen.workspace import card_generation
 from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind
 from eulen.workspace.runtime import WorkspaceRuntime
@@ -725,7 +726,7 @@ async def test_generating_a_set_twice_under_one_key_produces_one_set(
     assert first.status_code == status.HTTP_201_CREATED, first.text
     assert second.status_code == status.HTTP_201_CREATED, second.text
     assert first.json()["id"] == second.json()["id"]
-    assert (first.json()["kind"], first.json()["created_by"]) == ("flashcards", "skill")
+    assert (first.json()["kind"], first.json()["created_by"]) == ("flashcards", "generated")
     assert len(answering.bodies("agent_task")) == 1
     listed = await api.get("/v1/card-sets", headers=bearer(generator))
     assert [item["id"] for item in listed.json()] == [first.json()["id"]]
@@ -1101,3 +1102,86 @@ async def test_a_retry_returns_the_set_even_where_the_kind_was_derived_different
     assert second.status_code == status.HTTP_201_CREATED, second.text
     assert second.json()["id"] == first.json()["id"]
     assert len(answering.bodies("agent_task")) == 1
+
+
+# ------------------------------------------------------------------------------ skills ---
+
+
+async def _generation_source(api: httpx2.AsyncClient, generator: str) -> str:
+    document = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {"blocks": [{"type": "paragraph", "runs": [{"text": "Cells divide."}]}]},
+        },
+        headers=bearer(generator),
+    )
+    return str(document.json()["id"])
+
+
+SET_BODY = json.dumps(
+    {
+        "title": "Cells",
+        "cards": [{"kind": "flashcard", "prompt": "What divides?", "answer": "The cell"}],
+    }
+)
+
+
+async def test_a_generated_set_follows_the_students_skill_and_records_it(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """A set follows the skills the request names (§15.3), with the instruction ahead of the
+    request, and says so; with the only category filled nothing is selected."""
+    source_id = await _generation_source(api, generator)
+    answering.say("agent_task", answer(SET_BODY))
+
+    generated = await api.post(
+        "/v1/card-sets/generate",
+        json={
+            "source": "document",
+            "source_id": source_id,
+            "kind": "flashcards",
+            "count": 1,
+            "title": "Cells, cited in APA",
+            "skills": ["apa"],
+        },
+        headers=bearer(generator),
+    )
+
+    assert generated.status_code == status.HTTP_201_CREATED, generated.text
+    assert generated.json()["skills"] == ["apa"]
+    [body] = answering.bodies("agent_task")
+    assert body["messages"][-1]["content"].startswith(skill_library.get("apa").body)
+    assert answering.bodies("skill_selection") == []
+
+
+async def test_a_set_selects_only_from_words_the_student_gave_it(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """With no title there is no request to read, so no selection is made; with one, Eulen reads
+    it for a category the student left free (§15.5)."""
+    source_id = await _generation_source(api, generator)
+    answering.say("agent_task", answer(SET_BODY))
+    answering.say("skill_selection", answer(json.dumps({"skills": ["mla"]})))
+    request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 1}
+
+    untitled = await api.post("/v1/card-sets/generate", json=request, headers=bearer(generator))
+    titled = await api.post(
+        "/v1/card-sets/generate",
+        json={**request, "title": "Poetry cards with MLA sources"},
+        headers=bearer(generator),
+    )
+
+    assert untitled.status_code == status.HTTP_201_CREATED, untitled.text
+    assert titled.status_code == status.HTTP_201_CREATED, titled.text
+    assert untitled.json()["skills"] == []
+    assert titled.json()["skills"] == ["mla"]
+    [selection] = answering.bodies("skill_selection")
+    assert "Poetry cards with MLA sources" in json.dumps(selection["messages"])

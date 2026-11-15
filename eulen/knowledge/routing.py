@@ -5,14 +5,22 @@
 
 **Model-visible text:** `ROUTING_INSTRUCTION` below, appended as one trailing user message
 after the turn it classifies, plus `ESCALATION_CLAUSE` for an account whose tier can act
-on it and `SOURCE_MENU`, which lists the sources actually registered in this deployment.
-The response schema itself travels in `response_format`, outside the message array
-(§9.6).
+on it, `SOURCE_MENU`, which lists the sources actually registered in this deployment, and
+the skill choice (`SKILL_LEAD`, `services.skills.MENU` and its selection rule, naming the
+previous answer's skills where it had any) — on a turn whose student left a skill category free,
+and on no other: a student who chose a skill in every category leaves nothing to pick, so the
+choice is not asked for. The response schema itself travels in `response_format`, outside the
+message array (§9.6).
 
-**Token effect:** about 400 tokens of instruction (401 by `inference.context`'s count; 544
-with the five-source menu and the escalation clause). The 2026-10-22 revision added 100 of
-them, to say what needs no retrieval and to bound the term lists. Output is a few hundred
-tokens: a median of 387 across the router calls recorded before the revision. **This is
+**Token effect:** measured as one user message with `inference/tokens.py` (2026-11-12): 400
+tokens of routing instruction, 544 with the five-source menu and the escalation clause, and 818
+with the skill choice (838 when it names a previous answer's skills). The 2026-10-22 revision
+added 100 of them, to say what needs no retrieval and to bound the term lists; the 2026-11-12
+skills redesign (§32.112) added the 274 of the skill choice, which is what lets a turn pick a
+skill without a call of its own, and which a turn that already has a skill in every category
+does not pay. Output is a
+few hundred tokens: a median of 387 across the router calls recorded before the revision, plus
+a short list of identifiers when a skill applies. **This is
 the highest-volume model call in the product** — it runs on every turn — so the number
 matters more here than anywhere else in this backend: it is paid once per
 turn, for every student, forever. It runs on the internal reasoning rung (§9.5) because
@@ -80,6 +88,8 @@ from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.sources import SourceKind
+from eulen.services import skills
+from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +298,18 @@ class RoutingDecision(BaseModel):
     adjacency while these have no adjacency to derive from: the model reports them as units.
     """
 
+    skills: list[str] = Field(default_factory=list)
+    """The skills this message calls for, by identifier — the turn's automatic choice (§15.6).
+
+    **It rides the classification rather than adding a call**, for `retrieval_terms`' reason: the
+    router already reads the whole conversation on every turn, so naming a skill costs a few
+    output tokens and no second round trip. Strings, not an enum: one invented identifier must
+    not fail the whole classification and with it the turn's retrieval decision, so `classify`
+    reads the list against the library (`services.skills.automatic`) and keeps only what exists,
+    one per category. A student's own choice outranks it (`services.skills.combine`), and a
+    turn whose student filled every category is not asked for one, so it stays empty there.
+    """
+
     @classmethod
     def unavailable(cls) -> RoutingDecision:
         """What a turn classifies as when the classifier could not answer.
@@ -319,12 +341,26 @@ def normalise(turn: str) -> str:
     return _WHITESPACE.sub(" ", folded).strip()
 
 
-def cache_key(thread_id: str, turn: str, *, registered: frozenset[SourceKind]) -> str:
-    """A digest of (thread, normalised turn, source menu).
+def cache_key(
+    thread_id: str,
+    turn: str,
+    *,
+    registered: frozenset[SourceKind],
+    previous: Sequence[Skill] = (),
+    skill_choice: bool = True,
+) -> str:
+    """A digest of (thread, normalised turn, source menu, skill menu, previous answer's skills).
 
-    The menu is in the key because it is in the prompt: a deployment that gains Firecrawl
+    The menus are in the key because they are in the prompt: a deployment that gains Firecrawl
     mid-cache would otherwise keep serving classifications made when `paper_passages` did
-    not exist, and the entry would look valid for its whole TTL.
+    not exist, and one that ships a new skill would keep serving choices made without it — the
+    entry would look valid for its whole TTL either way. The previous answer's skills are in
+    the prompt too, so they are in the key.
+
+    **A classification asked without the skill choice has its own key** (`skill_choice`), with
+    neither the menu nor the previous skills in it, because neither was in its prompt. Shared
+    with the other kind, a decision made without the menu would be served to a resend that left
+    the category free — the same words, and no skill picked for them.
 
     Hashed rather than concatenated because the turn is arbitrary user text, and a Redis
     key built from one is a key containing whatever the student typed — including the
@@ -332,7 +368,15 @@ def cache_key(thread_id: str, turn: str, *, registered: frozenset[SourceKind]) -
     colon inside one).
     """
     menu = ",".join(sorted(kind.value for kind in registered))
-    material = "\x1f".join((thread_id, normalise(turn), menu))
+    material = "\x1f".join(
+        (
+            thread_id,
+            normalise(turn),
+            menu,
+            skills.MENU_DIGEST if skill_choice else "",
+            ",".join(skills.identifiers(previous)) if skill_choice else "",
+        )
+    )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -342,16 +386,33 @@ def source_menu(registered: Sequence[SourceKind]) -> str:
     return "\n".join((SOURCE_MENU_HEADING, *lines))
 
 
-def instruction(registered: Sequence[SourceKind], *, escalation: bool) -> str:
+SKILL_LEAD: Final = "Last, list in `skills` the skills this message calls for."
+"""Where the skill choice joins the classification (§15.6) — the lead-in to `services.skills.MENU`
+and its selection rule, which say what may be named and when."""
+
+
+def instruction(
+    registered: Sequence[SourceKind],
+    *,
+    escalation: bool,
+    previous: Sequence[Skill] = (),
+    skill_choice: bool = True,
+) -> str:
     """The single trailing user message the classifier is asked with (§9.4, §32.32).
 
     One message, appended. The turn's own system prompt and history are replayed unchanged
     in front of it, which is what keeps the prefix cached — see this module's
-    `Model Experience` block.
+    `Model Experience` block. The skill choice comes last, after everything retrieval needs,
+    and names `previous` — the skills the answer before this message followed. It is left out
+    where `skill_choice` is false: the student chose a skill in every category, their choice
+    outranks any pick, and a menu that cannot change the answer is not paid for on the busiest
+    call in the product.
     """
     parts = [source_menu(registered), ROUTING_INSTRUCTION]
     if escalation:
         parts.append(ESCALATION_CLAUSE)
+    if skill_choice:
+        parts.extend((SKILL_LEAD, skills.MENU, skills.selection_clause(previous)))
     return "\n\n".join(parts)
 
 
@@ -447,8 +508,16 @@ class Router:
         thread_id: str,
         content: str,
         on_queued: QueuedCallback | None = None,
+        previous_skills: Sequence[Skill] = (),
+        chosen_skills: Sequence[Skill] = (),
     ) -> RoutingDecision:
         """Classify one turn, at `purpose = router` on the internal rung (§10.2, §9.5).
+
+        `previous_skills` are the skills the answer before this turn followed, named in the
+        skill choice so a student working in one style is not made to ask for it again; the
+        `skills` that come back are read against the library, one per category (§15.6).
+        `chosen_skills` are the student's own for this turn: where they fill every category
+        the skill choice is not asked for (`services.skills.selectable`) and none comes back.
 
         `replay` is the turn's own unchanged prefix — region A, the history, and the
         student's current message — which this appends one trailing instruction to (§9.4
@@ -469,14 +538,24 @@ class Router:
         this module's docstring: the fallback that preserves the product is the one that
         retrieves.
         """
-        key = cache_key(thread_id, content, registered=frozenset(registered))
+        skill_choice = skills.selectable(chosen_skills)
+        key = cache_key(
+            thread_id,
+            content,
+            registered=frozenset(registered),
+            previous=previous_skills,
+            skill_choice=skill_choice,
+        )
         remembered = await self.cached(key)
         if remembered is not None:
             return self._with_language(remembered, content)
 
         started = time.monotonic()
+        asked = instruction(
+            registered, escalation=escalation, previous=previous_skills, skill_choice=skill_choice
+        )
         request = InferenceRequest(
-            messages=(*replay, Message.user(instruction(registered, escalation=escalation))),
+            messages=(*replay, Message.user(asked)),
             purpose=Purpose.ROUTER,
             effort=effort_for(Purpose.ROUTER, None, self._levels),
             # Its own bound, tighter than its level's (`inference_max_output_tokens_router`): a
@@ -498,7 +577,13 @@ class Router:
             # it is asked for.
             decision = decision.model_copy(update={"deep_research_score": 0.0})
         decision = decision.model_copy(
-            update={"sources": [kind for kind in decision.sources if kind in set(registered)]}
+            update={
+                "sources": [kind for kind in decision.sources if kind in set(registered)],
+                # Not asked for, a skill is the model inventing one — as with the score above.
+                "skills": skills.identifiers(skills.automatic(decision.skills))
+                if skill_choice
+                else [],
+            }
         )
         decision = self._with_language(decision, content)
         await self.remember(key, decision)
@@ -509,6 +594,7 @@ class Router:
                 "router_needs_retrieval": decision.needs_retrieval,
                 "router_retrieval_terms": len(decision.retrieval_terms),
                 "router_retrieval_phrases": len(decision.retrieval_phrases),
+                "router_skills": len(decision.skills),
                 "router_language": decision.detected_language,
                 "router_language_from_model": bool(result.value.detected_language),
             },

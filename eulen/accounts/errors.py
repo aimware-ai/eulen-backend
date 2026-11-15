@@ -338,6 +338,17 @@ class ErrorCode(StrEnum):
     are not being looked up here, the *shape* of the request is wrong, and a `404` would
     send a client hunting for a missing object that may well exist."""
 
+    UNKNOWN_SKILL = "unknown_skill"
+    """A request named a skill Eulen's library does not have (§15.6). `details.skills` echoes the
+    names it did not know. A client mistake rather than a refusal of the student — the library a
+    client offers is `GET /v1/skills` — so, like `invalid_scope`, it carries no copy."""
+
+    SKILL_CONFLICT = "skill_conflict"
+    """A request named two skills of one category, of which only one may be active (§15.6).
+    `details.category` names the category and `details.skills` the two that collided. Refused
+    rather than resolved by picking one: a client that let a student choose both has to be told,
+    and an answer in a style the student did not end up meaning is worse than a refusal."""
+
     SCOPE_UNAVAILABLE = "scope_unavailable"
     """§10.6's scope names Library items this student cannot use: they do not exist, were
     deleted, are not theirs, or are not cleared for use. **One code for all four**, so the answer
@@ -814,6 +825,25 @@ def invalid_scope(reason: str) -> ApiError:
         ErrorCode.INVALID_SCOPE,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         details={"reason": reason},
+    )
+
+
+def unknown_skill(skills: Sequence[str]) -> ApiError:
+    """A request named skills the library does not have (`ErrorCode.UNKNOWN_SKILL`). `422`, as
+    `invalid_scope`, with the client's own values echoed."""
+    return ApiError(
+        ErrorCode.UNKNOWN_SKILL,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        details={"skills": list(skills)},
+    )
+
+
+def skill_conflict(category: str, skills: Sequence[str]) -> ApiError:
+    """A request named two skills of one category (`ErrorCode.SKILL_CONFLICT`). `422`."""
+    return ApiError(
+        ErrorCode.SKILL_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        details={"category": category, "skills": list(skills)},
     )
 
 

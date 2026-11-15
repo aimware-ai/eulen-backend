@@ -47,7 +47,6 @@ from eulen.accounts.entitlements import (
     DeepResearchAccess,
     QueuePriority,
     ReasoningCeiling,
-    SkillAccess,
     TierEntitlements,
     WriterAccess,
     capacities_for,
@@ -132,7 +131,6 @@ class CapabilityMatrix(BaseModel):
     study_group_membership: bool
     weekly_recap: bool
     dashboard: DashboardAccess
-    skills: SkillAccess
     writer: WriterAccess
     export: bool
     reference_manager_import: bool
@@ -263,7 +261,6 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
         study_group_membership=entitlements.study_group_membership,
         weekly_recap=entitlements.weekly_recap,
         dashboard=entitlements.dashboard,
-        skills=entitlements.skills,
         writer=entitlements.writer,
         export=entitlements.export,
         reference_manager_import=entitlements.reference_manager_import,

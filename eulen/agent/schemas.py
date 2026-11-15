@@ -17,12 +17,12 @@ from eulen.agent.models import (
     GroupRole,
     ReportResolution,
     ScheduleKind,
-    SkillProvenance,
-    SkillStatus,
     TaskKind,
     TaskStatus,
 )
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.services.diagrams import InlineDiagram
+from eulen.services.skills import SkillCategory, SkillChoice
 
 MAX_REQUEST_CHARACTERS: Final = 12_000
 """The bound on a research query, a Council question or a task instruction (§26.2).
@@ -48,6 +48,11 @@ class DeepResearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
     confirmed: bool = False
 
+    skills: SkillChoice = ()
+    """Eulen's skills for this run, by identifier, at most one per category (§15.6). The plan may
+    add one for a category left empty, and the research may load one while it runs; neither
+    replaces one chosen here."""
+
 
 class DeepResearchResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -62,6 +67,10 @@ class DeepResearchResponse(BaseModel):
     message_id: uuid.UUID | None
     started_at: datetime | None
     finished_at: datetime | None
+    skills: tuple[str, ...] = ()
+    """The skills the run follows so far, by identifier (§15.6): the student's, the plan's and
+    any loaded since. The report follows all of them."""
+
     cancel_requested: bool = False
     """The student asked for this to stop and it has not finished stopping: the run is still
     `running` until the worker that holds it closes it, which it does before its next provider
@@ -86,6 +95,11 @@ class CouncilRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
     thread_id: uuid.UUID | None = None
+
+    skills: SkillChoice = ()
+    """Eulen's skills for this deliberation, by identifier, at most one per category (§15.6).
+    Eulen may add one for a category left empty before the first take; every take, review and
+    the synthesis follow the same set."""
 
 
 class CouncilTakeResponse(BaseModel):
@@ -114,6 +128,10 @@ class CouncilResponse(BaseModel):
     status: CouncilStatus
     takes: list[CouncilTakeResponse] = Field(default_factory=list)
     finished_at: datetime | None
+    skills: tuple[str, ...] = ()
+    """The skills the deliberation follows, by identifier (§15.6) — the student's alone until
+    Eulen has made its own choice before the first take."""
+
     cancel_requested: bool = False
 
 
@@ -186,7 +204,9 @@ class TaskRequest(BaseModel):
     occurrences come from its rule. Defaults to a day before, so a student who says nothing
     gets a preparation they can still act on rather than one that arrives with the deadline."""
     monitoring_target_url: str | None = None
-    skill_id: uuid.UUID | None = None
+    skills: SkillChoice = ()
+    """Eulen's skills for every run of this task, by identifier, at most one per category
+    (§15.6). Each run may add one of Eulen's own for a category left empty."""
 
 
 class TaskResponse(BaseModel):
@@ -204,6 +224,9 @@ class TaskResponse(BaseModel):
     prepare_before_minutes: int
     """How far ahead of `deadline_at` this task prepares, in minutes — the stored figure a
     `PreparationLead` preset maps to (§14.1). `0` is `at_deadline`."""
+
+    skills: tuple[str, ...] = ()
+    """The skills the student chose for this task, by identifier (§15.6)."""
     consecutive_failures: int
     check_credits: Decimal | None
     """The most one check of an ordinary page costs a student, in credits — set for a monitoring
@@ -233,68 +256,63 @@ class TaskRunResponse(BaseModel):
 # --------------------------------------------------------------------------- skills ---
 
 
-class SkillRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(min_length=1, max_length=200)
-    description: str = Field(min_length=1)
-    body: str = Field(min_length=1)
-
-
-class SkillPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = Field(default=None, min_length=1)
-    body: str | None = Field(default=None, min_length=1)
-    status: SkillStatus | None = None
-    """The student's own on/off switch (§15.5): `dormant` hides the skill and refuses
-    invocation without deleting it, `active` restores it. Its presence here is what makes
-    `SkillStatus.DORMANT` reachable from a request rather than only from a test."""
-
-
 class SkillResponse(BaseModel):
+    """One of Eulen's skills, as a student chooses it (§15.6). Never its instruction."""
+
     model_config = ConfigDict(frozen=True)
 
-    id: uuid.UUID
-    provenance: SkillProvenance
+    id: str
+    """The identifier a request names it by, and the slash command a client offers (`/apa`)."""
+
     name: str
     description: str
-    status: SkillStatus
-    """The student's own on/off switch (§15.5), echoed so a client can render it. `dormant`
-    is switched off: hidden from the catalog, un-invocable, and not offered in the community
-    library."""
-    owned_by_me: bool
+    """In the student's own language (`users.preferred_language`)."""
 
 
-class SkillDetailResponse(SkillResponse):
-    """One skill including its full body (§15.3).
+class SkillCategoryResponse(BaseModel):
+    """One category: at most one of its skills is active on any piece of work (§15.6)."""
 
-    Returned only for a skill the caller may invoke — their own, or a platform skill — so
-    a student can read and edit what they wrote. The body is the same text that loads on
-    invocation; there is no separate, richer representation behind it.
+    model_config = ConfigDict(frozen=True)
+
+    id: SkillCategory
+    name: str
+    skills: list[SkillResponse]
+
+
+class SkillLibraryResponse(BaseModel):
+    """`GET /v1/skills` — every skill Eulen offers, by category, the same on every plan."""
+
+    model_config = ConfigDict(frozen=True)
+
+    categories: list[SkillCategoryResponse]
+
+
+class SkillMatchRequest(BaseModel):
+    """`POST /v1/skills/match` — what a student has typed so far.
+
+    Bounded as a chat message is (`chat.schemas.MAX_MESSAGE_CHARACTERS`), not as a request this
+    block tokenises: a composer sends its draft as it stands, and a draft a student may send must
+    not be refused the suggestions for it. What matching costs is bounded where it is done
+    (`services.skills.MATCH_WINDOW_CHARACTERS`), not by refusing the text.
     """
 
-    body: str
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=MAX_MESSAGE_CHARACTERS)
+
+
+class SkillMatchResponse(BaseModel):
+    """The skills the text names, by identifier, at most one per category and in the order the
+    student mentioned them — what a composer offers to attach before the message is sent."""
+
+    model_config = ConfigDict(frozen=True)
+
+    skills: list[str]
 
 
 MAX_NOTE_CHARACTERS: Final = 1_000
-"""The ceiling on a note attached to a report or a publication decision.
-
-One person's sentence of context beside a row someone else reads — a student reporting a
-message to a group's owner (`ReportRequest.note`), and the reviewing operator recording why
-a publication was listed or rejected (`PublicationDecisionRequest.note`). One number for
-both, so the two cannot drift apart."""
-
-
-class PublicationDecisionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    listed: bool
-    note: (
-        Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NOTE_CHARACTERS)]
-        | None
-    ) = None
+"""The ceiling on a note attached to a report: one person's sentence of context beside a row
+someone else reads — a student reporting a message to a group's owner (`ReportRequest.note`)."""
 
 
 # ---------------------------------------------------------------------- study groups ---
@@ -424,13 +442,13 @@ __all__ = [
     "InviteResponse",
     "MemberResponse",
     "OpenInviteResponse",
-    "PublicationDecisionRequest",
     "RedeemInviteRequest",
     "ReportRequest",
     "ReportResponse",
-    "SkillDetailResponse",
-    "SkillPatch",
-    "SkillRequest",
+    "SkillCategoryResponse",
+    "SkillLibraryResponse",
+    "SkillMatchRequest",
+    "SkillMatchResponse",
     "SkillResponse",
     "StudyGroupPatch",
     "StudyGroupRequest",
