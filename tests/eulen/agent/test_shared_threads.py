@@ -1161,6 +1161,36 @@ async def test_only_a_turns_author_sees_its_reasoning_in_a_shared_thread(
     assert "event: delta" in followed[OWNER]
 
 
+async def test_only_a_turns_author_sees_the_budget_it_left_in_a_shared_thread(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§18.8 returns the remaining budget on every generation response, and it is the asker's
+    own account: the group watching a member's answer arrive reads the answer, not how much
+    that member has left to spend."""
+    runtime = install_chat(api_app, answering())
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    sent = await _send(api, thread_id, MEMBER)
+    assert "event: budget" in sent.text
+    async with runtime.database.session() as session:
+        generation_id = (await session.execute(select(Generation.id))).scalar_one()
+
+    followed = {
+        token: (
+            await api.get(f"/v1/generations/{generation_id}/stream", headers=bearer(token))
+        ).text
+        for token in (MEMBER, OWNER)
+    }
+
+    assert "event: budget" in followed[MEMBER]
+    assert "event: budget" not in followed[OWNER]
+    assert "event: done" in followed[OWNER]
+
+
 # ------------------------------------------------------------ Queue, Steer, Stop ---
 
 

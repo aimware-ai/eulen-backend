@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -23,13 +24,18 @@ from eulen.accounts.copy import MEMORY_FULL
 from eulen.accounts.subscriptions import Tier
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
-from eulen.chat.streaming import EventKind
+from eulen.chat.streaming import EventKind, GenerationStream
+from eulen.data.redis import RedisConnection
 from eulen.memory import service as memory_service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryStatus, UserMemory
 from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
 TOKEN = "chat-student"
+
+BUDGET = "budget"
+"""The event §18.8's first obligation is met by on a turn's stream: its name on the wire, which
+is what a client reads, rather than a symbol a rename could move."""
 
 pytestmark = pytest.mark.usefixtures("answering_api")
 
@@ -106,6 +112,53 @@ async def test_usage_reaches_the_client_before_the_answer_is_declared_finished(
     kinds = [kind for kind, _ in _events(await _send(api, thread_id, "hello"))]
 
     assert kinds.index(EventKind.USAGE.value) < kinds.index(EventKind.DONE.value)
+
+
+async def test_a_turn_reports_the_budget_it_leaves_just_before_it_finishes(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Any
+) -> None:
+    """§18.8's first obligation: remaining budget in both windows is returned on every
+    generation response, so the composer can say so before the wall rather than after it.
+
+    In the shape `GET /v1/usage` answers with, and read after the turn has settled, so it
+    already counts what this answer cost — the composer needs no second request to know."""
+    await subscribe(student, Tier.PLUS)
+    thread_id = await _thread(api)
+
+    events = _events(await _send(api, thread_id, "what is mitosis?"))
+    usage = (await api.get("/v1/usage", headers=bearer(TOKEN))).json()
+
+    assert [kind for kind, _ in events][-2:] == [BUDGET, EventKind.DONE.value]
+    budget = events[-2][1]
+    assert budget.keys() == usage.keys()
+    general = budget["general"]
+    assert general["capacity_5h"] == usage["general"]["capacity_5h"]
+    assert Decimal(general["remaining_5h"]) < Decimal(general["capacity_5h"]), "this turn counted"
+    # Read a moment later, the route has refilled by that moment and spent nothing since.
+    assert Decimal(general["remaining_5h"]) <= Decimal(usage["general"]["remaining_5h"])
+
+
+async def test_a_turn_followed_after_its_buffer_expired_still_reports_the_budget(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    redis: RedisConnection,
+    student: uuid.UUID,
+    subscribe: Any,
+) -> None:
+    """A reattachment after the buffer is gone is told the outcome from the row (§7.5), and
+    it is still a generation response: the budget comes first, then the end it was told
+    live."""
+    await subscribe(student, Tier.PLUS)
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation_id = (await session.execute(select(Generation.id))).scalar_one()
+    await redis.client.delete(GenerationStream.key(str(generation_id)))
+
+    followed = await api.get(f"/v1/generations/{generation_id}/stream", headers=bearer(TOKEN))
+
+    assert [kind for kind, _ in _events(followed.text)] == [BUDGET, EventKind.DONE.value]
 
 
 async def test_the_turn_is_persisted_before_the_answer_exists(
@@ -440,6 +493,8 @@ async def test_a_provider_failure_is_reported_and_charges_nothing(
     kinds = [kind for kind, _ in events]
     assert kinds[-1] == EventKind.ERROR.value
     assert events[-1][1]["code"] == "provider_unavailable"
+    # A failed turn is still a generation response, and its budget is what it left: all of it.
+    assert kinds[-2] == BUDGET
 
     runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     async with runtime.database.session() as session:

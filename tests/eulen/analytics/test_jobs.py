@@ -15,21 +15,24 @@ properties §24.3 requires of all of them:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
-from typing import Any
+from typing import Any, Self
 
 import httpx2
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.events.outbox import EventType, OutboundEvent, Outbox
 from eulen.accounts.events.streams import AnalyticsStreams, TinybirdStream
 from eulen.accounts.events.tinybird import CostLedgerStream
+from eulen.accounts.metering import CreditBucket, Pool, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     BillingInterval,
@@ -42,8 +45,11 @@ from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.analytics.sender import OutboxSender
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, ObjectStorageNotConfiguredError
-from eulen.data.redis import RedisConnection
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWork
+from eulen.services.mail import NullMailer
+from eulen.services.models import Notification, NotificationCategory
+from eulen.services.notifications import Notifier
 from eulen.worker import ACCOUNT_ROWS
 
 TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
@@ -616,7 +622,13 @@ class RecordingNotifier:
         self.raised: list[tuple[uuid.UUID, Any, dict[str, Any]]] = []
 
     async def raise_for(
-        self, user_id: uuid.UUID, *, category: Any, payload: dict[str, Any], at: datetime
+        self,
+        user_id: uuid.UUID,
+        *,
+        category: Any,
+        payload: dict[str, Any],
+        at: datetime,
+        occurrence: str | None = None,
     ) -> None:
         self.raised.append((user_id, category, payload))
         return None
@@ -681,3 +693,170 @@ async def test_a_rollup_without_a_notifier_still_reports_to_track_a(
     result = await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
 
     assert result == "1"
+
+
+# ------------------------------------- §17.4's usage-window notice, approach and refill ---
+
+START = datetime(2026, 11, 16, 9, 30, tzinfo=UTC)
+"""An instant inside one hourly rollup window, the first rollup each test below runs at."""
+
+
+class _Unstreamed:
+    """§7.5's in-app channel, accepted and dropped: what these tests read is the durable row."""
+
+    async def publish_notification(
+        self,
+        user_id: str,
+        *,
+        notification_id: str,
+        category: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        return None
+
+
+def notifying(database: Database, settings: Any) -> analytics_jobs.AnalyticsJobs:
+    """The rollup's collaborators with the real notifier, so a notice is a row in
+    `notifications` under its real uniqueness constraint rather than an entry in a list."""
+    return replace(
+        collaborators(database, settings),
+        notifier=Notifier(database, _Unstreamed(), NullMailer()),
+    )
+
+
+def standing_at(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> None:
+    """Run the rollup as though it were `instant`: the window it names, and the instant it
+    reads every balance at — which is what refills a bucket between two passes."""
+
+    class At(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(instant.timestamp(), tz=tz)
+
+    monkeypatch.setattr(analytics_jobs, "datetime", At)
+
+
+async def running_low(
+    database: Database, settings: Any, user_id: uuid.UUID, *, at: datetime, share: Decimal
+) -> None:
+    """Leave a Plus student's general five-day window at `share` of its capacity as of `at`,
+    their five-hour window full, and none of their buckets in Redis — so the next read seeds
+    both from these rows, exactly as a cold account's first read does.
+
+    The five-day window, because it refills a fifth of itself a day: a student a tenth of the
+    way from empty is still near the end hours later, and a notice that repeats is visible."""
+    capacities = capacities_for(settings, Tier.PLUS, Pool.GENERAL)
+    redis = RedisConnection(settings)
+    try:
+        await redis.client.delete(
+            *(
+                namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), pool.value, window.value)
+                for pool in Pool
+                for window in Window
+            ),
+            namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), "overage"),
+        )
+    finally:
+        await redis.close()
+    async with database.session() as session:
+        await session.execute(delete(CreditBucket).where(CreditBucket.user_id == user_id))
+        session.add_all(
+            [
+                CreditBucket(
+                    user_id=user_id,
+                    window=window,
+                    balance=capacities.capacity(window) * (share if low else Decimal(1)),
+                    last_refill_at=at,
+                    capacity=capacities.capacity(window),
+                    refill_per_second=capacities.refill_per_second(window),
+                )
+                for window, low in ((Window.FIVE_HOURS, False), (Window.FIVE_DAYS, True))
+            ]
+        )
+
+
+async def usage_notices(database: Database, user_id: uuid.UUID) -> list[tuple[str, bool]]:
+    """Every usage-window notice recorded for `user_id`, oldest first, as `(pool, reset)`."""
+    async with database.session() as session:
+        found = await session.execute(
+            select(Notification)
+            .where(
+                Notification.user_id == user_id,
+                Notification.category == NotificationCategory.USAGE_WINDOW,
+            )
+            .order_by(Notification.created_at)
+        )
+        return [(row.payload["pool"], row.payload["reset"]) for row in found.scalars().all()]
+
+
+async def test_a_student_near_the_end_of_a_window_is_warned_once_not_every_hour(
+    database: Database,
+    session: AsyncSession,
+    api_settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§17.4's "rare and factual by default": the same fact, three hourly passes, one notice.
+
+    Each pass is a new outbox window, so the outbox cannot make the second pass's notice the
+    first one's duplicate. Only the notice's own occurrence can, and `(user_id, category,
+    occurrence)` binds only a notice that names one."""
+    user = await subscribed(session)
+    await running_low(database, api_settings, user.id, at=START, share=Decimal("0.1"))
+    jobs = notifying(database, api_settings)
+
+    for hour in range(3):
+        standing_at(monkeypatch, START + timedelta(hours=hour))
+        await analytics_jobs.roll_usage_windows(context(jobs))
+
+    assert await usage_notices(database, user.id) == [(Pool.GENERAL.value, False)]
+
+
+async def test_the_window_that_ran_low_is_announced_once_it_has_refilled(
+    database: Database,
+    session: AsyncSession,
+    api_settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other half of §17.4's category, and the promise the first half makes in its own
+    words: "I'll tell you exactly when it refills". Announced once, on the pass that finds
+    the window full again, and not on the passes after it."""
+    user = await subscribed(session)
+    await running_low(database, api_settings, user.id, at=START, share=Decimal("0.1"))
+    jobs = notifying(database, api_settings)
+
+    for instant in (START, START + timedelta(days=5, hours=1), START + timedelta(days=5, hours=2)):
+        standing_at(monkeypatch, instant)
+        await analytics_jobs.roll_usage_windows(context(jobs))
+
+    assert await usage_notices(database, user.id) == [
+        (Pool.GENERAL.value, False),
+        (Pool.GENERAL.value, True),
+    ]
+
+
+async def test_a_window_that_runs_low_again_after_refilling_is_warned_again(
+    database: Database,
+    session: AsyncSession,
+    api_settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once per descent, not once ever: the refill notice closes what the warning opened, so
+    the next time the window runs low is a new fact, and it is told."""
+    user = await subscribed(session)
+    await running_low(database, api_settings, user.id, at=START, share=Decimal("0.1"))
+    jobs = notifying(database, api_settings)
+    refilled = START + timedelta(days=5, hours=1)
+    again = refilled + timedelta(hours=1)
+
+    for instant in (START, refilled):
+        standing_at(monkeypatch, instant)
+        await analytics_jobs.roll_usage_windows(context(jobs))
+    await running_low(database, api_settings, user.id, at=again, share=Decimal("0.1"))
+    standing_at(monkeypatch, again)
+    await analytics_jobs.roll_usage_windows(context(jobs))
+
+    assert await usage_notices(database, user.id) == [
+        (Pool.GENERAL.value, False),
+        (Pool.GENERAL.value, True),
+        (Pool.GENERAL.value, False),
+    ]

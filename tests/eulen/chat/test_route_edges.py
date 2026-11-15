@@ -475,6 +475,10 @@ async def test_an_unreachable_broker_refuses_a_turn_honestly_and_charges_nothing
         request = (await session.execute(select(TurnRequest))).scalars().one()
         assert request.status is TurnRequestStatus.DONE
     assert (await _ledger(student, generation.id)).status is LedgerStatus.RELEASED
+    # The failure is published on the generation's own stream, where a follower reads it, and
+    # like every other end of a generation it comes with the budget left (§18.8): all of it.
+    followed = await api.get(f"/v1/generations/{generation.id}/stream", headers=bearer(TOKEN))
+    assert [kind for kind, _ in _events(followed.text)] == ["budget", EventKind.ERROR.value]
 
 
 # ------------------------------------------------------- not found and not editable ---
