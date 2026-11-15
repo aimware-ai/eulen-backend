@@ -56,6 +56,7 @@ import json
 import random
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -83,6 +84,7 @@ from eulen.inference import context as assembly
 from eulen.inference.runtime import build_inference_runtime, output_caps
 from eulen.knowledge import retrieval
 from eulen.knowledge.runtime import build_knowledge_runtime
+from eulen.services.skills import Skill
 from tools.evaluation import gold as gold_set
 from tools.evaluation import tier1
 from tools.scratch import ScratchDatabase, harness_redis
@@ -203,8 +205,13 @@ class PinnedEffortRunner(TurnRunner):
         self._grounding = grounding
         return grounding
 
-    def assemble(self, prepared: Prepared, grounding: retrieval.Grounding) -> assembly.Assembly:
-        assembled = super().assemble(prepared, grounding)
+    def assemble(
+        self,
+        prepared: Prepared,
+        grounding: retrieval.Grounding,
+        applied: Sequence[Skill] = (),
+    ) -> assembly.Assembly:
+        assembled = super().assemble(prepared, grounding, applied)
         self._assembly = assembled
         return assembled
 

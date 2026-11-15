@@ -1,8 +1,9 @@
 """The escalated and agentic capability block's manifest (`EULEN_MODULAR_MONOLITH.md` §5).
 
-Deep Research, Council, agent tasks, skills and study groups (§12–§16.5). Its runs are the longest
-work in the product, served by their own pool of the long-running worker (§24.1), and the one
-model-visible tool the product declares is its research search.
+Deep Research, Council, agent tasks, the skill library's routes and study groups (§12–§16.5). Its
+runs are the longest work in the product, served by their own pool of the long-running worker
+(§24.1), and the two model-visible tools the product declares are its research search and the
+research's skill loader. The library itself is the platform tier's (`services.skills`).
 """
 
 from __future__ import annotations
@@ -13,15 +14,14 @@ from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.recovery import ensure_agent_schedules, sweep_agent_runs
-from eulen.agent.research_tools import SEARCH_TOOL_DEFINITION
-from eulen.agent.router import internal_router, router
+from eulen.agent.research_tools import LOAD_SKILL_TOOL_DEFINITION, SEARCH_TOOL_DEFINITION
+from eulen.agent.router import router
 from eulen.agent.tasks import run_scheduled_task
 from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 
 MANIFEST: Final = BlockManifest(
     name="agent",
     routes=(router,),
-    internal_routes=(internal_router,),
     jobs=(
         QueuedJob(run_deep_research, JobQueue.LONG_RUNNING_AGENT),
         QueuedJob(run_council, JobQueue.LONG_RUNNING_AGENT),
@@ -57,23 +57,17 @@ MANIFEST: Final = BlockManifest(
             "deep_research_tool_call_ceiling",
             "monitoring_max_consecutive_failures",
             "scheduled_task_dormant_recheck_minutes",
-            "skill_body_max_characters",
-            "skill_list_max_entries",
-            # The skill-review surface's own operator secret, read by `agent.router`'s
-            # signed-request dependency (§15.4, §4.3 B9).
-            "skill_review_api_secret",
             "study_group_invite_ttl_hours",
             "study_group_max_members",
             "study_group_max_owned",
             "tool_call_timeout_seconds",
         }
     ),
-    tools=(SEARCH_TOOL_DEFINITION,),
+    tools=(SEARCH_TOOL_DEFINITION, LOAD_SKILL_TOOL_DEFINITION),
     prompts=(
         "eulen/agent/council.py",
         "eulen/agent/deep_research.py",
         "eulen/agent/research_tools.py",
-        "eulen/agent/skills.py",
         "eulen/agent/tasks.py",
         "eulen/agent/toolloop.py",
     ),

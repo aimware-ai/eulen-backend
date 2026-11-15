@@ -98,7 +98,7 @@ async def create_set(
     kind: CardSetKind,
     created_by: CardSetCreator = CardSetCreator.USER,
     source_task_id: uuid.UUID | None = None,
-    source_skill_id: uuid.UUID | None = None,
+    skills: Sequence[str] = (),
     cards: Sequence[tuple[CardKind, str, str, list[str] | None]] = (),
     idempotency_key: str | None = None,
 ) -> CardSet:
@@ -114,6 +114,7 @@ async def create_set(
 
     The set and its cards are written together and flushed together, so a card that fails its
     shape rules leaves no set behind — the caller's transaction either holds both or neither.
+    `skills` are the identifiers of the skills a generated set followed (§15.6).
     """
     for card_kind, prompt, answer, choices in cards:
         _validate_card(card_kind, prompt, answer, choices)
@@ -125,7 +126,7 @@ async def create_set(
         kind=kind,
         created_by=created_by,
         source_task_id=source_task_id,
-        source_skill_id=source_skill_id,
+        skills=list(skills),
         # `or None` rather than the parameter: a blank key is not a key, and storing one would
         # put every keyless set a student makes behind a single unique-index entry
         # (`by_idempotency_key`'s note).

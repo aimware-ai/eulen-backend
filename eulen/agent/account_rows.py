@@ -20,8 +20,6 @@ from eulen.agent.models import (
     CouncilTake,
     DeepResearchRun,
     ScheduledTask,
-    Skill,
-    SkillPublication,
     StudyGroup,
     StudyGroupEvent,
     StudyGroupInvite,
@@ -39,9 +37,6 @@ class AgentAccountRows:
             select(ScheduledTask.id)
             .where(ScheduledTask.user_id == subject_user_id)
             .scalar_subquery()
-        )
-        subject_skills = (
-            select(Skill.id).where(Skill.owner_user_id == subject_user_id).scalar_subquery()
         )
         subject_sessions = (
             select(CouncilSession.id)
@@ -69,13 +64,6 @@ class AgentAccountRows:
             ),
             "council_takes": select(CouncilTake).where(
                 CouncilTake.session_id.in_(subject_sessions)
-            ),
-            "skills": select(Skill).where(Skill.owner_user_id == subject_user_id),
-            # Its own submissions and the decision on each. The deciding reviewer's note is
-            # included deliberately: it is a decision about the account's own artifact, and an
-            # appeal an investigation has to be able to read.
-            "skill_publications": select(SkillPublication).where(
-                SkillPublication.skill_id.in_(subject_skills)
             ),
             "study_groups": select(StudyGroup)
             .where(

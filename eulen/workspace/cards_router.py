@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.services import pagination
+from eulen.services import skills as skill_library
+from eulen.services.skills import SkillChoice
 from eulen.workspace import card_generation, cards, library, writer
 from eulen.workspace.models import (
     Card,
@@ -68,6 +70,9 @@ class CardSetResponse(BaseModel):
     title: str
     kind: CardSetKind
     created_by: CardSetCreator
+    skills: tuple[str, ...] = ()
+    """The skills a generated set followed, by identifier (§15.6)."""
+
     created_at: datetime
 
 
@@ -77,6 +82,7 @@ def _set_response(card_set: CardSet) -> CardSetResponse:
         title=card_set.title,
         kind=card_set.kind,
         created_by=card_set.created_by,
+        skills=tuple(card_set.skills),
         created_at=card_set.created_at,
     )
 
@@ -131,6 +137,10 @@ class GenerateCardsRequest(BaseModel):
     count: int = Field(default=10, ge=1, le=card_generation.MAX_CARDS)
     title: str | None = Field(default=None, min_length=1, max_length=300)
 
+    skills: SkillChoice = ()
+    """Eulen's skills for this set, by identifier, at most one per category (§15.6). Eulen may
+    add one for a category left free from what the set's `title` asks for."""
+
 
 @asynccontextmanager
 async def _claimed(
@@ -168,8 +178,9 @@ async def generate_card_set(
     """Generate flashcards or a quiz from the student's own material (§16.3).
 
     One model call, held and charged like every other (§18.5), and a set tagged
-    `created_by=skill` because a platform capability produced it rather than the student
-    typing it or an agent task running.
+    `created_by=generated` because a platform capability produced it rather than the student
+    typing it or an agent task running. It follows the skills the request names, and any Eulen
+    picks from the student's own title for a category they left free (§15.6).
 
     **`Idempotency-Key` makes a retry free, including the retry that overlaps.** Answering costs
     a model call, so a client that retried after a dropped connection would otherwise buy a
@@ -193,6 +204,7 @@ async def generate_card_set(
     any moment, in any order, with any overlap, and it spends once.
     """
     runtime = runtime_of(request)
+    chosen = skill_library.checked(body.skills)
     try:
         async with _claimed(runtime, principal.user_id, idempotency_key) as held:
             if not held:
@@ -241,6 +253,8 @@ async def generate_card_set(
                     count=body.count,
                     language=principal.user.preferred_language,
                     idempotency_key=idempotency_key,
+                    skills=chosen,
+                    request_text=body.title,
                 )
                 session.expunge_all()
     except card_generation.GenerationRefusedError as error:

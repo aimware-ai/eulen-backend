@@ -67,7 +67,7 @@ from enum import StrEnum
 from typing import Final
 
 from eulen.knowledge import text as text_tools
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import MAX_TITLE_CHARACTERS, Passage
 
 logger = logging.getLogger(__name__)
 
@@ -130,11 +130,19 @@ _MARK_PATTERN: Final = "|".join(
 _PAGE_PREFIXES: Final = r"(?:p\.?|pp\.?|page|ص|صفحة)"
 
 CITATION_PATTERN: Final = re.compile(
-    rf"(?:{_MARK_PATTERN})\s*\[\s*(?P<index>\d+)\s*"
+    rf"(?:{_MARK_PATTERN})[^\S\r\n]*\[\s*(?P<index>\d+)\s*"
     rf"(?:[,،]\s*{_PAGE_PREFIXES}\s*(?P<page>\d+)\s*)?\]",
     re.IGNORECASE,
 )
 """`"quote" [2]` and `"quote" [2, p. 14]`, in either language.
+
+**The number is on the quotation's own line** — `CITATION_INSTRUCTION` puts it "straight after
+the closing quotation mark" — so only spaces may stand between them, never a line break. A
+reference list is why (§32.112): an entry ending in a quoted title, `[2] "Cell division."`, is
+followed by the next entry's `[3]`, and read across the line break that is a quotation of
+"Cell division." cited to passage 3 — a check that fails, a regeneration, and in the end an
+answer released uncited. A line-leading number is a reference label (`strip_bare`), never a
+quotation's marker.
 
 The marker is deliberately ASCII in both languages — see `passages.CITATION_INSTRUCTION`
 for why — but the *separator* accepts the Arabic comma and the page prefix accepts `ص` and
@@ -345,8 +353,57 @@ parenthesis, so `items[2]` and `f(x)[1]` are not markers."""
 _CODE: Final = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 """Fenced and inline code, where a bracketed number is the code's, not a citation."""
 
+REFERENCE_LABEL: Final = re.compile(
+    r"^[^\S\r\n]*(?:(?:[-*+]|\d+[.)])[^\S\r\n]+)?"
+    r"(?P<label>\[[ \t]*(?P<index>\d+)[ \t]*\])[^\S\r\n]+(?P<entry>\S[^\r\n]*)",
+    re.MULTILINE,
+)
+"""A number that starts a line and has an entry after it: `[1] J. A. Smith, "Title," 2020.`
 
-def strip_bare(answer: str) -> str:
+**A list marker may stand in front of it**, at any indentation: `- [1] …`, `* [1] …`, `+ [1] …`,
+`1. [1] …`, `1) [1] …`. A reference list is a list, and a model writes it as one as often as
+not — the IEEE instruction's own examples are bullets — so a label behind a marker starts its
+entry exactly as one at the margin does. Nothing else may: a number further into the line is a
+bare marker."""
+
+
+def _reference_labels(answer: str, passages: Sequence[Passage]) -> list[tuple[int, int]]:
+    """The reference-list labels `answer` keeps: each a number a verified quotation carries, at
+    the start of a line that names that passage's title (founder decision 2026-11-13, §32.112).
+
+    **A label is a reference, not an attribution, and only these three facts make it one.** A
+    numbered reference list (IEEE) starts each entry with its source's number, and a student who
+    asked for one in a grounded answer received a list whose numbers had all been removed. So:
+
+    - **The number must already be proved.** It is the number of a quotation this answer keeps
+      (`extract`), which by the time this runs has verified — so a label never names a passage the
+      answer has not quoted, nor one the retrieved material does not hold.
+    - **It starts its line**, or its list item (`REFERENCE_LABEL`). A number in a sentence is the
+      bare marker the 2026-10-23 rule removes, whatever it names (`CITATION_PATTERN` keeps a
+      line-leading number from being read as a quotation's marker).
+    - **The rest of the line names that passage's title** — the title the passage block showed the
+      model (`passages.MAX_TITLE_CHARACTERS`), compared as §10.12 compares text but ignoring case,
+      because a style's capitalisation rules recase titles. A line that names some other source,
+      or none, is not this passage's entry: a paragraph that opens with "[1]" keeps no number.
+
+    Nothing else is checked, and nothing else need be: the entry's other details are the style's
+    and the student's (`services.skills._SOURCE_RULES` forbids inventing them), and a label that
+    fails any of the three goes like any bare marker, leaving the entry's words where they are.
+    """
+    quoted = {citation.index for citation in extract(answer)}
+    kept: list[tuple[int, int]] = []
+    for match in REFERENCE_LABEL.finditer(answer):
+        index = int(match.group("index"))
+        if index not in quoted or not 1 <= index <= len(passages):
+            continue
+        title = passages[index - 1].document_title.strip()[:MAX_TITLE_CHARACTERS]
+        named = text_tools.comparable(title).casefold()
+        if named and named in text_tools.comparable(match.group("entry")).casefold():
+            kept.append(match.span("label"))
+    return kept
+
+
+def strip_bare(answer: str, passages: Sequence[Passage] = ()) -> str:
     """Remove the citation numbers no quotation carries, keeping every word (§10.12).
 
     **A bare number is an attribution nothing can check.** §10.12 verifies a quotation against
@@ -358,9 +415,14 @@ def strip_bare(answer: str) -> str:
     that true of what a student receives.
 
     Markers that belong to a quoted citation (`extract`) and anything inside code are left as
-    they are. The spaces before a removed marker go with it, a line break does not.
+    they are, and so is a reference-list label that `_reference_labels` proves against
+    `passages`, the material the answer was verified against. Called on an answer whose every
+    quotation verified — a failed one is stripped first, or the answer released uncited
+    (`strip_all`, which passes no passages, so no label survives it). The spaces before a
+    removed marker go with it, a line break does not.
     """
     kept = [citation.span for citation in extract(answer)]
+    kept += _reference_labels(answer, passages)
     kept += [(match.start(), match.end()) for match in _CODE.finditer(answer)]
     edited = answer
     for match in reversed(list(_BARE_MARKER.finditer(answer))):
@@ -491,6 +553,7 @@ __all__ = [
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
     "QUOTE_IN_CORRECTION",
+    "REFERENCE_LABEL",
     "Citation",
     "Verdict",
     "Verification",

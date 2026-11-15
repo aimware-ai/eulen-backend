@@ -34,8 +34,9 @@ for an answer nothing came of.
 
 ## Model Experience
 
-**Model-visible text:** Region A's stable prefix, then one user message (`_instruction_message`):
-the document's kind and title; either the whole document as JSON (at most
+**Model-visible text:** Region A's stable prefix, then one user message (`_instruction_message`)
+behind the instructions of the skills the draft follows (`services.skills.fold`, §15.6): the
+document's kind and title; either the whole document as JSON (at most
 `WHOLE_DOCUMENT_CHARACTERS`) or, for a targeted edit, its outline and the addressed region; the
 student's instruction (at most `MAX_INSTRUCTION_CHARACTERS`); and the rules a revision keeps. The
 response model's schema rides in `response_format`, or in a trailing user message on the
@@ -45,7 +46,9 @@ structured-call fallback (`inference/structured.py`).
 whole-document draft and 122 for a targeted one, around the document or region and the
 instruction, which dominate. Targeting sends the outline and one region instead of the document,
 which is what makes a small edit cost little. One call per draft, charged to the student
-(`WRITER_DRAFT`).
+(`WRITER_DRAFT`), plus each followed skill's body (468 to 550 tokens) and, where a skill category
+is free, one selection call before it — region A, the instruction and 276 tokens of menu, at the
+internal level (`services.skills.selection_request`).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.
@@ -56,6 +59,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -76,6 +80,8 @@ from eulen.inference.metered import MeteredInference, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
+from eulen.services import skills as skill_library
+from eulen.services.skills import Skill
 from eulen.workspace import writer, writer_content
 from eulen.workspace.models import (
     Document,
@@ -144,8 +150,13 @@ async def draft_document(
     max_content_bytes: int,
     target: writer_content.EditTarget | None = None,
     idempotency_key: str | None = None,
+    skills: Sequence[Skill] = (),
 ) -> Document:
     """Draft one revision of a document from `instruction`, as the assistant (§16.2).
+
+    The draft follows `skills` — the student's own choice, already checked — and, for a category
+    they left free, whatever one selection call over the instruction picks (§15.6). Both are
+    recorded on the request row: what was asked, and what the draft followed.
 
     Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
     admission every other model call uses (§18.5, §20.2). `WRITER_DRAFT` rather than
@@ -191,28 +202,41 @@ async def draft_document(
         instruction=instruction,
         target=target,
         idempotency_key=idempotency_key,
+        skills=skills,
     )
     if request_row.status is EditRequestStatus.APPLIED:
         # A retry of an edit that already succeeded: the document it produced, no second call
         # and no second charge.
         return await writer.get_document(session, owner_user_id, document_id)
 
-    request = _request(
+    levels = metered.client.levels
+    selection = skill_library.selection(
+        skills,
+        language=language,
+        content=instruction,
+        levels=levels,
+        output_bound=metered.credits.settings.inference_max_output_tokens_router,
+    )
+    # Held at the most skill text the draft could follow, and for the selection that would
+    # choose it; the call itself is made with the skills actually chosen.
+    held = _request(
         document=document,
         current=current,
         target=target,
         instruction=instruction,
         language=language,
-        levels=metered.client.levels,
+        levels=levels,
+        skills=selection.held,
     )
     now = datetime.now(UTC)
+    predicted = request_prediction(metered.credits, metered.client, held, now)
+    if selection.request is not None:
+        predicted += request_prediction(metered.credits, metered.client, selection.request, now)
     admission = await metered.credits.reserve(
         subscription,
         action=Action.WRITER_DRAFT,
         now=now,
-        hold=hold_credits(
-            usd_of(request_prediction(metered.credits, metered.client, request, now))
-        ),
+        hold=hold_credits(usd_of(predicted)),
     )
     if admission.reservation is None:
         # Discarded rather than refused, because a credit refusal is not a fact about the
@@ -231,6 +255,16 @@ async def draft_document(
     )
     try:
         async with metered.adopt(subscription, admission.reservation) as turn:
+            applied = await selection.applied(turn)
+            request = _request(
+                document=document,
+                current=current,
+                target=target,
+                instruction=instruction,
+                language=language,
+                levels=levels,
+                skills=applied,
+            )
             result = await turn.parse(request, parser)
             proposed = _proposed(current, target, result.value)
             updated = await writer.update_document(
@@ -246,6 +280,7 @@ async def draft_document(
                 session,
                 request_row.id,
                 await writer.latest_revision_id(session, document_id),
+                applied,
             )
             return updated
     except (
@@ -277,6 +312,7 @@ async def _reserve_request(
     instruction: str,
     target: writer_content.EditTarget | None,
     idempotency_key: str | None,
+    skills: Sequence[Skill] = (),
 ) -> DocumentEditRequest:
     """Write the request row, or return the one the key already names.
 
@@ -303,6 +339,7 @@ async def _reserve_request(
             document_id=document_id,
             instruction=instruction,
             target=target.model_dump(mode="json") if target is not None else None,
+            skills=skill_library.identifiers(skills),
             status=EditRequestStatus.PENDING,
             # `or None` rather than the parameter: a blank key is not a key, and storing one
             # would put every keyless edit a student asks for behind a single unique-index entry,
@@ -363,7 +400,10 @@ async def _raise_for(row: DocumentEditRequest) -> None:
 
 
 async def _mark_applied(
-    session: AsyncSession, request_id: uuid.UUID, revision_id: uuid.UUID | None
+    session: AsyncSession,
+    request_id: uuid.UUID,
+    revision_id: uuid.UUID | None,
+    applied: Sequence[Skill] = (),
 ) -> None:
     """Record the outcome **in the caller's transaction**, beside the revision it names.
 
@@ -381,6 +421,7 @@ async def _mark_applied(
             status=EditRequestStatus.APPLIED,
             revision_id=revision_id,
             error_reason=None,
+            applied_skills=skill_library.identifiers(applied),
         )
     )
 
@@ -421,8 +462,10 @@ def _request(
     instruction: str,
     language: Language,
     levels: ReasoningLevels,
+    skills: Sequence[Skill] = (),
 ) -> InferenceRequest:
-    """One structured call asking for the revised document — or for the named region (§16.2).
+    """One structured call asking for the revised document — or for the named region (§16.2),
+    behind the instructions of the skills it follows (`services.skills.fold`).
 
     `region_a` is the stable prefix every prose surface carries, so the assistant's identity,
     safety and diagram rules are the ones already written for it rather than a second copy that
@@ -433,7 +476,11 @@ def _request(
     return InferenceRequest(
         messages=(
             region_a(language),
-            WireMessage.user(_instruction_message(document, current, target, instruction)),
+            WireMessage.user(
+                skill_library.fold(
+                    skills, _instruction_message(document, current, target, instruction)
+                )
+            ),
         ),
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),

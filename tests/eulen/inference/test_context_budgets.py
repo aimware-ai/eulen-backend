@@ -1,9 +1,8 @@
 """§8.4's assembler at the edges of its budget, and the profile's fixed sentences.
 
 The priority order is only proven where it has to choose: a budget that holds region A and
-the turn and almost nothing else. What gives there is, in order, the catalog (in the one
-degenerate case its docstring names), region B, the passages from the lowest rank, and history
-from the oldest — never region A and never the turn.
+the turn and almost nothing else. What gives there is, in order, region B, the passages from
+the lowest rank, and history from the oldest — never region A and never the turn.
 """
 
 from __future__ import annotations
@@ -49,12 +48,10 @@ def test_the_profile_states_what_was_given_in_a_fixed_order() -> None:
 
 
 def test_at_the_floor_everything_evictable_gives_way() -> None:
-    catalog = Message.user("[skills] " + "a skill description " * 40)
     history = tuple(Message.user(f"earlier question {index}") for index in range(4))
 
     assembled = _assemble(
         _floor(),
-        catalog=catalog,
         profile=Profile(display_name="Layla", major="Biology"),
         memories=("prefers worked examples",),
         history_messages=history,

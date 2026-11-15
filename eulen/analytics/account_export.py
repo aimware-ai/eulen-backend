@@ -558,8 +558,6 @@ def extracts(
         contributed.take("deep_research_runs"),
         contributed.take("council_sessions"),
         contributed.take("council_takes"),
-        contributed.take("skills"),
-        contributed.take("skill_publications"),
         (
             "credit_ledger",
             select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == subject_user_id),

@@ -18,6 +18,7 @@ import pytest
 
 from config.base import AppSettings
 from eulen.knowledge import routing
+from eulen.services import skills
 from tests.tools.product_path import Provider, harness_settings, recorded_route
 from tools import free_stack_data as data
 from tools import free_stack_router as router
@@ -92,8 +93,11 @@ def test_the_call_carries_region_a_the_appended_instruction_and_the_router_purpo
         roles = [message["role"] for message in body["messages"]]
         assert roles[0] == "system"
         assert roles[-1] == "user"
-        assert body["messages"][-1]["content"].endswith(routing.ESCALATION_CLAUSE)
-        assert routing.ROUTING_INSTRUCTION in body["messages"][-1]["content"]
+        trailing = body["messages"][-1]["content"]
+        assert routing.ROUTING_INSTRUCTION in trailing
+        assert routing.ESCALATION_CLAUSE in trailing
+        # The skill choice rides last (§15.5), as on every turn the router classifies.
+        assert trailing.endswith(f"{skills.MENU}\n\n{skills.selection_clause()}")
         assert "response_format" in body
     assert set(supplied.purposes()) == {"router"}
 

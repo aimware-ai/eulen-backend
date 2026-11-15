@@ -16,7 +16,8 @@ founder decision: revenue here is the price before any tax.
 | Web-search credits, 5h / 5d | see §3 | 14 / 48 | 28 / 97 | 54 / 181 |
 | Absorbed-failure budget per 5 days | see §3 | 48 | 48 | 68.7 |
 | Deep Research | none | 1 run per 5 days | 2 runs per 5 days | full |
-| Council, agent and scheduled tasks, creating study groups, user-created skills | no | no | no | yes |
+| Council, agent and scheduled tasks, creating study groups | no | no | no | yes |
+| Eulen's skills (every one, founder 2026-11-12) | yes | yes | yes | yes |
 | Queue priority | standard | priority | priority | highest |
 
 The prices are founder decisions and are not derived here. The windows are derived from the

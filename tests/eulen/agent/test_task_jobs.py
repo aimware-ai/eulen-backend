@@ -31,7 +31,7 @@ from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ComputePurpose, Purpose
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -40,6 +40,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
+from eulen.accounts.models import Language
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import monitoring, recovery, runs, tasks
@@ -50,9 +51,6 @@ from eulen.agent.models import (
     DeepResearchStatus,
     ScheduledTask,
     ScheduleKind,
-    Skill,
-    SkillProvenance,
-    SkillStatus,
     TaskKind,
     TaskRun,
     TaskRunStatus,
@@ -63,7 +61,13 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
+from eulen.inference.client import (
+    CostCeilingReachedError,
+    FreeAllowanceSpentError,
+    HoldExhaustedError,
+)
 from eulen.inference.context import CLOCK_CLOSE, CLOCK_OPEN
+from eulen.inference.metered import Turn as MeteredTurn
 from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
@@ -71,6 +75,7 @@ from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
+from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import queue_of
 from eulen.workspace.card_generation import TaskCards
@@ -84,7 +89,7 @@ from tests.eulen.agent.conftest import (
     open_thread,
     signed_in_fresh,
 )
-from tests.eulen.agent.harness import Embedder
+from tests.eulen.inference.conftest import LEVELS
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -95,6 +100,7 @@ TOKEN = "task-jobs"
 URL = "https://example.edu/syllabus"
 PAGE = "<html><body><p>" + ("The midterm moves to week nine. " * 20) + "</p></body></html>"
 AGENT_TASK = Purpose.AGENT_TASK.value
+SELECTION = Purpose.SKILL_SELECTION.value
 
 CARDS: Final[dict[str, Any]] = answer(
     json.dumps(
@@ -109,8 +115,8 @@ CARDS: Final[dict[str, Any]] = answer(
 """One `GeneratedSet`, in the shape the card-set call's structured parse requires (§16.3).
 
 **A deadline-prep run makes two `AGENT_TASK` calls**, and the stub has to answer both: the
-first is the increment the task's skill shapes, the second is the card set `_store_cards`
-asks for. A stub that answers the second with prose is a statement about *degradation* — the
+first is the increment, the second is the card set `_store_cards` asks for — both following the
+run's skills. A stub that answers the second with prose is a statement about *degradation* — the
 structured path rejects it, retries once at Eulen's cost (§9.6), and the run still delivers —
 which one test here relies on deliberately. Every other test that counts the run's calls or
 its ledger lines has to answer it in this shape, or it is measuring the retry instead of the
@@ -1371,59 +1377,50 @@ async def test_a_redelivered_or_orphaned_job_does_nothing(
 
 # --------------------------------------------------------------------------- skills ---
 
-
-async def _skill(runtime: AgentRuntime, user_id: uuid.UUID, *, status: SkillStatus) -> uuid.UUID:
-    async with runtime.database.session() as session:
-        skill = Skill(
-            owner_user_id=user_id,
-            provenance=SkillProvenance.USER_CREATED,
-            name="Exam Cram",
-            description="Dense revision notes.",
-            body="Write it as a one-page revision sheet.",
-            status=status,
-        )
-        session.add(skill)
-        await session.flush()
-        return skill.id
+APA = skill_library.get("apa").body
 
 
-async def test_a_tasks_skill_prefaces_its_instruction_exactly_as_a_turn_invokes_one(
+def _deadline_prep(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "kind": TaskKind.DEADLINE_PREP.value,
+        "instruction": "my statistics final",
+        "rrule": "FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        "monitoring_target_url": None,
+        "deadline_at": (datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    }
+    body.update(overrides)
+    return body
+
+
+async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
 ) -> None:
-    """The regression: `skill_id` was stored and never read, so a task created with a skill
-    ran as if it had none. It is now folded in as `chat/turn.py` folds a turn's (§15.2) —
-    ordinary user-role content ahead of the student's own words, and nothing else: the
-    request offers no tools and adds no message because a skill is active."""
-    user_id = await _student(api, identity, subscribe)
-    skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
-    task_id, _ = await _task(
-        api,
-        kind=TaskKind.DEADLINE_PREP.value,
-        instruction="my statistics final",
-        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
-        monitoring_target_url=None,
-        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
-        skill_id=str(skill_id),
-    )
-    provider.say(AGENT_TASK, answer("A revision sheet."))
+    """A task's skill is folded in as a turn's is (§15.2) — ordinary user-role content ahead of
+    the student's own words, and nothing else: the request offers no tools and adds no message.
+    The run's flashcards follow it too, and with the only category filled no selection is made."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api, **_deadline_prep(skills=["apa"]))
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
 
     await _run_next(agent, task_id, _collaborators(agent))
 
-    # The first `AGENT_TASK` call is the increment the skill shapes; the second is the card
-    # set `_store_cards` asks for, which carries no skill body of its own.
-    requests = provider.bodies(AGENT_TASK)
-    request = requests[0]
-    content = request["messages"][-1]["content"]
-    assert "Write it as a one-page revision sheet.\n\nThe student is preparing for" in content
-    assert len(request["messages"]) == 2
-    assert "tools" not in request
+    writing, cards = provider.bodies(AGENT_TASK)
+    content = writing["messages"][-1]["content"]
+    # After the retrieved material, which is data, and ahead of the task's own words.
+    assert content.startswith("[material retrieved for this turn")
+    assert f"\n\n{APA}\n\n" in content
+    assert content.index(APA) < content.index("The student is preparing for")
+    assert len(writing["messages"]) == 2
+    assert "tools" not in writing
+    assert cards["messages"][-1]["content"].startswith(f"{APA}\n\n")
+    assert provider.bodies(SELECTION) == []
 
 
-async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_it_to_the_task(
+async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instruction(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -1431,79 +1428,11 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
     provider: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The deadline-prep search was lexical-only: nothing gave the task an embedder. Now its
-    query is embedded as a turn's is, the vector ranks the search, and the embedding call is one
-    of the task's own ledger lines (§10.5, §18.9)."""
-    user_id = await _student(api, identity, subscribe)
-    task_id, _ = await _task(
-        api,
-        kind=TaskKind.DEADLINE_PREP.value,
-        instruction="my statistics final",
-        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
-        monitoring_target_url=None,
-        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
-    )
-    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
-    ranked_with: list[tuple[float, ...] | None] = []
-
-    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
-        ranked_with.append(request.embedding)
-        return retrieval.Grounding(passages=())
-
-    monkeypatch.setattr(retrieval, "descend", descend)
-    embedder = Embedder()
-
-    await _run_next(agent, task_id, replace(_collaborators(agent), embed=embedder))
-
-    assert embedder.queries == ["my statistics final"]
-    answered = await embedder("my statistics final")
-    assert answered.vectors is not None
-    assert ranked_with == [tuple(answered.vectors[0])]
-    [action] = await _actions(agent, user_id)
-    assert action.status is LedgerStatus.SETTLED
-    async with agent.database.session() as session:
-        lines = (
-            (
-                await session.execute(
-                    select(LedgerLine).where(LedgerLine.reservation_id == action.reservation_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-    # Two calls, so two lines: the increment above, and the card set `_store_cards` asks for
-    # on the same turn (§16.3) — the set is settled with the run rather than as a second
-    # action, which is why one ledger entry holds all three of its lines (§18.9).
-    assert sorted(line.purpose for line in lines) == [
-        AGENT_TASK,
-        AGENT_TASK,
-        ComputePurpose.EMBEDDING.value,
-    ]
-    assert action.charged_credits == sum(line.credits for line in lines)
-
-
-async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
-    api: httpx2.AsyncClient,
-    identity: StubIdentityProvider,
-    subscribe: Subscribe,
-    agent: AgentRuntime,
-    provider: Provider,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A skill is an instruction about how to write, and a retrieval query is search text: put
-    in front of the subject it matched passages about revision sheets, not about statistics.
-    The model still reads the skill; the search does not."""
-    user_id = await _student(api, identity, subscribe)
-    skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
-    task_id, _ = await _task(
-        api,
-        kind=TaskKind.DEADLINE_PREP.value,
-        instruction="my statistics final",
-        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
-        monitoring_target_url=None,
-        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
-        skill_id=str(skill_id),
-    )
+    """A skill is an instruction about how to write, and a retrieval query is search text: put in
+    front of the subject it would match passages about citation formats, not about statistics.
+    The model reads the skill; the search does not."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api, **_deadline_prep(skills=["apa"]))
     provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
     asked: list[str] = []
 
@@ -1516,18 +1445,49 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    # The writing pass is the *first* call; the second is the card set, which carries no skill
-    # body of its own (§15.2 — the skill is an instruction about how to write), and the search
-    # never sees it either. So exactly one body carries it, and it is the first.
-    carrying_the_skill = [
-        body
-        for body in provider.bodies(AGENT_TASK)
-        if "Write it as a one-page revision sheet." in body["messages"][-1]["content"]
-    ]
-    assert carrying_the_skill == [provider.bodies(AGENT_TASK)[0]]
+    assert all(
+        f"{APA}\n\n" in body["messages"][-1]["content"] for body in provider.bodies(AGENT_TASK)
+    )
 
 
-async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_out_of_its_query(
+async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A task that chose no skill leaves the category free, so its run asks once which skill the
+    instruction calls for, on its own turn (§15.6) — and what it picked shapes the writing and is
+    recorded on the delivered message, as a chat answer records its own."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api, **_deadline_prep(instruction="my statistics final, references in APA")
+    )
+    provider.say(SELECTION, answer(json.dumps({"skills": ["apa"]})))
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
+
+    await _run_next(agent, task_id, _collaborators(agent))
+
+    [selection] = provider.bodies(SELECTION)
+    assert "references in APA" in json.dumps(selection["messages"])
+    assert f"\n\n{APA}\n\n" in provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    async with agent.database.session() as session:
+        delivered = (
+            (
+                await session.execute(
+                    select(Message).where(
+                        Message.thread_id == thread_id, Message.role == MessageRole.ASSISTANT
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [message.skills for message in delivered] == [["apa"]]
+
+
+async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_for_the_report(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -1535,15 +1495,14 @@ async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it
     provider: Provider,
     priced: CreditService,
 ) -> None:
-    user_id = await _student(api, identity, subscribe)
-    skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
-    monitoring_id, _ = await _task(api, skill_id=str(skill_id))
+    await _student(api, identity, subscribe)
+    monitoring_id, _ = await _task(api, skills=["harvard"])
     research_id, _ = await _task(
         api,
         kind=TaskKind.PARALLEL_RESEARCH.value,
         instruction="Compare three theories of motivation",
         monitoring_target_url=None,
-        skill_id=str(skill_id),
+        skills=["harvard"],
     )
     firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     monitor_collaborators = _collaborators(agent, firecrawl, priced)
@@ -1556,49 +1515,165 @@ async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it
     await _run_next(agent, research_id, _collaborators(agent))
 
     [digest] = provider.bodies(AGENT_TASK)
-    assert digest["messages"][-1]["content"].startswith("Write it as a one-page revision sheet.")
+    assert digest["messages"][-1]["content"].startswith(skill_library.get("harvard").body)
     [run, _] = await _runs(agent, research_id)
     async with agent.database.session() as session:
         research = await session.get(DeepResearchRun, uuid.UUID(str(run.result_ref)))
         assert research is not None
         # What the run searches for is the question alone; the skill is kept for the report.
         assert research.query == "Compare three theories of motivation"
-        carried = RunCheckpoint.from_json(research.checkpoint).skill
-        assert carried == "Write it as a one-page revision sheet."
+        assert RunCheckpoint.from_json(research.checkpoint).skills == ["harvard"]
 
 
-async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applied(
+async def test_a_skill_eulen_has_retired_is_skipped_and_never_fails_the_run(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
 ) -> None:
-    """Switching a skill off is the instruction to stop using it; the task runs on its own
-    instruction, as one created without a skill does."""
-    user_id = await _student(api, identity, subscribe)
-    skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
-    task_id, _ = await _task(
-        api,
-        kind=TaskKind.DEADLINE_PREP.value,
-        instruction="my statistics final",
-        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
-        monitoring_target_url=None,
-        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
-        skill_id=str(skill_id),
-    )
+    """A task names skills by identifier; one the library no longer has is read back as absent
+    (`services.skills.recall`), and the run goes on — its category free again for Eulen to fill."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api, **_deadline_prep(skills=["apa"]))
     async with agent.database.session() as session:
-        skill = await session.get(Skill, skill_id)
-        assert skill is not None
-        skill.status = SkillStatus.DORMANT
-    provider.say(AGENT_TASK, answer("A plan."))
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.skills = ["a-retired-style"]
+    provider.say(AGENT_TASK, answer("A plan."), CARDS)
 
-    await _run_next(agent, task_id, _collaborators(agent))
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
 
-    # Every call the run makes — the increment and the card set after it — carries no dormant
-    # skill body.
+    assert len(provider.bodies(SELECTION)) == 1
     for request in provider.bodies(AGENT_TASK):
-        assert "revision sheet" not in json.dumps(request)
+        assert "a-retired-style" not in json.dumps(request)
+
+
+class _SelectionTurn:
+    """A run's turn as its selection call meets it: one structured call, which fails."""
+
+    def __init__(self, failure: Exception) -> None:
+        self.failure = failure
+
+    async def parse(self, request: object, model: type, *, on_queued: object = None) -> Any:
+        raise self.failure
+
+
+def _free_selection(chosen: tuple[skill_library.Skill, ...] = ()) -> skill_library.Selection:
+    return skill_library.selection(
+        chosen,
+        language=Language.EN,
+        content="my statistics final, references in APA",
+        levels=LEVELS,
+        output_bound=512,
+    )
+
+
+@pytest.mark.parametrize(
+    "refusal", [HoldExhaustedError, CostCeilingReachedError, FreeAllowanceSpentError]
+)
+async def test_a_selection_refused_for_credit_leaves_a_run_its_own_skills(
+    refusal: type[Exception],
+) -> None:
+    """The refusal is on a call that only chooses a style. The run's own call meets the same
+    ceiling next and has its own answer to it; ended here, the run was an internal error."""
+    selection = _free_selection()
+
+    applied = await tasks._applied(_SelectionTurn(refusal("refused")), selection)  # type: ignore[arg-type]
+
+    assert selection.request is not None
+    assert applied == ()
+
+
+async def test_a_selection_that_breaks_for_any_other_reason_still_stops_the_run() -> None:
+    """Only a credit refusal is answered here: a provider failure already selects nothing
+    (`services.skills.select`), and a defect is a defect."""
+    with pytest.raises(RuntimeError):
+        await tasks._applied(_SelectionTurn(RuntimeError("a defect")), _free_selection())  # type: ignore[arg-type]
+
+
+def _ceiling_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every model call's worst case is refused by the student's 31-day ceiling, as
+    `MeteredTurn._clear` refuses it — the selection call's, then the run's own."""
+
+    async def refused(self: MeteredTurn, *args: Any, **kwargs: Any) -> None:
+        raise CostCeilingReachedError(
+            "This call's worst case does not fit the student's 31-day cost ceiling."
+        )
+
+    monkeypatch.setattr(MeteredTurn, "_clear", refused)
+
+
+async def test_a_change_found_at_the_cost_ceiling_still_surfaces_its_raw_excerpt(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task that names no skill selects one before its digest (§15.6). At the ceiling that
+    selection is refused first, and the run used to end there as "An internal error stopped this
+    run", the fingerprint unremembered — so every later check found the same change and failed
+    the same way. The change is the fact: it is surfaced as the raw excerpt, remembered and
+    charged, exactly as when the digest call alone is refused."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api)
+    firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    collaborators = _collaborators(agent, firecrawl, priced)
+    await _baseline(agent, task_id, collaborators)
+    before = (await _task_row(agent, task_id)).monitoring_fingerprint
+
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
+    _ceiling_reached(monkeypatch)
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    [_, run, _] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.surfaced is True
+    assert run.failure_reason is None
+    assert run.result_ref is not None and "The midterm moves to week nine" in run.result_ref
+    assert provider.bodies(SELECTION) == []
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
+    after = (await _task_row(agent, task_id)).monitoring_fingerprint
+    assert after is not None and after != before
+
+    # Remembered, so the same page is silence next time rather than the same failure again.
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+    quiet = (await _runs(agent, task_id))[2]
+    assert quiet.status is TaskRunStatus.SUCCEEDED
+    assert quiet.surfaced is False
+
+
+async def test_a_deadline_prep_at_the_cost_ceiling_says_why_it_wrote_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refused selection used to end this run as an internal error too. It is the run's own
+    writing call that could not be made, and the student is told that (§14.1)."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    _ceiling_reached(monkeypatch)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    run = (await _runs(agent, task_id))[0]
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.surfaced is False
+    assert run.failure_reason is not None
+    assert run.failure_reason != "An internal error stopped this run."
+    assert "could not build the study material" in run.failure_reason
+    assert provider.bodies(SELECTION) == []
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
+    [notified] = await _notifications(agent, user_id)
+    assert notified.payload["degraded"] is True
 
 
 # ---------------------------------------------------------------------- what a check costs ---

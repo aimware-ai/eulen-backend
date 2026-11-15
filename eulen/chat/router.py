@@ -45,7 +45,6 @@ from sqlalchemy import select
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.chat import conductor, service, streaming
-from eulen.chat.agent_reads import SkillNotInvocableError, agent_reads
 from eulen.chat.models import (
     Generation,
     Message,
@@ -84,7 +83,9 @@ from eulen.chat.streaming import (
 )
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.services import skills as skill_library
 from eulen.services.diagrams import inline_diagrams
+from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,7 @@ def _message(
         if message.role is MessageRole.ASSISTANT
         else (),
         stopped_by_user_id=stopped_by,
+        skills=tuple(message.skills),
         created_at=message.created_at,
     )
 
@@ -332,31 +334,13 @@ async def _submitted(
     content: str,
     source: Message | None = None,
     scope: Scope | None = None,
-    skill_id: uuid.UUID | None = None,
+    skills: tuple[Skill, ...] = (),
     attachment_ids: tuple[uuid.UUID, ...] = (),
     idempotency_key: str | None,
 ) -> StreamingResponse:
     """Submit, then follow the submission (§7.9). A refusal the submitter can act on —
     their window, their role, a full queue — is the typed HTTP error, before any stream."""
     runtime = runtime_of(request)
-    if skill_id is not None:
-        async with runtime.database.session() as session:
-            # A personal skill is not invocable in a shared thread (founder, 2026-10-13): its
-            # body would be folded into a turn the whole group reads. Read the thread here so
-            # the refusal is the same typed one every other un-invocable skill gets, before the
-            # stream — not a failure inside the turn.
-            thread = await session.get(Thread, thread_id)
-            shared = thread is not None and thread.shared_thread_id is not None
-            try:
-                await agent_reads().invoke_skill(
-                    session,
-                    user_id=principal.user_id,
-                    skill_id=skill_id,
-                    subscription=principal.entitlements.subscription,
-                    shared=shared,
-                )
-            except SkillNotInvocableError as error:
-                raise errors.not_found() from error
     submitted = await conductor.submit(
         runtime,
         user=principal.user,
@@ -367,7 +351,7 @@ async def _submitted(
         content=content,
         source=source,
         scope=scope,
-        skill_id=skill_id,
+        skills=skills,
         attachment_ids=attachment_ids,
         idempotency_key=idempotency_key,
     )
@@ -393,9 +377,10 @@ async def send_message(
     reattachment, never a second reservation (§18.5).
 
     `scope` narrows this one turn to a Library item, an attachment, or the student's
-    declared course context (§10.6). In a shared thread any `contributor` or the group's
-    `owner` may send, and the turn is theirs: metered against their own windows, with no
-    pooling (§16.5).
+    declared course context (§10.6). `skills` applies Eulen's skills to this answer, at most one
+    per category (§15.6) — `422 unknown_skill` or `skill_conflict` before anything is stored. In
+    a shared thread any `contributor` or the group's `owner` may send, and the turn is theirs:
+    metered against their own windows, with no pooling (§16.5).
     """
     return await _submitted(
         request,
@@ -405,7 +390,7 @@ async def send_message(
         mode=body.mode,
         content=body.content,
         scope=_scope_of(body.scope),
-        skill_id=body.skill_id,
+        skills=skill_library.checked(body.skills),
         attachment_ids=body.attachment_ids,
         idempotency_key=idempotency_key,
     )
@@ -446,7 +431,9 @@ async def edit_message(
 
     **Nothing is overwritten and nothing is truncated.** Both subtrees survive and the new
     one becomes the active path, which is what makes the client's branch arrows possible.
-    Queued or steered like any submission (§7.9).
+    Queued or steered like any submission (§7.9). The edited message keeps the original's skills
+    (§15.6), as it keeps its attachments: an edit rewords a request, it does not change how it
+    is to be answered.
     """
     message, thread = await _own_message(request, message_id, principal)
     return await _submitted(
@@ -457,6 +444,7 @@ async def edit_message(
         mode=patch.mode,
         content=patch.content,
         source=message,
+        skills=skill_library.recall(message.skills),
         idempotency_key=idempotency_key,
     )
 
@@ -472,7 +460,9 @@ async def regenerate(
     """§7.3's alternative response: a new sibling, generated with sampling varied.
 
     The variation is the backend's own and no setting is involved (§7.3). The optional
-    body says only how it meets a running turn (§7.9).
+    body says only how it meets a running turn (§7.9). The message is re-asked with its own
+    skills (§15.6), so an alternative answer is another answer to the same request rather than an
+    answer to a different one.
     """
     message, thread = await _own_message(request, message_id, principal)
     return await _submitted(
@@ -483,6 +473,7 @@ async def regenerate(
         mode=body.mode if body is not None else TurnRequestMode.QUEUE,
         content=message.content,
         source=message,
+        skills=skill_library.recall(message.skills),
         idempotency_key=idempotency_key,
     )
 

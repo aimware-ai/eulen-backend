@@ -61,7 +61,6 @@ from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import attachment_context, service, streaming
-from eulen.chat.agent_reads import SkillNotInvocableError, agent_reads
 from eulen.chat.models import (
     ANSWERED,
     Generation,
@@ -88,9 +87,10 @@ from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference import context as assembly
-from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.services import skills as skill_library
+from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +333,7 @@ def describe(request: TurnRequest, position: int | None) -> TurnRequestResponse:
         content=request.content,
         position=position,
         generation_id=request.generation_id,
+        skills=tuple(request.skills),
         refusal=Refusal(code=refusal["code"], details=refusal.get("details"))
         if refusal is not None
         else None,
@@ -402,9 +403,9 @@ async def submit(
     content: str,
     source: Message | None,
     scope: Scope | None,
-    skill_id: uuid.UUID | None,
     idempotency_key: str | None,
     attachment_ids: Sequence[uuid.UUID] = (),
+    skills: Sequence[Skill] = (),
 ) -> Submitted:
     """Record a submission, interrupt the running turn if it steers, and start whatever is
     next (§7.9).
@@ -414,7 +415,12 @@ async def submit(
     act on are raised here, typed, before anything is stored — a reader (`read_only`), a
     suspended member (`not_entitled`), a full queue (`queue_full`), a steer at someone
     else's turn the group does not allow (`steer_not_permitted`), a message too long to
-    ever fit (`context_too_large`).
+    ever fit (`context_too_large`) — with the most skill text it could still carry once the
+    router has chosen (`services.skills.worst_case`), so a turn accepted here is never refused
+    for a skill later.
+
+    `skills` are already checked against the library (`services.skills.checked`, or carried
+    from the message an edit or a regeneration stands beside) and stored as identifiers.
 
     A retried submission with the same `Idempotency-Key` is the same submission (§26.3).
 
@@ -468,7 +474,9 @@ async def submit(
         ):
             raise errors.queue_full()
         try:
-            runtime.runner.ensure_fits(user, content)
+            runtime.runner.ensure_fits(
+                user, skill_library.fold(skill_library.worst_case(skills), content)
+            )
         except assembly.ContextTooLargeError as too_large:
             raise errors.context_too_large() from too_large
 
@@ -484,7 +492,7 @@ async def submit(
             scope={"kind": scope.kind.value, "ids": [str(id_) for id_ in scope.ids]}
             if scope is not None
             else None,
-            skill_id=skill_id,
+            skills=skill_library.identifiers(skills),
             attachment_ids=[str(identifier) for identifier in carried] or None,
             idempotency_key=idempotency_key,
         )
@@ -601,6 +609,7 @@ async def _start(
             at_tip=request.kind is TurnRequestKind.SEND,
             reservation_id=admission.reservation.id,
             attachment_ids=await _attachments_of(session, request),
+            skills=skill_library.identifiers(skill_library.recall(request.skills)),
         )
     except BaseException:
         # The hold is durable before this transaction opens: `reserve` commits it in a
@@ -707,7 +716,12 @@ async def edit(
         if request.status is not TurnRequestStatus.PENDING:
             raise errors.turn_already_started()
         try:
-            runtime.runner.ensure_fits(user, content)
+            runtime.runner.ensure_fits(
+                user,
+                skill_library.fold(
+                    skill_library.worst_case(skill_library.recall(request.skills)), content
+                ),
+            )
         except assembly.ContextTooLargeError as too_large:
             raise errors.context_too_large() from too_large
         request.content = content
@@ -849,8 +863,7 @@ class _Loaded:
     university: str | None
     major: str | None
     scope: Scope | None
-    catalog: WireMessage | None
-    content_prefix: str | None
+    skills: tuple[Skill, ...]
     situation: assembly.Situation | None
     label: Callable[[Message], str] | None
 
@@ -880,17 +893,8 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
         if claimed.scalars().first() is None:
             await control.forget()
             return "not_queued"
-        try:
-            loaded = await _load(runtime, session, generation_id)
-        except SkillNotInvocableError:
-            loaded = None
+        loaded = await _load(runtime, session, generation_id)
         session.expunge_all()
-
-    if loaded is None:
-        await control.forget()
-        await _close_failed(runtime, generation_id, errors.ErrorCode.NOT_FOUND)
-        await conclude(runtime, generation_id)
-        return "skill_unavailable"
 
     reservation = None
     async with runtime.database.session() as session:
@@ -966,8 +970,7 @@ async def _run_within(
                 major=loaded.major,
                 alternative=loaded.request.kind is TurnRequestKind.REGENERATE,
                 scope=loaded.scope,
-                catalog=loaded.catalog,
-                content_prefix=loaded.content_prefix,
+                skills=loaded.skills,
                 situation=loaded.situation,
                 label=loaded.label,
                 reservation_id=reservation.id,
@@ -1051,36 +1054,9 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         if request.scope is not None
         else None
     )
-    settings = runtime.settings
-    # A shared thread is read by the whole group, so the personal half of the catalog — this
-    # student's own skills — is withheld (§16.5.1, founder 2026-10-13). The platform library
-    # is everyone's and stays.
-    shared = thread.shared_thread_id is not None
-    catalog: WireMessage | None = None
-    try:
-        catalog = await agent_reads().catalog(
-            session,
-            user_id=author.id,
-            subscription=subscription,
-            max_entries=settings.skill_catalog_max_entries,
-            personal=not shared,
-            description_limit=settings.skill_description_max_characters,
-        )
-    except Exception:
-        # The catalog degrades rather than fails (§15.3): an unreachable read costs a
-        # student their catalog for one turn, never the turn itself.
-        logger.warning("Skill catalog unavailable for this turn", exc_info=True)
-    content_prefix = (
-        await agent_reads().invoke_skill(
-            session,
-            user_id=author.id,
-            skill_id=request.skill_id,
-            subscription=subscription,
-            shared=shared,
-        )
-        if request.skill_id is not None
-        else None
-    )
+    # Read back leniently: a skill Eulen retired after this message was sent is skipped rather
+    # than failing a turn the student already asked for (§15.6).
+    requested = skill_library.recall(request.skills)
     situation, label = await _situation(
         session, thread, author, await _redirected_by(session, assistant.parent_message_id)
     )
@@ -1098,8 +1074,7 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         university=university[1] if university is not None else None,
         major=major[1] if major is not None else None,
         scope=scope,
-        catalog=catalog,
-        content_prefix=content_prefix,
+        skills=requested,
         situation=situation,
         label=label,
     )

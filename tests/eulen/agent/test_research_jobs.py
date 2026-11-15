@@ -223,7 +223,8 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     [synthesis] = provider.bodies(DEEP_RESEARCH_SYNTHESIS)
     assert PASSAGE in json.dumps(synthesis, ensure_ascii=False)
     first_batch = provider.bodies(DEEP_RESEARCH_ROUND)[0]
-    assert [tool["function"]["name"] for tool in first_batch["tools"]] == ["search"]
+    # The search, and the skill loader every round offers whatever is active (§15.6).
+    assert [tool["function"]["name"] for tool in first_batch["tools"]] == ["search", "load_skill"]
 
     [message] = await _assistant_messages(bounded, thread_id)
     assert message.id == run.message_id
@@ -275,6 +276,41 @@ async def test_a_reports_citations_are_stored_in_the_order_its_markers_appear(
         ("separates the chromosomes", 0),
         ("identical sets", 1),
     ]
+
+
+async def test_a_reports_reference_list_keeps_only_the_labels_it_can_prove(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """The report passes its material to the label rule as a turn does (§32.112): the entry for
+    the passage it quoted keeps its number, the entry for one it never quoted does not."""
+    await _student(api, identity, subscribe)
+    await _corpus(bounded)
+    run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(
+        DEEP_RESEARCH_ROUND,
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found a textbook passage on mitosis; the nuclei part is thin."),
+    )
+    provider.say(
+        DEEP_RESEARCH_SYNTHESIS,
+        answer(
+            'Mitosis "separates the chromosomes" [1].\n\nReferences\n'
+            "[1] Introduction to Cell Biology.\n[2] A book it never quoted."
+        ),
+    )
+
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
+
+    [message] = await _assistant_messages(bounded, thread_id)
+    assert message.content == (
+        'Mitosis "separates the chromosomes" [1].\n\nReferences\n'
+        "[1] Introduction to Cell Biology.\n A book it never quoted."
+    )
 
 
 async def _first_events(

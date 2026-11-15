@@ -42,7 +42,7 @@ from eulen.accounts.buckets import (
 )
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
-from eulen.accounts.ledger import ComputePurpose
+from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -265,6 +265,14 @@ class Call:
 
 
 @dataclass(slots=True)
+class Load:
+    """A completion asking to load one of Eulen's skills into the run (`load_skill`, §15.6)."""
+
+    skill: str
+    before: Callable[[], Awaitable[None]] | None = None
+
+
+@dataclass(slots=True)
 class Fail:
     """The provider is unavailable for this call."""
 
@@ -276,7 +284,7 @@ class Interrupt:
     """The worker is told to shut down while this call is in flight."""
 
 
-Step = Say | Call | Fail | Interrupt
+Step = Say | Call | Load | Fail | Interrupt
 
 
 class ScriptedClient:
@@ -315,6 +323,9 @@ class ScriptedClient:
     def _next(self, purpose: str) -> Step:
         steps = self.script.get(purpose)
         if not steps:
+            if purpose == Purpose.SKILL_SELECTION.value:
+                # A selection nobody scripted selects nothing (§15.6), as a real one usually does.
+                return Say(json.dumps({"skills": []}))
             return Say(f"{purpose} answer")
         return steps.pop(0) if len(steps) > 1 else steps[0]
 
@@ -327,14 +338,24 @@ class ScriptedClient:
             await step.before()
         if isinstance(step, Fail):
             raise ProviderError("the provider is unavailable")
-        if isinstance(step, Call):
-            calls = tuple(
-                ToolCall(
-                    id=f"call-{len(self.requests)}-{index}",
-                    name="search",
-                    arguments=json.dumps({"query": query}),
+        if isinstance(step, Call | Load):
+            calls = (
+                tuple(
+                    ToolCall(
+                        id=f"call-{len(self.requests)}-{index}",
+                        name="search",
+                        arguments=json.dumps({"query": query}),
+                    )
+                    for index, query in enumerate(step.queries)
                 )
-                for index, query in enumerate(step.queries)
+                if isinstance(step, Call)
+                else (
+                    ToolCall(
+                        id=f"call-{len(self.requests)}-0",
+                        name="load_skill",
+                        arguments=json.dumps({"skill": step.skill}),
+                    ),
+                )
             )
             message = Message.assistant("", tool_calls=calls)
             return Completion(
@@ -356,7 +377,8 @@ class ScriptedClient:
 
 
 class ScriptedStructured:
-    """`StructuredOutput`'s `parse`, answering the plan from the same script (`plan`)."""
+    """`StructuredOutput`'s `parse`, answering the plan from the same script (`plan`) and a skill
+    selection from its own (`skill_selection`, an empty selection unless a test scripts one)."""
 
     def __init__(self, client: ScriptedClient) -> None:
         self._client = client
@@ -377,7 +399,8 @@ class ScriptedStructured:
         caller always passes it, unused for that reason.
         """
         self._client.requests.append(request)
-        step = self._client._next("plan")
+        selection = request.purpose is Purpose.SKILL_SELECTION
+        step = self._client._next(Purpose.SKILL_SELECTION.value if selection else "plan")
         if isinstance(step, Interrupt):
             raise asyncio.CancelledError
         if step.before is not None:

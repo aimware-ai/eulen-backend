@@ -24,11 +24,14 @@ from typing import Any
 import pytest
 
 from eulen.accounts.entitlements import DeepResearchAccess
+from eulen.accounts.pricing import holds
 from eulen.inference.client import InferenceError
+from eulen.inference.tokens import count_text
 from eulen.knowledge import routing
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.routing import Router, RoutingDecision
 from eulen.knowledge.sources import SourceKind
+from eulen.services import skills
 from tests.eulen.inference.conftest import LEVELS
 
 REGISTERED = (SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL, SourceKind.ACADEMIC)
@@ -377,3 +380,191 @@ async def test_the_classification_is_sent_with_the_routers_own_output_bound() ->
 
     (request,) = turn.requests
     assert request.max_output_tokens == 4_096
+
+
+# ------------------------------------------------------------------- the skill choice ---
+
+
+def test_the_instruction_offers_every_skill_after_what_retrieval_needs() -> None:
+    """The turn picks its skills on the call it already makes (§15.6, §32.112)."""
+    asked = routing.instruction(REGISTERED, escalation=False)
+
+    assert asked.index(routing.ROUTING_INSTRUCTION) < asked.index(skills.MENU)
+    assert asked.endswith(skills.selection_clause())
+    assert routing.SKILL_LEAD in asked
+
+
+def test_the_previous_answers_skills_are_named_in_the_instruction_and_the_key() -> None:
+    apa = (skills.get("apa"),)
+
+    assert skills.selection_clause(apa) in routing.instruction(
+        REGISTERED, escalation=False, previous=apa
+    )
+    assert routing.cache_key("t", "more", registered=frozenset(REGISTERED)) != routing.cache_key(
+        "t", "more", registered=frozenset(REGISTERED), previous=apa
+    )
+
+
+async def test_skills_the_model_names_are_read_against_the_library() -> None:
+    """An invented identifier is dropped, a second pick in a category is dropped, and neither
+    fails the classification the turn's retrieval rides on."""
+    decision = await classify(
+        _router(_Cache()),
+        _Turn(RoutingDecision(skills=["Vancouver", "IEEE", "apa"])),
+        ENGLISH_QUESTION,
+    )
+
+    assert decision.skills == ["ieee"]
+
+
+async def test_the_previous_answers_skills_reach_the_classifier() -> None:
+    turn = _Turn(RoutingDecision())
+
+    await _router(_Cache()).classify(
+        turn,  # type: ignore[arg-type]
+        replay=(),
+        registered=REGISTERED,
+        escalation=False,
+        thread_id="thread",
+        content=ENGLISH_QUESTION,
+        previous_skills=(skills.get("harvard"),),
+    )
+
+    (request,) = turn.requests
+    assert "previous answer followed harvard" in request.messages[-1].content
+
+
+async def test_a_classifier_that_is_down_picks_no_skill() -> None:
+    decision = await classify(_router(_Cache()), _Turn(None), ENGLISH_QUESTION)
+
+    assert decision.skills == []
+
+
+# ------------------------------------------- a turn whose student chose every category ---
+
+EVERY_CATEGORY = (skills.get("apa"),)
+"""A choice that leaves nothing to pick: the library has one category."""
+
+
+async def _classified(
+    router: Router, turn: _Turn, *, chosen: tuple[skills.Skill, ...]
+) -> RoutingDecision:
+    return await router.classify(
+        turn,  # type: ignore[arg-type]
+        replay=(),
+        registered=REGISTERED,
+        escalation=False,
+        thread_id="thread",
+        content=ENGLISH_QUESTION,
+        previous_skills=(skills.get("harvard"),),
+        chosen_skills=chosen,
+    )
+
+
+def test_the_choice_used_here_fills_every_category() -> None:
+    assert not skills.selectable(EVERY_CATEGORY)
+
+
+def test_the_skill_choice_is_left_out_of_an_instruction_that_does_not_ask_for_it() -> None:
+    asked = routing.instruction(
+        REGISTERED, escalation=True, previous=EVERY_CATEGORY, skill_choice=False
+    )
+
+    assert routing.SKILL_LEAD not in asked
+    assert skills.MENU not in asked
+    assert "previous answer followed" not in asked
+    assert asked.endswith(routing.ESCALATION_CLAUSE)
+    assert routing.ROUTING_INSTRUCTION in asked
+
+
+async def test_a_turn_with_every_category_chosen_is_not_sent_the_menu() -> None:
+    """The student's choice outranks any pick (§15.6), so the menu could not change the answer
+    — and it is 274 tokens on the busiest call in the product."""
+    turn = _Turn(RoutingDecision(needs_retrieval=True))
+
+    decision = await _classified(_router(_Cache()), turn, chosen=EVERY_CATEGORY)
+
+    (request,) = turn.requests
+    asked = request.messages[-1].content
+    assert skills.MENU not in asked
+    assert routing.SKILL_LEAD not in asked
+    assert routing.ROUTING_INSTRUCTION in asked
+    assert decision.needs_retrieval is True
+
+
+async def test_a_turn_with_a_free_category_is_still_sent_the_menu() -> None:
+    turn = _Turn(RoutingDecision())
+
+    await _classified(_router(_Cache()), turn, chosen=())
+
+    (request,) = turn.requests
+    assert skills.MENU in request.messages[-1].content
+    assert "previous answer followed harvard" in request.messages[-1].content
+
+
+async def test_a_skill_named_without_being_asked_for_is_discarded() -> None:
+    """The response schema still has the field, so a model may fill it unasked; that is the
+    model inventing a pick, and it is neither returned nor cached."""
+    cache = _Cache()
+    turn = _Turn(RoutingDecision(skills=["ieee"]))
+
+    decision = await _classified(_router(cache), turn, chosen=EVERY_CATEGORY)
+
+    assert decision.skills == []
+    (stored,) = cache.values.values()
+    assert RoutingDecision.model_validate_json(stored).skills == []
+
+
+async def test_a_classification_made_without_the_menu_is_not_served_to_a_turn_that_needs_it() -> (
+    None
+):
+    """The same words in the same thread, sent first with a style attached and then without:
+    the second must be classified again, or it would be answered with no skill picked."""
+    cache = _Cache()
+    router = _router(cache)
+    await _classified(router, _Turn(RoutingDecision()), chosen=EVERY_CATEGORY)
+    asked_again = _Turn(RoutingDecision(skills=["ieee"]))
+
+    decision = await _classified(router, asked_again, chosen=())
+
+    assert asked_again.calls == 1
+    assert decision.skills == ["ieee"]
+    assert len(cache.values) == 2
+
+
+async def test_a_resend_with_the_same_choice_is_still_a_cache_hit() -> None:
+    cache = _Cache()
+    router = _router(cache)
+    await _classified(router, _Turn(RoutingDecision()), chosen=EVERY_CATEGORY)
+    resent = _Turn(RoutingDecision())
+
+    await _classified(router, resent, chosen=(skills.get("mla"),))
+
+    assert resent.calls == 0
+
+
+def test_a_key_without_the_skill_choice_ignores_what_its_prompt_did_not_carry() -> None:
+    """Neither the menu nor the previous answer's skills were in the prompt, so neither splits
+    the entry: a turn with every category chosen hits the cache whatever came before it."""
+    registered = frozenset(REGISTERED)
+
+    assert routing.cache_key(
+        "t", "q", registered=registered, previous=EVERY_CATEGORY, skill_choice=False
+    ) == routing.cache_key("t", "q", registered=registered, skill_choice=False)
+    assert routing.cache_key("t", "q", registered=registered) != routing.cache_key(
+        "t", "q", registered=registered, skill_choice=False
+    )
+
+
+def test_a_chat_turns_hold_carries_the_most_the_skill_choice_adds_to_the_router() -> None:
+    """The kernel cannot read the router above it, so it states the figure a measured turn's
+    hold adds for the menu (`TURN_SKILL_CHOICE_TOKENS`). Held equal here to the router's own
+    text at its longest — with the previous answer's skill named — so a menu, a rule or a
+    skill identifier that moves it fails until the hold follows."""
+    without = count_text(routing.instruction(REGISTERED, escalation=True, skill_choice=False))
+    most = max(
+        count_text(routing.instruction(REGISTERED, escalation=True, previous=previous))
+        for previous in ((), *((skill,) for skill in skills.LIBRARY))
+    )
+
+    assert most - without == holds.TURN_SKILL_CHOICE_TOKENS

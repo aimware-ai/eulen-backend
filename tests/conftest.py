@@ -494,13 +494,6 @@ disabled, which is the one part of that endpoint that must never be stubbed.
 ADMIN_API_SECRET = "admin-secret-for-the-suite"
 """The shared secret the machine-only seat-provisioning surface is signed with (§19.6)."""
 
-SKILL_REVIEW_API_SECRET = "skill-review-secret-for-the-suite"
-"""The community-skill review surface's own secret (§15.4).
-
-A distinct value from `ADMIN_API_SECRET` on purpose: the two surfaces are two authorities,
-and a test suite that signed both with one value would not notice if the code were wired to
-check the wrong one."""
-
 
 def stripe_signature(
     payload: bytes,
@@ -591,7 +584,6 @@ def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
             "redis_url": redis_url,
             "stripe_webhook_secret": STRIPE_WEBHOOK_SECRET,
             "admin_api_secret": ADMIN_API_SECRET,
-            "skill_review_api_secret": SKILL_REVIEW_API_SECRET,
             # The catalogued chat model, as every deployment configures one: a turn's hold
             # and charge are priced from it (`eulen.accounts.pricing`). No route is configured, so
             # nothing reaches a provider unless a test installs one.

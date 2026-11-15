@@ -13,6 +13,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable
+from dataclasses import replace
 from typing import Any, Final, cast
 
 import pytest
@@ -554,15 +555,26 @@ async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
     redis: RedisConnection, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The real row against the real broker: five simultaneous requests, one admitted; and after
-    a refill interval, one more."""
+    a refill interval, one more.
+
+    **The row is the product's; the bucket is this worker's.** The vendor's own key is the whole
+    fleet's, and in a test run the fleet is every worker: `tests/eulen/agent/conftest.py`'s
+    `fresh_pacing` deletes each known vendor's key before its tests, and any turn another worker
+    drives through the real pacer spends from it. A delete that landed between this case's
+    admission and its reading of the balance left no balance to read — `assert await spent()`
+    failing on `c1373a47`'s run 43576484868 — and one landing before the five calls would have
+    refilled the bucket under them. So the row is reserved against under a name only this worker
+    uses (as `VENDOR` is), which nothing else deletes or spends.
+    """
     from eulen.knowledge.external.pacing import POLICIES as TABLE
 
-    key_name = namespaced_key(KeyRole.CACHE, SEGMENT, "semanticscholar")
+    vendor = os.environ.get("PYTEST_XDIST_WORKER", "serial") + "_semanticscholar"
+    key_name = namespaced_key(KeyRole.CACHE, SEGMENT, vendor)
     await cast(Awaitable[Any], redis.client.delete(key_name))
-    gate = ProviderPacer(redis, policies=TABLE)
+    gate = ProviderPacer(redis, policies={vendor: replace(TABLE["semanticscholar"], vendor=vendor)})
 
     async def ask() -> bool:
-        async with gate.reserve("semanticscholar", timeout_seconds=1.0) as decision:
+        async with gate.reserve(vendor, timeout_seconds=1.0) as decision:
             return decision.allowed
 
     # The bucket's own clock is pinned an hour ahead of the broker's, so `now > at` never holds

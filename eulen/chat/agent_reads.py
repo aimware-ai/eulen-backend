@@ -3,10 +3,11 @@
 **The contract sits here; the implementation sits in `agent`.** `agent | workspace |
 retention | billing | analytics` are one layer, so none of them may import another, and
 `chat` sits beneath them, so it may not import one either. A Dashboard widget, a recap
-line, an export title and a chat turn's skill catalogue all read `agent`'s rows, and every
-one of those is a direction the layer contract forbids. This module is the vocabulary those
-reads are asked in — a `Protocol`, the records it answers with, and the error a refused
-invocation raises — and it deliberately imports nothing from `eulen.agent`.
+line and an export title all read `agent`'s rows, and every one of those is a direction the
+layer contract forbids. This module is the vocabulary those reads are asked in — a
+`Protocol` and the records it answers with — and it deliberately imports nothing from
+`eulen.agent`. Skills are no longer among them: Eulen's library is code on the platform tier
+(`services.skills`), which every block reaches downward (§32.112).
 
 **The implementation is registered, not imported.** `register_agent_reads` is called once
 where the application is assembled: `eulen/main.py`'s lifespan for the API process and
@@ -30,43 +31,14 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.subscriptions import Subscription
-from eulen.inference.wire import Message
-
 __all__ = [
     "AgentReads",
     "CouncilDeliberation",
-    "SkillNotInvocableError",
-    "SkillSuggestion",
     "TaskDeadline",
     "TaskResult",
     "agent_reads",
     "register_agent_reads",
 ]
-
-
-class SkillNotInvocableError(ValueError):
-    """A skill id was given that does not exist, is dormant, or is not this
-    student's to invoke (§15.2, §15.5).
-
-    One error for all three, following §21.2's "a prober learns nothing from which
-    one they got": a skill another student owns and a skill that has gone dormant on
-    downgrade look identical from outside.
-
-    **Defined at the boundary rather than in `agent.skills`** (B6): this is what crosses
-    it — a chat turn refuses an un-invokable skill before it streams, and it may only
-    catch an error it can name without importing the layer above it. `agent.skills` raises
-    and re-exports this same class, so there is one error and no translation.
-    """
-
-
-@dataclass(frozen=True, slots=True)
-class SkillSuggestion:
-    """One listed community skill this student has not adopted (§15.4, §17.1)."""
-
-    skill_id: uuid.UUID
-    name: str
-    description: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,38 +85,6 @@ class AgentReads(Protocol):
     `retention.recap.label`, the export decides what it may export, and what these return
     is only the facts both are made of.
     """
-
-    async def catalog(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: uuid.UUID,
-        subscription: Subscription,
-        max_entries: int,
-        personal: bool,
-        description_limit: int,
-    ) -> Message | None:
-        """A turn's region-A skill catalogue, or `None` for a student with no skills
-        (§15.3). `personal=False` withholds this student's own skills in a shared thread."""
-
-    async def invoke_skill(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: uuid.UUID,
-        skill_id: uuid.UUID,
-        subscription: Subscription,
-        shared: bool,
-    ) -> str:
-        """The one skill body a student explicitly invoked (§15.2).
-
-        Raises `SkillNotInvocableError` where the skill is not theirs to invoke.
-        """
-
-    async def suggested_skill(
-        self, session: AsyncSession, *, user_id: uuid.UUID
-    ) -> SkillSuggestion | None:
-        """The newest listed community skill this student has not adopted (§15.4)."""
 
     async def shared_group_ids(
         self, session: AsyncSession, *, user_id: uuid.UUID

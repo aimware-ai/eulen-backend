@@ -38,4 +38,7 @@ MANIFEST: Final = BlockManifest(
         Extension(name=MAIL_EXTENSION, point="Mailer"),
         Extension(name=DIAGRAMS_EXTENSION, point="DiagramRenderer"),
     ),
+    # Eulen's skill library (§15.6): the instructions it applies and the menu and selection call
+    # it chooses them with, which chat, knowledge, agent and workspace all reach downward.
+    prompts=("eulen/services/skills.py",),
 )

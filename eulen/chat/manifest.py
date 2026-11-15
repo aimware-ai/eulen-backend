@@ -39,7 +39,6 @@ MANIFEST: Final = BlockManifest(
         {
             "attachment_ready_wait_seconds",
             "deep_research_suggest_threshold",
-            "skill_catalog_max_entries",
             "turn_heartbeat_seconds",
             "turn_pickup_grace_seconds",
             "turn_queue_max_pending_per_author",

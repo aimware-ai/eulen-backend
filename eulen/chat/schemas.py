@@ -44,6 +44,7 @@ from eulen.chat.models import (
 )
 from eulen.knowledge.scope import ScopeKind
 from eulen.services.diagrams import InlineDiagram
+from eulen.services.skills import SkillChoice
 
 MAX_MESSAGE_CHARACTERS: Final = 2_000_000
 """The hard ceiling on one message's text, held deliberately above anything §8.4's budget
@@ -201,6 +202,11 @@ class MessageResponse(BaseModel):
     is shown as they wrote it.
     """
 
+    skills: tuple[str, ...] = ()
+    """Eulen's skills on this message, by identifier (§15.6): on a student's message, the ones
+    they attached; on an answer, the ones it followed — theirs and any Eulen picked — which a
+    client shows beside it by the names `GET /v1/skills` gives. Empty where none applied."""
+
     created_at: datetime
 
 
@@ -295,6 +301,9 @@ class TurnRequestResponse(BaseModel):
 
     generation_id: uuid.UUID | None
     """The generation this submission started, once it has — what to follow."""
+
+    skills: tuple[str, ...] = ()
+    """The skills attached to this submission, by identifier (§15.6)."""
 
     refusal: Refusal | None
     created_at: datetime
@@ -411,13 +420,15 @@ class TurnRequest(BaseModel):
     message, and keeps them on the thread — an edit or a regenerated answer carries the same
     ones. Ten at most; a file that is not the student's own is `not_found`."""
 
-    skill_id: uuid.UUID | None = None
-    """A skill to invoke on this turn, or null (§15.2, Phase 10).
+    skills: SkillChoice = ()
+    """Eulen's skills to apply to this message, by identifier (§15.6) — chosen from a menu, a
+    slash command or a suggestion `POST /v1/skills/match` made while the student typed.
 
-    Explicit and per-turn, never a stored preference: running a skill is
-    architecturally identical to the student typing its instruction directly, and a
-    one-shot invocation is what that means — it does not change what a later turn in
-    the same thread does."""
+    Per message, never a stored preference: a client may pre-fill the last choice, but the
+    backend applies what each message carries, and an edit or a regenerated answer carries its
+    message's skills again. At most one per category — two are `422 skill_conflict`, an
+    identifier the library does not have is `422 unknown_skill`. Eulen may add a skill of its
+    own for a category left empty (the router's pick); it never replaces one chosen here."""
 
     mode: TurnRequestMode = TurnRequestMode.QUEUE
     """§7.9: Queue — "do this next, after you finish", the default — or Steer — "stop and

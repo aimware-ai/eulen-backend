@@ -693,7 +693,6 @@ presented — those rows say so.
 | `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
 | `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
-| `SKILL_REVIEW_API_SECRET` | `api` | Change and redeploy | The community-skill review surface (§15.4) refuses until reviewers have the new value; unset, it is unavailable. Deliberately not `ADMIN_API_SECRET`: rotating one leaves the other working |
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Rotate in Resend, redeploy | Notification email is skipped; **the durable row still exists** (§17.4) |
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
@@ -1356,15 +1355,22 @@ files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` re
 turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
 windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
 `deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
-High / Max at DeepSeek's peak price, with a post-turn retention of 3. Holding out each scenario in
+High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **9 / 20 / 19 / 45**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens) and the skill choice its router call carries (`TURN_SKILL_CHOICE_TOKENS`, 296; architecture §15.6). Holding out each scenario in
 turn, 2.78% of 432 turns went over their hold, at every level
 (`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
 
-**Its re-measurement for `eulen/agent/tasks.py` is deferred by founder decision (2026-11-11).** That
-module changed to file a monitoring check's unanswered scrape as Eulen's estimate, which moves
-nothing a model receives, and a full re-measurement would have cost about $2.02 of DeepSeek, past
-the $8 cap (architecture §32.110). `eval/economics/holds/deferred_remeasurement.json` names exactly
-that staleness; the next authorized measurement replaces the record and the file is deleted.
+**Its re-measurement is deferred by two founder decisions.** On 2026-11-11 for
+`eulen/agent/tasks.py`, which changed to file a monitoring check's unanswered scrape as Eulen's
+estimate and moves nothing a model receives (architecture §32.110); and on 2026-11-13 for the
+skills redesign's ten further modules, which do change what a turn sends (architecture §32.112).
+A full re-measurement costs about $2.02 of DeepSeek off-peak. Until it runs, every hold adds the
+longest skill instruction a request could still pick, and the selection call's own prediction
+where the channel makes one. A chat turn's hold also adds the skill choice its router call
+carries — the menu and its rule, 274 tokens, 296 where it names the previous answer's skill —
+because that call is part of the measured turn and was measured without it
+(`TURN_SKILL_CHOICE_TOKENS`). No known shortfall remains.
+`eval/economics/holds/deferred_remeasurement.json` names exactly those eleven modules; the next
+authorized measurement replaces the record and the file is deleted.
 
 **The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
 216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.
@@ -1678,8 +1684,9 @@ auxiliary cost per turn over the cost of one credit.
 | `router` | 0.6810 |
 | **`w_aux`** | **2.7273** (median 2.70, p90 3.20) |
 
-Exactly three auxiliary calls per turn, as designed; compaction and skill suggestion did not
-fire on single-turn threads. The calls are output-heavy (a title averages ~690 output
+Exactly three auxiliary calls per turn, as designed; compaction did not fire on single-turn
+threads. (Measured before the skills redesign. A chat turn still makes no call for skills: the
+router chooses them on the call it already makes, architecture §15.6.) The calls are output-heavy (a title averages ~690 output
 tokens) because the internal rung is wire `low`, not `none` — **by founder decision**
 (2026-08-25, `eulen/inference/reasoning.py`), so this is the decided design costing what it
 costs, not a defect to fix.

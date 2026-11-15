@@ -109,7 +109,7 @@ async def test_an_empty_widget_is_an_empty_list_and_a_missing_one_is_null(
 
     assert body["recent_threads"] == []
     assert body["latest_recap"] is None
-    assert body["suggested_skill"] is None
+    assert "suggested_skill" not in body
 
 
 async def test_the_dashboard_carries_the_streak_and_the_recap_the_student_already_has(

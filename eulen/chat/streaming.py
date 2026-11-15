@@ -154,6 +154,17 @@ class EventKind(StrEnum):
     a classifier's internal number on a surface the student reads.
     """
 
+    SKILLS = "skills"
+    """The skills this answer follows, by identifier (§15.6) — the student's and any Eulen picked.
+
+    Emitted once, before generation, on a turn that follows at least one skill, so a student who
+    asked for nothing in particular sees why their answer arrives with APA references before it
+    does — on a grounded turn, before a verified answer is released at all. Carries
+    `skills` and nothing else: identifiers a client names from `GET /v1/skills`, never a skill's
+    instruction and never whether the model or the student chose it. The answer's own message
+    carries the same list (`MessageResponse.skills`) once it is stored.
+    """
+
     USAGE = "usage"
     """Token counts, emitted before completion (§9.3)."""
 
@@ -646,6 +657,11 @@ def course_context_missing() -> Event:
 def deep_research_suggested() -> Event:
     """§12.2's auto-suggested door. See `EventKind.DEEP_RESEARCH_SUGGESTED`."""
     return Event(kind=EventKind.DEEP_RESEARCH_SUGGESTED, data={})
+
+
+def skills(identifiers: Sequence[str]) -> Event:
+    """The skills this answer follows (`EventKind.SKILLS`)."""
+    return Event(kind=EventKind.SKILLS, data={"skills": list(identifiers)})
 
 
 def grounding(*, passage_count: int) -> Event:

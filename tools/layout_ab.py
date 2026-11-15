@@ -128,8 +128,8 @@ class LayoutRunner(PinnedEffortRunner):
         self._legacy = legacy
         self._rendered: list[tuple[uuid.UUID, ...]] = []
 
-    def assemble(self, prepared: Any, grounding: Any) -> Any:
-        assembled = super().assemble(prepared, grounding)
+    def assemble(self, prepared: Any, grounding: Any, applied: Any = ()) -> Any:
+        assembled = super().assemble(prepared, grounding, applied)
         # The chunk ids actually rendered into region B, for retrieval utilisation. Sliced
         # the way `take()` slices the texts, so a passage trimmed by §8.4 is not counted as
         # one the answer could have used.

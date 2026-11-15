@@ -2,14 +2,18 @@
 
 ## Model Experience
 
-**Model-visible text:** the shared question, replayed unchanged for every stage; one
-trailing role message per panelist at the take stage (`PANELIST_ROLES`); each other
-panelist's take, at the review stage; and `SYNTHESIS_INSTRUCTION` at the last.
+**Model-visible text:** the shared question, replayed unchanged for every stage, behind the
+instructions of the skills the session follows (`services.skills.fold`); one trailing role
+message per panelist at the take stage (`PANELIST_ROLES`); each other panelist's take, at the
+review stage; and `SYNTHESIS_INSTRUCTION` at the last. Before the first take, where the student
+left a skill category free, one selection call (`services.skills.selection_request`).
 
 **Token effect:** the most token-hungry surface in the product (§13.3) —
 `council_panelist_count` independent takes, the same number of cross-reviews, and one
 synthesis pass, all at the student's own Council reasoning setting (§13.4). Charged exactly
-what those calls cost at catalogued prices (§18.6), like every other action.
+what those calls cost at catalogued prices (§18.6), like every other action. Each skill the session
+follows adds its body (468 to 550 tokens) to the shared question every call rereads, and the
+selection call, at the internal level, is region A, the question and 276 tokens of menu.
 
 **KV cache effect:** this is §32.32's whole point. **Panelists differ by a trailing
 role message, never by system prompt** — every take request replays the identical
@@ -111,8 +115,10 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
+from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
+from eulen.services.skills import Selection, Skill
 
 logger = logging.getLogger(__name__)
 
@@ -200,8 +206,14 @@ def opening_hold(
     dial: str,
     at: datetime,
     context: Sequence[WireMessage] = (),
+    skills: Sequence[Skill] = (),
 ) -> Decimal:
     """What one Council session holds before its first call: all of it, as predicted (§32.108).
+
+    **The question is held as the calls will send it, at its largest** (§15.6): with the student's
+    `skills` and, for any category they left free, the longest instruction Eulen could add
+    (`services.skills.worst_case`) folded ahead of it — and with the selection call that would add
+    it, where a category is free.
 
     **From whole sessions where they were measured**, the 95th percentile of what they cost. A
     question or a grounding conversation longer than the measured ones adds what every call
@@ -213,7 +225,18 @@ def opening_hold(
     take and review, each at the size such calls have measurably been.
     """
     panelists = metering.settings.council_panelist_count
-    prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
+    choice = _selection(skills, language, question, context, metering, client)
+    selection = (
+        request_prediction(metering, client, choice.request, at)
+        if choice.request is not None
+        else Decimal(0)
+    )
+    held_question = skill_library.fold(choice.held, question)
+    prefix: tuple[WireMessage, ...] = (
+        region_a(language),
+        *context,
+        WireMessage.user(held_question),
+    )
     take_effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial, client.levels)
     measured = metering.predicted_session(f"council:{panelists}", take_effort, at)
@@ -223,7 +246,9 @@ def opening_hold(
         longer = max(0, _estimate(take_prompt, metering) - usual)
         calls = 2 * panelists + 1
         return hold_credits(
-            measured + metering.model_price(at).cost_usd(input_tokens=longer * calls)
+            measured
+            + metering.model_price(at).cost_usd(input_tokens=longer * calls)
+            + usd_of(selection)
         )
     written = metering.predicted_output(
         Purpose.COUNCIL_TAKE.value,
@@ -262,7 +287,27 @@ def opening_hold(
         effort=synthesis_effort,
         at=at,
     )
-    return hold_credits(usd_of(total))
+    return hold_credits(usd_of(total + selection))
+
+
+def _selection(
+    skills: Sequence[Skill],
+    language: Language,
+    question: str,
+    context: Sequence[WireMessage],
+    metering: CreditService,
+    client: InferenceClient,
+) -> Selection:
+    """The session's skill selection: region A, its conversation, its question, where the
+    student's own skills leave a category free (§15.6)."""
+    return skill_library.selection(
+        skills,
+        language=language,
+        content=question,
+        levels=client.levels,
+        output_bound=metering.settings.inference_max_output_tokens_router,
+        context=context,
+    )
 
 
 async def start(
@@ -276,8 +321,12 @@ async def start(
     now: datetime | None = None,
     thread_id: uuid.UUID | None = None,
     idempotency_key: str | None = None,
+    skills: Sequence[Skill] = (),
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
+
+    `skills` are the student's own choice, already checked (§15.6); stored on the session, and
+    joined by Eulen's own pick for any category left free when the session first runs.
 
     Max-exclusivity and the general-pool admission are both enforced by
     `credit_service.reserve` refusing before any reservation is taken — the same
@@ -330,6 +379,7 @@ async def start(
             dial=dial,
             at=moment,
             context=context,
+            skills=skills,
         ),
     )
     if admission.reservation is None:
@@ -340,6 +390,7 @@ async def start(
         question=question,
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort,
+        skills=skill_library.identifiers(skills),
         context=[message_to_json(message) for message in context] if context else None,
         idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
@@ -437,6 +488,11 @@ class _Claimed:
     effort: str
     subscription: Subscription
     reservation: Reservation
+    skills: tuple[Skill, ...] = ()
+    """The student's own choice, read back leniently."""
+
+    applied: tuple[Skill, ...] | None = None
+    """The skills an earlier executor settled on, or `None` if none has yet."""
 
 
 async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outcome:
@@ -479,6 +535,12 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
                 effort=row.reasoning_effort,
                 subscription=subscription,
                 reservation=reservation,
+                skills=skill_library.recall(row.skills),
+                applied=(
+                    skill_library.recall(row.applied_skills)
+                    if row.applied_skills is not None
+                    else None
+                ),
             )
     assert ended is not None
     status, user_id = ended
@@ -632,8 +694,42 @@ class _Execution:
                 .on_conflict_do_nothing(constraint="uq_council_takes_session_id_stage_position")
             )
 
+    async def _settle_skills(self) -> None:
+        """Decide the skills the whole deliberation follows, once, and fold them into the
+        question every call rereads (§15.6).
+
+        A resumed session reads back what its first executor settled on, so its remaining calls
+        follow the skills its first takes followed and the selection is paid for once. Settled
+        before any take, because every take, review and the synthesis share one prefix: a skill
+        added later would leave half a deliberation in one style.
+        """
+        applied = self.claimed.applied
+        if applied is None:
+            selection = _selection(
+                self.claimed.skills,
+                self.claimed.language,
+                self.claimed.question,
+                self.claimed.context,
+                self.c.credits,
+                self.c.client,
+            )
+            if selection.request is not None:
+                await self.guard.check()
+            applied = await selection.applied(self.turn)
+            await self.turn.persist()
+            async with self.c.database.session() as session:
+                row = await self._lock(session)
+                row.applied_skills = skill_library.identifiers(applied)
+            self.claimed.applied = applied
+        self.prefix = (
+            region_a(self.claimed.language),
+            *self.claimed.context,
+            WireMessage.user(skill_library.fold(applied, self.claimed.question)),
+        )
+
     async def _deliberate(self) -> None:
         effort = self.claimed.effort
+        await self._settle_skills()
         done_rows = await self._rows()
 
         owed = [i for i in range(self.panelists) if (CouncilStage.TAKE, i) not in done_rows]

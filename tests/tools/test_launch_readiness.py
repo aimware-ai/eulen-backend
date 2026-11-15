@@ -505,7 +505,7 @@ async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
         "memory_lifecycle",
         "compaction",
         "title",
-        "skill_suggestion",
+        "skill_selection",
     }
 
 
