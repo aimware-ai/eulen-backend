@@ -22,7 +22,9 @@ The stubbed provider is a transport, not a stub of the turn — see this package
 
 from __future__ import annotations
 
+import json
 import uuid
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import httpx2
@@ -32,6 +34,7 @@ from sqlalchemy import select
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import CreditLedgerEntry
+from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.chat.models import Generation
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.turn import TurnRunner
@@ -157,8 +160,6 @@ async def test_the_recorded_effort_is_the_effort_that_went_on_the_wire(
     expected = LEVELS.default  # a student who never chose a level is served the default
     assert generation.reasoning_effort == expected
 
-    import json
-
     sent = [
         json.loads(request.content).get("reasoning_effort")
         for request in recorder.requests
@@ -166,6 +167,80 @@ async def test_the_recorded_effort_is_the_effort_that_went_on_the_wire(
     ]
     assert sent, "no streamed generation reached the provider"
     assert all(value == expected for value in sent), sent
+
+
+async def _paused_at_the_top_level(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Callable[..., Awaitable[Subscription]]
+) -> None:
+    """A Plus student who chose the top level, which Plus permits, and whose plan then paused.
+
+    Nothing rewrites the stored level on a pause (§32.58), so what keeps their turns inside the
+    paused plan's ceiling is the turn itself, never the preference route.
+    """
+    await subscribe(student, Tier.PLUS)
+    chosen = await api.patch(
+        "/v1/me/preferences", headers=bearer(TOKEN), json={"reasoning_default": LEVELS.levels[-1]}
+    )
+    assert chosen.status_code == status.HTTP_200_OK, chosen.text
+    await subscribe(student, Tier.PLUS, SubscriptionStatus.PAUSED)
+
+
+async def test_a_stored_level_above_the_plan_is_neither_held_nor_sent(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    subscribe: Callable[..., Awaitable[Subscription]],
+) -> None:
+    """§9.5's tier gate, at the turn: a paused Plus student's stored top level runs at Idle's
+    highest, in all three places a turn states its level — the hold it is admitted with, the
+    effort its row records, and the effort that reaches the provider."""
+    recorder = Recorder()
+    runtime = install(api_app, answering(recorder=recorder))
+    await _paused_at_the_top_level(api, student, subscribe)
+    idle_highest = LEVELS.levels[-2]
+
+    await _ask(api, await _thread(api))
+
+    generation = await _generation(api_app)
+    assert generation.reasoning_effort == idle_highest
+    sent = {
+        json.loads(request.content).get("reasoning_effort")
+        for request in recorder.requests
+        if json.loads(request.content).get("stream")
+    }
+    assert sent == {idle_highest}
+    async with runtime.database.session() as session:
+        entry = (
+            await session.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.reservation_id == generation.reservation_id
+                )
+            )
+        ).scalar_one()
+    metering = runtime.metered.credits
+    assert entry.held_credits == metering.turn_hold(idle_highest, entry.created_at)
+    assert entry.held_credits != metering.turn_hold(LEVELS.levels[-1], entry.created_at)
+    assert (await api.get("/v1/me", headers=bearer(TOKEN))).json()["reasoning_default"] == (
+        LEVELS.levels[-1]
+    ), "the stored choice is kept, so a resume restores it"
+
+
+async def test_a_level_the_plan_permits_is_sent_as_chosen(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    subscribe: Callable[..., Awaitable[Subscription]],
+) -> None:
+    """The cap changes nothing a plan allows: an active Plus student's top level is sent as is."""
+    install(api_app, answering())
+    await subscribe(student, Tier.PLUS)
+    await api.patch(
+        "/v1/me/preferences", headers=bearer(TOKEN), json={"reasoning_default": LEVELS.levels[-1]}
+    )
+
+    await _ask(api, await _thread(api))
+
+    assert (await _generation(api_app)).reasoning_effort == LEVELS.levels[-1]
 
 
 def test_the_runner_resolves_the_level_through_effort_for_and_nothing_else() -> None:
