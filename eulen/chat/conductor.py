@@ -964,7 +964,11 @@ async def _run_within(
             await _await_attachments(runtime, loaded, control)
             prepared = await runtime.runner.compose(
                 user=loaded.author,
-                subscription=loaded.subscription,
+                # The level the turn was admitted at, as `_start` recorded it beside the hold it
+                # sized: a chat turn's effort is its level under its own name (§32.103,
+                # `TurnRunner.effort`), so the row is the admission's own record of it — read
+                # back on every attempt rather than re-derived from today's dial or plan.
+                level=loaded.generation.reasoning_effort,
                 thread=loaded.thread,
                 opened=loaded.opened,
                 content=loaded.request.content,

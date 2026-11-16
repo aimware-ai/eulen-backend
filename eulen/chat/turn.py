@@ -525,10 +525,10 @@ class TurnRunner:
         """The level `user`'s turn runs at under `subscription`: their stored level, held to what
         the plan permits now (`entitlements.permitted_level`, §9.5).
 
-        **The one answer the hold and the turn both take.** The conductor reserves at it when the
-        turn starts and records it on the `generations` row (`open_turn`), and `compose` sends at
-        it when the turn runs, each against the plan as it stands at that moment — so a stored
-        preference reaches neither above the plan, a pause between the two included."""
+        **Decided once, when the turn is admitted.** The conductor reserves the hold at it and
+        records it on the `generations` row (`open_turn`), and the worker runs the turn at what
+        the row recorded (`compose`), so a stored preference never reaches above the plan and
+        nothing that changes after admission changes the level a turn runs at."""
         return permitted_level(
             entitlements_for(subscription), user.reasoning_default, self._metered.client.levels
         )
@@ -721,7 +721,7 @@ class TurnRunner:
         self,
         *,
         user: User,
-        subscription: Subscription,
+        level: str,
         thread: Thread,
         opened: Opened,
         content: str,
@@ -753,9 +753,14 @@ class TurnRunner:
 
         `reservation_id` is the turn's hold where one was taken before it was composed (the
         conductor's); the query embedding is charged to it the moment it is made, so no
-        failure between here and the answer can lose that cost. `subscription` is the plan the
-        turn runs under, read when it runs: the level is held to it here as the hold was when the
-        turn started (`level_of`).
+        failure between here and the answer can lose that cost.
+
+        **`level` is the one the turn was admitted at** — its hold was sized at it and its row
+        records it (`open_turn`) — and the turn runs at it, never at a level re-derived here: a
+        dial moved or a plan changed while the turn waited for a worker changes nothing an
+        admitted turn sends or what its hold covers. Council runs at its stored setting for the
+        same reason. A level the served model no longer offers is refused here, before anything
+        is spent, rather than sent as some other level.
 
         **`skills` are the student's own choice, already checked** (§15.6). They are not folded
         in here: the router may add one for a category they left empty, so the turn's skills are
@@ -765,7 +770,7 @@ class TurnRunner:
         embedded and searched. A skill's instruction reaches only the answer's own call, and is
         never stored (§15.2, §32.50).
         """
-        dial = self.level_of(user, subscription)
+        dial = self._metered.client.levels.require(level)
         shared = thread.shared_thread_id is not None
 
         async with self._database.session() as session:
@@ -865,7 +870,7 @@ class TurnRunner:
         (`level_of`).
         """
         async with self._database.session() as session:
-            subscription = await resolve_subscription(session, user.id)
+            level = self.level_of(user, await resolve_subscription(session, user.id))
             opened = await self.open_turn(
                 session,
                 user=user,
@@ -873,14 +878,14 @@ class TurnRunner:
                 content=content,
                 parent=parent,
                 idempotency_key=idempotency_key,
-                level=self.level_of(user, subscription),
+                level=level,
                 at_tip=at_tip,
                 skills=skill_library.identifiers(skills),
             )
         try:
             return await self.compose(
                 user=user,
-                subscription=subscription,
+                level=level,
                 thread=thread,
                 opened=opened,
                 content=content,

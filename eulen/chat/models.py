@@ -513,6 +513,13 @@ class Generation(Base, UserScopedMixin):
     the day it went, and §32.34's ladder has already been corrected once against the
     route's real vocabulary. A native enum would turn the next such correction into a
     migration over historical rows that were accurate when written.
+
+    **Written when the turn is admitted, and what it then runs at.** A chat turn's effort is
+    its level under its own name (§32.103), so for a turn the product runs this is the level
+    its hold was sized at, and the worker reads it back rather than the student's dial or
+    plan (`chat.conductor._run_within`) — `council_sessions.reasoning_effort`'s rule. An
+    evaluation harness that pins the wire effort (`tools/thinking_effort.py`) records its pin
+    here and runs its turns in-process, never through the worker.
     """
 
     usage_input_tokens: Mapped[int | None] = mapped_column(default=None)
