@@ -1498,6 +1498,8 @@ Cross-review calls follow the same append-never-prepend rule (§9.4) and are `pu
 
 Council has **its own Low/Medium/High dial, independent of the Chat dial** — a student might run everyday Chat at Medium and push Council to High. It is a separate stored preference (`users.council_reasoning_default`) and maps to the wire through §9.5's table. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6]**
 
+It is set through `PATCH /v1/me/preferences` (`council_reasoning_default`) and returned by `GET /v1/me` on every plan, resolved as the Chat dial is, so a pause keeps it. A level the served model does not offer is invalid; a plan without Council, or a level above the plan's ceiling, is refused `not_entitled` and nothing is stored, because a plan without Council has no Council dial to set (founder, 2026-11-16). Until then nothing wrote the column, so every session ran at the configured default. **[ARCHITECTURE — `eulen/accounts/router.py`]**
+
 ### 13.5 Tier gate and quota
 
 **Pro-exclusive**, and Council draws against the **same general usage pool** as everything else, not a dedicated allowance. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6, §10.2]**
