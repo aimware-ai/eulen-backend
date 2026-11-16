@@ -106,6 +106,16 @@ class MeResponse(BaseModel):
     it should.
     """
 
+    council_reasoning_default: str
+    """Council's own reasoning level (§13.4), resolved exactly as `reasoning_default` is: the
+    student's stored choice, or the served model's default where they never chose one or chose
+    one the served model no longer accepts.
+
+    Independent of the Chat dial, so a client renders Council's control from its own value. It
+    is returned on every tier, because it is the student's stored preference: a student whose
+    plan pauses keeps it, and starting a session is what Council's entitlement gates (§19.5).
+    """
+
     timezone: str | None
     """The IANA zone §14.2's scheduler and §17.2's streak both read, or null.
 
@@ -182,12 +192,25 @@ class PreferencesPatch(BaseModel):
     with Phase 8 on the same discipline — a setter never ships before the mechanism that makes it
     mean something — and what makes it safe is not a tier gate but the separate quota it draws
     (§18.2): the capability is on every plan, and what differs is how much of it a window buys.
+    `council_reasoning_default` is the dial a Council session is sized and run at
+    (`agent.council.start`), so it ships now that Council does, under the Chat dial's gate and
+    Council's own entitlement.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     preferred_language: Language | None = Field(default=None)
     reasoning_default: str | None = Field(default=None, max_length=64)
+    council_reasoning_default: str | None = Field(default=None, max_length=64)
+    """Council's own dial (§13.4, §9.5), stored apart from `reasoning_default` so the two vary
+    independently.
+
+    Gated like the Chat dial and by Council's own entitlement: it must be a level the served
+    model accepts, and only a plan that includes Council may set it, within that plan's
+    reasoning ceiling. Council is not part of any other plan, so a setting for it there would
+    be a control for a capability that plan does not have (`EULEN_UX_BLUEPRINT.md` §4.6).
+    """
+
     web_search_enabled: bool | None = Field(default=None)
     """§4.10.1's one toggleable retrieval source (§10.9).
 
