@@ -307,9 +307,10 @@ class Message(Base):
     detected_language: Mapped[str | None] = mapped_column(default=None)
     """The language this message was written in, as §10.2's router detected it (§7.8).
 
-    §7.8: input language is stored per message and feeds exactly two things — dialect
-    mirroring in the system prompt (§22.2) and language-specific retrieval behaviour
-    (§10.5). **It never restricts input and it never switches the UI language**, which is
+    §7.8: input language is stored per message and feeds exactly two things —
+    language-specific retrieval behaviour (§10.5) and the per-language split of §10.12's
+    citation-failure rate. Dialect mirroring (§22.2) reads the student's own words, not this
+    value. **It never restricts input and it never switches the UI language**, which is
     an explicit user preference and lives on `users.preferred_language`.
 
     A BCP-47 primary subtag as text, not the `Language` enum of `accounts`, and the
@@ -512,6 +513,13 @@ class Generation(Base, UserScopedMixin):
     the day it went, and §32.34's ladder has already been corrected once against the
     route's real vocabulary. A native enum would turn the next such correction into a
     migration over historical rows that were accurate when written.
+
+    **Written when the turn is admitted, and what it then runs at.** A chat turn's effort is
+    its level under its own name (§32.103), so for a turn the product runs this is the level
+    its hold was sized at, and the worker reads it back rather than the student's dial or
+    plan (`chat.conductor._run_within`) — `council_sessions.reasoning_effort`'s rule. An
+    evaluation harness that pins the wire effort (`tools/thinking_effort.py`) records its pin
+    here and runs its turns in-process, never through the worker.
     """
 
     usage_input_tokens: Mapped[int | None] = mapped_column(default=None)

@@ -70,6 +70,20 @@ def is_known_timezone(name: str) -> bool:
     return name in available_timezones()
 
 
+def _require_level(levels: ReasoningLevels, field: str, level: str) -> None:
+    """Refuse a level the served model does not accept, as the request's own validation failure.
+
+    Never mapped onto a neighbour (`accounts.reasoning`), and asked before any tier gate: a level
+    that does not exist is invalid on every plan, which is a different answer from one a plan does
+    not include.
+    """
+    if level not in levels.levels:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{field} must be one of {list(levels.levels)}.",
+        )
+
+
 async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResponse:
     """Render one account in its own language.
 
@@ -98,6 +112,7 @@ async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResp
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
         reasoning_default=levels.resolve(user.reasoning_default),
+        council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
         created_at=user.created_at,
     )
@@ -166,14 +181,20 @@ async def update_profile(
 async def update_preferences(
     request: Request, principal: PrincipalDep, patch: PreferencesPatch
 ) -> MeResponse:
-    """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, and
-    §10.9's web-search toggle.
+    """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, Council's own
+    dial (§13.4), and §10.9's web-search toggle.
 
     **The reasoning gate is enforced here, not rendered here.** On Idle, the most intensive
     level is visible but locked (§9.5): `GET /v1/capabilities` publishes the permitted levels so
     a client can show the lock honestly, and this route refuses the parameter if it arrives
     anyway — because a gate a client is trusted to apply is not a gate (§5.3). A level the
     served model does not accept is refused as invalid before the tier is asked.
+
+    **Council's dial is a second, independent setting** (§13.4): the level a Council session is
+    sized and run at (`agent.council.start`), stored apart so a student can run everyday Chat
+    at one level and Council at another. It takes the same gate, and Council's own entitlement
+    before it — a plan without Council is refused the setting rather than storing a control for
+    a capability it does not have.
 
     Refused rather than silently downgraded. A student who asked for one level and was quietly
     given another would have a setting that lies to them, which is a worse outcome than a
@@ -187,16 +208,17 @@ async def update_preferences(
     silently reverts is the same lie as one that is silently downgraded.
     """
     levels = reasoning_levels(runtime_of(request).settings)
+    capabilities = principal.entitlements.capabilities
     if patch.reasoning_default is not None:
-        if patch.reasoning_default not in levels.levels:
-            # Not a level the served model accepts: refused as the request's own validation
-            # failure, never mapped onto a neighbour (`accounts.reasoning`).
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"reasoning_default must be one of {list(levels.levels)}.",
-            )
-        if not permits_reasoning(
-            principal.entitlements.capabilities, patch.reasoning_default, levels
+        _require_level(levels, "reasoning_default", patch.reasoning_default)
+        if not permits_reasoning(capabilities, patch.reasoning_default, levels):
+            raise errors.not_entitled()
+    if patch.council_reasoning_default is not None:
+        _require_level(levels, "council_reasoning_default", patch.council_reasoning_default)
+        # Council's own entitlement first: a plan without Council has no Council dial to set
+        # (§13.5). Within it, the same tier ceiling as the Chat dial (§9.5).
+        if not capabilities.council or not permits_reasoning(
+            capabilities, patch.council_reasoning_default, levels
         ):
             raise errors.not_entitled()
     if patch.timezone is not None and not is_known_timezone(patch.timezone):
@@ -212,6 +234,7 @@ async def update_preferences(
             reasoning_default=patch.reasoning_default,
             web_search_enabled=patch.web_search_enabled,
             timezone_name=patch.timezone,
+            council_reasoning_default=patch.council_reasoning_default,
         )
         session.expunge(merged)
 

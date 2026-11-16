@@ -527,7 +527,7 @@ Ingestion is asynchronous; an attachment is usable in a turn only once `ingest_s
 
 ### 7.8 Language handling
 
-The conversation system accepts **any language** for input (`AIMWARE_CONCEPT.md` §4.7.1). Detected input language is stored per message and feeds exactly two things: dialect mirroring in the system prompt (§22.2) and language-specific retrieval behaviour (§10.5). It never restricts input, and it never switches the UI language, which is an explicit user preference. **[DECIDED + DERIVED]**
+The conversation system accepts **any language** for input (`AIMWARE_CONCEPT.md` §4.7.1). Detected input language is stored per message and feeds exactly two things: language-specific retrieval behaviour (§10.5) and the per-language split of §10.12's citation-failure rate. Dialect mirroring (§22.2) reads the student's own words, not this value. It never restricts input, and it never switches the UI language, which is an explicit user preference. **[DECIDED + DERIVED]**
 
 ### 7.9 The turn queue: Queue, Steer, Stop, and where a turn runs
 
@@ -831,7 +831,7 @@ A **routing/classification step ahead of generation** determines whether a turn 
 
 Implementation:
 
-- One structured-output call (§9.6) at `purpose = router`, on the internal reasoning rung (§9.5), returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `is_course_specific: bool`, `deep_research_score: float`, `detected_language`, `detected_dialect`.
+- One structured-output call (§9.6) at `purpose = router`, on the internal reasoning rung (§9.5), returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `is_course_specific: bool`, `deep_research_score: float`, `detected_language`, `retrieval_terms`, `retrieval_phrases`, `skills`.
 - **`deep_research_score` is the same classification's second threshold**, not a separate call: deep-research escalation extends the same classification rather than duplicating it. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.3]**
 - Results are cached briefly per (thread, normalised turn) so a resend or a regenerate does not re-pay for classification.
 - **The router never fires the escalation prompt for a tier that cannot act on it.** For an Idle student, the second threshold is moot regardless of what the turn needs (§12.4).
@@ -1497,6 +1497,8 @@ Cross-review calls follow the same append-never-prepend rule (§9.4) and are `pu
 ### 13.4 Reasoning temperature
 
 Council has **its own Low/Medium/High dial, independent of the Chat dial** — a student might run everyday Chat at Medium and push Council to High. It is a separate stored preference (`users.council_reasoning_default`) and maps to the wire through §9.5's table. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §7.6]**
+
+It is set through `PATCH /v1/me/preferences` (`council_reasoning_default`) and returned by `GET /v1/me` on every plan, resolved as the Chat dial is, so a pause keeps it. A level the served model does not offer is invalid; a plan without Council, or a level above the plan's ceiling, is refused `not_entitled` and nothing is stored, because a plan without Council has no Council dial to set (founder, 2026-11-16). Until then nothing wrote the column, so every session ran at the configured default. **[ARCHITECTURE — `eulen/accounts/router.py`]**
 
 ### 13.5 Tier gate and quota
 
@@ -2371,7 +2373,7 @@ The distinction is the same one §22.1 already draws for quality: *equal outcome
 
 Eulen is steered toward **Jordanian Arabic (Northern Levantine)** as a system-prompt/inference-time instruction, but **at inference time it detects the dialect present in the user's input and mirrors it** rather than defaulting to Jordanian regardless. A Gulf-dialect speaker writing in Khaleeji receives Khaleeji-inflected responses. **[DECIDED — §4.16.2]**
 
-Implementation: the router (§10.2) returns `detected_dialect`; the system prompt's dialect clause is parameterised by it. **Dialect-mirroring quality depends entirely on the served model's own Arabic dialect competence** — Eulen has no training with which to extend it, so this is a model-selection consideration, not something Eulen can tune. Stating that plainly matters: no amount of prompt engineering substitutes for a capability the model lacks. **[DECIDED + EVIDENCE — §4.16.2]**
+Implementation: region A's language clause (`eulen/inference/prompt.py`) tells the model to mirror the dialect the student writes in, with Jordanian as the baseline where it is not clear, and the model reads the dialect from the student's own words. Nothing detects the dialect separately and nothing per turn is added to the prompt for it: region A is byte-identical for everyone who shares a language (§8.2), so a per-turn dialect in it would end the prefix cache. The router used to report a `detected_dialect` that nothing read; it was removed, with the request for it (founder, 2026-11-16). **Dialect-mirroring quality depends entirely on the served model's own Arabic dialect competence** — Eulen has no training with which to extend it, so this is a model-selection consideration, not something Eulen can tune. Stating that plainly matters: no amount of prompt engineering substitutes for a capability the model lacks. **[DECIDED + EVIDENCE — §4.16.2]**
 
 ### 22.3 Two registers, by design
 
@@ -3974,7 +3976,7 @@ No other document required an edit, and none was made to one.
 
 **Cohere's terms were reviewed** (`eval/reservations/COHERE_TERMS.md`). Neither model offers zero data retention, and no published document says which of Cohere's regimes covers traffic forwarded by OpenRouter. The 2022 Terms of Use permit use and third-party sharing of API data with no opt-out, and the Privacy Policy says the products are not intended for minors. Whether these terms suit a product serving students remains a founder decision (§28).
 
-**[DECIDED — founder, 2026-11-11] The hold re-measurement is deferred.** Filing a monitoring check's unanswered scrape needed `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing extractor, so the edit cannot be reconciled and would otherwise mean re-measuring every turn: about $2.02 of DeepSeek at off-peak prices, past the $8 cap. The edit changes billing and nothing a model receives. `eval/economics/holds/deferred_remeasurement.json` records the decision, and it voids itself on any further change to the record, its configuration or the modules. Extended on 2026-11-13 to the skills redesign's ten further modules (§32.112).
+**[DECIDED — founder, 2026-11-11] The hold re-measurement is deferred.** Filing a monitoring check's unanswered scrape needed `eulen/agent/tasks.py`, which the hold record fingerprints with no model-facing extractor, so the edit cannot be reconciled and would otherwise mean re-measuring every turn: about $2.02 of DeepSeek at off-peak prices, past the $8 cap. The edit changes billing and nothing a model receives. `eval/economics/holds/deferred_remeasurement.json` records the decision, and it voids itself on any further change to the record, its configuration or the modules. Extended on 2026-11-13 to the skills redesign's ten further modules (§32.112), and on 2026-11-16 to `eulen/inference/prompt.py` for the dialect removal (§22.2), which makes every router call smaller and changes nothing region A sends.
 
 **Not yet true.**
 

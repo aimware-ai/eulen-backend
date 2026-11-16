@@ -498,6 +498,31 @@ async def test_a_council_session_is_reserved_and_dispatched(
     assert read.json()["question"] == "Is P equal to NP?"
 
 
+async def test_a_council_session_runs_at_the_dial_the_student_set_for_council(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """§13.4 end to end: Council's own dial, set through `PATCH /v1/me/preferences`, is the
+    setting a session is sized and run at — not the Chat dial, and not the default."""
+    await _escape(api, identity, subscribe)
+    dialled = await api.patch(
+        "/v1/me/preferences",
+        json={"reasoning_default": "max", "council_reasoning_default": "low"},
+        headers=bearer(TOKEN),
+    )
+    assert dialled.status_code == status.HTTP_200_OK, dialled.text
+
+    session_id = await _council(api)
+
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        assert row.reasoning_effort == "low"
+
+
 async def test_council_is_pro_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

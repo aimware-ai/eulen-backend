@@ -31,11 +31,11 @@ truncated safety layer. `context.py` enforces that; this module is what it prote
 
 **The language clause is the one axis this text varies on.** §22.2 steers Eulen toward
 Jordanian Arabic while **mirroring the dialect present in the student's input** rather
-than defaulting to Jordanian regardless. The router returns `detected_dialect` from Phase
-7 onward and the clause becomes parameterised by it then; until a detector exists, the
-clause states the baseline and the mirroring instruction, which is what §22.2 asks the
-prompt to carry. Varying by language rather than per user keeps the prefix shared across
-the whole cohort that speaks it.
+than defaulting to Jordanian regardless. The clause states the baseline and the mirroring
+instruction, and the model reads the dialect from the student's own words: nothing detects
+it separately, and nothing per turn is added here for it, because a per-turn value in this
+string would break the shared prefix above. Varying by language rather than per user keeps
+the prefix shared across the whole cohort that speaks it.
 
 **What this text may not do**, from `EULEN_VOICE.md` §2, which is explicitly
 non-negotiable: no internal disclosure, no demographic address, no fabricated or

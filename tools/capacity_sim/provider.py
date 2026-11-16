@@ -262,7 +262,6 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
                 "is_course_specific": False,
                 "deep_research_score": 0.0,
                 "detected_language": "en",
-                "detected_dialect": None,
                 "retrieval_terms": ["mitosis", "cell division"] if retrieve else [],
                 "retrieval_phrases": ["how does mitosis work"] if retrieve else [],
             }

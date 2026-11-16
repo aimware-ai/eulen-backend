@@ -19,6 +19,8 @@ against a named field, so a future serializer that widens what it returns cannot
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx2
@@ -36,6 +38,7 @@ from eulen.accounts.copy import (
 from eulen.accounts.dependencies import ConsumingPrincipalDep
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import Language, University, User
+from eulen.accounts.subscriptions import Subscription, Tier
 from tests.conftest import StubIdentityProvider, bearer
 
 
@@ -467,28 +470,32 @@ async def test_the_language_preference_round_trips(
     assert stored.preferred_language is Language.AR
 
 
-async def test_a_preference_with_no_mechanism_yet_is_still_not_settable(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+async def test_councils_dial_is_stored_where_a_council_session_reads_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
-    """A setter shipped before the mechanism that makes it mean something is a setting the
-    server accepts and ignores.
+    """§13.4's separate stored preference, written to the column `agent.council.start` sizes
+    and runs a session from — and to that column alone, so the Chat dial is untouched.
 
-    Each preference arrives with the phase that owns what enforces it — the reasoning dial
-    with Phase 5 (§9.5) and its tier gate, `web_search_enabled` with Phase 8 (§10.9) and the
-    separate quota that meters it (§18.2). Until then the endpoint refuses the key.
-
-    `reasoning_default` and `web_search_enabled` have both since arrived, so
-    `council_reasoning_default` (§13.4, Phase 10) is what holds this rule now.
+    Each preference arrives with the phase that owns what enforces it: the reasoning dial with
+    Phase 5 (§9.5), `web_search_enabled` with Phase 8 (§10.9), and this one with Phase 10's
+    Council, which reads it.
     """
-    await _signed_in(api, identity)
+    body = await _signed_in(api, identity)
+    await subscribe(uuid.UUID(body["id"]), Tier.MAX)
 
     response = await api.patch(
         "/v1/me/preferences",
         headers=bearer("token"),
-        json={"preferred_language": "en", "council_reasoning_default": "high"},
+        json={"preferred_language": "en", "council_reasoning_default": "low"},
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 200, response.text
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.council_reasoning_default == "low"
+    assert stored.reasoning_default is None
 
 
 async def test_the_web_search_toggle_round_trips(
