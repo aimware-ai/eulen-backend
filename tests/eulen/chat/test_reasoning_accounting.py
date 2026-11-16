@@ -59,7 +59,7 @@ from eulen.inference.reasoning import effort_for
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import InlineQueue, answering, install, summaries_of
 from tests.eulen.inference.conftest import LEVELS, Recorder
-from tools.thinking_effort import ArmEffort, PinnedEffortRunner
+from tools.thinking_effort import ArmEffort, PinnedEffortRunner, arm_caps
 
 TOKEN = "reasoning-student"
 
@@ -495,14 +495,23 @@ async def test_a_turn_whose_admitted_level_is_no_longer_offered_is_closed_free(
 
 
 async def test_an_evaluation_harness_still_pins_the_wire_effort_its_arm_names(
-    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
     """`tools/thinking_effort.py`'s override, kept on purpose (`TurnRunner.effort`): its arm's
     effort is what goes on the wire and what the row records, while the turn is admitted and held
     at the student's level as any turn is. The harness runs turns in-process (`prepare`), so the
     worker's reading of the row never meets a pinned effort."""
     recorder = Recorder()
-    runtime = install(api_app, answering(recorder=recorder))
+    # The harness's own client: its arms carry caps of their own (`arm_caps`), `xhigh` among
+    # them, which no product level does.
+    runtime = install(
+        api_app,
+        answering(recorder=recorder),
+        output_caps=arm_caps(getattr(api_app.state, STATE_ATTRIBUTE).settings),
+    )
     pinned = PinnedEffortRunner(
         arm=ArmEffort.XHIGH,
         database=runtime.database,
@@ -514,6 +523,7 @@ async def test_an_evaluation_harness_still_pins_the_wire_effort_its_arm_names(
         summaries=summaries_of(runtime),
         embed=None,
     )
+    await subscribe(student, Tier.MAX)  # the plan the harness runs its arms on
     thread_id = uuid.UUID(await _thread(api))
     async with runtime.database.session() as session:
         user = await session.get(User, student)
