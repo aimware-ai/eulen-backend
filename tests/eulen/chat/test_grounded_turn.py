@@ -348,8 +348,8 @@ async def test_every_consulted_and_skipped_rung_is_recorded(
 async def test_the_detected_language_is_stored_on_the_students_message(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:
-    """§7.8: input language is stored per message and feeds dialect mirroring and
-    language-specific retrieval, and nothing else."""
+    """§7.8: input language is stored per message and feeds language-specific retrieval and
+    the per-language citation-failure rate, and nothing else."""
     from sqlalchemy import select
 
     from eulen.chat.models import Message, MessageRole

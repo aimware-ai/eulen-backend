@@ -12,13 +12,15 @@ and on no other: a student who chose a skill in every category leaves nothing to
 choice is not asked for. The response schema itself travels in `response_format`, outside the
 message array (§9.6).
 
-**Token effect:** measured as one user message with `inference/tokens.py` (2026-11-12): 400
-tokens of routing instruction, 544 with the five-source menu and the escalation clause, and 818
-with the skill choice (838 when it names a previous answer's skills). The 2026-10-22 revision
+**Token effect:** measured as one user message with `inference/tokens.py` (2026-11-16): 379
+tokens of routing instruction, 523 with the five-source menu and the escalation clause, and 797
+with the skill choice (816 when it names a previous answer's skills). The 2026-10-22 revision
 added 100 of them, to say what needs no retrieval and to bound the term lists; the 2026-11-12
 skills redesign (§32.112) added the 274 of the skill choice, which is what lets a turn pick a
 skill without a call of its own, and which a turn that already has a skill in every category
-does not pay. Output is a
+does not pay. The 2026-11-16 removal of the dialect request, which nothing read (§22.2), took
+21 tokens out of the instruction and the `detected_dialect` field out of the response schema;
+both shrink every router call, so the holds measured before it still cover it. Output is a
 few hundred tokens: a median of 387 across the router calls recorded before the revision, plus
 a short list of identifiers when a skill applies. **This is
 the highest-volume model call in the product** — it runs on every turn — so the number
@@ -112,9 +114,7 @@ ROUTING_INSTRUCTION: Final = (
     "the question is about a specific course the student is taking, as opposed to a "
     "general academic or factual question. If the message names a topic narrow enough to "
     "search for, give it as a short scope hint in the student's own words.\n\n"
-    "Report the language the message is written in as a two-letter code, and the dialect "
-    "if one is recognisable — for Arabic, name the regional dialect rather than the "
-    "country.\n\n"
+    "Report the language the message is written in as a two-letter code.\n\n"
     "Finally, if the message names something worth searching a research index for, give the "
     "terms an English-language academic index would use: up to six concept terms in "
     "`retrieval_terms`, and up to four standard multi-word forms in `retrieval_phrases` — "
@@ -254,17 +254,11 @@ class RoutingDecision(BaseModel):
     detected_language: str | None = None
     """The language the message was written in, as a two-letter code, or null.
 
-    Stored on `messages.detected_language` and read by exactly two things (§7.8): dialect
-    mirroring in the system prompt (§22.2) and the language-specific retrieval behaviour
-    of §10.5. It never restricts input and never switches the UI language.
-    """
-
-    detected_dialect: str | None = None
-    """The regional dialect, where one is recognisable (§22.2).
-
-    §22.2 steers Eulen toward Jordanian Arabic while **mirroring the dialect present in
-    the student's input** rather than defaulting to Jordanian regardless — so a Gulf
-    speaker needs their dialect named before region A's clause can mirror it.
+    Read by exactly two things (§7.8): the language this turn retrieves in (§10.5), and,
+    stored on `messages.detected_language`, the per-language split of §10.12's
+    citation-failure rate. It never restricts input and never switches the UI language.
+    Dialect is not asked for: region A's language clause has the model mirror the dialect
+    the student writes in, read from their own words (§22.2).
     """
 
     retrieval_terms: list[str] = Field(default_factory=list)
@@ -454,7 +448,8 @@ class Router:
         it null.
 
         **The model never populated it** — null on all 300 decisions the held-out round recorded —
-        so dialect mirroring (§22.2) never fired and the per-language metric (§25.3) was blind.
+        so every turn retrieved in the account's language rather than the message's (§10.5) and
+        the per-language metric (§25.3) was blind.
         The message's script says what language it is written in, exactly and for free, so a
         model's own answer is kept where it gave one and the deterministic reading fills the rest.
         A message too short to measure stays null, as it always did.

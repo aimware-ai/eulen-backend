@@ -307,9 +307,10 @@ class Message(Base):
     detected_language: Mapped[str | None] = mapped_column(default=None)
     """The language this message was written in, as §10.2's router detected it (§7.8).
 
-    §7.8: input language is stored per message and feeds exactly two things — dialect
-    mirroring in the system prompt (§22.2) and language-specific retrieval behaviour
-    (§10.5). **It never restricts input and it never switches the UI language**, which is
+    §7.8: input language is stored per message and feeds exactly two things —
+    language-specific retrieval behaviour (§10.5) and the per-language split of §10.12's
+    citation-failure rate. Dialect mirroring (§22.2) reads the student's own words, not this
+    value. **It never restricts input and it never switches the UI language**, which is
     an explicit user preference and lives on `users.preferred_language`.
 
     A BCP-47 primary subtag as text, not the `Language` enum of `accounts`, and the
