@@ -15,10 +15,10 @@ Six jobs, and each one is on the queue its shape belongs to (§24.1):
 **Every one is idempotent, because §24.3 assumes at-least-once execution.** The drain
 claims rows and reuses `event_id` verbatim, so a redelivery is Track A's idempotency
 problem to solve and it is given the key to solve it with. The two rollup jobs mint their
-outbox events with a **deterministic id derived from the window** — and, for a
-continuation pass, from the cursor it started at — so a job that ran twice produces one
-event rather than two, which is what `Outbox.record`'s optional `event_id` exists for.
-The export returns an already-finished row untouched.
+outbox events with a **deterministic id** — a health event from its window and component, a
+usage summary from its student, window and period — so a job that ran twice produces each
+event once, which is what `Outbox.record`'s optional `event_id` exists for. The export
+returns an already-finished row untouched.
 
 **Each recurring job schedules its own successor before doing any work**, following
 `security/jobs.py`: the dispatcher deletes a due-work row once enqueued, so scheduling at
@@ -38,16 +38,27 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.base import AppSettings
 from eulen.accounts.credits import Budget, CreditService
-from eulen.accounts.entitlements import effective_tier
+from eulen.accounts.entitlements import capacities_for, effective_tier
 from eulen.accounts.events import memory_outbox
-from eulen.accounts.events.outbox import EventType, Outbox
+from eulen.accounts.events.outbox import EventType, OutboundEvent, Outbox
 from eulen.accounts.events.streams import AnalyticsStreams, UsageRollup
-from eulen.accounts.metering import Pool, Window
+from eulen.accounts.metering import (
+    WINDOW_SECONDS,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+    Pool,
+    Window,
+)
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
 from eulen.analytics import account_export, metrics, reconciliation
@@ -55,8 +66,10 @@ from eulen.analytics.models import AccountExport
 from eulen.analytics.sender import DrainResult, OutboxSender
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference.admission import AdmissionController
+from eulen.observability.health import DependencyRegistry, DependencyState
 from eulen.services import notifications
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
@@ -97,11 +110,24 @@ that the aggregate queries below are not themselves a load on the database they 
 """
 
 USAGE_ROLLUP_INTERVAL: Final = timedelta(hours=1)
-"""How often §4.5's usage rollups are streamed and §23.2's window summary emitted.
+"""How often §4.5's usage rollups are streamed, and settled periods summarised for Track A.
 
 Hourly against a 5-hour and a 5-day window (§18.1): fine enough to see a window fill and
-drain, coarse enough that a rollup is not a per-student query every minute.
+drain, coarse enough that a rollup is not a per-student query every minute. A period's
+summary (`_summarise_period`) is written by the first pass after it settles.
 """
+
+PERIOD_SETTLE_MARGIN: Final = timedelta(minutes=15)
+"""How long past the hold lease a period waits before it is summarised (`_settled_period`):
+three of `sweep_holds`' five-minute passes, the last of which releases any hold the lease
+let lapse."""
+
+PASS_MARKER: Final = "usage-rollup-pass"
+"""The cache-role segment a rollup pass's stream marker sits under (`_first_run`)."""
+
+PASS_MARKER_TTL: Final = USAGE_ROLLUP_INTERVAL * 2
+"""How long a pass's marker lasts: well past any retry or redelivery of that pass, which ends
+within its job timeout, and the key — a due row's id — is never reused."""
 
 USAGE_ROLLUP_BATCH: Final = 500
 """Students one rollup pass covers before scheduling a successor.
@@ -142,6 +168,15 @@ class AnalyticsJobs:
     """The blocks' shares of the account export (D6(a)): `agent`, `workspace` and `billing`
     hand their own tables in, because `analytics` may not read them
     (`eulen.worker.ACCOUNT_ROWS`)."""
+
+    redis: RedisConnection
+    """Where a usage rollup pass marks that it has streamed (`_first_run`), so a retry of the
+    pass does not stream its rows twice."""
+
+    dependencies: DependencyRegistry | None = None
+    """What readiness probes, built over this process's own clients, for §23.2's
+    `system.health_snapshot` (`_dependency_components`). Optional, because the snapshot's
+    signals are worth sending from a process that registered none."""
 
     admission: AdmissionController | None = None
     """§25.3's queue metrics live in Redis. Optional because the five Postgres-derived
@@ -277,9 +312,14 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
     and computing them separately would let Aimware's own alerting and Track A's reporting
     disagree about the same fifteen minutes.
 
-    **The outbox event carries a deterministic id derived from the window**, so a retried
-    job produces one event rather than two — `Outbox.record`'s own note about a caller
-    supplying an id when the event has a natural idempotency key.
+    **One event per component, in the published shape** `{component, status, detail}`: the
+    dependencies readiness probes (`_dependency_components`) and the four thresholded signals
+    (`metrics.Snapshot.components`). A component nothing measured this window sends nothing,
+    rather than `ok`.
+
+    **Each event's id is derived from the window and its component**, so a retried job
+    produces one event per component rather than two — `Outbox.record`'s own note about a
+    caller supplying an id when the event has a natural idempotency key.
     """
     jobs = _jobs(ctx)
     now = datetime.now(UTC)
@@ -292,16 +332,47 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
     async with jobs.database.session() as session:
         snapshot = await metrics.collect(session, jobs.admission, now=now)
     breaches = metrics.report(snapshot)
+    components = (*await _dependency_components(jobs.dependencies), *snapshot.components())
 
     window = _window_key(now, HEALTH_INTERVAL)
     async with jobs.database.session() as session:
-        await Outbox(session).record(
-            EventType.SYSTEM_HEALTH_SNAPSHOT,
-            now,
-            snapshot.as_json(),
-            event_id=f"health:{window}",
-        )
+        outbox = Outbox(session)
+        for component in components:
+            await outbox.record(
+                EventType.SYSTEM_HEALTH_SNAPSHOT,
+                now,
+                component.as_data(),
+                event_id=f"health:{window}:{component.component}",
+            )
     return f"{len(breaches)}"
+
+
+async def _dependency_components(
+    dependencies: DependencyRegistry | None,
+) -> tuple[metrics.ComponentHealth, ...]:
+    """Each dependency readiness reports on, as §23.2's component, by the name readiness
+    gives it (`postgres`, `redis`, `object_storage`, `inference`).
+
+    Probed here, by this process, exactly as `/health/ready` probes them (§25.5). A store this
+    process cannot serve without that fails is `down`; an advisory service that fails — the
+    model provider — is `degraded`, because §25.5 makes its outage a degraded feature rather
+    than an unservable instance. A dependency that is not configured, or has no probe, is
+    left out: readiness never claims it `ok`, and neither does this.
+    """
+    if dependencies is None:
+        return ()
+    found: list[metrics.ComponentHealth] = []
+    for name, state in (await dependencies.evaluate()).items():
+        if state is DependencyState.OK:
+            found.append(metrics.ComponentHealth(name, metrics.HealthStatus.OK, None))
+        elif state is DependencyState.FAILING:
+            status = (
+                metrics.HealthStatus.DOWN
+                if dependencies.is_required(name)
+                else metrics.HealthStatus.DEGRADED
+            )
+            found.append(metrics.ComponentHealth(name, status, "its readiness probe failed"))
+    return tuple(found)
 
 
 async def reconcile_cost_ledger(
@@ -412,16 +483,6 @@ def _cursor_from_reference(reference: str | None) -> uuid.UUID | None:
         return None
 
 
-def _summary_event_id(window: str, after: uuid.UUID | None) -> str:
-    """The event id of one rollup pass.
-
-    The window alone names the first pass; a continuation adds the cursor it started from,
-    because several passes share a window once the roster outgrew one batch and their
-    events must be distinct — while a retry of one pass still re-uses its own id.
-    """
-    return f"usage:{window}" if after is None else f"usage:{window}:{after}"
-
-
 async def roll_usage_windows(
     ctx: dict[str, Any],
     _due_work_id: str | None = None,
@@ -444,8 +505,9 @@ async def roll_usage_windows(
     which a successor's row holds the previous pass's last `user_id` in; the pass reads the
     students after that cursor and schedules the next link with the last id it saw. Without
     the chain, the same first batch would be rolled up every hour while the rest of the
-    roster never was. The id is the one injected argument not read: it is there because the
-    dispatcher always passes it.
+    roster never was. The due row's id (`_due_work_id`) names the pass itself: a retry or a
+    redelivery of it carries the same one, and is what the stream's marker is kept under
+    (`_first_run`).
     """
     jobs = _jobs(ctx)
     now = datetime.now(UTC)
@@ -484,7 +546,6 @@ async def roll_usage_windows(
             )
 
         rows: list[UsageRollup] = []
-        summaries: list[dict[str, Any]] = []
         budgets: list[tuple[uuid.UUID, Budget]] = []
         for subscription in subscriptions:
             usage = await jobs.credits.usage(session, subscription, now)
@@ -504,51 +565,172 @@ async def roll_usage_windows(
                     )
                 )
                 budgets.append((subscription.user_id, budget))
-            summaries.append(
-                {
-                    "user_id": str(subscription.user_id),
-                    "tier": tier,
-                    "general_remaining_5h": str(usage.general.remaining_5h),
-                    "general_remaining_5d": str(usage.general.remaining_5d),
-                    "web_search_remaining_5h": str(usage.web_search.remaining_5h),
-                    "web_search_remaining_5d": str(usage.web_search.remaining_5d),
-                }
-            )
 
-    if not summaries:
+    if not subscriptions:
         return "0"
 
-    # **The durable event is written first, and it gates the two best-effort halves.**
-    # The event is the only one of the three that cannot be replayed: it is committed to
-    # Postgres under a window-derived id, so recording it twice is impossible by
-    # construction, whereas the stream append has no dedupe key. Putting the stream first —
-    # which this did — meant a retry re-streamed every row before colliding on the event
-    # and failing the whole job, so the rollup was both duplicated and never recorded. The
-    # notices need no gate of their own (each names its descent, `_disclose_windows`), so a
-    # pass that died between the event and its notices loses nothing: the next pass, an hour
-    # later, finds the same windows in the same state and tells them then.
-    event_id = _summary_event_id(window, after)
-    async with jobs.database.session() as session:
-        published = (
-            await Outbox(session).record(
-                EventType.USAGE_WINDOW_SUMMARY,
-                now,
-                {"window": window, "accounts": summaries},
-                event_id=event_id,
-            )
-            is not None
-        )
-    if not published:
-        # This pass's event already exists: the same window was rolled up by an earlier
-        # run and this is a retry of it, or a re-dispatch after a dispatcher restart.
-        # Whatever that run managed to do afterwards is what the stream and the notices
-        # hold; replaying them would duplicate rows and repeat a notice.
-        logger.info("Usage window already published", extra={"event_id": event_id})
-        return f"{len(summaries)}"
-
-    await jobs.streams.usage.append(*rows)
+    # **Track A's summaries and the student's notices first, the stream last.** The first two
+    # are idempotent by construction — each summary is keyed on its student, window and
+    # period, each notice on its place in its pool's descent — so a pass that is retried, or
+    # dispatched twice, repeats neither. The stream has no key at all, so it is appended once
+    # per dispatched pass (`_first_run`) and after everything that could still fail, which is
+    # what keeps a retry from re-streaming rows the first attempt already sent. A run no
+    # dispatcher started — one called by hand — names no pass, and streams.
+    for kind in Window:
+        await _summarise_period(jobs, subscriptions, kind, now)
     await _disclose_windows(jobs, budgets, window=window, at=now)
-    return f"{len(summaries)}"
+    if _due_work_id is None or await _first_run(jobs.redis, _due_work_id):
+        await jobs.streams.usage.append(*rows)
+    else:
+        logger.info("Usage rollup pass already streamed", extra={"due_work_id": _due_work_id})
+    return f"{len(subscriptions)}"
+
+
+def _settled_period(
+    now: datetime, kind: Window, settings: AppSettings
+) -> tuple[datetime, datetime]:
+    """The latest period of `kind` whose charges are final, as `(start, end)`.
+
+    Periods are a window's length, aligned on the Unix epoch, so every pass — and every
+    process — names the same ones. **Final** means every action that can have charged within
+    it has settled or been released: a student line can still be written, or moved to Eulen by
+    a failed action's release (`ledger.release`), until its hold closes, and no hold outlives
+    `metering_concurrency_lease_seconds` by more than one of `sweep_holds`' five-minute passes.
+    `PERIOD_SETTLE_MARGIN` covers that pass with room to spare, so a summary is written once,
+    with its final numbers, rather than early with numbers that later change.
+    """
+    length = WINDOW_SECONDS[kind]
+    settled = now - timedelta(seconds=settings.metering_concurrency_lease_seconds)
+    end = int((settled - PERIOD_SETTLE_MARGIN).timestamp()) // length * length
+    return datetime.fromtimestamp(end - length, tz=UTC), datetime.fromtimestamp(end, tz=UTC)
+
+
+def _period_event_id(kind: Window, end: datetime, user_id: uuid.UUID) -> str:
+    """One student's summary of one period: the same id however many passes produce it."""
+    return f"usage:{kind.value}:{end.isoformat()}:{user_id}"
+
+
+async def _charged_between(
+    session: AsyncSession, user_ids: Sequence[uuid.UUID], *, start: datetime, end: datetime
+) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
+    """What each of `user_ids` was charged in `[start, end)`, as `(windows, purchased)`.
+
+    Read from the student's own ledger lines, because a line is one charge at one instant
+    (`occurred_at`) and so falls in exactly one period, where an action can charge across a
+    boundary — its post-turn work lands after it settles (`ledger.charge_retention`). Only
+    lines of settled actions: a released action's lines became Eulen's (`ledger.release`), and
+    a student line is exactly a credit the student was charged. **Windows** are the general
+    pool's two windows, the budget `credits_limit` names; the web-search quota is a separate
+    budget the contract has no field for (§18.2). **Purchased** credits are one balance
+    whichever pool drew them (§18.7). A student charged nothing is absent.
+    """
+    windows = and_(
+        CreditLedgerEntry.pool == Pool.GENERAL, CreditLedgerEntry.from_overage.is_(False)
+    )
+    purchased = CreditLedgerEntry.from_overage.is_(True)
+    found = await session.execute(
+        select(
+            LedgerLine.user_id,
+            func.coalesce(func.sum(LedgerLine.credits).filter(windows), 0),
+            func.coalesce(func.sum(LedgerLine.credits).filter(purchased), 0),
+        )
+        .join(CreditLedgerEntry, CreditLedgerEntry.reservation_id == LedgerLine.reservation_id)
+        .where(
+            LedgerLine.user_id.in_(user_ids),
+            LedgerLine.attribution == Attribution.STUDENT,
+            LedgerLine.occurred_at >= start,
+            LedgerLine.occurred_at < end,
+            CreditLedgerEntry.status == LedgerStatus.SETTLED,
+        )
+        .group_by(LedgerLine.user_id)
+    )
+    return {
+        user_id: (Decimal(used), Decimal(bought))
+        for user_id, used, bought in found.all()
+        if used or bought
+    }
+
+
+async def _summarise_period(
+    jobs: AnalyticsJobs, subscriptions: Sequence[Subscription], kind: Window, now: datetime
+) -> int:
+    """§23.2's `usage.window_summary` for one window: one event per student charged in the
+    latest settled period of it (`_settled_period`), in the published shape. Returns how
+    many it recorded.
+
+    **The period is the window's length, and each summary covers its own**, because Track A
+    sums `credits_used` across every summary of a window, by window and by day: periods that
+    tile time make that sum the credits actually used, where an hourly look at a rolling
+    window would count each credit five times over on the 5-hour window and 120 times on the
+    5-day one. `credits_limit` is the window's capacity on the student's plan when the summary
+    is written. A student charged nothing in the period has no summary: it would change no
+    figure Track A reports but the count, and at Track A's default throttle (300 a minute)
+    one event per student per period would outrun a large roster.
+
+    **Each summary is written once.** Its id names the student, the window and the period,
+    so a pass that runs twice records nothing new, and every later pass inside the same
+    period finds it already there, by one read for the whole batch.
+    """
+    settings = jobs.credits.settings
+    start, end = _settled_period(now, kind, settings)
+    by_user = {subscription.user_id: subscription for subscription in subscriptions}
+    async with jobs.database.session() as session:
+        charged = await _charged_between(session, tuple(by_user), start=start, end=end)
+        if not charged:
+            return 0
+        ids = {user_id: _period_event_id(kind, end, user_id) for user_id in charged}
+        recorded = set(
+            (
+                await session.execute(
+                    select(OutboundEvent.event_id).where(
+                        OutboundEvent.event_id.in_(tuple(ids.values()))
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        outbox = Outbox(session)
+        written = 0
+        for user_id, (used, bought) in charged.items():
+            if ids[user_id] in recorded:
+                continue
+            capacity = capacities_for(settings, effective_tier(by_user[user_id]), Pool.GENERAL)
+            await outbox.record(
+                EventType.USAGE_WINDOW_SUMMARY,
+                end,
+                {
+                    "user_id": str(user_id),
+                    "window": kind.value,
+                    # JSON numbers, as the contract types them.
+                    "credits_used": float(used),
+                    "credits_limit": float(capacity.capacity(kind)),
+                    "overage_credits_used": float(bought),
+                },
+                event_id=ids[user_id],
+            )
+            written += 1
+    return written
+
+
+async def _first_run(redis: RedisConnection, due_work_id: str) -> bool:
+    """Whether this is the first run of the rollup pass dispatched as `due_work_id`, claiming
+    it if so.
+
+    The stream's guard (`roll_usage_windows`): one marker per dispatched pass, set only where
+    absent and kept for `PASS_MARKER_TTL`, so the run that sets it streams and a retry or
+    redelivery of the same pass — which carries the same due row id — does not. Claimed before
+    the append rather than after, so a run that dies in between loses its rows instead of a
+    later run sending them twice: the failure mode a best-effort sink already has
+    (`TinybirdStream.append`).
+    """
+    claimed = await redis.client.set(
+        namespaced_key(KeyRole.CACHE, PASS_MARKER, due_work_id),
+        "1",
+        nx=True,
+        ex=int(PASS_MARKER_TTL.total_seconds()),
+    )
+    return bool(claimed)
 
 
 def _low_windows(budget: Budget) -> list[str]:

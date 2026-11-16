@@ -569,20 +569,6 @@ than the family is the unit, because a row is what a signature and a cap attach 
 
 BY_MIME: Final[dict[str, AcceptedType]] = {entry.mime: entry for entry in ACCEPTED_TYPES}
 
-_MAX_SIGNATURE_REACH: Final = max(
-    (signature.offset + len(signature.prefix))
-    for entry in ACCEPTED_TYPES
-    for signature in (*entry.signatures, *entry.all_of)
-)
-
-HEAD_BYTES: Final = max(_MAX_SIGNATURE_REACH, 16)
-"""How many leading bytes a sniff needs.
-
-Derived from the registry rather than fixed at a round number, so adding a row with a
-deeper signature cannot silently read past the buffer the sniffer was given. Floored at 16
-so the read is never so small that a short file's header is ambiguous.
-"""
-
 
 def by_mime(mime: str) -> AcceptedType | None:
     """The row for a declared MIME type, or `None` if no row accepts it."""
@@ -615,7 +601,6 @@ __all__ = [
     "AUDIO_MAX_BYTES",
     "BY_MIME",
     "DOCUMENT_MAX_BYTES",
-    "HEAD_BYTES",
     "AcceptedType",
     "IngestionRoute",
     "Mitigation",

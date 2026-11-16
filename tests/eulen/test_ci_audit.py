@@ -9,7 +9,6 @@ that `build` cannot run without it.
 
 from __future__ import annotations
 
-import re
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -97,15 +96,24 @@ def test_both_audits_read_every_package_and_use_the_pinned_scanner() -> None:
         assert "--no-deps --disable-pip" in command, name
 
 
-def test_the_exceptions_are_two_development_advisories_and_each_is_dated() -> None:
+def test_neither_audit_carries_an_exception() -> None:
+    """Every dependency group fails on any finding too, since 2026-11-16: the last two accepted
+    advisories were resolved rather than renewed (`test_the_two_resolved_advisories_stay_so`)."""
     command = _command("audit", "pip-audit every dependency group")
-    ignored = re.findall(r"--ignore-vuln (\S+)", command)
-    text = WORKFLOW.read_text(encoding="utf-8")
 
-    assert ignored == ["PYSEC-2026-2447", "PYSEC-2026-3046"]
-    for advisory in ignored:
-        assert f"#   {advisory}" in text, f"{advisory} has no reason beside it"
-    assert re.search(r"Review both by 20\d\d-\d\d-\d\d", text), "the exceptions have no review date"
+    assert "--ignore-vuln" not in command
+
+
+def test_the_two_resolved_advisories_stay_so() -> None:
+    """`ragas` at the release that fixes GHSA-95ww-475f-pr4f, and `diskcache` — GHSA-w8v5-vhqr-4h9v,
+    with no fixed release — excluded from resolution, so the lock has nothing it applies to."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    versions = {package["name"]: package["version"] for package in lock["package"]}
+
+    assert "diskcache" in project["tool"]["uv"]["exclude-dependencies"]
+    assert "diskcache" not in versions
+    assert tuple(int(part) for part in versions["ragas"].split(".")[:3]) >= (0, 4, 4)
 
 
 def test_build_cannot_run_without_the_audit() -> None:

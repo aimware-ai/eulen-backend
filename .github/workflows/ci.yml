@@ -614,23 +614,17 @@ jobs:
               --no-deps --disable-pip --strict -s osv
           done
 
-      # The two ignores below are the only accepted advisories, both without a published fix
-      # and both reachable only from development trees (neither package is in the deployed
-      # set above, which is what lets that run carry no ignores):
-      #   PYSEC-2026-2447  diskcache 5.6.3 — pickle RCE that needs write access to the cache
-      #                    directory; a transitive development dependency.
-      #   PYSEC-2026-3046  ragas 0.4.3 — SSRF in an evaluation-only metric module; ragas is
-      #                    held outside `eulen/` by tests/tools/test_evaluation.py.
-      # Any other finding, and any new advisory against a package already in the lock, fails
-      # this job. Review both by 2026-11-18, or as soon as either project ships a fixed
-      # release: an exception without a date is a decision nobody is asked to revisit.
+      # **No accepted advisories, in either run.** The last two were resolved on 2026-11-16:
+      # `ragas` moved to 0.4.4, which fixes PYSEC-2026-3046 and is now the floor in
+      # `pyproject.toml`, and `diskcache` (PYSEC-2026-2447, no fixed release) is excluded from
+      # resolution there because nothing Eulen runs imports it. So any finding fails this job,
+      # and an exception, if one is ever needed again, has to be added here with its reason and
+      # a review date.
       - name: pip-audit every dependency group
         run: |
           for requirements in "$RUNNER_TEMP"/audit-all-groups-*.txt; do
             uvx --from "pip-audit==2.10.1" pip-audit --requirement "$requirements" \
-              --no-deps --disable-pip --strict -s osv \
-              --ignore-vuln PYSEC-2026-2447 \
-              --ignore-vuln PYSEC-2026-3046
+              --no-deps --disable-pip --strict -s osv
           done
 
   type-check:

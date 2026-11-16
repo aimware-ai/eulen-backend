@@ -167,6 +167,13 @@ class DependencyRegistry:
         """Reduce this registry's own states to the aggregate readiness answer."""
         return aggregate(self._dependencies.values(), states)
 
+    def is_required(self, name: str) -> bool:
+        """Whether the dependency registered as `name` is one this process cannot serve
+        without — what tells a failing store (`down`) from a failing advisory service
+        (`degraded`) where the states are reported outside readiness (§23.2's
+        `system.health_snapshot`, `analytics.jobs.snapshot_health`)."""
+        return self._dependencies[name].required
+
     async def _evaluate_one(self, dependency: Dependency) -> DependencyState:
         if not dependency.is_configured():
             return DependencyState.NOT_CONFIGURED

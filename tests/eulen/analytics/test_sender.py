@@ -306,23 +306,25 @@ async def test_a_caller_supplied_event_id_makes_production_idempotent_too(
     part of nor fails the job on every attempt — and the row keeps the data it was first
     produced with.
     """
-    key = "health:2026-09-06T00:00:00+00:00"
+    key = "health:2026-09-06T00:00:00+00:00:postgres"
+    up = {"component": "postgres", "status": "ok", "detail": None}
+    down = {"component": "postgres", "status": "down", "detail": "its readiness probe failed"}
     async with database.session() as session:
         first = await Outbox(session).record(
-            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {"queue_waiting": 0}, event_id=key
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), up, event_id=key
         )
         assert first is not None, "the key is new, so this is its one production"
 
     async with database.session() as second:
         again = await Outbox(second).record(
-            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {"queue_waiting": 1}, event_id=key
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), down, event_id=key
         )
         assert again is None, "the key is already recorded; re-producing it produces nothing"
 
     async with database.session() as reread:
         rows = (await reread.execute(select(OutboundEvent))).scalars().all()
     assert [row.event_id for row in rows] == [key]
-    assert rows[0].payload["data"] == {"queue_waiting": 0}, "the existing row is untouched"
+    assert rows[0].payload["data"] == up, "the existing row is untouched"
 
 
 # ------------------------------------------------------- §23.2's response semantics ---

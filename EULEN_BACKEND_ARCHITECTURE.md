@@ -302,7 +302,7 @@ One Redis instance, encrypted in transit (Railway's private network, or TLS), se
 - The **cost ledger stream** (§25.2) — one row per **billed call**, carrying `purpose`, **`activity`** (§32.72), **`cost_kind`**, and then whichever measure that kind has: token counts and cached-token counts for a model call, a vendor, a billing unit and a unit count for a vendor call. Real dollar cost on both, which is what keeps "how much did activity X cost" one question with one answer.
 - The **memory event log** (§11.6) — fact created/edited/superseded/deleted, timestamped.
 - **Retrieval telemetry** (§10.11) — per-turn source states, latencies, result counts.
-- **Usage rollups** feeding §23's `usage.window_summary` events and §17's Dashboard widgets.
+- **Usage rollups** feeding §17's Dashboard widgets. (§23's `usage.window_summary` is summed from the ledger itself, one settled period at a time, §32.114.)
 
 Tinybird is never queried on a user-facing path with a hard latency budget; Dashboard widgets read pre-materialised rollups with a documented staleness bound (§17.1). **[ARCHITECTURE — §32.23]**
 
@@ -2417,6 +2417,8 @@ v1 event vocabulary Eulen emits:
 | `system.health_snapshot` | Periodic platform health telemetry |
 | `institution.license_activated` | An institutional license becomes active |
 
+**Every event is in the contract's own shape, one entity per event.** The two periodic ones are filled this way **[DECIDED — founder, 2026-11-16, §32.114]**: `usage.window_summary` is one event per student and window (`5h`, `5d`) for each settled period of that window's length in which the student was charged — `credits_used` what their windows were charged in it, `credits_limit` the window's capacity, `overage_credits_used` the purchased credits charged in it — so the sums Track A takes across summaries are real totals. `system.health_snapshot` is one event per component every fifteen minutes: the dependencies readiness probes (`postgres`, `redis`, `object_storage` — `ok` or `down`; `inference` — `ok` or `degraded`) and the four thresholded monitored signals (`citation_verification`, `hold_overruns`, `absorbed_cost`, `retrieval` — `ok` or `degraded`). A disposable-domain signup is `abuse.flag_raised` with `signal: email_verification_failed` and `detail: disposable_domain`.
+
 **Revenue and billing are deliberately not in this vocabulary** — financial reporting is Stripe's feed, received by Track A directly. Eulen must never emit an event that competes with Stripe as the source of truth for money. **[DECIDED — contract §4]**
 
 Response semantics Eulen's sender must honour: `200` accept (do not retry), `400` sender-side bug (retrying the same body fails identically), `429` back off, `503` Track A has no secret configured yet (retry later).
@@ -4000,10 +4002,6 @@ No other document required an edit, and none was made to one.
 
 **Governs.** §18.7, §18.8, §19.3, §19.6, §23.2, `eulen/accounts/credits.py`, `eulen/accounts/ledger.py`, `eulen/accounts/movements.py`, `eulen/billing/stripe_gateway.py`, `eulen/billing/seats.py`, `eulen/billing/admin.py`, `docs/integration-eulen.md`.
 
----
-
-*End of document.*
-
 ### 32.112 Skills are Eulen's own library, chosen by the student and by the model
 **Decision** (founder, 2026-11-12). Every skill is written, owned and maintained by Eulen and declared in code (`eulen/services/skills.py`); no student creates, edits, publishes, adopts or deletes one, and every plan has every skill. The launch library is six citation styles in one category (APA 7, MLA 9, Chicago Notes & Bibliography, Turabian, IEEE, Harvard); other categories are deferred. Skills apply to chat answers, Deep Research reports, Council, Writer drafting, flashcards and scheduled tasks, and never to titles, conversation summaries, memory or the weekly recap. Both the student and the model choose skills: the student per message, from menus, slash commands or intent matching before sending, carried by an edit or a regenerated answer; the model on the router's classification in chat, on the plan in Deep Research and mid-run through `load_skill`, and on one `skill_selection` call elsewhere when a category is free. At most one skill per category is active from every source; the student's choice holds its category, and a mid-run load never displaces an active skill. Skills influence how Eulen writes and never what it may do (§15.2).
 **Supersedes.** §15.1's three provenance tiers and the per-plan ladder (and the concept document's best-judgment matrix row for skills); §32.51's catalog and two-stage disclosure; §32.52's review surface and `SKILL_REVIEW_API_SECRET`; §15.5's dormancy of skills; the Dashboard's suggested-skill widget, which offered community skills; and the `skill_id` columns, now `skills text[]`. Two enum labels are renamed rather than re-added: `model_purpose.skill_suggestion` is `skill_selection`, and `card_set_creator.skill` is `generated`, because generation is not a skill and a set can now follow one.
@@ -4024,3 +4022,18 @@ No other document required an edit, and none was made to one.
 **[DECIDED — 2026-11-15] A `budget` event ends every generation's stream.** It is emitted after the turn has settled and immediately before its terminal event — `done`, `stopped` or `error`, a dispatch failure and a reattachment after the buffer expired included — and carries exactly `GET /v1/usage`'s body (`usage_snapshot` in `eulen/accounts/capabilities.py`). In a shared thread only the turn's author receives it. A budget that cannot be read is left out rather than holding back the end.
 
 **Governs.** §17.4, §18.8, `eulen/analytics/jobs.py`, `eulen/chat/turn.py`, `eulen/chat/conductor.py`, `eulen/chat/streaming.py`, `eulen/accounts/capabilities.py`.
+
+### 32.114 The Track A feed's last three deviations, in the contract's shapes
+**Decision** (founder, 2026-11-16). Eulen sends `usage.window_summary`, `system.health_snapshot` and the disposable-domain `abuse.flag_raised` exactly as the pinned contract (`docs/integration-eulen.md` §4) publishes them, ending the three deviations its provenance record had held "pending Track A's word" since 2026-10-16 (§23.2).
+
+- **`usage.window_summary` is one event per student, window and settled period.** Track A's receiver sums `credits_used` and `overage_credits_used` across every summary of a window, and per day (`aimware/reporting/eulen_aggregation.py`), so each summary covers its own period: the window's length, aligned on the epoch, summarised once every hold that could charge in it has closed (the hold lease and fifteen minutes). `credits_used` is the student's own ledger lines on settled actions in the general pool's windows within the period; `overage_credits_used` the same for purchased credits, from either pool; `credits_limit` the window's capacity on the student's plan. A student charged nothing in a period gets no summary: at Track A's default throttle (300 a minute) one per student per period would outrun a large roster, and it would change no figure Track A reports but the count. The event is no longer one batched object an hour.
+- **`system.health_snapshot` is one event per component, every fifteen minutes.** The dependencies `/health/ready` probes, by their readiness names, probed by the worker over its own clients: a required store that fails is `down`, the advisory model provider `degraded`; and the four §25.3 signals with a threshold (`citation_verification`, `hold_overruns`, `absorbed_cost`, `retrieval`), `degraded` exactly where `breaches` alerts. A component nothing measured or configured sends nothing, rather than `ok`. The other three signals have no threshold, so nothing decides when they are degraded, and they stay in the log alone.
+- **A disposable-domain signup is `email_verification_failed`**, the contract's value for a failed check on the address, with `detail: "disposable_domain"` so the cause is kept. It was `disposable_email`, outside the four values.
+
+**Retry safety.** Each summary's id names its student, window and period, and each health event's its window and component, so neither is produced twice. The usage rollup's batched event had also been what kept a retried pass from streaming its Tinybird rows twice; that guard is now a marker per dispatched pass, kept in the cache keyspace under the due row's id (`_first_run`), and the stream is appended last.
+
+**Governs.** §23.2, §25.3, `eulen/analytics/jobs.py`, `eulen/analytics/metrics.py`, `eulen/security/abuse.py`, `eulen/accounts/service.py`, `eulen/worker.py`, `docs/integration-eulen.provenance.md`.
+
+---
+
+*End of document.*

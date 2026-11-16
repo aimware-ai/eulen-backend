@@ -53,11 +53,9 @@ from eulen.services.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 
-RECORD_ACTIVITY: Final = "record_activity"
 GENERATE_WEEKLY_RECAPS: Final = "generate_weekly_recaps"
-"""The two job names, each the same string in the ARQ registry, the `due_work.kind`
-column the dispatcher enqueues by, and — for the sweep — the `reference` that makes its
-recurring row unique."""
+"""The sweep's job name: the same string in the ARQ registry, the `due_work.kind` column the
+dispatcher enqueues by, and the `reference` that makes its recurring row unique."""
 
 CONTEXT_RETENTION: Final = "retention"
 """Key under which the worker parks the collaborators these jobs need."""
@@ -641,7 +639,6 @@ __all__ = [
     "RECAP_HORIZON",
     "RECAP_PAGE_BUDGET",
     "RECAP_PASSES",
-    "RECORD_ACTIVITY",
     "RETRY_PASS_DELAY",
     "RecapPage",
     "RetentionJobs",

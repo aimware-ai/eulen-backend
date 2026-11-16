@@ -47,6 +47,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any, Final
 
 from sqlalchemy import Float, case, cast, func, select
@@ -107,6 +108,34 @@ ERROR_STATE_CEILING: Final = 0.10
 a source failing quietly — the specific thing the capability-state distribution is
 monitored for.
 """
+
+
+class HealthStatus(StrEnum):
+    """`system.health_snapshot`'s `status`, in the contract's three values (§23.2)."""
+
+    OK = "ok"
+    DEGRADED = "degraded"
+    DOWN = "down"
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentHealth:
+    """One component's state, as one `system.health_snapshot` event carries it (§23.2)."""
+
+    component: str
+    status: HealthStatus
+    detail: str | None
+
+    def as_data(self) -> dict[str, Any]:
+        """The event's `data`: exactly the published shape, `{component, status, detail}`."""
+        return {"component": self.component, "status": self.status.value, "detail": self.detail}
+
+
+CITATION_COMPONENT: Final = "citation_verification"
+OVERRUN_COMPONENT: Final = "hold_overruns"
+ABSORBED_COMPONENT: Final = "absorbed_cost"
+RETRIEVAL_COMPONENT: Final = "retrieval"
+"""The names the four thresholded signals are reported to Track A under (`Snapshot.components`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,8 +212,77 @@ class Snapshot:
             found.append(f"retrieval_error_state_share {errors / total:.4f}")
         return tuple(found)
 
+    def components(self) -> tuple[ComponentHealth, ...]:
+        """The four thresholded signals as §23.2's components: `degraded` where `breaches`
+        alerts on one, `ok` where it does not.
+
+        The same comparisons, on the same numbers, so Aimware's own alerting and Track A's
+        report cannot disagree about one window. **A signal measured over nothing is left out**
+        rather than reported `ok`: a window with no citations has no failure rate, and "ok"
+        would be a claim about something that did not happen — the rule this module holds for
+        every metric. The three signals without a threshold are not components, for the same
+        reason: nothing decides when they are degraded.
+        """
+        found: list[ComponentHealth] = []
+        citation = self.citation_failures.value
+        if citation is not None:
+            languages = {
+                language: rate.value
+                for language, rate in sorted(self.citation_failures_by_language.items())
+                if rate.value is not None
+            }
+            breached = citation > CITATION_FAILURE_CEILING or any(
+                value > CITATION_FAILURE_CEILING for value in languages.values()
+            )
+            split = ", ".join(f"{language} {value:.4f}" for language, value in languages.items())
+            found.append(
+                ComponentHealth(
+                    CITATION_COMPONENT,
+                    HealthStatus.DEGRADED if breached else HealthStatus.OK,
+                    f"{citation:.4f} of {self.citation_failures.denominator} citations failed "
+                    f"verification{f' ({split})' if split else ''}; "
+                    f"alerts above {CITATION_FAILURE_CEILING}",
+                )
+            )
+        overruns = self.hold_overruns.value
+        if overruns is not None:
+            found.append(
+                ComponentHealth(
+                    OVERRUN_COMPONENT,
+                    HealthStatus.DEGRADED if overruns > OVERRUN_CEILING else HealthStatus.OK,
+                    f"{overruns:.4f} of {self.hold_overruns.denominator} settled actions "
+                    f"overran their hold; alerts above {OVERRUN_CEILING}",
+                )
+            )
+        if self.absorbed_share is not None:
+            found.append(
+                ComponentHealth(
+                    ABSORBED_COMPONENT,
+                    (
+                        HealthStatus.DEGRADED
+                        if self.absorbed_share > ABSORBED_CEILING
+                        else HealthStatus.OK
+                    ),
+                    f"{self.absorbed_share:.4f} of model and vendor cost was absorbed; "
+                    f"alerts above {ABSORBED_CEILING}",
+                )
+            )
+        errors = self.capability_states.get("error", 0)
+        total = sum(self.capability_states.values())
+        if total:
+            share = errors / total
+            found.append(
+                ComponentHealth(
+                    RETRIEVAL_COMPONENT,
+                    HealthStatus.DEGRADED if share > ERROR_STATE_CEILING else HealthStatus.OK,
+                    f"{share:.4f} of {total} source consultations ended in error; "
+                    f"alerts above {ERROR_STATE_CEILING}",
+                )
+            )
+        return tuple(found)
+
     def as_json(self) -> dict[str, Any]:
-        """The snapshot as §23.2's `system.health_snapshot` data, and as a log payload."""
+        """The snapshot as the log payload `report` writes, every metric at once."""
         return {
             "at": self.at.isoformat(),
             "window_seconds": self.window_seconds,
@@ -451,10 +549,16 @@ def report(snapshot: Snapshot) -> tuple[str, ...]:
 
 __all__ = [
     "ABSORBED_CEILING",
+    "ABSORBED_COMPONENT",
+    "CITATION_COMPONENT",
     "CITATION_FAILURE_CEILING",
     "DEFAULT_WINDOW",
     "ERROR_STATE_CEILING",
     "OVERRUN_CEILING",
+    "OVERRUN_COMPONENT",
+    "RETRIEVAL_COMPONENT",
+    "ComponentHealth",
+    "HealthStatus",
     "Rate",
     "Snapshot",
     "collect",

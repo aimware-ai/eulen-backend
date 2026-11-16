@@ -59,8 +59,8 @@ updates:
       # unresolvable proposal.
       - dependency-name: python-dateutil
         versions: [">=3"]
-      # `ragas` 0.4.3 imports `langchain_community.chat_models.vertexai`, which 0.4.0
-      # removed (`pyproject.toml`'s `dev` group says why the cap is there).
+      # `ragas` 0.4.4, like 0.4.3, imports `langchain_community.chat_models.vertexai`, which
+      # 0.4.0 removed (`pyproject.toml`'s `dev` group says why the cap is there).
       - dependency-name: langchain-community
         versions: [">=0.4"]
       # 2.x drops `#` concatenation and the undefined-macro refusal the BibTeX import

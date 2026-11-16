@@ -194,12 +194,12 @@ class RetrievalTelemetry:
 
 @dataclass(frozen=True, slots=True)
 class UsageRollup:
-    """One student's window state at a moment (§4.5, §18.1, §23.2).
+    """One student's window state at a moment (§4.5, §18.1).
 
-    Feeds two things and no others: §17's Dashboard aggregates and §23.2's
-    `usage.window_summary` event. It carries **remaining and capacity, never a name, an
-    email or a plan price** — Track A receives usage and health, and revenue is
-    deliberately not in its vocabulary (§23.2).
+    Feeds §17's Dashboard aggregates and nothing else; §23.2's `usage.window_summary` is
+    summed from the ledger, one settled period at a time (`analytics.jobs._summarise_period`).
+    It carries **remaining and capacity, never a name, an email or a plan price** — the same
+    rule Track A's vocabulary holds, where revenue is deliberately absent (§23.2).
     """
 
     occurred_at: datetime

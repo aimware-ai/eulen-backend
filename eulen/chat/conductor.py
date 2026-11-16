@@ -100,9 +100,6 @@ RUN_TURN: Final = "run_turn"
 SWEEP_STALLED_TURNS: Final = "sweep_stalled_turns"
 """The scheduled sweep that closes turns whose worker went silent (§7.9)."""
 
-POST_TURN_JOBS: Final = ("extract_memory", "generate_title", "record_activity")
-"""What follows an answer (§11.3, §17.2, §18.3), in the order it is dispatched."""
-
 SWEEP_INTERVAL: Final = timedelta(minutes=1)
 CONTROL_POLL_SECONDS: Final = 0.25
 """How often a running turn looks for a Stop — the most a student waits for one to land."""
@@ -1511,7 +1508,6 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
 
 __all__ = [
     "ACCESS_ENDED",
-    "POST_TURN_JOBS",
     "RUN_TURN",
     "SWEEP_STALLED_TURNS",
     "WITHDRAWN_BY_AUTHOR",

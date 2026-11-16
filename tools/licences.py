@@ -276,11 +276,11 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="ragas",
-        version="0.4.3",
+        version="0.4.4",
         licence="Apache-2.0",
         evidence=(
-            "0.4.3 carries its LICENSE as the License field: the Apache License, Version 2.0, "
-            "January 2004 (read 2026-10-18)"
+            "0.4.4 carries its LICENSE as the License field: the Apache License, Version 2.0, "
+            "January 2004 (read 2026-11-16)"
         ),
     ),
     Verified(

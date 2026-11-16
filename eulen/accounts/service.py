@@ -52,6 +52,7 @@ from eulen.accounts.models import (
 )
 from eulen.accounts.reference import ReferenceResolver, display_name
 from eulen.security.abuse import (
+    DISPOSABLE_DOMAIN,
     AbuseSignal,
     DeviceSignalRepository,
     RequestFingerprint,
@@ -207,10 +208,12 @@ async def create_account(
             EventType.ABUSE_FLAG_RAISED,
             now,
             {
-                "signal": AbuseSignal.DISPOSABLE_EMAIL.value,
+                # The published `abuse.flag_raised` shape. The contract's four signals have
+                # no disposable-domain value, so it is the email-verification one, with the
+                # cause as its detail (`AbuseSignal.EMAIL_VERIFICATION_FAILED`).
+                "signal": AbuseSignal.EMAIL_VERIFICATION_FAILED.value,
                 "user_id": str(user.id),
-                # The published `abuse.flag_raised` shape; this signal carries no detail.
-                "detail": None,
+                "detail": DISPOSABLE_DOMAIN,
             },
         )
 

@@ -294,7 +294,7 @@ async def test_a_disposable_hit_and_a_correlated_device_are_separate_signals(
         payload["data"]["signal"] for payload in await _events(session, EventType.ABUSE_FLAG_RAISED)
     ]
     assert sorted(signals) == sorted(
-        [AbuseSignal.DISPOSABLE_EMAIL.value, AbuseSignal.DEVICE_FINGERPRINT_REUSE.value]
+        [AbuseSignal.EMAIL_VERIFICATION_FAILED.value, AbuseSignal.DEVICE_FINGERPRINT_REUSE.value]
     )
 
 
@@ -319,8 +319,10 @@ async def test_a_disposable_address_is_a_signal_and_never_a_rejection(
 
     assert response.status_code == 200
     payloads = await _events(session, EventType.ABUSE_FLAG_RAISED)
-    assert [payload["data"]["signal"] for payload in payloads] == [
-        AbuseSignal.DISPOSABLE_EMAIL.value
+    # Track A's contract names four signals and no disposable one, so the hit is reported as
+    # the email check it is, with its cause as the detail (§23.2).
+    assert [(payload["data"]["signal"], payload["data"]["detail"]) for payload in payloads] == [
+        ("email_verification_failed", "disposable_domain")
     ]
 
 

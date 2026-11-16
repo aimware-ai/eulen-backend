@@ -20,7 +20,6 @@ from eulen.knowledge.ingestion.registry import (
     ACCEPTED_TYPES,
     AUDIO_MAX_BYTES,
     DOCUMENT_MAX_BYTES,
-    HEAD_BYTES,
     AcceptedType,
     IngestionRoute,
     Mitigation,
@@ -144,21 +143,6 @@ def test_python_and_notebook_are_different_rows() -> None:
     assert ".py" in source.extensions
     assert ".ipynb" in notebook.extensions
     assert Mitigation.NOTEBOOK_OUTPUTS_STRIPPED not in source.mitigations
-
-
-def test_head_bytes_covers_every_declared_signature() -> None:
-    """Derived from the registry, so a deeper signature cannot read past the buffer.
-
-    The failure this prevents is silent: a row whose marker sits at byte 20 against a 16-byte
-    head would simply never match, and its type would be reported as unrecognised.
-    """
-    deepest = max(
-        signature.offset + len(signature.prefix)
-        for entry in ACCEPTED_TYPES
-        for signature in entry.signatures
-    )
-
-    assert deepest <= HEAD_BYTES
 
 
 def test_routes_covers_every_route_the_enum_names() -> None:

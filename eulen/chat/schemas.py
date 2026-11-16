@@ -34,6 +34,7 @@ from pydantic import (
 )
 
 from eulen.chat import titles
+from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.models import (
     GenerationStatus,
     MessageRole,
@@ -414,7 +415,9 @@ class TurnRequest(BaseModel):
     scope: ScopeRequest | None = None
     """§10.6's per-turn scope, or null for automatic."""
 
-    attachment_ids: tuple[uuid.UUID, ...] = Field(default=(), max_length=10)
+    attachment_ids: tuple[uuid.UUID, ...] = Field(
+        default=(), max_length=MAXIMUM_ATTACHMENTS_PER_MESSAGE
+    )
     """The files this message carries (§7.6, §7.7): attachments the student uploaded and named
     here. The turn waits for any still being read, reads each file's extracted text beside the
     message, and keeps them on the thread — an edit or a regenerated answer carries the same

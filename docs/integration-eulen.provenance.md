@@ -50,14 +50,18 @@ this revision on 2026-10-16, not assumed:
   `user.registered` carries `role`, `university` and `major` (null at registration, where
   nothing is set yet); `user.plan_changed` carries `previous_plan`/`new_plan`;
   `institution.license_activated` carries `seats`; `abuse.flag_raised` carries `detail`.
-- **Held, pending Track A's word.** `usage.window_summary` is emitted batched
-  (`{window, accounts: [...]}`) rather than one event per student; `system.health_snapshot`
-  carries §25.3's seven-metric snapshot rather than one `{component, status, detail}` per
-  component; and `signal` may be `disposable_email`, a value not in §4's four-value enum —
-  `eulen/security/abuse.py` records that same reconciliation as deferred to the sender
-  (Phase 12), which has shipped. Correcting these means redesigning what Eulen emits
-  (cadence, cardinality, a component vocabulary), so they are surfaced rather than
-  resolved here.
+- **Corrected to the published shapes on 2026-11-16** (founder decisions,
+  `EULEN_BACKEND_ARCHITECTURE.md` §32.114), the three held here until then, after reading
+  Track A's receiver (`aimware/reporting/eulen_aggregation.py` at `e8972b5`), which sums
+  `credits_used` across every summary and keeps each component's latest status.
+  `usage.window_summary` is one `{user_id, window, credits_used, credits_limit,
+  overage_credits_used}` event per student and window for each settled period of that
+  window's length in which the student was charged, so those sums are real totals — it was
+  one batched `{window, accounts: [...]}` event an hour. `system.health_snapshot` is one
+  `{component, status, detail}` event per component — the dependencies readiness probes and
+  the four thresholded monitored signals — where it was §25.3's seven-metric snapshot. And a
+  disposable-domain signup's `signal` is `email_verification_failed`, with
+  `detail: "disposable_domain"`, where it was `disposable_email`, outside §4's four values.
 
 **Verify the copy** — it must hash to the amended blob above:
 

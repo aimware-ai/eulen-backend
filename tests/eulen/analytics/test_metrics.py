@@ -442,13 +442,9 @@ def test_a_healthy_snapshot_is_logged_without_alerting(
     assert [record.levelno for record in caplog.records] == [logging.INFO]
 
 
-def test_the_snapshot_serialises_to_the_health_event_payload() -> None:
-    """§23.2's `system.health_snapshot` carries exactly what §25.3 monitors.
-
-    One measurement seen from inside and from outside — computing them separately would
-    let Aimware's own alerting and Track A's reporting disagree about the same fifteen
-    minutes.
-    """
+def test_the_snapshot_serialises_every_metric_into_its_log_payload() -> None:
+    """The record `report` writes carries all seven of §25.3's metrics at once, so the line
+    that alerts is the line that explains."""
     snapshot = metrics.Snapshot(
         at=datetime.now(UTC),
         window_seconds=900,
@@ -473,3 +469,107 @@ def test_the_snapshot_serialises_to_the_health_event_payload() -> None:
     assert payload["absorbed_cost_share"] == "0.0123"
     assert payload["hold_overrun_rate"]["denominator"] == 3
     assert payload["citation_verification_failures"]["value"] is None
+
+
+# ------------------------------------------ §23.2's components, from the same thresholds ---
+
+
+def snapshot_of(
+    *,
+    citations: metrics.Rate,
+    by_language: dict[str, metrics.Rate] | None = None,
+    overruns: metrics.Rate,
+    absorbed: Decimal | None,
+    states: dict[str, int],
+) -> metrics.Snapshot:
+    """A snapshot with the four thresholded signals set and the other three left empty."""
+    return metrics.Snapshot(
+        at=datetime.now(UTC),
+        window_seconds=86_400,
+        citation_failures=citations,
+        citation_failures_by_language=by_language or {},
+        hold_overruns=overruns,
+        absorbed_share=absorbed,
+        settlements=overruns.denominator,
+        cached_input_ratio=metrics.Rate(numerator=0, denominator=0),
+        capability_states=states,
+        queue_waiting=0,
+        queue_in_flight=0,
+        ocr_routing=metrics.Rate(numerator=0, denominator=0),
+        mean_parse_confidence=None,
+    )
+
+
+def test_each_thresholded_signal_is_degraded_exactly_where_it_alerts() -> None:
+    """One measurement seen from inside and from outside: Track A is told `degraded` for the
+    signals `breaches` alerts on and `ok` for the rest, so the two cannot disagree about the
+    same fifteen minutes."""
+    snapshot = snapshot_of(
+        citations=metrics.Rate(numerator=10, denominator=20),
+        overruns=metrics.Rate(numerator=4, denominator=100),
+        absorbed=Decimal("0.0300"),
+        states={"ok": 95, "error": 5},
+    )
+
+    components = snapshot.components()
+
+    assert [(c.component, c.status) for c in components] == [
+        (metrics.CITATION_COMPONENT, metrics.HealthStatus.DEGRADED),
+        (metrics.OVERRUN_COMPONENT, metrics.HealthStatus.OK),
+        (metrics.ABSORBED_COMPONENT, metrics.HealthStatus.DEGRADED),
+        (metrics.RETRIEVAL_COMPONENT, metrics.HealthStatus.OK),
+    ]
+    alerted = {breach.split(" ")[0] for breach in snapshot.breaches()}
+    assert alerted == {"citation_verification_failure_rate", "absorbed_cost_share"}
+
+
+def test_one_language_over_its_ceiling_degrades_citation_verification() -> None:
+    """§22.1's reason for the split: an Arabic regression the English numbers average away is
+    still a regression, and it is reported as one."""
+    snapshot = snapshot_of(
+        citations=metrics.Rate(numerator=4, denominator=120),
+        by_language={
+            "ar": metrics.Rate(numerator=3, denominator=20),
+            "en": metrics.Rate(numerator=1, denominator=100),
+        },
+        overruns=metrics.Rate(numerator=0, denominator=0),
+        absorbed=None,
+        states={},
+    )
+
+    [citation] = snapshot.components()
+
+    assert citation.status is metrics.HealthStatus.DEGRADED
+    assert citation.detail == (
+        "0.0333 of 120 citations failed verification (ar 0.1500, en 0.0100); alerts above 0.05"
+    )
+
+
+def test_a_signal_measured_over_nothing_is_not_reported() -> None:
+    """A window with nothing to measure has no rate, and `ok` would be a claim about traffic
+    that never happened."""
+    snapshot = snapshot_of(
+        citations=metrics.Rate(numerator=0, denominator=0),
+        overruns=metrics.Rate(numerator=0, denominator=0),
+        absorbed=None,
+        states={},
+    )
+
+    assert snapshot.components() == ()
+
+
+def test_a_component_is_exactly_the_published_shape() -> None:
+    """§23.2's `system.health_snapshot` data is `{component, status, detail}` and nothing else,
+    with `status` one of the contract's three values."""
+    snapshot = snapshot_of(
+        citations=metrics.Rate(numerator=0, denominator=10),
+        overruns=metrics.Rate(numerator=1, denominator=10),
+        absorbed=Decimal("0.0100"),
+        states={"ok": 10},
+    )
+
+    for component in snapshot.components():
+        data = component.as_data()
+        assert set(data) == {"component", "status", "detail"}
+        assert data["status"] in {"ok", "degraded", "down"}
+        assert isinstance(data["detail"], str)

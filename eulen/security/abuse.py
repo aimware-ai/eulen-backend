@@ -108,15 +108,20 @@ class AbuseSignal(StrEnum):
     DEVICE_FINGERPRINT_REUSE = "device_fingerprint_reuse"
     """§6.3: a correlation threshold escalated to a soft block."""
 
-    DISPOSABLE_EMAIL = "disposable_email"
+    EMAIL_VERIFICATION_FAILED = "email_verification_failed"
     """§5.1: the address's domain is on the maintained disposable list.
 
-    §5.1 requires this to be an abuse signal and names no value for it, unlike the two
-    above which §6.1 and §6.3 name verbatim. The value is therefore Eulen's, and Phase
-    12 reconciles it against Track A's published contract when the sender is built —
-    which is the right time, because the contract is Track A's to publish and this
-    backend implements it as published rather than negotiating it (§23.2).
+    §5.1 requires this to be an abuse signal and names no value for it. Track A's contract
+    names four and no other (§23.2), and a disposable address is an email that failed the
+    signup's check on it, so it is reported as the contract's `email_verification_failed`
+    (founder, 2026-11-16) — with `DISPOSABLE_DOMAIN` as the event's `detail`, so the reason is
+    not lost. It was `disposable_email`, a value outside the contract, until then.
     """
+
+
+DISPOSABLE_DOMAIN: Final = "disposable_domain"
+"""The `detail` an `email_verification_failed` signal carries when the cause was §5.1's
+disposable-domain list — the only cause Eulen raises it for."""
 
 
 class EscalationRung(StrEnum):

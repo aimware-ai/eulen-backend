@@ -544,7 +544,12 @@ dev = [
     # *application*: the exclusion is about what Eulen's request path is built on, and
     # nothing here is importable from `eulen/`. `tests/tools/test_evaluation.py`
     # holds that boundary against the source tree.
-    "ragas>=0.4",
+    #
+    # **0.4.4 is a security floor** (GHSA-95ww-475f-pr4f, CVE-2026-6587): through 0.4.3 the
+    # multi-modal faithfulness metric fetched any URL and read any local path a retrieved
+    # context named. 0.4.4 refuses non-public targets and confines local reads to an opted-in
+    # directory (`metrics/collections/multi_modal_faithfulness/util.py`, read 2026-11-16).
+    "ragas>=0.4.4",
     # `ragas` 0.4's `llms/base.py` imports `langchain_community.chat_models.vertexai`,
     # which `langchain-community` **removed in 0.4.0**. The lockfile resolved to 0.4.2, so
     # `uv sync --frozen` produces an environment where `import ragas` raises
@@ -660,6 +665,14 @@ constraint-dependencies = [
     "opencv-python-headless==4.10.0.84",
     "opencv-contrib-python==4.10.0.84",
 ]
+# **`diskcache` is never installed** (GHSA-w8v5-vhqr-4h9v, CVE-2025-69872: through 5.6.3, the
+# latest release, it unpickles whatever is in its cache directory, so write access to that
+# directory is code execution). Its only requester is `ragas`, which imports it solely inside
+# `ragas.cache.DiskCacheBackend` and raises its own install hint where it is missing; §10.13's
+# judge (`tools/evaluation/tier2.py`) builds its metrics with no cache, so nothing Eulen runs
+# reaches it. Excluded rather than accepted, so the advisory has nothing to apply to — and a
+# release that ever imported it eagerly would fail `tests/tools/test_evaluation.py` at once.
+exclude-dependencies = ["diskcache"]
 # **No `exclude-newer` dependency cooldown, deliberately** (decided 2026-10-28). A cooldown is
 # an established supply-chain control, and uv supports it as a relative value since 0.9.17
 # (CI pins 0.11.21; verified). But it gates every resolution, security fixes included: re-locking
@@ -1406,6 +1419,8 @@ ignore_imports = [
     "eulen.memory.** -> eulen.observability",
     "eulen.data -> eulen.observability.health",
     "eulen.inference.** -> eulen.observability.health",
+    # §23.2's `system.health_snapshot` reports the same dependency states readiness does.
+    "eulen.analytics.** -> eulen.observability.health",
     "eulen.analytics.** -> eulen.observability.redaction",
     "eulen.knowledge.** -> eulen.observability.redaction",
 ]

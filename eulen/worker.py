@@ -99,6 +99,7 @@ from eulen.chat.jobs import (
 )
 from eulen.chat.runtime import ChatRuntime, build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
+from eulen.data import register_dependencies
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import (
@@ -106,7 +107,7 @@ from eulen.data.redis import (
     RedisConnection,
     RedisNotConfiguredError,
 )
-from eulen.inference.runtime import build_inference_runtime
+from eulen.inference.runtime import build_inference_runtime, register_inference_dependency
 from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
@@ -129,6 +130,7 @@ from eulen.knowledge.jobs import (
 )
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
+from eulen.observability.health import DependencyRegistry
 from eulen.registry import MANIFESTS
 from eulen.retention.jobs import (
     CONTEXT_RETENTION,
@@ -551,7 +553,8 @@ READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
 )
 """The scheduled jobs the dispatcher's injected arguments reach directly (`dispatched`).
 
-`run_scheduled_task` reads the row id. `roll_usage_windows` and `generate_weekly_recaps`
+`run_scheduled_task` reads the row id, and so does `roll_usage_windows`, as the name of the
+pass its stream marker is kept under. `roll_usage_windows` and `generate_weekly_recaps`
 read the row's reference, whose successor carries the cursor between their pages, and
 `reconcile_cost_ledger` reads it for the day a retry row was scheduled for — the recurring
 row names no day, and a retry must reconcile the day it exists for, not whichever day is
@@ -924,6 +927,14 @@ async def on_startup(
     # (`chat/agent_reads.py`).
     register_agent_reads(AgentQueries())
     if ANALYTICS.name in served:
+        # §23.2's health snapshot reports what readiness probes (§25.5), so it is handed the same
+        # four dependencies, registered over this process's own clients — the objects its jobs
+        # actually use — rather than the API's global registry, which this process never fills.
+        dependencies = DependencyRegistry()
+        register_dependencies(
+            settings, ctx[CONTEXT_DATABASE], redis, storage, registry=dependencies
+        )
+        register_inference_dependency(inference, registry=dependencies)
         ctx[CONTEXT_ANALYTICS] = AnalyticsJobs(
             database=ctx[CONTEXT_DATABASE],
             storage=storage,
@@ -935,6 +946,8 @@ async def on_startup(
             ),
             credits=metering,
             account_rows=ACCOUNT_ROWS,
+            redis=redis,
+            dependencies=dependencies,
             admission=inference.metered.admission,
             # §18.8's disclosure ahead of the block reaches a student from the same pass that
             # reports their windows to Track A — two passes an hour apart could disagree, and
