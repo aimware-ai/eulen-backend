@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from pydantic import ValidationError
 
@@ -9,12 +11,15 @@ from config import Environment, load_settings
 from eulen.accounts.entitlements import (
     MATRIX,
     ReasoningCeiling,
+    entitlements_for,
+    permits,
     permits_reasoning,
+    permitted_level,
     permitted_levels,
 )
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
-from eulen.accounts.subscriptions import Tier
+from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.inference.reasoning import (
     NONE,
     UNREASONED_PURPOSES,
@@ -153,6 +158,65 @@ def test_the_default_level_is_within_every_tiers_ceiling() -> None:
 def test_a_single_level_model_leaves_idle_that_level() -> None:
     single = ReasoningLevels(levels=("high",), default="high", internal="high")
     assert permitted_levels(MATRIX[Tier.IDLE], single) == ("high",)
+
+
+# ------------------------------------------- the level a stored preference runs at ---
+
+
+@pytest.mark.parametrize("tier", list(Tier))
+def test_a_stored_level_the_plan_permits_runs_as_chosen(tier: Tier) -> None:
+    for level in permitted_levels(MATRIX[tier], LEVELS):
+        assert permitted_level(MATRIX[tier], level, LEVELS) == level, (tier, level)
+
+
+def test_a_stored_level_above_the_plan_runs_at_the_plans_highest() -> None:
+    """The nearest level the student may select to the one they chose, never the one itself."""
+    assert permitted_level(MATRIX[Tier.IDLE], "max", LEVELS) == "high"
+
+
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO, Tier.MAX])
+def test_a_paused_plans_stored_top_level_runs_at_idles_ceiling(tier: Tier) -> None:
+    """§32.58: dormancy is computed from the plan row, so the level follows the pause and the
+    resume with no write to the stored preference."""
+    paused = entitlements_for(
+        Subscription(user_id=uuid.uuid4(), tier=tier, status=SubscriptionStatus.PAUSED)
+    )
+    active = entitlements_for(
+        Subscription(user_id=uuid.uuid4(), tier=tier, status=SubscriptionStatus.ACTIVE)
+    )
+
+    assert permitted_level(paused, "max", LEVELS) == "high"
+    assert permitted_level(active, "max", LEVELS) == "max"
+
+
+def test_no_choice_and_a_retired_level_read_as_the_default() -> None:
+    for tier in Tier:
+        assert permitted_level(MATRIX[tier], None, LEVELS) == LEVELS.default
+        assert permitted_level(MATRIX[tier], "medium", LEVELS) == LEVELS.default
+
+
+def test_a_configured_default_above_the_plan_is_held_to_it_as_well() -> None:
+    """The default is a starting point, not an entitlement: a deployment whose default is its top
+    level still never sends that level for a plan that does not include it."""
+    top_default = ReasoningLevels(levels=("low", "high", "max"), default="max", internal="low")
+
+    assert permitted_level(MATRIX[Tier.IDLE], None, top_default) == "high"
+    assert permitted_level(MATRIX[Tier.MAX], None, top_default) == "max"
+
+
+def test_only_plans_with_the_full_range_run_deep_research_or_council() -> None:
+    """Why only the chat turn holds a stored level to the plan.
+
+    Deep Research and Council resolve their dials without the cap (`agent.deep_research`,
+    `agent.council`), which is sound only while every plan that may run them has the full range:
+    a plan that may not run them never reaches their dials at all. A plan that could run one
+    under a lower ceiling fails here, and those paths must then take `permitted_level` too.
+    """
+    for tier, entitlements in MATRIX.items():
+        if permits(entitlements, Action.DEEP_RESEARCH) or permits(
+            entitlements, Action.COUNCIL_DELIBERATION
+        ):
+            assert entitlements.reasoning_ceiling is ReasoningCeiling.ALL, tier
 
 
 def test_one_metered_action_covers_every_level() -> None:

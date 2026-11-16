@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar, Final
 
@@ -304,12 +304,16 @@ def summaries_of(runtime: ChatRuntime) -> SummaryCache:
     return SummaryCache(Cache(runtime.redis))
 
 
-def install(app: FastAPI, handler: Transport) -> ChatRuntime:
+def install(
+    app: FastAPI, handler: Transport, *, output_caps: Mapping[str, int] = OUTPUT_CAPS
+) -> ChatRuntime:
     """Point the running application's provider at `handler`.
 
     Rebuilds only the client and the two objects that hold one — the metered path and the
     turn runner — from the runtime the lifespan actually assembled, so every other
-    collaborator is the one the application is using.
+    collaborator is the one the application is using. `output_caps` is the client's
+    `max_tokens` per wire effort: the product's, unless a test runs a harness that sends
+    efforts of its own (`tools.thinking_effort.arm_caps`).
     """
     runtime = getattr(app.state, STATE_ATTRIBUTE)
     assert isinstance(runtime, ChatRuntime)
@@ -321,7 +325,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
         timeout_seconds=10.0,
         max_retries=0,
         attachment_byte_budget=65_536,
-        max_output_tokens=OUTPUT_CAPS,
+        max_output_tokens=output_caps,
         context_window_tokens=CONTEXT_WINDOW,
         levels=LEVELS,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),

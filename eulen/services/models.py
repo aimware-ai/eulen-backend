@@ -317,16 +317,6 @@ class Recap(Base, UserScopedMixin):
     phrasing never introduces a fact the `facts` column does not contain.
     """
 
-    shareable: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
-    """Whether a share card may be produced from this recap.
-
-    True on every row today, and it is here to make one property visible rather than
-    conditional: §17.3 requires the **full** recap to be available to the student first,
-    complete, never a teaser requiring a share to unlock. The share action renders a card
-    of the *same* content — so this flag can only ever remove a share, never gate the
-    recap itself.
-    """
-
 
 __all__ = [
     "DailyActivity",

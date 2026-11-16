@@ -74,6 +74,7 @@ from eulen.accounts.entitlements import (
     is_dormant,
     permits,
     permits_reasoning,
+    permitted_level,
     permitted_levels,
 )
 from eulen.accounts.errors import ApiError, ErrorCode, ErrorResponse, handle_api_error
@@ -210,6 +211,7 @@ __all__ = [
     "normalise_key",
     "permits",
     "permits_reasoning",
+    "permitted_level",
     "permitted_levels",
     "provision",
     "redeem",

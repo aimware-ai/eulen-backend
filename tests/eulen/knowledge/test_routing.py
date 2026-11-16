@@ -16,6 +16,7 @@ Three properties carry the section:
 
 from __future__ import annotations
 
+import ast
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -32,6 +33,7 @@ from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.routing import Router, RoutingDecision
 from eulen.knowledge.sources import SourceKind
 from eulen.services import skills
+from tests.conftest import REPOSITORY_ROOT
 from tests.eulen.inference.conftest import LEVELS
 
 REGISTERED = (SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL, SourceKind.ACADEMIC)
@@ -46,6 +48,28 @@ anything displayed.
 
 
 # ------------------------------------------------------------- the escalation gate ---
+
+
+def test_every_field_the_classifier_is_asked_for_is_read_by_the_product() -> None:
+    """A field in the response schema is output the highest-volume call pays for on every turn,
+    so one that nothing reads is a cost with no use. `detected_dialect` was one: asked for and
+    returned on every turn while nothing read it, until it was removed (§22.2, 2026-11-16).
+
+    Held structurally, as `test_reasoning_decoupling.py` holds its rule: every field must be read
+    as an attribute somewhere in the product outside this module, which a field added without a
+    consumer fails at once.
+    """
+    root = REPOSITORY_ROOT / "eulen"
+    module = root / "knowledge" / "routing.py"
+    read = {
+        node.attr
+        for path in root.rglob("*.py")
+        if path != module
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+    }
+
+    assert [field for field in RoutingDecision.model_fields if field not in read] == []
 
 
 def test_the_escalation_clause_is_omitted_for_a_tier_that_cannot_escalate() -> None:
@@ -305,7 +329,8 @@ async def test_a_language_the_model_left_null_is_read_from_the_message(
     content: str, expected: str
 ) -> None:
     """The model never populated `detected_language` — null on all 300 decisions the held-out round
-    recorded — so dialect mirroring never fired and the per-language metric was blind."""
+    recorded — so every turn retrieved in the account's language and the per-language metric was
+    blind."""
     router = _router(_Cache())
 
     decision = await classify(router, _Turn(RoutingDecision(needs_retrieval=True)), content)

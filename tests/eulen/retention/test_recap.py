@@ -471,7 +471,8 @@ async def test_the_full_recap_is_the_students_and_is_never_gated_behind_a_share(
     """§17.3: "the full recap is always available to the student first, complete... never a
     teaser requiring a share to unlock".
 
-    The flag can only ever remove a share, never gate the recap.
+    The row is the whole recap — the summary and every fact — and nothing on it is held back
+    for a share to unlock.
     """
     user = await account(session)
     facts = recaps.Facts(
@@ -487,8 +488,8 @@ async def test_the_full_recap_is_the_students_and_is_never_gated_behind_a_share(
     stored = await recaps.store(session, user.id, facts=facts, summary="Two days this week.")
 
     assert stored is not None
-    assert stored.shareable is True
     assert stored.summary == "Two days this week."
+    assert stored.facts["days_studied"] == 2 and stored.facts["turns"] == 5
 
 
 # ----------------------------------------------------------------- the cadence ---

@@ -1,4 +1,5 @@
-"""§9.5's dial on the wire: stored, published, and refused where the tier says no.
+"""§9.5's dial on the wire, and Council's own (§13.4): stored, published, and refused where
+the tier says no.
 
 **The refusal is the point.** On Idle, High is *visible but locked* — `GET /v1/capabilities`
 publishes the ceiling so a client can render the lock honestly, and this route refuses the
@@ -174,3 +175,88 @@ async def test_an_unknown_preference_is_a_validation_error(
     response = await _preferences(api, reasoning="high")
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+# ------------------------------------------------------------------ Council's own dial ---
+
+
+async def test_a_new_account_starts_councils_dial_at_the_decided_default(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """§13.4's separate stored preference is part of the account, rendered like the Chat dial."""
+    assert (await _me(api))["council_reasoning_default"] == "high"
+
+
+async def test_a_council_plan_sets_councils_dial_apart_from_the_chat_dial(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
+) -> None:
+    """§13.4: "a student might run everyday Chat at Medium and push Council to High" — two
+    settings that vary independently, each stored and returned as itself."""
+    await subscribe(student, Tier.MAX)
+
+    response = await _preferences(api, reasoning_default="low", council_reasoning_default="max")
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.json()["reasoning_default"] == "low"
+    assert response.json()["council_reasoning_default"] == "max"
+    stored = await _me(api)
+    assert (stored["reasoning_default"], stored["council_reasoning_default"]) == ("low", "max")
+
+    await _preferences(api, reasoning_default="high")
+
+    assert (await _me(api))["council_reasoning_default"] == "max", "Chat's dial moved alone"
+
+
+async def test_a_plan_without_council_is_refused_councils_dial_and_stores_nothing(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
+) -> None:
+    """Council is part of one plan (§13.5): elsewhere there is no Council to set a dial for, so
+    the setting is refused with the entitlement error rather than stored — even at a level the
+    plan's Chat dial may use."""
+    await subscribe(student, Tier.PLUS)
+
+    response = await _preferences(api, council_reasoning_default="low")
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json()["error"]["code"] == "not_entitled"
+    assert (await _me(api))["council_reasoning_default"] == "high"
+
+
+async def test_councils_dial_takes_only_levels_the_served_model_offers(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
+) -> None:
+    """Invalid on every plan, before any gate is asked, and never mapped onto a neighbour."""
+    await subscribe(student, Tier.MAX)
+
+    response = await _preferences(api, council_reasoning_default="medium")
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "council_reasoning_default" in response.text
+    assert (await _me(api))["council_reasoning_default"] == "high"
+
+
+async def test_a_refused_council_dial_leaves_the_rest_of_the_patch_unapplied(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """One body, one decision: a refusal that half-applied would be worse than none."""
+    response = await _preferences(api, reasoning_default="low", council_reasoning_default="low")
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert (await _me(api))["reasoning_default"] == "high"
+
+
+async def test_a_paused_council_subscriber_keeps_the_dial_and_is_refused_a_change(
+    api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
+) -> None:
+    """§32.58's computed dormancy, as for the Chat dial: nothing is rewritten on a pause, so a
+    resume restores exactly what the student had; the gate answers for the paused plan."""
+    await subscribe(student, Tier.MAX)
+    await _preferences(api, council_reasoning_default="max")
+    await subscribe(student, Tier.MAX, SubscriptionStatus.PAUSED)
+
+    stored = await _me(api)
+    refused = await _preferences(api, council_reasoning_default="low")
+
+    assert stored["council_reasoning_default"] == "max", "nothing is rewritten on a pause"
+    assert refused.status_code == status.HTTP_403_FORBIDDEN
+    assert (await _me(api))["council_reasoning_default"] == "max"

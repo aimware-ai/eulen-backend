@@ -322,6 +322,7 @@ async def apply_preference_edit(
     reasoning_default: str | None,
     web_search_enabled: bool | None,
     timezone_name: str | None = None,
+    council_reasoning_default: str | None = None,
 ) -> User:
     """Apply whichever preferences the request actually carried (§22.1, §9.5, §10.9).
 
@@ -331,9 +332,9 @@ async def apply_preference_edit(
     a body that omits a field is a body that is not talking about it.
 
     **The reasoning tier gate is checked before this is called**, in the route, where the
-    refusal can be the typed entitlement error §26.3 requires. Doing it here would put the
-    check inside the transaction that writes the value, which is one place too late to
-    refuse and one place too early to explain.
+    refusal can be the typed entitlement error §26.3 requires — for both dials, Chat's and
+    Council's (§13.4). Doing it here would put the check inside the transaction that writes
+    the value, which is one place too late to refuse and one place too early to explain.
 
     **Web search carries no tier gate at all, and its absence is the decision.** Every tier
     includes it — Idle capped, Plus higher, Pro highest (`EULEN_UX_BLUEPRINT.md` §10.2)
@@ -344,6 +345,8 @@ async def apply_preference_edit(
         user.preferred_language = language
     if reasoning_default is not None:
         user.reasoning_default = reasoning_default
+    if council_reasoning_default is not None:
+        user.council_reasoning_default = council_reasoning_default
     if web_search_enabled is not None:
         user.web_search_enabled = web_search_enabled
     if timezone_name is not None:
