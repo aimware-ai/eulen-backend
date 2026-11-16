@@ -75,12 +75,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.capabilities import usage_snapshot
 from eulen.accounts.credits import CallClearance, CreditService
-from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for
+from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permitted_level
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import AbsorbedCause, Action, FailureCause
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import attachment_context, compaction, service, streaming
 from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
@@ -520,10 +521,17 @@ class TurnRunner:
         """
         return effort_for(Purpose.CHAT, dial, self._metered.client.levels)
 
-    def level_of(self, user: User) -> str:
-        """The level `user`'s turns are sent at: their stored level where the served
-        model accepts it, the default otherwise (`ReasoningLevels.resolve`)."""
-        return self._metered.client.levels.resolve(user.reasoning_default)
+    def level_of(self, user: User, subscription: Subscription) -> str:
+        """The level `user`'s turn runs at under `subscription`: their stored level, held to what
+        the plan permits now (`entitlements.permitted_level`, §9.5).
+
+        **The one answer the hold and the turn both take.** The conductor reserves at it when the
+        turn starts and records it on the `generations` row (`open_turn`), and `compose` sends at
+        it when the turn runs, each against the plan as it stands at that moment — so a stored
+        preference reaches neither above the plan, a pause between the two included."""
+        return permitted_level(
+            entitlements_for(subscription), user.reasoning_default, self._metered.client.levels
+        )
 
     # ------------------------------------------------------------------ preparation ---
 
@@ -637,6 +645,7 @@ class TurnRunner:
         content: str,
         parent: MessageRow | None,
         idempotency_key: str | None,
+        level: str,
         at_tip: bool = False,
         reservation_id: uuid.UUID | None = None,
         attachment_ids: Sequence[uuid.UUID] = (),
@@ -661,9 +670,11 @@ class TurnRunner:
 
         `user` is the **acting** participant, never assumed to be the thread's creator: it
         is who authored both messages and who is metered (§16.5's no pooling). `skills` are the
-        identifiers the student attached, recorded on their message (§15.6).
+        identifiers the student attached, recorded on their message (§15.6). `level` is the one
+        the turn was admitted at (`level_of`), so the row records the effort its hold was sized
+        for.
         """
-        effort = self.effort(self.level_of(user))
+        effort = self.effort(level)
         await service.hold(session, thread.id)
         if at_tip:
             parent = service.tip(await service.active_path(session, thread.id))
@@ -710,6 +721,7 @@ class TurnRunner:
         self,
         *,
         user: User,
+        subscription: Subscription,
         thread: Thread,
         opened: Opened,
         content: str,
@@ -741,7 +753,9 @@ class TurnRunner:
 
         `reservation_id` is the turn's hold where one was taken before it was composed (the
         conductor's); the query embedding is charged to it the moment it is made, so no
-        failure between here and the answer can lose that cost.
+        failure between here and the answer can lose that cost. `subscription` is the plan the
+        turn runs under, read when it runs: the level is held to it here as the hold was when the
+        turn started (`level_of`).
 
         **`skills` are the student's own choice, already checked** (§15.6). They are not folded
         in here: the router may add one for a category they left empty, so the turn's skills are
@@ -751,7 +765,7 @@ class TurnRunner:
         embedded and searched. A skill's instruction reaches only the answer's own call, and is
         never stored (§15.2, §32.50).
         """
-        dial = self.level_of(user)
+        dial = self.level_of(user, subscription)
         shared = thread.shared_thread_id is not None
 
         async with self._database.session() as session:
@@ -846,9 +860,12 @@ class TurnRunner:
         composes it on the worker that runs it.
 
         A turn whose floor does not fit is closed out as refused before the error is
-        raised, so no row is left claiming to be in flight.
+        raised, so no row is left claiming to be in flight. The student's plan is read here, as
+        the conductor reads it, so a harness's turn is held to it exactly as a product turn is
+        (`level_of`).
         """
         async with self._database.session() as session:
+            subscription = await resolve_subscription(session, user.id)
             opened = await self.open_turn(
                 session,
                 user=user,
@@ -856,12 +873,14 @@ class TurnRunner:
                 content=content,
                 parent=parent,
                 idempotency_key=idempotency_key,
+                level=self.level_of(user, subscription),
                 at_tip=at_tip,
                 skills=skill_library.identifiers(skills),
             )
         try:
             return await self.compose(
                 user=user,
+                subscription=subscription,
                 thread=thread,
                 opened=opened,
                 content=content,

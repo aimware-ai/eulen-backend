@@ -586,11 +586,14 @@ async def _start(
             if parent is None or parent.deleted_at is not None:
                 return errors.not_found()
 
+    # One level for the hold and the row that records the turn: the author's dial, held to the
+    # plan they are on now (§9.5), so a stored level above it is never what a turn is sized at.
+    level = runtime.runner.level_of(author, subscription)
     admission = await runtime.metered.credits.reserve(
         subscription,
         action=Action.REASONING_MESSAGE,
         now=datetime.now(UTC),
-        reasoning_level=runtime.metered.client.levels.resolve(author.reasoning_default),
+        reasoning_level=level,
     )
     if admission.reservation is None:
         return refusal_error(admission)
@@ -603,6 +606,7 @@ async def _start(
             content=request.content,
             parent=parent,
             idempotency_key=None,
+            level=level,
             at_tip=request.kind is TurnRequestKind.SEND,
             reservation_id=admission.reservation.id,
             attachment_ids=await _attachments_of(session, request),
@@ -960,6 +964,7 @@ async def _run_within(
             await _await_attachments(runtime, loaded, control)
             prepared = await runtime.runner.compose(
                 user=loaded.author,
+                subscription=loaded.subscription,
                 thread=loaded.thread,
                 opened=loaded.opened,
                 content=loaded.request.content,

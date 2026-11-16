@@ -340,6 +340,28 @@ def permits_reasoning(entitlements: TierEntitlements, level: str, levels: Reason
     return level in permitted_levels(entitlements, levels)
 
 
+def permitted_level(
+    entitlements: TierEntitlements, stored: str | None, levels: ReasoningLevels
+) -> str:
+    """The level a student's own chat turn runs at: their stored choice, never above what their
+    plan permits now (§9.5's tier gate, §32.58's computed dormancy).
+
+    The stored value is first read as the served model reads it (`ReasoningLevels.resolve`: none,
+    or one the model no longer offers, is the default), then held to the plan. A level the plan
+    does not permit — a Plus student's top level after their plan paused — runs at the plan's
+    highest instead, the nearest level the student may select to the one they chose. The stored
+    value itself is never rewritten, so a resume restores it.
+
+    **The one answer both halves of a turn ask for** (`chat.turn.TurnRunner.level_of`): the hold
+    is sized at this level and the turn is sent at it, so a stored preference reaches neither
+    above the plan. `permitted_levels` is the plan's ladder from the bottom, so a level outside
+    it is above all of it.
+    """
+    level = levels.resolve(stored)
+    permitted = permitted_levels(entitlements, levels)
+    return level if level in permitted else permitted[-1]
+
+
 FREE_SESSION_ACTIONS: Final[frozenset[Action]] = frozenset(
     {
         Action.REASONING_MESSAGE,
