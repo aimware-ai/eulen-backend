@@ -31,11 +31,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import date
+from decimal import Decimal
 from typing import Final, cast
 
 from babel.dates import format_date
 
-from eulen.accounts.copy import CountedText, LocalisedText
+from eulen.accounts.copy import CountedText, LocalisedText, in_arabic_digits, price_text
 from eulen.accounts.models import Language
 from eulen.services.models import NotificationCategory
 
@@ -282,10 +283,15 @@ def _billing(language: Language, values: dict[str, object]) -> str:
     if not isinstance(ends_on, str):
         return BILLING_UPDATE.resolve(language)
     text = SEAT_ENDING_CHARGE if values.get("charge") else SEAT_ENDING_PAUSE
+    written = format_date(date.fromisoformat(ends_on), format="d MMMM y", locale=language.value)
+    amount = values.get("amount")
     return text.resolve(language).format(
         institution=values.get("institution", ""),
-        date=format_date(date.fromisoformat(ends_on), format="d MMMM y", locale=language.value),
-        price=values.get("price", ""),
+        date=in_arabic_digits(written) if language is Language.AR else written,
+        # A row recorded before the payload carried the amount holds the price as text.
+        price=price_text(Decimal(str(amount)), str(values.get("currency")), language)
+        if amount is not None
+        else values.get("price", ""),
     )
 
 

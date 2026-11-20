@@ -50,6 +50,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import and_, exists, literal, not_, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.copy import price_text
 from eulen.accounts.institutions import (
     InstitutionSeat,
     SeatTerm,
@@ -116,15 +117,9 @@ Inside both the job's ceiling and the sweep's own 15-minute interval
 Stripe is never cancelled mid-charge and never overlaps the one after it."""
 
 
-def display_price(price: Price) -> str:
-    """A monthly price as the consent wording and the notice show it: `$10.00`.
-
-    Dollars by symbol, any other currency by code — the wording substitutes it in both
-    languages, and a symbol for a currency Eulen does not sell in would be a guess.
-    """
-    if price.currency == "USD":
-        return f"${price.amount_usd}"
-    return f"{price.amount_usd} {price.currency}"
+def display_price(price: Price, language: Language) -> str:
+    """A monthly price as the consent wording shows it, in `language` (`price_text`)."""
+    return price_text(price.amount_usd, price.currency, language)
 
 
 def minor_units(price: Price) -> int:
@@ -424,7 +419,11 @@ class SeatLifecycle:
                 "charge": plan is not None,
             }
             if plan is not None:
-                payload["price"] = display_price(plan.price)
+                # The facts, not a sentence: the notice is written in the reader's language
+                # when it is delivered (`services.copy`), and an in-app client formats them
+                # in its own.
+                payload["amount"] = str(plan.price.amount_usd)
+                payload["currency"] = plan.price.currency
             row = await self._notifier.record_for(
                 session, term.user_id, category=NotificationCategory.BILLING, payload=payload
             )

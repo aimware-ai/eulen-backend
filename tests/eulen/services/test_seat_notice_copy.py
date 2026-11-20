@@ -65,8 +65,10 @@ def _nfc(text: str) -> str:
 
 def test_the_consent_is_the_wording_the_founder_approved() -> None:
     """§19.6's consent, in the words approved on 2026-10-22 and under the version a consent
-    row stores — a new wording is a new version, never an edit to this one."""
-    assert SEAT_FALLBACK_CONSENT_VERSION == "2026-10-22"
+    row stores — a new wording is a new version, never an edit to this one. 2026-11-21 is
+    the same template with its Arabic price written in Arabic-Indic digits (founder decision,
+    2026-11-21), so what an Arabic reader agrees to reads differently and is versioned anew."""
+    assert SEAT_FALLBACK_CONSENT_VERSION == "2026-11-21"
     assert SEAT_FALLBACK_CONSENT.en == APPROVED_CONSENT_EN
     assert _nfc(SEAT_FALLBACK_CONSENT.ar) == _nfc(APPROVED_CONSENT_AR)
 
@@ -97,8 +99,9 @@ NOTICE = {
         ),
         (
             Language.AR,
-            "ينتهي اشتراكك عبر University of Jordan في 1 سبتمبر 2027. إن لم يُجدَّد، سأخصم "
-            "$10.00 شهريًا من بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما هي.",
+            "ينتهي اشتراكك عبر University of Jordan في ١ سبتمبر ٢٠٢٧. إن لم يُجدَّد، سأخصم "
+            "‏١٠٫٠٠\xa0US$ شهريًا من بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما "
+            "هي.",
         ),
     ],
 )
@@ -106,11 +109,30 @@ def test_the_charge_notice_names_the_institution_the_date_and_the_price(
     language: Language, expected: str
 ) -> None:
     """The variant for a holder whose consented card will carry the plan on: the date in the
-    student's own language — Arabic month names, the same Western digits every other authored
-    string here uses — and the price the sweep read from Stripe."""
-    rendered = body(NotificationCategory.BILLING, language, **NOTICE, charge=True, price="$10.00")
+    student's own language — Arabic month names and Arabic-Indic digits, as Eulen's Arabic
+    interface writes them (founder decision, 2026-11-21) — and the price the sweep read from
+    Stripe, in CLDR's Arabic currency form."""
+    rendered = body(
+        NotificationCategory.BILLING,
+        language,
+        **NOTICE,
+        charge=True,
+        amount="10.00",
+        currency="USD",
+    )
 
     assert _nfc(rendered) == _nfc(expected)
+
+
+def test_a_notice_recorded_before_the_amount_was_stored_still_names_its_price() -> None:
+    """Rows written before the payload carried `amount` and `currency` hold the price as the
+    text `$10.00`; one of them rendered again names that price as it was recorded."""
+    rendered = body(
+        NotificationCategory.BILLING, Language.AR, **NOTICE, charge=True, price="$10.00"
+    )
+
+    assert "$10.00" in rendered
+    assert "١ سبتمبر ٢٠٢٧" in rendered
 
 
 @pytest.mark.parametrize(
@@ -124,7 +146,7 @@ def test_the_charge_notice_names_the_institution_the_date_and_the_price(
         ),
         (
             Language.AR,
-            "ينتهي اشتراكك عبر University of Jordan في 1 سبتمبر 2027. إن لم يُجدَّد، تتوقف "
+            "ينتهي اشتراكك عبر University of Jordan في ١ سبتمبر ٢٠٢٧. إن لم يُجدَّد، تتوقف "
             "خطتك مؤقتًا في ذلك اليوم ويبقى كل ما لديك محفوظًا، ويمكنك مواصلتها من إعدادات "
             "الفوترة.",
         ),

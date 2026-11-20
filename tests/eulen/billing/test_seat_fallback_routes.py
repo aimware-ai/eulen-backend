@@ -638,7 +638,9 @@ async def test_the_wording_is_in_the_students_own_language(
 
     response = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
 
-    assert response.json()["wording"] == SEAT_FALLBACK_CONSENT.ar.format(price="$10.00")
+    arabic_price = "‏١٠٫٠٠\xa0US$"
+    assert response.json()["wording"] == SEAT_FALLBACK_CONSENT.ar.format(price=arabic_price)
+    assert response.json()["price"] == arabic_price
 
 
 # ---------------------------------------------------- POST /v1/billing/seat-fallback ---

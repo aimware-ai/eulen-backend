@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -109,17 +110,21 @@ plural, 11–99 the singular accusative, and 100 with its multiples the singular
 after مئتان the noun is that same singular genitive; only the numeral is a dual."""
 
 ARABIC_BY_RUNG: Final[dict[int, tuple[str, str]]] = {
-    3: ("لقد درست 3 أيام على التوالي.", "3 أيام على التوالي"),
-    7: ("لقد درست 7 أيام على التوالي.", "7 أيام على التوالي"),
-    14: ("لقد درست 14 يومًا على التوالي.", "14 يومًا على التوالي"),
-    30: ("لقد درست 30 يومًا على التوالي.", "30 يومًا على التوالي"),
-    60: ("لقد درست 60 يومًا على التوالي.", "60 يومًا على التوالي"),
-    100: ("لقد درست 100 يوم على التوالي.", "100 يوم على التوالي"),
-    200: ("لقد درست 200 يوم على التوالي.", "200 يوم على التوالي"),
-    365: ("لقد درست 365 يومًا على التوالي.", "365 يومًا على التوالي"),
+    3: ("لقد درست ٣ أيام على التوالي.", "٣ أيام على التوالي"),
+    7: ("لقد درست ٧ أيام على التوالي.", "٧ أيام على التوالي"),
+    14: ("لقد درست ١٤ يومًا على التوالي.", "١٤ يومًا على التوالي"),
+    30: ("لقد درست ٣٠ يومًا على التوالي.", "٣٠ يومًا على التوالي"),
+    60: ("لقد درست ٦٠ يومًا على التوالي.", "٦٠ يومًا على التوالي"),
+    100: ("لقد درست ١٠٠ يوم على التوالي.", "١٠٠ يوم على التوالي"),
+    200: ("لقد درست ٢٠٠ يوم على التوالي.", "٢٠٠ يوم على التوالي"),
+    365: ("لقد درست ٣٦٥ يومًا على التوالي.", "٣٦٥ يومًا على التوالي"),
 }
 """Each rung's authored Arabic, as `(body, subject)`, so the wording is pinned and not
-just the noun form the categories above name."""
+just the noun form the categories above name. The count is in Arabic-Indic digits, the
+digit system Eulen's Arabic interface uses (founder decision, 2026-11-21), so an email and
+the screen it points back to write the same number the same way."""
+
+_ARABIC_INDIC: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 
 
 def test_the_expected_arabic_covers_the_whole_ladder() -> None:
@@ -157,8 +162,9 @@ def test_the_arabic_agrees_with_the_category_babel_files_the_rung_under(days: in
 
     assert f"{noun} على التوالي" in body_text
     assert f"{noun} على التوالي" in subject_text
-    assert str(days) in body_text
-    assert str(days) in subject_text
+    assert str(days).translate(_ARABIC_INDIC) in body_text
+    assert str(days).translate(_ARABIC_INDIC) in subject_text
+    assert not re.search(r"[0-9]", body_text + subject_text)
 
 
 def test_the_ladder_reaches_only_categories_the_streak_copy_authors() -> None:
