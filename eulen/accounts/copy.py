@@ -769,9 +769,9 @@ hold is left unredeemed for someone it would cover.
 SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-11-21"
 """The version of `SEAT_FALLBACK_CONSENT` a student agrees to, stored on their consent row.
 
-**A new wording is a new version and a new constant**, never an edit to this one: a consent
-row says which words the student read, and that is only true while those words still exist
-exactly as they were shown.
+**The approved template is never edited; a change to what a student reads moves this version
+forward**, and every past version's rendering is recorded below. A consent row says which
+words the student read, and that is only true while what each version showed stays on record.
 
 The versions, and what each showed:
 
@@ -843,7 +843,12 @@ essay exported with an English heading over its sources is the "English primary,
 afterthought" §22.1 rules out, in the one artifact a student hands in."""
 
 EXPORT_PAGE: Final = LocalisedText(en="p. {0}", ar="ص. {0}")
-"""The page a cited passage came from, in a reference line — `{0}` is the page number."""
+"""The page a cited passage came from, in a reference line — `{0}` is the page number.
+
+**The page keeps Western digits in Arabic too.** It is bibliographic data — a locator into the
+source as printed — and Eulen's Arabic-Indic digit rule covers numbers the interface formats,
+not bibliographic data (`eulen-frontend` `FRONTEND_TECH_STACK.md` §5.4, founder decision of
+2026-11-21), which matches the Western-digit `[n]` markers beside it (`knowledge/passages.py`)."""
 
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",

@@ -124,17 +124,6 @@ def test_the_charge_notice_names_the_institution_the_date_and_the_price(
     assert _nfc(rendered) == _nfc(expected)
 
 
-def test_a_notice_recorded_before_the_amount_was_stored_still_names_its_price() -> None:
-    """Rows written before the payload carried `amount` and `currency` hold the price as the
-    text `$10.00`; one of them rendered again names that price as it was recorded."""
-    rendered = body(
-        NotificationCategory.BILLING, Language.AR, **NOTICE, charge=True, price="$10.00"
-    )
-
-    assert "$10.00" in rendered
-    assert "١ سبتمبر ٢٠٢٧" in rendered
-
-
 @pytest.mark.parametrize(
     ("language", "expected"),
     [

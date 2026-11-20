@@ -288,10 +288,9 @@ def _billing(language: Language, values: dict[str, object]) -> str:
     return text.resolve(language).format(
         institution=values.get("institution", ""),
         date=in_arabic_digits(written) if language is Language.AR else written,
-        # A row recorded before the payload carried the amount holds the price as text.
         price=price_text(Decimal(str(amount)), str(values.get("currency")), language)
         if amount is not None
-        else values.get("price", ""),
+        else "",
     )
 
 
