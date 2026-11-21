@@ -748,6 +748,15 @@ allowed-confusables = [
     # splitter rather than look-alikes for a hyphen and a semicolon.
     "۔",
     "؟",
+    # Arabic-Indic digits and the Arabic decimal separator. Authored Arabic writes its
+    # numbers in them (founder decision, 2026-11-21; `eulen/accounts/copy.py`), so they are
+    # literals in that copy and its tests rather than look-alikes for `.`, `l`, `o`, `V`
+    # and `,`.
+    "٠",
+    "١",
+    "٥",
+    "٧",
+    "٫",
 ]
 select = [
     "E",     # pycodestyle errors

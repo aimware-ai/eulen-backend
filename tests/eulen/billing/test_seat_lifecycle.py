@@ -541,7 +541,9 @@ async def test_a_consenting_holder_is_told_the_price_their_card_will_be_charged(
 
     payload = (await notices(database, holder.user_id))[0].payload
     assert payload["charge"] is True
-    assert payload["price"] == "$10.00"
+    assert payload["amount"] == "10.00"
+    assert payload["currency"] == "USD"
+    assert "price" not in payload
     assert payload["institution"] == INSTITUTION
 
 
@@ -1030,6 +1032,7 @@ async def test_the_notice_tells_of_the_pause_when_stripe_bills_otherwise(
     assert report.notified == 1
     payload = (await notices(database, holder.user_id))[0].payload
     assert payload["charge"] is False
+    assert "amount" not in payload
     assert "price" not in payload
 
 

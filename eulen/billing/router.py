@@ -191,7 +191,8 @@ class SeatFallbackResponse(BaseModel):
     """Sent back with the agreement, so the stored version is the one that was shown."""
 
     price: str | None
-    """The monthly price the fallback would charge, as the wording shows it."""
+    """The monthly price the fallback would charge, as the wording shows it — in the student's
+    language, so the Arabic is in Arabic-Indic digits."""
 
 
 def _current_wording(value: str) -> str:
@@ -574,7 +575,7 @@ async def read_seat_fallback(request: Request, principal: PrincipalDep) -> SeatF
     held, price = terms
     async with runtime_of(request).database.session() as session:
         consent = await live_consent(session, principal.user_id)
-    shown = display_price(price)
+    shown = display_price(price, principal.user.preferred_language)
     return SeatFallbackResponse(
         available=True,
         consented=consent is not None and covers(consent, held.institution.tier, price),

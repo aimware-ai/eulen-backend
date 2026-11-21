@@ -22,6 +22,7 @@ placeholder that shipped.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Final, cast
 
 import pytest
@@ -37,6 +38,7 @@ from eulen.accounts.copy import (
     LocalisedText,
     context_changed,
     language_from_accept,
+    price_text,
 )
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 from eulen.services import copy as retention_copy
@@ -273,8 +275,54 @@ def test_the_form_a_count_selects_is_the_one_babel_files_it_under(count: int) ->
 
     for language in Language:
         category = Locale(language.value).plural_form(count)
+        rendered = str(count).translate(_ARABIC_INDIC) if language is Language.AR else str(count)
 
-        assert text.format(language, count, n=count) == f"{language.value}-{category}-{count}"
+        assert text.format(language, count, n=count) == f"{language.value}-{category}-{rendered}"
+
+
+_ARABIC_INDIC: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"), [(3, "٣ أيام"), (11, "١١ يومًا"), (100, "١٠٠ يوم"), (1000, "١٬٠٠٠ يوم")]
+)
+def test_arabic_writes_a_count_in_arabic_indic_digits(count: int, expected: str) -> None:
+    """Eulen's Arabic interface writes numbers in Arabic-Indic digits (founder decision,
+    2026-11-21), so authored Arabic does too, grouping included: a streak email and the
+    screen it links to must not spell one number two ways. English is unchanged."""
+    text = CountedText(
+        en={"one": "{n} day", "other": "{n} days"},
+        ar={"few": "{n} أيام", "many": "{n} يومًا", "other": "{n} يوم"},
+    )
+
+    assert text.format(Language.AR, count, n=count) == expected
+    assert text.format(Language.EN, count, n=count) == f"{count} days"
+
+
+@pytest.mark.parametrize(
+    ("amount", "currency", "language", "expected"),
+    [
+        ("10.00", "USD", Language.EN, "$10.00"),
+        ("10.00", "USD", Language.AR, "‏١٠٫٠٠\xa0US$"),
+        ("1200.50", "USD", Language.AR, "‏١٬٢٠٠٫٥٠\xa0US$"),
+    ],
+)
+def test_a_price_is_written_the_way_its_language_writes_one(
+    amount: str, currency: str, language: Language, expected: str
+) -> None:
+    """English keeps the `$10.00` every surface already shows. Arabic takes CLDR's own
+    currency form for `ar` — the right-to-left mark, the Arabic decimal and grouping
+    separators — in Arabic-Indic digits, so the price in a consent or a notice is written
+    the way the rest of the Arabic interface writes numbers."""
+    assert price_text(Decimal(amount), currency, language) == expected
+
+
+def test_only_numbers_are_rewritten_in_arabic() -> None:
+    """Digits a value already carries as text — a name, a code — are content, not a count,
+    and pass through untouched; a boolean is not a number to write."""
+    text = CountedText(en={"other": "{n} {label}"}, ar={"few": "{n} {label} {flag}"})
+
+    assert text.format(Language.AR, 3, n=3, label="CS101", flag=True) == "٣ CS101 True"
 
 
 def test_a_count_with_no_authored_form_raises_rather_than_reusing_one() -> None:

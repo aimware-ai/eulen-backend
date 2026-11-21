@@ -26,9 +26,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Final
 
 from babel import Locale
+from babel.numbers import format_currency, format_decimal
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 
@@ -107,10 +109,58 @@ class CountedText:
         """The form `language`'s rules select for `count`, with `values` substituted.
 
         `count` is the number the form's placeholder carries; selection is by category,
-        so every count in one category renders the same authored form.
+        so every count in one category renders the same authored form. In Arabic, every
+        number substituted is written in Arabic-Indic digits (`_arabic_number`).
         """
         forms = self.ar if language is Language.AR else self.en
-        return forms[Locale(language).plural_form(count)].format(**values)
+        form = forms[Locale(language).plural_form(count)]
+        if language is Language.AR:
+            values = {
+                name: _arabic_number(value)
+                if isinstance(value, int) and not isinstance(value, bool)
+                else value
+                for name, value in values.items()
+            }
+        return form.format(**values)
+
+
+_ARABIC_INDIC_DIGITS: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+
+def in_arabic_digits(text: str) -> str:
+    """`text` with its digits written as Eulen's Arabic interface writes them: Arabic-Indic
+    (founder decision, 2026-11-21), so an email and the screen it points back to spell one
+    number the same way.
+
+    For text this module formatted itself — a count, a date, a price. `babel` writes CLDR's
+    `arab` symbols but keeps Western digits, so the digits are mapped here; the mapping is
+    fixed by Unicode (U+0660–U+0669), not a rule that can drift. Never for content a student
+    or a source supplied, whose digits are theirs.
+    """
+    return text.translate(_ARABIC_INDIC_DIGITS)
+
+
+def _arabic_number(value: int) -> str:
+    """`value` as Arabic writes a number: Arabic-Indic digits and the Arabic grouping
+    separator."""
+    return in_arabic_digits(format_decimal(value, locale="ar", numbering_system="arab"))
+
+
+def price_text(amount: Decimal, currency: str, language: Language) -> str:
+    """A price as the consent wording and the seat notice show it, in `language`.
+
+    English is `$10.00` — dollars by symbol, any other currency by code, since a symbol for a
+    currency Eulen does not sell in would be a guess. Arabic is CLDR's own currency form for
+    `ar` (the right-to-left mark, the Arabic decimal separator, the symbol after the number)
+    in Arabic-Indic digits.
+    """
+    if language is Language.AR:
+        return in_arabic_digits(
+            format_currency(amount, currency, locale="ar", numbering_system="arab")
+        )
+    if currency == "USD":
+        return f"${amount}"
+    return f"{amount} {currency}"
 
 
 def language_from_accept(header: str | None) -> Language:
@@ -716,12 +766,21 @@ student already covered by a seat that is still paid for is subscribed, and the 
 hold is left unredeemed for someone it would cover.
 """
 
-SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-10-22"
+SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-11-21"
 """The version of `SEAT_FALLBACK_CONSENT` a student agrees to, stored on their consent row.
 
-**A new wording is a new version and a new constant**, never an edit to this one: a consent
-row says which words the student read, and that is only true while those words still exist
-exactly as they were shown.
+**The approved template is never edited; a change to what a student reads moves this version
+forward**, and every past version's rendering is recorded below. A consent row says which
+words the student read, and that is only true while what each version showed stays on record.
+
+The versions, and what each showed:
+
+- `2026-10-22` — the template below, with `{price}` written `$10.00` in both languages.
+- `2026-11-21` — the same template; the Arabic `{price}` is `price_text`'s Arabic form, in
+  Arabic-Indic digits (founder decision, 2026-11-21). The English is unchanged.
+
+A consent row of either version names the same tier and price (`billing.seats.covers`), so
+a version change alone asks nobody to agree again.
 """
 
 SEAT_FALLBACK_CONSENT: Final = LocalisedText(
@@ -784,7 +843,13 @@ essay exported with an English heading over its sources is the "English primary,
 afterthought" §22.1 rules out, in the one artifact a student hands in."""
 
 EXPORT_PAGE: Final = LocalisedText(en="p. {0}", ar="ص. {0}")
-"""The page a cited passage came from, in a reference line — `{0}` is the page number."""
+"""The page a cited passage came from, in a reference line — `{0}` is the page number.
+
+**The page keeps Western digits in Arabic too** (founder ruling, 2026-11-21). Eulen's Arabic
+interface writes numbers in Arabic-Indic digits, but a page locator in a reference line is
+bibliographic data — it points into the source as printed — and bibliographic data keeps its
+own digits (`eulen-frontend` `FRONTEND_TECH_STACK.md` §5.4). It matches the Western-digit
+`[n]` markers beside it (`knowledge/passages.py`)."""
 
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",
