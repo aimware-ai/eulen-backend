@@ -232,26 +232,33 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="pypdfium2",
-        version="5.15.0",
+        version="5.15.2",
         licence="Apache-2.0 AND BSD-3-Clause",
         evidence=(
-            "5.15.0's License field is 'BSD-3-Clause, Apache-2.0, dependency licenses'; "
+            "5.15.2's License field is 'BSD-3-Clause, Apache-2.0, dependency licenses'; "
             "every file under licenses/ in the manylinux_2_17_x86_64 wheel the lock pins was "
-            "read (read 2026-11-15, sha256 837520be…aea5 as locked): LICENSES/ holds "
+            "read (read 2026-11-21, sha256 dc31aea5…1e37 as locked): LICENSES/ holds "
             "Apache-2.0 and BSD-3-Clause for the code and CC-BY-4.0 for the data files its "
             "REUSE.toml names; BUILD_LICENSES/ holds abseil, llvm-libc and highway Apache-2.0, "
             "dragonbox Apache-2.0 with the LLVM exception or Boost-1.0, fast_float, simdutf, "
-            "pdfium-binaries, lcms and HarfBuzz's 'Old MIT', pdfium and openjpeg BSD, freetype "
-            "FTL, ICU Unicode-3.0, libjpeg-turbo IJG and BSD, libpng, zlib, libtiff's notice "
-            "licence and Anti-Grain Geometry 2.3's notice-only grant — all permissive. 5.15.0 "
-            "ships every platform's notices in every wheel: android/ (catapult BSD, "
-            "cpu_features Apache-2.0 and BSD, libunwind Apache-2.0 with the LLVM exception), "
-            "v8_xfa/ (V8, inspector_protocol and strongtalk BSD, fp16 MIT, fdlibm's notice "
-            "grant, bigint public domain), pdfium-binaries_musl/ (musl MIT, parts BSD) and "
+            "pdfium-binaries, lcms and HarfBuzz's 'Old MIT', pdfium BSD with Apache-2.0, "
+            "openjpeg BSD, freetype FTL, ICU Unicode-3.0 (its two GPL notices are ICU4C's "
+            "aclocal.m4 and config.guess build scripts, under the Autoconf exception), "
+            "libjpeg-turbo IJG and BSD, libpng, zlib, libtiff's notice licence and Anti-Grain "
+            "Geometry 2.3's notice-only grant — all permissive. 5.15.2 ships every platform's "
+            "notices in every wheel: android/ (catapult BSD, cpu_features Apache-2.0 and BSD, "
+            "libunwind Apache-2.0 with the LLVM exception), v8_xfa/ (V8, inspector_protocol "
+            "and strongtalk BSD, fp16 MIT, fdlibm's notice grant, bigint public domain), "
+            "pbin_and_sbuild/ (brotli MIT, libyuv BSD), pbin_musl/ (musl MIT, parts BSD) and "
             "cibw_musl/ (libgcc and libstdc++, GPL-3.0 with the GCC Runtime Library "
             "Exception) — and none of the GCC or musl code is in this wheel: it bundles one "
             "library, pypdfium2_raw/libpdfium.so, built against LLVM's libc++ and linking the "
-            "system's libgcc_s dynamically rather than carrying it"
+            "system's libgcc_s dynamically rather than carrying it. Against 5.15.0 "
+            "(837520be…aea5): SHARED_LICENSES/ became SHARED/ and pdfium-binaries_musl/ "
+            "became pbin_musl/ with byte-identical files, highway and pdfium #include the "
+            "shared Apache-2.0 text instead of copying it, and pbin_and_sbuild/ is new — "
+            "notices for the Brotli decoder and libyuv, whose symbols 5.15.0's libpdfium.so "
+            "already carried. The library's DT_NEEDED is unchanged"
         ),
     ),
     Verified(
