@@ -1,8 +1,8 @@
 """Eulen's chart and diagram colors, measured (`eulen-frontend` `docs/design/06-color.md` §5).
 
-The constants live in `eulen/services/diagrams.py`; this measures them against the floors the
-spec states, so a value changed in one place and not the other fails here rather than in a
-student's chart:
+The constants live in `eulen/services/diagrams.py`, equal to the spec's values by rule (the
+two are changed together); this measures them against the floors the spec states, so a value
+that would fall short of one fails here rather than in a student's chart:
 
 - every series, and every chart role, against the background it is drawn on, in every
   appearance — WCAG 2's relative luminance, 3:1 for marks (1.4.11) and the more-contrast 7:1
@@ -196,7 +196,7 @@ def test_the_slot_that_closes_a_pie_stays_clear_of_both_its_neighbours(
     """A pie of one slice more than a whole round of slots ends beside its first slice; the
     last slice takes `_WRAP_SLOT` instead of the first slot. It clears normal vision's 15 against
     the slot before it and the first slot, and the 6 floor under color-vision deficiency, which
-    the two-pixel gap between slices and the slice's texture back up."""
+    the two-pixel gap between slices and the slice's texture back up (`06-color.md` §5.3)."""
     series = diagrams.CHART_COLORS[scheme].series
     closing = series[diagrams._WRAP_SLOT]
 

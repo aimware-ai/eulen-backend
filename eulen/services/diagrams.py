@@ -76,7 +76,7 @@ as empty boxes (measured 2026-09-27: every flowchart and class-diagram label is 
 `foreignObject`, none a `<text>`). Mermaid's SVG-text mode avoids that but breaks Arabic
 labels under a non-browser renderer (measured the same day: resvg dropped the first letter of
 each label to a line of its own). A screenshot of what Chromium drew is Mermaid rendered
-exactly as the student saw it, shaped by the browser's own text engine, and it embeds
+exactly as a student sees it in light, shaped by the browser's own text engine, and it embeds
 unchanged in either format.
 """
 
@@ -466,8 +466,9 @@ class ChartColors:
     """The value axis and the zero line a bar grows from."""
 
     surface: str
-    """The gap between slices, the ring around a line's markers, and the gaps in a texture —
-    the page's own background, so a chart drawn on it shows it through."""
+    """The gap between slices, the ring around a line's markers, and the stripes of a texture —
+    painted in the background color of the scheme's page, so on that page a gap reads as the page
+    itself (on another, an export's white for one, it is a near match)."""
 
 
 CHART_COLORS: Final[Mapping[ColorScheme, ChartColors]] = MappingProxyType(
@@ -516,12 +517,12 @@ _LEGEND_TEXT_INDENT: Final = 14
 """Where a bar or pie legend entry's label starts, in CSS pixels from the entry's swatch: the
 10-pixel swatch and the 4-pixel gap after it."""
 
-_LINE_KEY_WIDTH: Final = 18
-"""A line chart's legend key, in CSS pixels: a stretch of the series' own line, dashed as the
-line is, with the series' marker at its middle — so a key names a line by its shape as well as
-its color."""
+_LINE_KEY_WIDTH: Final = 32
+"""A line chart's legend key, in CSS pixels: the series' marker, then a stretch of its own line
+dashed as the line is — long enough past the marker (22 pixels) to show a whole period of the
+longest dash (16), so two series that share a slot have keys told apart by their dash."""
 
-_LINE_TEXT_INDENT: Final = _LINE_KEY_WIDTH + 4
+_LINE_TEXT_INDENT: Final = _LINE_KEY_WIDTH + 6
 
 _BAR_GAP: Final = 2.0
 """The gap, in CSS pixels, between bars that would otherwise touch: the page shows through it,
@@ -534,13 +535,15 @@ a solid band of markers."""
 
 _DASHES: Final[tuple[str | None, ...]] = (None, "6 4", "2 3", "8 3 2 3")
 """A line's dash by the round its series is in: solid the first time the slots come round, then
-dashed, dotted and dash-dotted — twenty series, the schema's most, all look different."""
+dashed, dotted and dash-dotted — twenty series, the schema's most, all look different. Drawn
+with butt caps (`_line_stroke`): a round cap adds the stroke's width to every dash, which
+measured 2026-11-23 closed "2 3" into a chain of pills and "8 3 2 3" into a nearly solid line."""
 
 _WRAP_SLOT: Final = 4
-"""The slot a pie's last slice takes when its count is one past a whole round of slots, so that
-the slice closing the ring does not wear the first slot beside the first slice. The fifth slot
-is the one that stays clear of both its neighbours there, in both schemes (`06-color.md`
-§5.1)."""
+"""The slot a pie's last drawn slice takes when it would otherwise wear the same slot as the
+first drawn slice it closes the ring beside (`_slice_marks`). The fifth slot is the one that
+stays clear of both its neighbours when those are the sixth and the first slots, in both
+schemes (`06-color.md` §5.3); where it is one of them, the next slot that is neither is taken."""
 
 _TEXTURES: Final[tuple[str, ...]] = (
     "M0 8L8 0M-2 2L2 -2M6 10L10 6",
@@ -741,13 +744,20 @@ def _series_mark(index: int) -> tuple[int, int]:
     return index % CHART_SLOTS, index // CHART_SLOTS
 
 
-def _slice_mark(index: int, count: int) -> tuple[int, int]:
-    """A pie slice's slot and round — `_series_mark`, except that the slice closing the ring
-    never wears the first slot beside the first slice (`_WRAP_SLOT`)."""
-    slot, laps = _series_mark(index)
-    if index == count - 1 and laps > 0 and slot == 0:
-        slot = _WRAP_SLOT
-    return slot, laps
+def _slice_marks(values: Sequence[float]) -> list[tuple[int, int]]:
+    """Every pie slice's slot and round, by its category — `_series_mark`, except that the last
+    drawn slice never wears the slot of the first drawn slice it closes the ring beside, nor of
+    the drawn slice before it (`_WRAP_SLOT`). A zero share draws no wedge, so it is nobody's
+    neighbour: the rule is decided on the slices that are drawn (measured 2026-11-23, deciding it
+    on the last index let a zero final share put the first slot's texture beside the first
+    slot)."""
+    marks = [_series_mark(index) for index in range(len(values))]
+    drawn = [index for index, value in enumerate(values) if value > 0]
+    if len(drawn) >= 2 and marks[drawn[-1]][0] == marks[drawn[0]][0]:
+        taken = {marks[drawn[0]][0], marks[drawn[-2]][0]}
+        slot = next(slot for slot in (_WRAP_SLOT, *range(CHART_SLOTS)) if slot not in taken)
+        marks[drawn[-1]] = (slot, marks[drawn[-1]][1])
+    return marks
 
 
 def _texture(laps: int) -> int:
@@ -768,8 +778,7 @@ def _texture_patterns(chart: ChartSpec) -> str:
     if chart.kind == "line":
         return ""
     if chart.kind == "pie":
-        count = len(chart.categories)
-        marks = {_slice_mark(index, count) for index in range(count)}
+        marks = set(_slice_marks(chart.series[0].values))
     else:
         marks = {_series_mark(index) for index in range(len(chart.series))}
     light = CHART_COLORS["light"]
@@ -810,10 +819,13 @@ def _marker_indices(count: int) -> list[int]:
     return sorted({round(step * last / steps) for step in range(_MARKERS_PER_SERIES)})
 
 
-def _dash(laps: int) -> str:
-    """A line's `stroke-dasharray` attribute for its round, or nothing for a solid line."""
+def _line_stroke(laps: int) -> str:
+    """A line's cap and dash for its round: a round cap on a solid line, and a butt cap with its
+    round's dash otherwise, so every dash and gap is drawn the length `_DASHES` gives it."""
     dash = _DASHES[laps % len(_DASHES)]
-    return f' stroke-dasharray="{dash}"' if dash else ""
+    if dash is None:
+        return ' stroke-linecap="round"'
+    return f' stroke-linecap="butt" stroke-dasharray="{dash}"'
 
 
 def _chart_svg(chart: ChartSpec, *, adaptive: bool) -> bytes:
@@ -877,8 +889,9 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
     # measured from it. Half of that rule was already here — `min(0.0, ...)` pins the floor —
     # and the ceiling was left at the data's own maximum, so an all-negative chart put zero
     # off the top of the plot and every bar was drawn from a baseline that was not zero.
-    maximum = max(0.0, max(all_values) if all_values else 0.0)
-    minimum = min(0.0, min(all_values) if all_values else 0.0)
+    # `ChartSpec` holds at least one series of at least one value, so `all_values` is never empty.
+    maximum = max(0.0, *all_values)
+    minimum = min(0.0, *all_values)
     span = maximum - minimum
     if not math.isfinite(span) or span == 0.0:
         # `1e308 - (-1e308)` overflows to infinity — a span no coordinate can divide by.
@@ -969,7 +982,7 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
             points = " ".join(f"{x:.1f},{y:.1f}" for x, y in xy)
             parts.append(
                 f'<polyline points="{points}" class="o{slot}" fill="none" stroke="{colour}" '
-                f'stroke-width="2" stroke-linejoin="round" stroke-linecap="round"{_dash(laps)}/>'
+                f'stroke-width="2" stroke-linejoin="round"{_line_stroke(laps)}/>'
             )
             markers = "".join(_marker(slot, *xy[index]) for index in _marker_indices(len(xy)))
             parts.append(
@@ -990,8 +1003,8 @@ def _cartesian_legend(
     band `_canvas_height` grew for it. Unbounded horizontal spacing put a fifth series off the
     right edge, where no viewer could read it.
 
-    A bar chart's key is a swatch painted as its bars are; a line chart's is a stretch of the
-    line itself, dashed as it is and carrying its marker.
+    A bar chart's key is a swatch painted as its bars are; a line chart's is its marker followed
+    by a stretch of the line itself, dashed as it is.
     """
     light = CHART_COLORS["light"]
     line = chart.kind == "line"
@@ -1009,10 +1022,11 @@ def _cartesian_legend(
             key_y = legend_y - 5
             parts.append(
                 f'<line x1="{legend_x:.1f}" y1="{key_y:.1f}" x2="{legend_x + _LINE_KEY_WIDTH:.1f}" '
-                f'y2="{key_y:.1f}" class="o{slot}" stroke="{light.series[slot]}" stroke-width="2" '
-                f'stroke-linecap="round"{_dash(laps)}/>'
+                f'y2="{key_y:.1f}" class="o{slot}" stroke="{light.series[slot]}" stroke-width="2"'
+                f"{_line_stroke(laps)}/>"
             )
-            marker = _marker(slot, legend_x + _LINE_KEY_WIDTH / 2, key_y)
+            # At the key's start, so the rest of the key shows the dash whole.
+            marker = _marker(slot, legend_x + 5, key_y)
             parts.append(
                 f'<path class="f{slot} ck cm" d="{marker}" fill="{light.series[slot]}" '
                 f'stroke="{light.surface}" stroke-width="1.5"/>'
@@ -1041,14 +1055,15 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     # No `or 1.0` guard: `ChartSpec` refuses a set whose total is zero or not finite, so a
     # validated pie's total is a finite positive number by construction.
     total = sum(values)
-    count = len(values)
+    marks = _slice_marks(values)
     light = CHART_COLORS["light"]
     parts: list[str] = []
     angle = -math.pi / 2
     for index, value in enumerate(values):
         sweep = (value / total) * 2 * math.pi
-        paint, fill = _area_paint(*_slice_mark(index, count))
-        label = chart.categories[index] if index < len(chart.categories) else ""
+        paint, fill = _area_paint(*marks[index])
+        # `ChartSpec` holds one value per category, so every share has its label.
+        label = chart.categories[index]
         if sweep <= 0.0:
             # A zero share has no wedge; drawing one is a degenerate path that renders nothing.
             continue
@@ -1080,7 +1095,7 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     )
     label_width = _PIE_LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
     for index, label in enumerate(chart.categories):
-        paint, fill = _area_paint(*_slice_mark(index, count))
+        paint, fill = _area_paint(*marks[index])
         legend_x = _MARGIN + (index % columns) * _PIE_LEGEND_ITEM_WIDTH
         row = index // columns
         legend_y = _PIE_LEGEND_TOP + row * _LEGEND_ROW_HEIGHT

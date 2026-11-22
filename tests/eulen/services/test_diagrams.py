@@ -24,6 +24,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -793,7 +794,8 @@ def test_a_chart_with_no_negatives_draws_exactly_as_it_did() -> None:
 
 
 def test_a_signed_bar_chart_is_the_same_drawing_wherever_it_is_shown() -> None:
-    """Writer previews, inline charts and exports all embed `render_chart_svg`'s output.
+    """Writer previews and inline charts carry `render_chart_svg`'s drawing, and exports the same
+    drawing in its light colors alone (`render_chart`).
 
     Asserted on a signed chart specifically: a geometry fix that reached one of the three
     paths and not the others would look like a correct unit test and ship a chart whose bars
@@ -1172,18 +1174,38 @@ def test_series_past_the_sixth_are_textured_or_dashed() -> None:
     assert {dash for _, dash in keys} == {"", "6 4", "2 3", "8 3 2 3"}
 
 
+def test_a_dash_is_drawn_the_length_it_is_given() -> None:
+    """Every dashed stroke has a butt cap, so its gaps stay open; a round cap would add the
+    stroke's width to every dash and close "2 3" into a chain of pills. Solid lines keep their
+    round caps."""
+    lines, _ = _drawings(_EVERY_KIND[1])
+    strokes = re.findall(r"<(?:polyline|line) [^>]*?/>", lines)
+    dashed = [stroke for stroke in strokes if "stroke-dasharray" in stroke]
+    solid = [stroke for stroke in strokes if 'class="o' in stroke and stroke not in dashed]
+
+    assert dashed and solid
+    assert all('stroke-linecap="butt"' in stroke for stroke in dashed)
+    assert all('stroke-linecap="round"' in stroke for stroke in solid)
+
+
 def test_a_line_carries_its_slots_marker_and_spaces_them_out() -> None:
     """Each line names itself by a marker shape as well as a color — the shape its legend key
     shows too — with at most `_MARKERS_PER_SERIES` on a line, its last point always among them."""
     lines, _ = _drawings(_EVERY_KIND[1])
     markers = re.findall(r'<path class="f(\d) ck cm" d="([^"]+)"', lines)
     plotted = [marker for marker in markers if marker[1].count("M") > 1]
+    keyed = [marker for marker in markers if marker[1].count("M") == 1]
 
-    assert len(plotted) == 20
+    def shape(path: str) -> str:
+        return re.sub(r"M[-\d.]+ [-\d.]+", "M", path.split("Z")[0])
+
+    assert len(plotted) == 20 and len(keyed) == 20
     for _, path in plotted:
         assert path.count("M") == diagrams._MARKERS_PER_SERIES
-    shapes = {re.sub(r"M[-\d.]+ [-\d.]+", "M", path.split("Z")[0]) for _, path in plotted[:6]}
-    assert len(shapes) == 6, "every slot has its own marker shape"
+    assert len({shape(path) for _, path in plotted[:6]}) == 6, "every slot has its own shape"
+    assert [(slot, shape(path)) for slot, path in keyed] == [
+        (slot, shape(path)) for slot, path in plotted
+    ], "each legend key carries its own line's marker"
     assert diagrams._marker_indices(1) == [0]
     assert diagrams._marker_indices(20) == list(range(20))
     for count in (21, 40, 199, 200):
@@ -1208,6 +1230,32 @@ def test_the_slice_closing_a_pie_never_matches_the_first() -> None:
     assert wedges[0] == "f0"
     assert wedges[-1] == f"x{diagrams._WRAP_SLOT}"
     assert wedges[diagrams._WRAP_SLOT] == f"f{diagrams._WRAP_SLOT}"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [1, 1, 1, 1, 1, 1, 1, 0],
+        [0, 1, 1, 1, 1, 1, 1, 1],
+        [1, 0, 0, 0, 0, 0, 1],
+        [1, 1, 1, 1, 1, 0, 0, 1],
+    ],
+)
+def test_the_ring_closes_on_the_slices_that_are_drawn(values: list[int]) -> None:
+    """A zero share draws no wedge, so it is no slice's neighbour: the last drawn slice never
+    wears the slot of the first drawn slice, nor of the drawn slice before it."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "pie",
+            "categories": [f"c{i}" for i in range(len(values))],
+            "series": [{"name": "s", "values": values}],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart).decode()
+    slots = [paint[1:] for paint in re.findall(r'<path d="M [^"]+" class="([^"]+) ck"', svg)]
+
+    assert len(slots) == sum(1 for value in values if value)
+    assert slots[-1] != slots[0] and slots[-1] != slots[-2]
 
 
 def test_neighbouring_bars_keep_a_gap_between_them() -> None:
@@ -1269,14 +1317,16 @@ def _chart_page(svg: bytes) -> str:
     )
 
 
-async def _screenshot(browser_endpoint: str, html: str, emulation: dict[str, str]) -> Image.Image:
+async def _screenshot(
+    browser_endpoint: str, html: str, emulation: dict[str, str], height: int = 400
+) -> Image.Image:
     from playwright.async_api import async_playwright
 
     async with async_playwright() as driver:
         browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
         try:
             context = await browser.new_context(
-                viewport={"width": 700, "height": 460},
+                viewport={"width": 700, "height": height + 60},
                 device_scale_factor=1,
                 color_scheme=emulation["color_scheme"],  # type: ignore[arg-type]
                 contrast=emulation["contrast"],  # type: ignore[arg-type]
@@ -1285,7 +1335,7 @@ async def _screenshot(browser_endpoint: str, html: str, emulation: dict[str, str
             page = await context.new_page()
             await page.set_content(html)
             await page.wait_for_function("document.getElementById('chart').complete")
-            shot = await page.screenshot(clip={"x": 0, "y": 0, "width": 640, "height": 400})
+            shot = await page.screenshot(clip={"x": 0, "y": 0, "width": 640, "height": height})
         finally:
             await browser.close()
     return Image.open(io.BytesIO(shot)).convert("RGB")
@@ -1338,6 +1388,45 @@ async def test_in_forced_colors_a_chart_tells_its_series_apart_without_color(
     assert len(set(textures)) == 6, "every slot's pattern is its own"
     assert len(set(textures[0])) == 1, "the first slot is solid ink"
     assert textures[5][0] != textures[0][0], "the sixth slot is an outline around the ground"
+
+
+@pytest.mark.parametrize("forced", ["none", "active"])
+async def test_lines_that_share_a_slot_have_legend_keys_told_apart(
+    browser_endpoint: str, forced: str
+) -> None:
+    """Series 1, 7, 13 and 19 share a color and a marker; their keys must still differ, by the
+    dash each key shows past its marker — with colors and in forced colors alike."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "line",
+            "title": "",
+            "categories": ["a", "b"],
+            "series": [{"name": f"s{i}", "values": [i, i + 1]} for i in range(19)],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart)
+    rendered = diagrams.render_chart(chart)
+    emulation = {"color_scheme": "light", "contrast": "no-preference", "forced_colors": forced}
+
+    image = await _screenshot(
+        browser_endpoint, _chart_page(svg), emulation, height=int(rendered.height)
+    )
+
+    keys = re.findall(
+        r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="[\d.]+" class="o(\d)"',
+        svg.decode(),
+    )
+    assert len(keys) == 19
+    crops = []
+    for index in (0, 6, 12, 18):
+        x1, y1, x2, slot = keys[index]
+        assert slot == "0"
+        left, top, right = round(float(x1)), round(float(y1)) - 4, round(float(x2))
+        crops.append(
+            [image.getpixel((x, y)) for x in range(left, right) for y in range(top, top + 9)]
+        )
+    for a, b in itertools.combinations(crops, 2):
+        assert sum(pa != pb for pa, pb in zip(a, b, strict=True)) >= 15
 
 
 # Mermaid: every color a drawing paints, in the browser — shapes' fill and stroke, SVG text, and

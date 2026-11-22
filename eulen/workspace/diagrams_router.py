@@ -4,7 +4,8 @@ that judges one specification and draws a chart.
 **One Mermaid, everywhere.** A diagram a student sees in chat, in Writer and in an export
 must be the same drawing, so the Mermaid release, its npm integrity and its
 `mermaid.initialize` arguments are not a client's choice: `GET /v1/capabilities/diagrams`
-publishes exactly what `eulen/services/diagrams.py` renders exports with. A client pins the
+publishes exactly what `eulen/services/diagrams.py` defines — the configuration exports are
+rendered with, and the one for each appearance a client draws in. A client pins the
 `mermaid` package to `version` — exactly, no range — confirms its lockfile's integrity
 matches `npm_integrity` in its own build, and initialises with the entry of `appearances`
 for the appearance it is in, verbatim. A native client (§1) bundles the same release. Moving
@@ -96,9 +97,9 @@ class DiagramPreview(BaseModel):
     """Why an `invalid` specification failed — a closed set the client writes copy for."""
 
     svg: str | None = None
-    """A valid chart as every export draws it, in colors that follow the viewer's appearance.
-    Display as an image (`<img>` with a `data:` URL), never as inline markup. `None` for
-    Mermaid, which the client draws itself."""
+    """A valid chart, the drawing every export embeds, in colors that follow the viewer's
+    appearance where an export's stay light. Display as an image (`<img>` with a `data:` URL),
+    never as inline markup. `None` for Mermaid, which the client draws itself."""
 
 
 @router.get("/capabilities/diagrams", summary="How to draw a diagram")
