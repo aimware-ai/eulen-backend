@@ -40,9 +40,20 @@ async def test_the_contract_is_what_the_server_renders_with(
             "version": diagrams.MERMAID_VERSION,
             "npm_integrity": diagrams.MERMAID_NPM_INTEGRITY,
             "initialize": diagrams.MERMAID_CONFIG,
+            "appearances": dict(diagrams.MERMAID_APPEARANCES),
             "directives": list(diagrams.MERMAID_DIRECTIVES),
         },
     }
+    # What an export draws with is the light appearance's configuration, so a client that
+    # follows the appearance and one that passes `initialize` draw a light diagram alike.
+    mermaid = response.json()["mermaid"]
+    assert mermaid["initialize"] == mermaid["appearances"]["light"]
+    assert list(mermaid["appearances"]) == [
+        "light",
+        "dark",
+        "light_more_contrast",
+        "dark_more_contrast",
+    ]
 
 
 async def test_a_valid_chart_is_previewed_as_the_drawing_exports_embed(

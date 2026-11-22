@@ -3,17 +3,19 @@ that judges one specification and draws a chart.
 
 **One Mermaid, everywhere.** A diagram a student sees in chat, in Writer and in an export
 must be the same drawing, so the Mermaid release, its npm integrity and its
-`mermaid.initialize` argument are not a client's choice: `GET /v1/capabilities/diagrams`
+`mermaid.initialize` arguments are not a client's choice: `GET /v1/capabilities/diagrams`
 publishes exactly what `eulen/services/diagrams.py` renders exports with. A client pins the
 `mermaid` package to `version` — exactly, no range — confirms its lockfile's integrity
-matches `npm_integrity` in its own build, and initialises with `initialize` verbatim. A
-native client (§1) bundles the same release. Moving to another release is one change here
-that every client's build then fails against until it follows.
+matches `npm_integrity` in its own build, and initialises with the entry of `appearances`
+for the appearance it is in, verbatim. A native client (§1) bundles the same release. Moving
+to another release is one change here that every client's build then fails against until it
+follows.
 
 **One chart renderer, everywhere.** A chart is drawn by the server alone — the SVG an
 export embeds — so there is no second chart implementation to drift from it. A chat answer
 carries each valid chart's SVG (`MessageResponse.diagrams`); Writer, whose diagrams are
-edited live, asks `POST /v1/diagrams/preview`.
+edited live, asks `POST /v1/diagrams/preview`. The SVG a client shows follows the viewer's
+appearance by itself; an export's is the same drawing in the light palette.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.services import diagrams
-from eulen.services.diagrams import DiagramFormat, DiagramInvalidReason
+from eulen.services.diagrams import Appearance, DiagramFormat, DiagramInvalidReason
 from eulen.workspace.runtime import runtime_of
 
 router = APIRouter(prefix="/v1", tags=["diagrams"])
@@ -44,8 +46,16 @@ class MermaidContract(BaseModel):
     """npm's integrity for that release's tarball — what the client's lockfile must record."""
 
     initialize: dict[str, object]
-    """`mermaid.initialize`'s argument, to pass verbatim. Its `fontFamily` names Noto Sans and
-    Noto Naskh Arabic, which a client loads so its drawing matches the exported one."""
+    """`mermaid.initialize`'s argument for an export — the light appearance's, identical to
+    `appearances["light"]`. Its `fontFamily` names Noto Sans and Noto Naskh Arabic, which a
+    client loads so its drawing matches the exported one."""
+
+    appearances: dict[Appearance, dict[str, object]]
+    """`mermaid.initialize`'s argument in each appearance, to pass verbatim: the entry for
+    the device's color scheme (`prefers-color-scheme`) and whether it asks for more contrast
+    (`prefers-contrast: more`) — `light`, `dark`, `light_more_contrast` or
+    `dark_more_contrast`. A client draws again with the new entry when the appearance changes.
+    Every entry carries its own stylesheet for forced colors, so that mode needs none."""
 
     directives: tuple[str, ...]
     """The diagram kinds Eulen accepts: a specification's first line opens with one."""
@@ -86,8 +96,9 @@ class DiagramPreview(BaseModel):
     """Why an `invalid` specification failed — a closed set the client writes copy for."""
 
     svg: str | None = None
-    """A valid chart as every export draws it. Display as an image (`<img>` with a `data:`
-    URL), never as inline markup. `None` for Mermaid, which the client draws itself."""
+    """A valid chart as every export draws it, in colors that follow the viewer's appearance.
+    Display as an image (`<img>` with a `data:` URL), never as inline markup. `None` for
+    Mermaid, which the client draws itself."""
 
 
 @router.get("/capabilities/diagrams", summary="How to draw a diagram")
@@ -108,6 +119,10 @@ async def read_diagram_capabilities(
             version=diagrams.MERMAID_VERSION,
             npm_integrity=diagrams.MERMAID_NPM_INTEGRITY,
             initialize=dict(diagrams.MERMAID_CONFIG),
+            appearances={
+                appearance: dict(initialize)
+                for appearance, initialize in diagrams.MERMAID_APPEARANCES.items()
+            },
             directives=diagrams.MERMAID_DIRECTIVES,
         ),
     )

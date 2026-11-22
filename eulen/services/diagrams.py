@@ -46,6 +46,20 @@ the format can hold them (a chart in a PDF), PNG everywhere else. DOCX cannot ho
 `eulen/workspace/export/pdf_export.py`'s `rasterise` — through the same WeasyPrint the PDF
 draws it with, so a chart looks the same in both files, Arabic labels included.
 
+**Every color is Eulen's, and follows the student's appearance** (`eulen-frontend`
+`docs/design/06-color.md` §5, whose values the constants under "colors" below copy exactly).
+A chart a client shows is an SVG image carrying its own stylesheet: the light colors as
+presentation attributes, the dark ones under `prefers-color-scheme: dark`, and system colors
+with patterns under `forced-colors: active`, on a transparent ground so the page's own
+background shows through. An image's stylesheet cannot be relied on to see `prefers-contrast`
+(with the setting emulated, it did not in Chromium, Firefox or WebKit), so a chart's one set of
+values per scheme already clears the more-contrast floors. Mermaid, which a client draws
+inline, gets one `mermaid.initialize` argument per appearance (`MERMAID_APPEARANCES`).
+**An export is a document to print or share,
+so it is drawn in the light palette, deliberately**: `render_chart` leaves the stylesheet out,
+and `MermaidRenderer` renders the light configuration in an explicitly light, unforced page,
+each on a transparent ground that the document's own page shows through.
+
 **Mermaid is drawn by Eulen's own diagram browser** — Playwright's official server on the
 private network (`deploy/diagram-browser/`, `DIAGRAM_RENDER_BROWSER_URL`), handed the Mermaid
 build vendored in `assets/`. Chosen over a hosted-browser vendor (2026-09-27) because a
@@ -78,11 +92,12 @@ import math
 import re
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import resources
-from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, get_args
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -362,6 +377,128 @@ def scale_to_fit(picture: RenderedDiagram, *, width: float, height: float) -> fl
     return min(width / picture.width, height / picture.height, RASTER_SCALE)
 
 
+# --------------------------------------------------------------------------- colors ---
+#
+# The backend's copy of `eulen-frontend` `docs/design/06-color.md`: the neutrals of §1.2 and the
+# chart and diagram colors of §5. Every value here equals the spec's exactly, and a change is
+# made in both places together; `tests/eulen/services/test_diagram_colors.py` measures each one
+# against the floors the spec states. Nothing else in this repository spells a chart or
+# diagram color.
+
+Appearance = Literal["light", "dark", "light_more_contrast", "dark_more_contrast"]
+"""The four appearances a client draws in (`06-color.md` §1.2): the device's color scheme,
+and whether it asks for more contrast. Forced colors is not one of them — it overrides every
+appearance with the system's own colors (`06-color.md` §4, rule 9)."""
+
+ColorScheme = Literal["light", "dark"]
+"""What a chart image can follow. An SVG shown as an image matches `prefers-color-scheme`, and
+cannot be relied on to match `prefers-contrast`, so a chart carries one set of colors per scheme
+(`06-color.md` §5)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Neutrals:
+    """One appearance's neutral tokens (`06-color.md` §1.2) — shades of Ivory's warm tone."""
+
+    background: str
+    fill: str
+    hairline: str
+    control: str
+    text: str
+    text_secondary: str
+
+
+NEUTRALS: Final[Mapping[Appearance, Neutrals]] = MappingProxyType(
+    {
+        "light": Neutrals(
+            background="#FAF9F7",
+            fill="#EFECE8",
+            hairline="#DEDCD8",
+            control="#82807B",
+            text="#1F1E1B",
+            text_secondary="#5D5A56",
+        ),
+        "dark": Neutrals(
+            background="#171613",
+            fill="#242320",
+            hairline="#302F2C",
+            control="#7C7A75",
+            text="#FAF9F7",
+            text_secondary="#BAB7B2",
+        ),
+        "light_more_contrast": Neutrals(
+            background="#FAF9F7",
+            fill="#EAE8E3",
+            hairline="#94928D",
+            control="#54524E",
+            text="#110F0C",
+            text_secondary="#423F3B",
+        ),
+        "dark_more_contrast": Neutrals(
+            background="#0A0907",
+            fill="#1A1815",
+            hairline="#74716C",
+            control="#B3B1AB",
+            text="#FAF9F7",
+            text_secondary="#DCDAD6",
+        ),
+    }
+)
+"""`06-color.md` §1.2's neutral tokens: `color.background`, `color.fill`, `color.border.hairline`,
+`color.border.control`, `color.text.primary` and `color.text.secondary`, in each appearance."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChartColors:
+    """One color scheme's chart colors (`06-color.md` §5.1–§5.2)."""
+
+    series: tuple[str, ...]
+    """The categorical slots, in their fixed order: Royal Blue first, because the chart is
+    Eulen's own drawing. Every series past the last slot takes the slots again, with a texture
+    (bars and slices) or a dash (lines) for each further round, so no two series look alike."""
+
+    title: str
+    label: str
+    """Value-axis numbers, category labels and legend text."""
+
+    gridline: str
+    axis: str
+    """The value axis and the zero line a bar grows from."""
+
+    surface: str
+    """The gap between slices, the ring around a line's markers, and the gaps in a texture —
+    the page's own background, so a chart drawn on it shows it through."""
+
+
+CHART_COLORS: Final[Mapping[ColorScheme, ChartColors]] = MappingProxyType(
+    {
+        "light": ChartColors(
+            series=("#0035D0", "#D36495", "#521E8D", "#6189F0", "#7E2F80", "#9E76BB"),
+            title=NEUTRALS["light"].text,
+            # The more-contrast secondary text, in both light appearances: an image cannot see
+            # the contrast preference, and the ordinary secondary text (6.52:1) is short of the
+            # 7:1 floor that preference sets.
+            label=NEUTRALS["light_more_contrast"].text_secondary,
+            gridline=NEUTRALS["light"].hairline,
+            axis=NEUTRALS["light"].control,
+            surface=NEUTRALS["light"].background,
+        ),
+        "dark": ChartColors(
+            series=("#4F90F5", "#C3518D", "#CD99FE", "#2663C9", "#D56FCB", "#7C5792"),
+            title=NEUTRALS["dark"].text,
+            label=NEUTRALS["dark"].text_secondary,
+            gridline=NEUTRALS["dark"].hairline,
+            axis=NEUTRALS["dark"].control,
+            surface=NEUTRALS["dark"].background,
+        ),
+    }
+)
+"""`06-color.md` §5's chart colors. The series are the only values new to the spec; every other
+role is a neutral token of §1.2."""
+
+CHART_SLOTS: Final = len(CHART_COLORS["light"].series)
+
+
 # --------------------------------------------------------------- chart SVG rendering ---
 
 _CHART_WIDTH: Final = 640
@@ -376,8 +513,68 @@ _LEGEND_FONT_SIZE: Final = 11
 """The size a legend entry is set in, in CSS pixels — `font-size="11"` on every legend label."""
 
 _LEGEND_TEXT_INDENT: Final = 14
-"""Where a legend entry's label starts, in CSS pixels from the entry's swatch: the 10-pixel
-swatch and the 4-pixel gap after it."""
+"""Where a bar or pie legend entry's label starts, in CSS pixels from the entry's swatch: the
+10-pixel swatch and the 4-pixel gap after it."""
+
+_LINE_KEY_WIDTH: Final = 18
+"""A line chart's legend key, in CSS pixels: a stretch of the series' own line, dashed as the
+line is, with the series' marker at its middle — so a key names a line by its shape as well as
+its color."""
+
+_LINE_TEXT_INDENT: Final = _LINE_KEY_WIDTH + 4
+
+_BAR_GAP: Final = 2.0
+"""The gap, in CSS pixels, between bars that would otherwise touch: the page shows through it,
+so two neighbouring series never meet edge to edge (`06-color.md` §5.3)."""
+
+_MARKERS_PER_SERIES: Final = 20
+"""At most this many markers on one line, evenly spaced and always including its last point:
+enough to name the line by its shape anywhere along it, without a 200-point series turning into
+a solid band of markers."""
+
+_DASHES: Final[tuple[str | None, ...]] = (None, "6 4", "2 3", "8 3 2 3")
+"""A line's dash by the round its series is in: solid the first time the slots come round, then
+dashed, dotted and dash-dotted — twenty series, the schema's most, all look different."""
+
+_WRAP_SLOT: Final = 4
+"""The slot a pie's last slice takes when its count is one past a whole round of slots, so that
+the slice closing the ring does not wear the first slot beside the first slice. The fifth slot
+is the one that stays clear of both its neighbours there, in both schemes (`06-color.md`
+§5.1)."""
+
+_TEXTURES: Final[tuple[str, ...]] = (
+    "M0 8L8 0M-2 2L2 -2M6 10L10 6",
+    "M0 0L8 8M-2 6L2 10M6 -2L10 2",
+    "M0 8L8 0M-2 2L2 -2M6 10L10 6M0 0L8 8M-2 6L2 10M6 -2L10 2",
+)
+"""The stripes, in an 8-pixel tile, that mark a bar or slice whose series is past the first round
+of slots: 45°, then 135°, then both — drawn in the surface color over the series' own color."""
+
+_CHART_CLASS: Final = "eulen-chart"
+"""The chart's root class. Every rule of its stylesheet is scoped under it, so a chart that ever
+were placed inline could restyle nothing on the page around it."""
+
+_FORCED_PATTERNS: Final = (
+    '<pattern id="ec-f1" patternUnits="userSpaceOnUse" width="6" height="6">'
+    '<rect class="pb" width="6" height="6" fill="none"/>'
+    '<path class="ph" d="M0 6L6 0M-1.5 1.5L1.5 -1.5M4.5 7.5L7.5 4.5" fill="none" stroke="none" '
+    'stroke-width="1.5"/></pattern>'
+    '<pattern id="ec-f2" patternUnits="userSpaceOnUse" width="6" height="6">'
+    '<rect class="pb" width="6" height="6" fill="none"/>'
+    '<path class="ph" d="M0 0L6 6M-1.5 4.5L1.5 7.5M4.5 -1.5L7.5 1.5" fill="none" stroke="none" '
+    'stroke-width="1.5"/></pattern>'
+    '<pattern id="ec-f3" patternUnits="userSpaceOnUse" width="6" height="6">'
+    '<rect class="pb" width="6" height="6" fill="none"/>'
+    '<path class="ph" d="M0 6L6 0M-1.5 1.5L1.5 -1.5M4.5 7.5L7.5 4.5M0 0L6 6M-1.5 4.5L1.5 7.5'
+    'M4.5 -1.5L7.5 1.5" fill="none" stroke="none" stroke-width="1"/></pattern>'
+    '<pattern id="ec-f4" patternUnits="userSpaceOnUse" width="5" height="5">'
+    '<rect class="pb" width="5" height="5" fill="none"/>'
+    '<circle class="pd" cx="2.5" cy="2.5" r="1.25" fill="none"/></pattern>'
+)
+"""The patterns a bar, slice or swatch takes in forced colors, where every series is drawn in
+the one system ink: the first slot solid, then 45° and 135° hatching, crosshatching and dots,
+and the sixth slot an outline (set in the stylesheet). Unused, and invisible, in every other
+mode."""
 
 _ADVANCE_EM: Final = 0.62
 """A conservative average glyph advance, as a fraction of the font size.
@@ -392,10 +589,6 @@ _WIDE_ADVANCE_EM: Final = 1.0
 digits set wide, and every East Asian character."""
 
 _WIDE_GLYPHS: Final = frozenset("MWmw@%#&")
-_PALETTE: Final[tuple[str, ...]] = (
-    "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2",
-    "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD",
-)  # fmt: skip
 
 
 _FONT_FAMILY: Final = "Noto Sans,Noto Naskh Arabic,sans-serif"
@@ -489,31 +682,181 @@ def _format_number(value: float) -> str:
     return f"{value:.3g}"
 
 
-def render_chart_svg(chart: ChartSpec) -> bytes:
-    """Render a validated chart to SVG — bar, line or pie, in bounded pure Python.
+def _chart_stylesheet() -> str:
+    """The stylesheet a shown chart carries: its dark colors, and its forced colors.
 
-    Simple deliberately: §16.4.1 names a *constrained* schema, and a hand-drawn chart of
-    labelled categories and one or a few series is what that schema actually describes.
-    Nothing here reads a font file or shells out; every glyph is the viewer's own,
-    exactly as any other inline SVG text element is.
+    The light colors are the drawing's own presentation attributes, so a renderer that reads
+    no stylesheet still draws the chart correctly in light, and every rule here overrides one
+    of them. `prefers-color-scheme` is matched inside an SVG image (Chromium and Firefox take
+    it from the embedding element's color scheme, WebKit from the device), and so is
+    `forced-colors` (Chromium) — each measured with the setting emulated. In forced colors the
+    chart paints its own ground in `Canvas`, because an image's system colors need not be the
+    page's (measured in Chromium), and every series is told apart by its pattern or its
+    marker's shape rather than by a color.
     """
+    dark = CHART_COLORS["dark"]
+    root = f".{_CHART_CLASS}"
+    slots = range(CHART_SLOTS)
+    dark_rules = (
+        f"{root} .ct{{fill:{dark.title}}}"
+        f"{root} .cl{{fill:{dark.label}}}"
+        f"{root} .cg{{stroke:{dark.gridline}}}"
+        f"{root} .ca{{stroke:{dark.axis}}}"
+        f"{root} .ck{{stroke:{dark.surface}}}"
+        + "".join(
+            f"{root} .f{slot}{{fill:{colour}}}{root} .o{slot}{{stroke:{colour}}}"
+            for slot, colour in enumerate(dark.series)
+        )
+    )
+    forced_rules = (
+        f"{root} .cb{{fill:Canvas}}"
+        f"{root} .ct,{root} .cl{{fill:CanvasText}}"
+        f"{root} .cg{{stroke:GrayText}}"
+        f"{root} .ca{{stroke:CanvasText}}"
+        f"{root} .ck{{stroke:Canvas}}"
+        + ",".join(f"{root} .o{slot}" for slot in slots)
+        + "{stroke:CanvasText}"
+        f"{root} .f0,{root} .x0{{fill:CanvasText}}"
+        + "".join(
+            f"{root} .f{slot},{root} .x{slot}{{fill:url(#ec-f{slot})}}" for slot in slots[1:-1]
+        )
+        + f"{root} .f{slots[-1]},{root} .x{slots[-1]}"
+        "{fill:Canvas;stroke:CanvasText;stroke-width:1.5px}"
+        # After the slots, so a marker of the outlined slot keeps its ring in the page's color.
+        f"{root} .cm{{fill:CanvasText;stroke:Canvas}}"
+        f"{root} .pb{{fill:Canvas}}{root} .ph{{stroke:CanvasText}}{root} .pd{{fill:CanvasText}}"
+    )
+    return (
+        f"@media (prefers-color-scheme: dark){{{dark_rules}}}"
+        f"@media (forced-colors: active){{{forced_rules}}}"
+    )
+
+
+_CHART_STYLESHEET: Final = _chart_stylesheet()
+
+
+def _series_mark(index: int) -> tuple[int, int]:
+    """A series' slot and round: the color it wears, and how many times the slots had come
+    round before it — 0 the first time, when it needs nothing but its color."""
+    return index % CHART_SLOTS, index // CHART_SLOTS
+
+
+def _slice_mark(index: int, count: int) -> tuple[int, int]:
+    """A pie slice's slot and round — `_series_mark`, except that the slice closing the ring
+    never wears the first slot beside the first slice (`_WRAP_SLOT`)."""
+    slot, laps = _series_mark(index)
+    if index == count - 1 and laps > 0 and slot == 0:
+        slot = _WRAP_SLOT
+    return slot, laps
+
+
+def _texture(laps: int) -> int:
+    """Which of `_TEXTURES` marks a bar or slice in round `laps` (1 and later)."""
+    return (laps - 1) % len(_TEXTURES)
+
+
+def _area_paint(slot: int, laps: int) -> tuple[str, str]:
+    """The class and the light fill of a bar, slice or swatch: its slot's color the first time
+    round, that color under a texture after."""
+    if laps == 0:
+        return f"f{slot}", CHART_COLORS["light"].series[slot]
+    return f"x{slot}", f"url(#ec-t{_texture(laps)}-{slot})"
+
+
+def _texture_patterns(chart: ChartSpec) -> str:
+    """The texture patterns this chart's bars or slices use, defined once each."""
+    if chart.kind == "line":
+        return ""
+    if chart.kind == "pie":
+        count = len(chart.categories)
+        marks = {_slice_mark(index, count) for index in range(count)}
+    else:
+        marks = {_series_mark(index) for index in range(len(chart.series))}
+    light = CHART_COLORS["light"]
+    used = sorted({(_texture(laps), slot) for slot, laps in marks if laps > 0})
+    return "".join(
+        f'<pattern id="ec-t{texture}-{slot}" patternUnits="userSpaceOnUse" width="8" height="8">'
+        f'<rect class="f{slot}" width="8" height="8" fill="{light.series[slot]}"/>'
+        f'<path class="ck" d="{_TEXTURES[texture]}" fill="none" stroke="{light.surface}" '
+        f'stroke-width="1.5"/></pattern>'
+        for texture, slot in used
+    )
+
+
+def _marker(slot: int, x: float, y: float) -> str:
+    """A slot's marker shape centred on (x, y), as path data: circle, square, diamond, triangle,
+    inverted triangle, plus — about nine pixels across, so a line is named by its shape in
+    grayscale and in forced colors as well as by its color."""
+    if slot == 0:
+        return f"M{x - 4.5:.1f} {y:.1f}a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0Z"
+    if slot == 1:
+        return f"M{x - 4:.1f} {y - 4:.1f}h8v8h-8Z"
+    if slot == 2:
+        return f"M{x:.1f} {y - 5.5:.1f}l5.5 5.5l-5.5 5.5l-5.5 -5.5Z"
+    if slot == 3:
+        return f"M{x:.1f} {y - 5:.1f}l5 9h-10Z"
+    if slot == 4:
+        return f"M{x:.1f} {y + 5:.1f}l5 -9h-10Z"
+    return f"M{x - 1.75:.1f} {y - 5:.1f}h3.5v3.25h3.25v3.5h-3.25v3.25h-3.5v-3.25h-3.25v-3.5h3.25Z"
+
+
+def _marker_indices(count: int) -> list[int]:
+    """Which points of a line carry a marker: every one, up to `_MARKERS_PER_SERIES`; past
+    that, that many spread evenly from the first point to the last."""
+    if count <= _MARKERS_PER_SERIES:
+        return list(range(count))
+    last = count - 1
+    steps = _MARKERS_PER_SERIES - 1
+    return sorted({round(step * last / steps) for step in range(_MARKERS_PER_SERIES)})
+
+
+def _dash(laps: int) -> str:
+    """A line's `stroke-dasharray` attribute for its round, or nothing for a solid line."""
+    dash = _DASHES[laps % len(_DASHES)]
+    return f' stroke-dasharray="{dash}"' if dash else ""
+
+
+def _chart_svg(chart: ChartSpec, *, adaptive: bool) -> bytes:
+    """The chart's SVG. `adaptive` adds the stylesheet that follows the viewer's appearance,
+    the forced-colors patterns and the ground forced colors paints; without it the drawing is
+    the light palette alone, which is what an export embeds."""
     body, height = _render_pie(chart) if chart.kind == "pie" else _render_cartesian(chart)
+    # The stylesheet names every forced-colors pattern, so every shown chart defines them — a
+    # line chart too, though its markers are drawn solid.
+    defs = _texture_patterns(chart) + (_FORCED_PATTERNS if adaptive else "")
     svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{_CHART_WIDTH}" '
-        f'height="{height}" viewBox="0 0 {_CHART_WIDTH} {height}">'
-        f'<rect width="100%" height="100%" fill="white"/>'
-        f'<text x="{_CHART_WIDTH / 2}" y="24" text-anchor="middle" '
-        f'font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" class="{_CHART_CLASS}" '
+        f'width="{_CHART_WIDTH}" height="{height}" viewBox="0 0 {_CHART_WIDTH} {height}">'
+        + (f"<style>{_CHART_STYLESHEET}</style>" if adaptive else "")
+        + (f"<defs>{defs}</defs>" if defs else "")
+        + ('<rect class="cb" width="100%" height="100%" fill="none"/>' if adaptive else "")
+        + f'<text class="ct" fill="{CHART_COLORS["light"].title}" x="{_CHART_WIDTH / 2}" y="24" '
+        f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
         f"{_escape(chart.title)}</text>"
         f"{body}</svg>"
     )
     return svg.encode("utf-8")
 
 
+def render_chart_svg(chart: ChartSpec) -> bytes:
+    """Render a validated chart to SVG for a client to show — bar, line or pie, in bounded pure
+    Python, in Eulen's chart colors and following the viewer's appearance (`_chart_stylesheet`).
+
+    Simple deliberately: §16.4.1 names a *constrained* schema, and a hand-drawn chart of
+    labelled categories and one or a few series is what that schema actually describes.
+    Nothing here reads a font file or shells out; every glyph is the viewer's own,
+    exactly as any other inline SVG text element is. The ground is transparent: the page the
+    chart is shown on is its background.
+    """
+    return _chart_svg(chart, adaptive=True)
+
+
 def render_chart(chart: ChartSpec) -> RenderedDiagram:
-    """A validated chart as the SVG `render_chart_svg` draws, with its layout size."""
+    """A validated chart as an export embeds it, with its layout size: the drawing
+    `render_chart_svg` makes, in the light palette alone. An export is a document to print or
+    share, so it does not follow the appearance of whoever made it (`06-color.md` §5.5)."""
     return RenderedDiagram(
-        data=render_chart_svg(chart),
+        data=_chart_svg(chart, adaptive=False),
         media_type="image/svg+xml",
         width=_CHART_WIDTH,
         height=_canvas_height(chart),
@@ -548,6 +891,7 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
         position = min(max(position, 0.0), 1.0) if math.isfinite(position) else 0.0
         return plot_bottom - position * plot_height
 
+    light = CHART_COLORS["light"]
     parts: list[str] = []
     # The value axis: gridlines and their labels, drawn first so they sit behind the data.
     for step in range(_AXIS_TICKS + 1):
@@ -555,22 +899,23 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
         y = y_of(value)
         parts.append(
             f'<line x1="{plot_left}" y1="{y:.1f}" x2="{plot_right}" y2="{y:.1f}" '
-            f'stroke="#e6e6e6" stroke-width="1"/>'
+            f'class="cg" stroke="{light.gridline}" stroke-width="1"/>'
         )
         parts.append(
-            f'<text x="{plot_left - 6}" y="{y + 3:.1f}" text-anchor="end" '
-            f'font-family="{_FONT_FAMILY}" font-size="10">{_escape(_format_number(value))}</text>'
+            f'<text class="cl" fill="{light.label}" x="{plot_left - 6}" y="{y + 3:.1f}" '
+            f'text-anchor="end" font-family="{_FONT_FAMILY}" font-size="10">'
+            f"{_escape(_format_number(value))}</text>"
         )
     parts.append(
         # The value axis's own rule, which for a Cartesian chart is the zero line rather than
         # the bottom edge of the plot: where the data has no negatives the two coincide and
         # this is unchanged, and where it has, zero is where a bar grows from or hangs from.
         f'<line x1="{plot_left}" y1="{y_of(0.0):.1f}" x2="{plot_right}" y2="{y_of(0.0):.1f}" '
-        f'stroke="black" stroke-width="1"/>'
+        f'class="ca" stroke="{light.axis}" stroke-width="1"/>'
     )
     parts.append(
         f'<line x1="{plot_left}" y1="{plot_top}" x2="{plot_left}" y2="{plot_bottom}" '
-        f'stroke="black" stroke-width="1"/>'
+        f'class="ca" stroke="{light.axis}" stroke-width="1"/>'
     )
 
     category_count = len(chart.categories)
@@ -579,14 +924,18 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
     for index, label in enumerate(chart.categories):
         x = plot_left + slot_width * (index + 0.5)
         parts.append(
-            f'<text x="{x:.1f}" y="{plot_bottom + 16}" text-anchor="middle" '
-            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(label)}</text>'
+            f'<text class="cl" fill="{light.label}" x="{x:.1f}" y="{plot_bottom + 16}" '
+            f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="11">'
+            f"{_escape(label)}</text>"
         )
 
     if chart.kind == "bar":
         series_count = len(chart.series)
         bar_group_width = slot_width * 0.7
         bar_width = bar_group_width / series_count
+        # Neighbouring bars are inset from each other by the surface gap — where a bar is wide
+        # enough to keep a visible body after it.
+        inset = _BAR_GAP / 2 if bar_width > 2 * _BAR_GAP else 0.0
         # A bar's length is its value's magnitude, so it is measured from the zero line and
         # not from the bottom of the plot. Measured from the plot bottom, a zero drew a bar,
         # a negative drew nothing, and a positive drew its own value *plus* whatever the
@@ -594,7 +943,7 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
         # chart was wrong by the same amount.
         baseline = y_of(0.0)
         for series_index, series in enumerate(chart.series):
-            colour = _PALETTE[series_index % len(_PALETTE)]
+            paint, fill = _area_paint(*_series_mark(series_index))
             for category_index, value in enumerate(series.values):
                 x = (
                     plot_left
@@ -606,18 +955,26 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
                 top = min(y, baseline)
                 bar_height = abs(y - baseline)
                 parts.append(
-                    f'<rect x="{x:.1f}" y="{top:.1f}" width="{bar_width:.1f}" '
-                    f'height="{bar_height:.1f}" fill="{colour}"/>'
+                    f'<rect x="{x + inset:.1f}" y="{top:.1f}" width="{bar_width - 2 * inset:.1f}" '
+                    f'height="{bar_height:.1f}" class="{paint}" fill="{fill}"/>'
                 )
     else:  # line
         for series_index, series in enumerate(chart.series):
-            colour = _PALETTE[series_index % len(_PALETTE)]
-            points = " ".join(
-                f"{plot_left + slot_width * (index + 0.5):.1f},{y_of(value):.1f}"
+            slot, laps = _series_mark(series_index)
+            colour = light.series[slot]
+            xy = [
+                (plot_left + slot_width * (index + 0.5), y_of(value))
                 for index, value in enumerate(series.values)
-            )
+            ]
+            points = " ".join(f"{x:.1f},{y:.1f}" for x, y in xy)
             parts.append(
-                f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="2"/>'
+                f'<polyline points="{points}" class="o{slot}" fill="none" stroke="{colour}" '
+                f'stroke-width="2" stroke-linejoin="round" stroke-linecap="round"{_dash(laps)}/>'
+            )
+            markers = "".join(_marker(slot, *xy[index]) for index in _marker_indices(len(xy)))
+            parts.append(
+                f'<path class="f{slot} ck cm" d="{markers}" fill="{colour}" '
+                f'stroke="{light.surface}" stroke-width="1.5"/>'
             )
 
     parts.append(_cartesian_legend(chart, plot_left, plot_width, plot_bottom))
@@ -632,23 +989,43 @@ def _cartesian_legend(
     Row 0 sits in the top margin; any further row drops below the category labels, into the
     band `_canvas_height` grew for it. Unbounded horizontal spacing put a fifth series off the
     right edge, where no viewer could read it.
+
+    A bar chart's key is a swatch painted as its bars are; a line chart's is a stretch of the
+    line itself, dashed as it is and carrying its marker.
     """
+    light = CHART_COLORS["light"]
+    line = chart.kind == "line"
+    indent = _LINE_TEXT_INDENT if line else _LEGEND_TEXT_INDENT
     columns = _legend_columns(len(chart.series), plot_width, _LEGEND_ITEM_WIDTH)
-    label_width = _LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
+    label_width = _LEGEND_ITEM_WIDTH - indent
     parts: list[str] = []
     for series_index, series in enumerate(chart.series):
-        colour = _PALETTE[series_index % len(_PALETTE)]
+        slot, laps = _series_mark(series_index)
         column = series_index % columns
         row = series_index // columns
         legend_x = plot_left + column * _LEGEND_ITEM_WIDTH
         legend_y = _MARGIN - 8 if row == 0 else plot_bottom + 28 + (row - 1) * _LEGEND_ROW_HEIGHT
+        if line:
+            key_y = legend_y - 5
+            parts.append(
+                f'<line x1="{legend_x:.1f}" y1="{key_y:.1f}" x2="{legend_x + _LINE_KEY_WIDTH:.1f}" '
+                f'y2="{key_y:.1f}" class="o{slot}" stroke="{light.series[slot]}" stroke-width="2" '
+                f'stroke-linecap="round"{_dash(laps)}/>'
+            )
+            marker = _marker(slot, legend_x + _LINE_KEY_WIDTH / 2, key_y)
+            parts.append(
+                f'<path class="f{slot} ck cm" d="{marker}" fill="{light.series[slot]}" '
+                f'stroke="{light.surface}" stroke-width="1.5"/>'
+            )
+        else:
+            paint, fill = _area_paint(slot, laps)
+            parts.append(
+                f'<rect x="{legend_x:.1f}" y="{legend_y - 10:.1f}" width="10" height="10" '
+                f'class="{paint}" fill="{fill}"/>'
+            )
         parts.append(
-            f'<rect x="{legend_x:.1f}" y="{legend_y - 10:.1f}" width="10" height="10" '
-            f'fill="{colour}"/>'
-        )
-        parts.append(
-            f'<text x="{legend_x + _LEGEND_TEXT_INDENT:.1f}" y="{legend_y - 1:.1f}" '
-            f'font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f'<text class="cl" fill="{light.label}" x="{legend_x + indent:.1f}" '
+            f'y="{legend_y - 1:.1f}" font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
             f"{_escape(_fitted_label(series.name, label_width))}</text>"
         )
     return "".join(parts)
@@ -664,11 +1041,13 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     # No `or 1.0` guard: `ChartSpec` refuses a set whose total is zero or not finite, so a
     # validated pie's total is a finite positive number by construction.
     total = sum(values)
+    count = len(values)
+    light = CHART_COLORS["light"]
     parts: list[str] = []
     angle = -math.pi / 2
     for index, value in enumerate(values):
         sweep = (value / total) * 2 * math.pi
-        colour = _PALETTE[index % len(_PALETTE)]
+        paint, fill = _area_paint(*_slice_mark(index, count))
         label = chart.categories[index] if index < len(chart.categories) else ""
         if sweep <= 0.0:
             # A zero share has no wedge; drawing one is a degenerate path that renders nothing.
@@ -678,7 +1057,7 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
             # coincide — which SVG draws as nothing — so a full pie is a circle.
             parts.append(
                 f'<circle cx="{centre_x:.1f}" cy="{centre_y:.1f}" r="{radius:.1f}" '
-                f'fill="{colour}"><title>{_escape(label)}</title></circle>'
+                f'class="{paint}" fill="{fill}"><title>{_escape(label)}</title></circle>'
             )
             break
         end_angle = angle + sweep
@@ -687,10 +1066,12 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
         x2 = centre_x + radius * math.cos(end_angle)
         y2 = centre_y + radius * math.sin(end_angle)
         large_arc = 1 if sweep > math.pi else 0
+        # Outlined in the surface color: the two-pixel gap between neighbouring slices.
         parts.append(
             f'<path d="M {centre_x:.1f} {centre_y:.1f} L {x1:.1f} {y1:.1f} '
             f'A {radius:.1f} {radius:.1f} 0 {large_arc} 1 {x2:.1f} {y2:.1f} Z" '
-            f'fill="{colour}"><title>{_escape(label)}</title></path>'
+            f'class="{paint} ck" fill="{fill}" stroke="{light.surface}" stroke-width="2" '
+            f'stroke-linejoin="round"><title>{_escape(label)}</title></path>'
         )
         angle = end_angle
 
@@ -699,16 +1080,17 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     )
     label_width = _PIE_LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
     for index, label in enumerate(chart.categories):
-        colour = _PALETTE[index % len(_PALETTE)]
+        paint, fill = _area_paint(*_slice_mark(index, count))
         legend_x = _MARGIN + (index % columns) * _PIE_LEGEND_ITEM_WIDTH
         row = index // columns
         legend_y = _PIE_LEGEND_TOP + row * _LEGEND_ROW_HEIGHT
         parts.append(
-            f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" fill="{colour}"/>'
+            f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" '
+            f'class="{paint}" fill="{fill}"/>'
         )
         parts.append(
-            f'<text x="{legend_x + _LEGEND_TEXT_INDENT}" y="{legend_y + 9}" '
-            f'font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f'<text class="cl" fill="{light.label}" x="{legend_x + _LEGEND_TEXT_INDENT}" '
+            f'y="{legend_y + 9}" font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
             f"{_escape(_fitted_label(label, label_width))}</text>"
         )
     return "".join(parts), height
@@ -827,10 +1209,11 @@ class InlineDiagram(BaseModel):
     """Why an `invalid` block failed; `None` otherwise."""
 
     svg: str | None = None
-    """A valid chart as the SVG `render_chart_svg` draws — the drawing every export embeds,
-    so a chart looks the same wherever it appears. Display it as an image (`<img>` with a
-    `data:` URL), never as inline markup. `None` for Mermaid, which the client draws with
-    `MERMAID_VERSION` and `MERMAID_CONFIG`."""
+    """A valid chart as the SVG `render_chart_svg` draws — the drawing every export embeds, in
+    colors that follow the viewer's appearance where an export's stay light. Display it as an
+    image (`<img>` with a `data:` URL), never as inline markup, on a page that declares
+    `color-scheme: light dark`: the image takes its color scheme from there. `None` for
+    Mermaid, which the client draws with `MERMAID_VERSION` and `MERMAID_APPEARANCES`."""
 
 
 MAX_ANSWER_SVG_CHARACTERS: Final = 2_000_000
@@ -917,14 +1300,107 @@ MERMAID_SCRIPT_INTEGRITY: Final = (
 """Subresource Integrity of `assets/mermaid.min.js`, byte-identical to `dist/mermaid.min.js`
 in that tarball (verified 2026-09-27). `mermaid_script` refuses a file that does not match."""
 
-MERMAID_CONFIG: Final[dict[str, object]] = {
-    "startOnLoad": False,
-    "securityLevel": "strict",
-    "suppressErrorRendering": True,
-    "theme": "default",
-    "fontFamily": '"Noto Sans", "Noto Naskh Arabic", sans-serif',
-}
-"""`mermaid.initialize`'s argument, for this module and every client alike.
+_MERMAID_FONT_FAMILY: Final = '"Noto Sans", "Noto Naskh Arabic", sans-serif'
+
+_MERMAID_FORCED_COLORS: Final = (
+    "@media (forced-colors: active){"
+    "rect,polygon,circle,ellipse,.node path,.cluster path"
+    "{fill:Canvas !important;stroke:CanvasText !important}"
+    "path,line,polyline{stroke:CanvasText !important}"
+    "text,tspan{fill:CanvasText !important;stroke:none !important}"
+    "marker path,marker circle{fill:CanvasText !important}"
+    "marker.aggregation path,marker.extension path,marker.er path{fill:none !important}"
+    "marker.er circle,marker.lollipop circle{fill:Canvas !important}"
+    ".sequenceNumber{fill:Canvas !important}"
+    "}"
+)
+"""What every appearance's Mermaid drawing does in forced colors (`06-color.md` §5.4): shapes
+take the page's `Canvas` with a `CanvasText` outline, every line and every word `CanvasText`,
+solid arrowheads `CanvasText` and hollow ones stay hollow. Needed because forced colors repaint
+an inline SVG's HTML labels but none of its fills and strokes (measured in Chromium), which
+left a label in the system's colors on a node in Eulen's. Mermaid scopes it to the one diagram,
+and its `!important` outranks the colors Mermaid writes inline — except where Mermaid's own
+inline style is `!important` too, which is a class diagram's note: that box keeps its
+appearance's note colors, and its text, an HTML label, still takes the system's."""
+
+
+def _mermaid_initialize(appearance: Appearance) -> dict[str, object]:
+    """`mermaid.initialize`'s argument for one appearance: Mermaid's `base` theme (the one it
+    lets a caller recolor) with every color it draws one of `06-color.md`'s neutrals (§5.4).
+
+    Nodes and boxes are filled with `color.fill`, outlined with `color.border.control` and
+    lettered with `color.text.primary`; edges, messages and arrowheads are
+    `color.text.secondary`; clusters, notes and label grounds are `color.background`. No
+    variable is left for Mermaid to derive, because what it derives is a new hue."""
+    tokens = NEUTRALS[appearance]
+    return {
+        "startOnLoad": False,
+        "securityLevel": "strict",
+        "suppressErrorRendering": True,
+        "theme": "base",
+        "fontFamily": _MERMAID_FONT_FAMILY,
+        "themeVariables": {
+            "darkMode": appearance in ("dark", "dark_more_contrast"),
+            "background": tokens.background,
+            "fontFamily": _MERMAID_FONT_FAMILY,
+            "primaryColor": tokens.fill,
+            "primaryTextColor": tokens.text,
+            "primaryBorderColor": tokens.control,
+            "secondaryColor": tokens.fill,
+            "secondaryTextColor": tokens.text,
+            "secondaryBorderColor": tokens.control,
+            "tertiaryColor": tokens.background,
+            "tertiaryTextColor": tokens.text,
+            "tertiaryBorderColor": tokens.control,
+            "mainBkg": tokens.fill,
+            "nodeBorder": tokens.control,
+            "nodeTextColor": tokens.text,
+            "textColor": tokens.text,
+            "titleColor": tokens.text,
+            "classText": tokens.text,
+            "lineColor": tokens.text_secondary,
+            "defaultLinkColor": tokens.text_secondary,
+            "edgeLabelBackground": tokens.background,
+            "clusterBkg": tokens.background,
+            "clusterBorder": tokens.control,
+            "noteBkgColor": tokens.background,
+            "noteTextColor": tokens.text,
+            "noteBorderColor": tokens.control,
+            "actorBkg": tokens.fill,
+            "actorBorder": tokens.control,
+            "actorTextColor": tokens.text,
+            "actorLineColor": tokens.control,
+            "signalColor": tokens.text_secondary,
+            "signalTextColor": tokens.text,
+            "labelBoxBkgColor": tokens.fill,
+            "labelBoxBorderColor": tokens.control,
+            "labelTextColor": tokens.text,
+            "loopTextColor": tokens.text,
+            "activationBkgColor": tokens.fill,
+            "activationBorderColor": tokens.control,
+            "sequenceNumberColor": tokens.background,
+            "rowOdd": tokens.background,
+            "rowEven": tokens.fill,
+        },
+        # An entity-relationship diagram's "zero" rings are filled white by Mermaid itself, not
+        # by any theme variable: hollow, they take the page's own color.
+        "themeCSS": f"marker.er circle{{fill:{tokens.background}}}{_MERMAID_FORCED_COLORS}",
+    }
+
+
+MERMAID_APPEARANCES: Final[Mapping[Appearance, dict[str, object]]] = MappingProxyType(
+    {appearance: _mermaid_initialize(appearance) for appearance in get_args(Appearance)}
+)
+"""`mermaid.initialize`'s argument in each appearance, for every client
+(`GET /v1/capabilities/diagrams`). A client draws inline, where the page's own media queries
+reach, so it initialises with the entry for the appearance it is in — `prefers-color-scheme`,
+and `prefers-contrast: more` — and draws again when that changes; forced colors needs no entry
+of its own (`_MERMAID_FORCED_COLORS`)."""
+
+MERMAID_CONFIG: Final[dict[str, object]] = MERMAID_APPEARANCES["light"]
+"""`mermaid.initialize`'s argument for an export — the light appearance's, because an export is
+a document to print or share (`06-color.md` §5.5) — and the one a client that follows no
+appearance passes.
 
 `strict` sanitises every label and disables interactivity — defence in depth behind
 `_DISALLOWED_PATTERN`. The theme and the typeface are stated rather than left to defaults,
@@ -977,12 +1453,14 @@ def mermaid_script() -> str:
 
 _MERMAID_PAGE: Final = (
     '<!doctype html><html><head><meta charset="utf-8">'
-    "<style>html, body { margin: 0; background: white; }</style></head>"
+    "<style>:root { color-scheme: light; } html, body { margin: 0; background: transparent; }"
+    "</style></head>"
     '<body><div id="diagram"></div></body></html>'
 )
 """The page every render draws in. It carries no specification: a diagram reaches Mermaid as
 an argument to `_DRAW`, serialised by the browser protocol as data, so nothing a student or
-a model wrote is ever parsed as this page's markup or script."""
+a model wrote is ever parsed as this page's markup or script. Its ground is transparent, and so
+is the picture captured from it, so the document an export embeds it in is its background."""
 
 _INITIALISE: Final = "config => mermaid.initialize(config)"
 
@@ -1086,7 +1564,15 @@ class MermaidRenderer:
         async with async_playwright() as driver:
             browser = await driver.chromium.connect(browser_url, timeout=timeout_ms)
             try:
-                context = await browser.new_context(device_scale_factor=RASTER_SCALE)
+                # Light, without more contrast and without forced colors, stated rather than
+                # left to the browser: an export is drawn in the light palette (`MERMAID_CONFIG`)
+                # whatever the machine rendering it prefers.
+                context = await browser.new_context(
+                    device_scale_factor=RASTER_SCALE,
+                    color_scheme="light",
+                    contrast="no-preference",
+                    forced_colors="none",
+                )
                 page = await context.new_page()
                 page.set_default_timeout(timeout_ms)
                 await page.set_content(_MERMAID_PAGE)
@@ -1113,7 +1599,7 @@ async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | 
 
     try:
         width, height = await page.evaluate(_DRAW, [f"diagram-{index}", spec.text])
-        png = await page.locator("#diagram > svg").screenshot(type="png")
+        png = await page.locator("#diagram > svg").screenshot(type="png", omit_background=True)
     except PlaywrightError as error:
         logger.warning(
             "A Mermaid diagram could not be rendered; it embeds as source",
@@ -1124,17 +1610,24 @@ async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | 
 
 
 __all__ = [
+    "CHART_COLORS",
+    "CHART_SLOTS",
     "DIAGRAMS_EXTENSION",
     "FENCE_LANGUAGES",
     "MAX_ANSWER_SVG_CHARACTERS",
+    "MERMAID_APPEARANCES",
     "MERMAID_CONFIG",
     "MERMAID_DIRECTIVES",
     "MERMAID_NPM_INTEGRITY",
     "MERMAID_SCRIPT_INTEGRITY",
     "MERMAID_VERSION",
+    "NEUTRALS",
     "RASTER_SCALE",
+    "Appearance",
+    "ChartColors",
     "ChartSeries",
     "ChartSpec",
+    "ColorScheme",
     "DiagramFormat",
     "DiagramInvalidReason",
     "DiagramRenderer",
@@ -1143,6 +1636,7 @@ __all__ = [
     "InlineDiagram",
     "MermaidRenderer",
     "MermaidSpec",
+    "Neutrals",
     "RenderedDiagram",
     "fence_closed",
     "fence_format",
