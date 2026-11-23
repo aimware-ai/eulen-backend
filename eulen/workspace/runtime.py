@@ -27,6 +27,7 @@ from eulen.knowledge.corpus import EmbedManyFn, build_embedder
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.security.secretbox import SecretBox, SecretBoxError, parse_keys
+from eulen.services.diagrams import PictureRenderer
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 
@@ -73,6 +74,11 @@ class WorkspaceRuntime:
     token, and a claim is a different kind of short-lived value with a different rule — a lease
     nobody may read, only hold. Both are stateless wrappers over one pool, so the second costs
     nothing but a name that tells the truth."""
+
+    pictures: PictureRenderer
+    """What draws the pictures `POST /v1/diagrams/preview` answers with (§16.4.1): the
+    process's one connection to the diagram browser, built and closed by the composition root,
+    which hands it the browser and timeout the platform tier's settings name."""
 
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
@@ -164,6 +170,7 @@ def build_workspace_runtime(
     queue_of: Callable[[str], str] | None,
     metering: CreditService,
     http: httpx2.AsyncClient,
+    pictures: PictureRenderer,
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
@@ -204,6 +211,7 @@ def build_workspace_runtime(
         oauth_state=Cache(redis),
         http=http,
         claims=Claims(redis),
+        pictures=pictures,
         queue=queue,
         queue_of=queue_of,
         zotero_client_id=settings.zotero_client_id,

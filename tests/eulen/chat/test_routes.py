@@ -274,8 +274,8 @@ async def test_an_answers_diagrams_are_judged_before_it_is_declared_finished(
         (1, "mermaid", "invalid", "disallowed_construct"),
         (2, "chart", "valid", None),
     ]
-    assert streamed[0]["svg"] is None
-    assert streamed[2]["svg"].startswith("<svg")
+    # Judged, never drawn: a client asks for each valid block's pictures as it shows it.
+    assert all(set(entry) == {"ordinal", "format", "status", "reason"} for entry in streamed)
 
     thread = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
     user, assistant = thread["messages"]

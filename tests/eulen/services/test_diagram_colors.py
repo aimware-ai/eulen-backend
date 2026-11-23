@@ -4,9 +4,9 @@ The constants live in `eulen/services/diagrams.py`, equal to the spec's values b
 two are changed together); this measures them against the floors the spec states, so a value
 that would fall short of one fails here rather than in a student's chart:
 
-- every series, and every chart role, against the background it is drawn on, in every
-  appearance — WCAG 2's relative luminance, 3:1 for marks (1.4.11) and the more-contrast 7:1
-  for text, because a chart image cannot see the contrast preference;
+- every series, every chart role and every diagram pairing, against the background it is shown
+  on, in every appearance — WCAG 2's relative luminance, 3:1 for marks (1.4.11) and the
+  more-contrast 7:1 for text, because a picture cannot see the contrast preference;
 - neighbouring series against each other, in OKLab (Euclidean distance ×100), with normal
   vision and under protanopia and deuteranopia simulated with Machado, Oliveira & Fernandes
   (2009) at severity 1.0;
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from dataclasses import astuple
 
 import pytest
@@ -121,12 +122,22 @@ SEMANTIC_HUES: tuple[float, ...] = (27.0, 65.0, 70.0, 82.5, 85.0, 150.0, 220.0)
 """Their OKLCH hues: failure 27, warning 65–85 across the appearances, success 150,
 information 220 (`06-color.md` §2)."""
 
+BRAND: dict[diagrams.Appearance, str] = {
+    "light": "#0035D0",
+    "dark": "#4F90F5",
+    "light_more_contrast": "#0035D0",
+    "dark_more_contrast": "#869EFC",
+}
+"""`06-color.md` §1.1's `color.brand`: Royal Blue in light, and its lighter steps in dark
+(founder decision, 2026-11-23). The renderer draws the ordinary appearance's as each scheme's
+first series and never spells it a second time."""
+
 SCHEME_APPEARANCES: dict[diagrams.ColorScheme, tuple[diagrams.Appearance, ...]] = {
     "light": ("light", "light_more_contrast"),
     "dark": ("dark", "dark_more_contrast"),
 }
-"""The appearances a chart's colors for one scheme are shown in: an image matches the scheme
-and never the contrast preference, so both contrast levels see the same chart."""
+"""The appearances one scheme's picture is shown in: a client picks the picture by the scheme,
+and nothing in a picture follows the contrast preference, so both contrast levels see it."""
 
 SCHEMES = tuple(SCHEME_APPEARANCES)
 
@@ -149,13 +160,23 @@ def _ring(series: tuple[str, ...]) -> list[tuple[str, str]]:
 # ----------------------------------------------------------------------- the series ---
 
 
-def test_royal_blue_leads_the_series() -> None:
-    """The chart is Eulen's own drawing, so its first series is the brand color: Royal Blue
-    itself in light, and a step of the same hue in dark (`06-color.md` §5.1)."""
-    light, dark = diagrams.CHART_COLORS["light"].series[0], diagrams.CHART_COLORS["dark"].series[0]
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_royal_blue_leads_the_series(scheme: diagrams.ColorScheme) -> None:
+    """The chart is Eulen's own drawing, so its first series is `color.brand` itself, in the
+    scheme's ordinary appearance (`06-color.md` §5.1): one value, not a second blue beside it.
+    Dark with more contrast lifts the brand further for text on its darker ground, which a
+    picture cannot follow; its first series stays the dark one, which clears 3:1 there too."""
+    assert diagrams.CHART_COLORS[scheme].series[0] == BRAND[scheme]
+    for background in _backgrounds(scheme):
+        assert contrast(BRAND[scheme], background) >= 3.0
 
-    assert light == "#0035D0"
-    assert abs(hue(dark) - hue(light)) < 5
+
+def test_the_brand_never_reads_as_a_state() -> None:
+    """Every appearance's brand color clears `SEMANTIC_FLOOR` from every semantic color shown
+    beside it in that appearance — information above all, the nearest hue."""
+    for appearance, brand in BRAND.items():
+        nearest = min(distance(brand, state) for state in SEMANTIC[appearance])
+        assert nearest >= SEMANTIC_FLOOR, (appearance, brand, nearest)
 
 
 def test_there_are_six_slots_in_both_schemes() -> None:
@@ -272,72 +293,86 @@ def test_every_chart_role_but_the_series_is_a_neutral_token(scheme: diagrams.Col
 
 # --------------------------------------------------------------------- Mermaid ---
 
-APPEARANCES: tuple[diagrams.Appearance, ...] = (
-    "light",
-    "dark",
-    "light_more_contrast",
-    "dark_more_contrast",
-)
 
-
-def _theme(appearance: diagrams.Appearance) -> dict[str, object]:
-    variables = diagrams.MERMAID_APPEARANCES[appearance]["themeVariables"]
+def _theme(scheme: diagrams.ColorScheme) -> dict[str, object]:
+    variables = diagrams.MERMAID_CONFIGS[scheme]["themeVariables"]
     assert isinstance(variables, dict)
     return variables
 
 
-def test_there_is_a_mermaid_configuration_for_every_appearance() -> None:
-    assert tuple(diagrams.MERMAID_APPEARANCES) == APPEARANCES
-    assert diagrams.MERMAID_CONFIG is diagrams.MERMAID_APPEARANCES["light"]
+def _palette(scheme: diagrams.ColorScheme) -> set[str]:
+    return set(astuple(diagrams.PICTURE_NEUTRALS[scheme]))
 
 
-@pytest.mark.parametrize("appearance", APPEARANCES)
-def test_every_mermaid_color_is_one_of_its_appearances_neutrals(
-    appearance: diagrams.Appearance,
+def test_there_is_a_mermaid_configuration_for_each_picture() -> None:
+    assert tuple(diagrams.MERMAID_CONFIGS) == SCHEMES
+
+
+def test_the_picture_neutrals_are_the_specs_neutrals() -> None:
+    """Every picture neutral is §1.2's ordinary value, except the light secondary text, which is
+    the more-contrast one: the ordinary one is short of 7:1 (`06-color.md` §5.2)."""
+    light, dark = diagrams.PICTURE_NEUTRALS["light"], diagrams.PICTURE_NEUTRALS["dark"]
+
+    assert dark == diagrams.NEUTRALS["dark"]
+    assert light.text_secondary == diagrams.NEUTRALS["light_more_contrast"].text_secondary
+    assert astuple(light)[:-1] == astuple(diagrams.NEUTRALS["light"])[:-1]
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_every_mermaid_color_is_one_of_its_pictures_neutrals(
+    scheme: diagrams.ColorScheme,
 ) -> None:
-    """A diagram is structure, drawn in the neutrals alone; no theme variable is a hue."""
-    neutral = set(astuple(diagrams.NEUTRALS[appearance]))
-    colors = {value for value in _theme(appearance).values() if isinstance(value, str)} - {
+    """A diagram is structure, drawn in the neutrals alone; no theme variable, and no color in
+    the theme's own stylesheet, is a hue."""
+    palette = _palette(scheme)
+    variables = {value for value in _theme(scheme).values() if isinstance(value, str)} - {
         diagrams._MERMAID_FONT_FAMILY
     }
+    css = diagrams.MERMAID_CONFIGS[scheme]["themeCSS"]
+    assert isinstance(css, str)
+    stylesheet = set(re.findall(r"#[0-9A-Fa-f]{6}\b", css))
 
-    assert colors and colors <= neutral, colors - neutral
-
-
-@pytest.mark.parametrize("appearance", APPEARANCES)
-def test_mermaids_pairings_clear_their_floors(appearance: diagrams.Appearance) -> None:
-    """Node text on a node, a label on the page, and every line and outline against the page:
-    4.5:1 for text (7:1 in more contrast), 3:1 for graphics."""
-    theme = _theme(appearance)
-    text_floor = 7.0 if appearance.endswith("more_contrast") else 4.5
-
-    def ratio(a: str, b: str) -> float:
-        return contrast(str(theme[a]), str(theme[b]))
-
-    assert ratio("nodeTextColor", "mainBkg") >= text_floor
-    assert ratio("textColor", "background") >= text_floor
-    assert ratio("noteTextColor", "noteBkgColor") >= text_floor
-    assert ratio("signalTextColor", "background") >= text_floor
-    assert ratio("sequenceNumberColor", "signalColor") >= text_floor
-    for line in ("lineColor", "nodeBorder", "clusterBorder", "actorLineColor", "signalColor"):
-        assert ratio(line, "background") >= 3.0, line
+    assert variables and variables <= palette, variables - palette
+    assert stylesheet and stylesheet <= palette, stylesheet - palette
 
 
-def test_dark_appearances_tell_mermaid_they_are_dark() -> None:
-    assert [_theme(appearance)["darkMode"] for appearance in APPEARANCES] == [
-        False,
-        True,
-        False,
-        True,
-    ]
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_mermaids_pairings_clear_the_more_contrast_floors(scheme: diagrams.ColorScheme) -> None:
+    """Node text on a node, words on the page, and every line and outline against the page, in
+    both contrast levels: 7:1 for text and 3:1 for graphics, because the picture is the same in
+    both. The page shows through the picture's transparent ground, so a word or a line drawn on
+    it is measured against both backgrounds of its scheme."""
+    theme = _theme(scheme)
+
+    def colour(name: str) -> str:
+        return str(theme[name])
+
+    assert contrast(colour("nodeTextColor"), colour("mainBkg")) >= 7.0
+    assert contrast(colour("noteTextColor"), colour("noteBkgColor")) >= 7.0
+    assert contrast(colour("sequenceNumberColor"), colour("signalColor")) >= 7.0
+    for background in _backgrounds(scheme):
+        for text in ("textColor", "signalTextColor", "titleColor"):
+            assert contrast(colour(text), background) >= 7.0, (text, background)
+        for line in ("lineColor", "nodeBorder", "clusterBorder", "actorLineColor", "signalColor"):
+            assert contrast(colour(line), background) >= 3.0, (line, background)
 
 
-@pytest.mark.parametrize("appearance", APPEARANCES)
-def test_every_appearance_carries_the_forced_colors_stylesheet(
-    appearance: diagrams.Appearance,
+def test_the_dark_picture_tells_mermaid_it_is_dark() -> None:
+    assert [_theme(scheme)["darkMode"] for scheme in SCHEMES] == [False, True]
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_the_theme_repaints_what_a_specification_colors_without_a_statement(
+    scheme: diagrams.ColorScheme,
 ) -> None:
-    css = diagrams.MERMAID_APPEARANCES[appearance]["themeCSS"]
+    """An entity-relationship diagram's zero rings, a sequence diagram's `rect` and `box`, and
+    markup inside a label: each painted in the picture's neutrals by the theme itself."""
+    tokens = diagrams.PICTURE_NEUTRALS[scheme]
+    css = diagrams.MERMAID_CONFIGS[scheme]["themeCSS"]
 
     assert isinstance(css, str)
-    assert css.endswith(diagrams._MERMAID_FORCED_COLORS)
-    assert f"marker.er circle{{fill:{diagrams.NEUTRALS[appearance].background}}}" in css
+    assert f"marker.er circle{{fill:{tokens.background}}}" in css
+    assert (
+        f"rect.rect{{fill:{tokens.background}!important;stroke:{tokens.control}!important}}" in css
+    )
+    assert css.endswith(diagrams._LABEL_MARKUP_COLORS)

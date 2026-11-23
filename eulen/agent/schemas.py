@@ -117,7 +117,7 @@ class CouncilTakeResponse(BaseModel):
     content: str
     diagrams: tuple[InlineDiagram, ...] = ()
     """This take's diagram blocks, judged exactly as a chat answer's are (§16.4.1) — see
-    `MessageResponse.diagrams` for how a client draws them."""
+    `MessageResponse.diagrams` for how a client shows them."""
 
 
 class CouncilResponse(BaseModel):

@@ -51,6 +51,7 @@ MANIFEST: Final = BlockManifest(
     schedules=(ensure_workspace_schedules,),
     settings=frozenset(
         {
+            "diagram_render_rate_limit_per_hour",
             "document_content_max_bytes",
             "export_rate_limit_per_hour",
             "library_upload_rate_limit_per_hour",

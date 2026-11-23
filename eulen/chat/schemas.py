@@ -195,9 +195,9 @@ class MessageResponse(BaseModel):
     diagrams: tuple[InlineDiagram, ...] = ()
     """The answer's diagram blocks, in order, each judged (§16.4.1).
 
-    A client draws a block fenced `mermaid` or `chart` only where its entry is `valid` —
-    Mermaid with the version and configuration `GET /v1/capabilities/diagrams` publishes, a
-    chart as the `svg` given here — and shows every other block as code. Judged when the
+    A client shows a block fenced `mermaid` or `chart` as a picture only where its entry is
+    `valid` — the pictures `POST /v1/diagrams/preview` draws for that block's specification,
+    which the client never draws itself — and shows every other block as code. Judged when the
     message is read, by the validator every write and export uses, so a rule that tightens
     later applies to answers written before it. Empty on user turns: a student's own message
     is shown as they wrote it.

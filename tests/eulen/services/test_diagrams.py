@@ -1,10 +1,11 @@
-"""§16.4.1's diagrams-as-code obligations: schema validation, chart SVG rendering, diagram
-blocks inside an answer's text, and Mermaid rendering to the PNG an export embeds.
+"""§16.4.1's diagrams-as-code obligations: schema validation, chart drawing, diagram blocks
+inside an answer's text, a specification's own colors left out of what is drawn, and the
+pictures — a client's two, and the PNG an export embeds — drawn in a real browser.
 
 Phase 11's verification item: *a malformed diagram specification fails validation
 server-side and never reaches a client.*
 
-**The Mermaid renders run in a real browser, reached exactly as production reaches it** — a
+**The pictures are drawn in a real browser, reached exactly as production reaches it** — a
 Playwright server behind a secret path, handed the vendored Mermaid. In CI that server is the
 production image itself: `.github/workflows/ci.yml` builds `deploy/diagram-browser/`, runs it
 and names it in `EULEN_TEST_DIAGRAM_BROWSER_URL` before the suite runs, so these tests render
@@ -21,7 +22,6 @@ effect — only by a selection that leaves them out and says so in the log.
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import io
 import itertools
@@ -46,16 +46,14 @@ from eulen.services import diagrams
 ASSETS = Path(diagrams.__file__).resolve().parent / "assets"
 
 _WEDGE = '<path d="M '
-"""How a pie slice's path opens — and nothing else in a chart's drawing does: a marker or a
-pattern's stripes open with their class."""
+"""How a pie slice's path opens — and nothing else in a chart's drawing does: a marker's path
+data and a pattern's stripes begin with a coordinate straight after the `M`."""
 
 
-def _light_only(svg: str) -> str:
-    """`svg` without what only a shown chart carries — its stylesheet, its forced-colors
-    patterns and the ground forced colors paints — which leaves the drawing an export embeds."""
-    svg = re.sub(r"<style>.*?</style>", "", svg, flags=re.S)
-    svg = svg.replace(diagrams._FORCED_PATTERNS, "").replace("<defs></defs>", "")
-    return svg.replace('<rect class="cb" width="100%" height="100%" fill="none"/>', "")
+def _svg(chart: diagrams.ChartSpec, scheme: diagrams.ColorScheme = "light") -> str:
+    """A chart's drawing in one scheme: what that scheme's picture is drawn from, and for light,
+    what an export embeds."""
+    return diagrams._chart_svg(chart, scheme).decode("utf-8")
 
 
 def test_a_flowchart_specification_validates() -> None:
@@ -89,17 +87,41 @@ def test_an_oversized_specification_is_refused() -> None:
         "flowchart TD\nclick A callback",
         'flowchart TD\nA --> B\nclick A href "https://example.com"',
         "flowchart TD\n<script>alert(1)</script>",
-        "%%{init: {'theme':'dark'}}%%\nflowchart TD\nA-->B",
-        # Every spelling of a directive: the alias `initialize`, `wrap`, odd casing and space.
-        "flowchart TD\n%%{initialize: {'theme':'dark'}}%%\nA-->B",
-        "flowchart TD\n%%{ wrap }%%\nA-->B",
-        "flowchart TD\n%% { init: {'securityLevel':'loose'} }%%\nA-->B",
-        "sequenceDiagram\n%%{INITIALIZE: {}}%%\nA->>B: hi",
     ],
 )
-def test_interactive_and_init_constructs_are_refused(spec: str) -> None:
-    with pytest.raises(diagrams.DiagramValidationError):
+def test_interactive_constructs_and_markup_are_refused(spec: str) -> None:
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
         diagrams.validate_mermaid(spec, max_characters=1_000)
+    assert refused.value.reason is diagrams.DiagramInvalidReason.DISALLOWED_CONSTRUCT
+
+
+_CONFIGURED = [
+    "%%{init: {'theme':'dark'}}%%\nflowchart TD\nA-->B",
+    "flowchart TD\n%%{initialize: {'theme':'dark'}}%%\nA-->B",
+    "flowchart TD\n%%{ wrap }%%\nA-->B",
+    "sequenceDiagram\n%%{INITIALIZE: {}}%%\nA->>B: hi",
+    '%%{init: {\n  "theme": "forest",\n  "themeVariables": {"primaryColor": "#ff0000"}\n}}%%\n'
+    "flowchart TD\nA-->B",
+    "---\ntitle: Kept\nconfig:\n  theme: dark\n  themeCSS: '.node rect { fill: red; }'\n---\n"
+    "flowchart TD\nA-->B",
+    'flowchart TD\nA-->B\n%%{init: {"theme":"dark"}}',
+]
+"""A directive in every spelling — `init`, its alias `initialize`, `wrap`, odd casing, over
+several lines and never closed — and front matter carrying a theme and a stylesheet."""
+
+
+@pytest.mark.parametrize("spec", _CONFIGURED)
+def test_a_specification_that_configures_the_renderer_still_validates(spec: str) -> None:
+    """Founder decision, 2026-11-23: a directive or front matter is never a reason to refuse a
+    specification, or to refuse saving the document that holds it. It is left out of what is
+    drawn instead, and the specification is kept exactly as written."""
+    validated = diagrams.validate_mermaid(spec, max_characters=1_000)
+
+    assert validated.text == spec.strip()
+    drawn = diagrams.drawable(validated)
+    assert "%%{" not in drawn
+    assert "theme" not in drawn and "config" not in drawn
+    assert "A-->B" in drawn or "A->>B: hi" in drawn
 
 
 def test_a_bar_chart_validates() -> None:
@@ -171,8 +193,7 @@ def test_bar_chart_svg_renders_every_category_and_series() -> None:
             ],
         }
     )
-    svg = diagrams.render_chart_svg(chart)
-    text = svg.decode("utf-8")
+    text = _svg(chart)
     assert text.startswith("<svg")
     assert "Enrolment" in text
     assert "Fall" in text and "Spring" in text
@@ -187,7 +208,7 @@ def test_pie_chart_svg_renders_a_wedge_per_category() -> None:
             "series": [{"name": "share", "values": [1.0, 2.0, 3.0]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     assert svg.count(_WEDGE) == 3
 
 
@@ -202,7 +223,7 @@ def test_line_chart_svg_renders_a_polyline_per_series() -> None:
             ],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     assert svg.count("<polyline") == 2
 
 
@@ -215,7 +236,7 @@ def test_chart_titles_are_escaped_against_markup_injection() -> None:
             "series": [{"name": "s", "values": [1.0]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     assert "<script>" not in svg
     assert "&lt;script&gt;" in svg
 
@@ -228,7 +249,7 @@ def test_a_chart_renders_as_its_svg_at_its_layout_size() -> None:
     rendered = diagrams.render_chart(chart)
 
     assert rendered.media_type == "image/svg+xml"
-    assert rendered.data.decode() == _light_only(diagrams.render_chart_svg(chart).decode())
+    assert rendered.data.decode() == _svg(chart, "light")
     assert (rendered.width, rendered.height) == (640, 400)
 
 
@@ -306,18 +327,20 @@ def test_the_render_configuration_enables_no_sanitiser_option() -> None:
     `SAFE_FOR_TEMPLATES`, `PARSER_MEDIA_TYPE`), and this configuration sets none — so the
     bundle is retained by decision (2026-10-24), not a live defect. This test is what keeps it
     that way: an option added here would have to justify itself against the advisories."""
-    configured = diagrams.MERMAID_CONFIG.get("dompurifyConfig", {})
+    for config in diagrams.MERMAID_CONFIGS.values():
+        configured = config.get("dompurifyConfig", {})
 
-    assert isinstance(configured, dict)
-    assert not {
-        "ADD_ATTR",
-        "ALLOWED_URI_REGEXP",
-        "FORBID_TAGS",
-        "IN_PLACE",
-        "PARSER_MEDIA_TYPE",
-        "SAFE_FOR_TEMPLATES",
-        "USE_PROFILES",
-    } & set(configured)
+        assert isinstance(configured, dict)
+        assert not {
+            "ADD_ATTR",
+            "ALLOWED_URI_REGEXP",
+            "FORBID_TAGS",
+            "IN_PLACE",
+            "PARSER_MEDIA_TYPE",
+            "SAFE_FOR_TEMPLATES",
+            "USE_PROFILES",
+        } & set(configured)
+        assert config["securityLevel"] == "strict"
 
 
 def test_an_altered_vendored_mermaid_is_refused(
@@ -608,7 +631,9 @@ def test_every_diagram_block_is_found_in_order_and_nothing_else() -> None:
     assert found[1].spec.strip() == CHART
 
 
-def test_each_block_is_judged_and_each_valid_chart_is_drawn() -> None:
+def test_each_block_is_judged_and_none_is_drawn_into_the_answer() -> None:
+    """A client asks for a valid block's pictures as it shows it; the answer carries only the
+    judgment, however many diagrams it holds."""
     judged = diagrams.inline_diagrams(ANSWER, max_characters=20_000)
 
     assert [(entry.ordinal, entry.status, entry.reason) for entry in judged] == [
@@ -617,11 +642,7 @@ def test_each_block_is_judged_and_each_valid_chart_is_drawn() -> None:
         (2, "invalid", diagrams.DiagramInvalidReason.UNSUPPORTED_KIND),
         (3, "incomplete", None),
     ]
-    assert judged[0].svg is None
-    assert (
-        judged[1].svg
-        == diagrams.render_chart_svg(diagrams.validate_chart(json.loads(CHART))).decode()
-    )
+    assert set(diagrams.InlineDiagram.model_fields) == {"ordinal", "format", "status", "reason"}
 
 
 def test_a_diagram_cut_off_by_a_stop_is_incomplete_even_if_it_would_draw() -> None:
@@ -646,14 +667,15 @@ def test_a_label_containing_the_word_click_is_not_interactivity() -> None:
     diagrams.validate_mermaid("flowchart TD\nA[Click to expand] --> B", max_characters=1_000)
 
 
-def test_an_initialize_directive_is_refused_like_init() -> None:
-    """`%%{initialize: ...}%%` slipped past a pattern that named only `init`; any directive
-    block is now a disallowed construct, wherever it appears."""
+def test_a_specification_made_only_of_configuration_has_no_diagram() -> None:
+    """A directive Mermaid reads to the end of the text, because nothing closes it, leaves no
+    diagram to draw — refused as having no recognised kind, which is what it is, rather than
+    for carrying a directive."""
     with pytest.raises(diagrams.DiagramValidationError) as refused:
         diagrams.validate_mermaid(
-            "flowchart TD\n%%{initialize: {'theme':'dark'}}%%\nA-->B", max_characters=1_000
+            "%%{initialize: {'theme':'dark'}\nflowchart TD\nA-->B", max_characters=1_000
         )
-    assert refused.value.reason is diagrams.DiagramInvalidReason.DISALLOWED_CONSTRUCT
+    assert refused.value.reason is diagrams.DiagramInvalidReason.UNSUPPORTED_KIND
 
 
 def test_a_directive_that_merely_starts_with_a_real_one_is_refused() -> None:
@@ -667,7 +689,7 @@ def test_a_single_slice_pie_is_a_circle_not_a_vanishing_arc() -> None:
     chart = diagrams.validate_chart(
         {"kind": "pie", "categories": ["all"], "series": [{"name": "share", "values": [1.0]}]}
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     assert "<circle cx=" in svg
     assert _WEDGE not in svg
 
@@ -680,7 +702,7 @@ def test_a_zero_share_draws_no_wedge() -> None:
             "series": [{"name": "n", "values": [1.0, 0.0, 1.0]}],
         }
     )
-    assert diagrams.render_chart_svg(chart).decode("utf-8").count(_WEDGE) == 2
+    assert _svg(chart).count(_WEDGE) == 2
 
 
 def test_a_span_that_overflows_never_puts_nan_in_the_drawing() -> None:
@@ -691,7 +713,7 @@ def test_a_span_that_overflows_never_puts_nan_in_the_drawing() -> None:
             "series": [{"name": "s", "values": [1e308, -1e308]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     assert "nan" not in svg
     assert "inf" not in svg
 
@@ -699,7 +721,10 @@ def test_a_span_that_overflows_never_puts_nan_in_the_drawing() -> None:
 # ------------------------------------------------------ signed values on a Cartesian chart ---
 
 _RECT = re.compile(r'<rect x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"')
-_AXIS_RULE = re.compile(r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" class="ca"')
+_AXIS_RULE = re.compile(
+    r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" '
+    f'stroke="{diagrams.CHART_COLORS["light"].axis}"'
+)
 # The series legend draws fixed 10x10 swatches after the plot has been drawn, and those are
 # not bars. The plot's own rects all come before the first of them.
 _LEGEND_SWATCH = 'width="10" height="10"'
@@ -733,7 +758,7 @@ def test_bar_lengths_are_magnitudes_from_zero_however_the_signs_mix() -> None:
             "series": [{"name": "s", "values": [-5.0, 5.0, 0.0, 2.5]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     zero = _zero_line(svg)
     down, up, nil, half = _bars(svg)
 
@@ -764,7 +789,7 @@ def test_an_all_negative_chart_still_measures_its_bars_from_zero() -> None:
             "series": [{"name": "s", "values": [-5.0, -2.0]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     zero = _zero_line(svg)
     deep, shallow = _bars(svg)
 
@@ -784,7 +809,7 @@ def test_a_chart_with_no_negatives_draws_exactly_as_it_did() -> None:
             "series": [{"name": "s", "values": [2.0, 5.0]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     zero = _zero_line(svg)
     low, high = _bars(svg)
 
@@ -794,12 +819,12 @@ def test_a_chart_with_no_negatives_draws_exactly_as_it_did() -> None:
 
 
 def test_a_signed_bar_chart_is_the_same_drawing_wherever_it_is_shown() -> None:
-    """Writer previews and inline charts carry `render_chart_svg`'s drawing, and exports the same
-    drawing in its light colors alone (`render_chart`).
+    """A client's two pictures are drawn from `_chart_svg` in each scheme, and an export embeds
+    the light one (`render_chart`).
 
-    Asserted on a signed chart specifically: a geometry fix that reached one of the three
-    paths and not the others would look like a correct unit test and ship a chart whose bars
-    disagree with the same numbers in an exported PDF.
+    Asserted on a signed chart specifically: a geometry fix that reached one of the paths and
+    not the others would look like a correct unit test and ship a chart whose bars disagree with
+    the same numbers in an exported PDF.
     """
     chart = diagrams.validate_chart(
         {
@@ -809,11 +834,13 @@ def test_a_signed_bar_chart_is_the_same_drawing_wherever_it_is_shown() -> None:
             "series": [{"name": "s", "values": [-4.0, 6.0]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
 
-    # What an export embeds: the same drawing, in the light palette alone.
-    assert diagrams.render_chart(chart).data.decode("utf-8") == _light_only(svg)
-    # What an inline chart in an answer carries.
+    # What an export embeds: the light picture's drawing.
+    assert diagrams.render_chart(chart).data.decode("utf-8") == svg
+    # The dark picture: the same drawing, in the dark colors.
+    assert _geometry(_svg(chart, "dark")) == _geometry(svg)
+    # An answer carrying the chart judges it valid, and a client asks for those pictures.
     (inline,) = diagrams.inline_diagrams(
         "```chart\n"
         + json.dumps(
@@ -828,7 +855,6 @@ def test_a_signed_bar_chart_is_the_same_drawing_wherever_it_is_shown() -> None:
         max_characters=10_000,
     )
     assert inline.status == "valid"
-    assert inline.svg == svg
 
 
 def test_more_series_than_fit_on_one_row_wrap_inside_the_canvas() -> None:
@@ -854,7 +880,7 @@ def test_a_cartesian_chart_draws_a_labelled_value_axis() -> None:
     chart = diagrams.validate_chart(
         {"kind": "bar", "categories": ["a", "b"], "series": [{"name": "n", "values": [0, 100]}]}
     )
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
     assert ">100<" in svg
 
 
@@ -884,7 +910,7 @@ def test_a_character_xml_forbids_never_makes_the_drawing_ill_formed(character: s
         }
     )
 
-    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    svg = _svg(chart)
 
     _parsed(svg)
     assert "tx" in svg and "cx" in svg and "sx" in svg
@@ -998,9 +1024,7 @@ def test_a_legend_label_wider_than_its_column_is_cut_with_an_ellipsis() -> None:
         }
     )
 
-    labels = re.findall(
-        r'font-size="11">([^<]*)</text>', diagrams.render_chart_svg(chart).decode("utf-8")
-    )
+    labels = re.findall(r'font-size="11">([^<]*)</text>', _svg(chart))
 
     assert labels[1] == "b"
     assert labels[0].startswith("KKK")
@@ -1008,27 +1032,25 @@ def test_a_legend_label_wider_than_its_column_is_cut_with_an_ellipsis() -> None:
     assert len(labels[0]) < len(longest)
 
 
-def test_an_answer_past_its_svg_budget_carries_later_charts_as_source(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each chart is bounded by its schema and nothing bounded their sum: ten maximal charts
-    turned a 40-kilobyte answer into 2.6 megabytes of SVG in one response."""
-    one = len(diagrams.render_chart_svg(diagrams.validate_chart(json.loads(CHART))).decode())
-    answer = "\n\n".join(f"```chart\n{CHART}\n```" for _ in range(3))
-    monkeypatch.setattr(diagrams, "MAX_ANSWER_SVG_CHARACTERS", one + 10)
-
-    judged = diagrams.inline_diagrams(answer, max_characters=10_000)
-
-    assert [entry.status for entry in judged] == ["valid", "invalid", "invalid"]
-    assert [entry.reason for entry in judged[1:]] == [diagrams.DiagramInvalidReason.TOO_LARGE] * 2
-    assert all(entry.svg is None for entry in judged[1:])
+def test_a_picture_is_drawn_at_twice_its_size_until_that_is_too_large() -> None:
+    """`RASTER_SCALE` while the picture stays within `MAX_PICTURE_SIDE` and `MAX_PICTURE_PIXELS`,
+    one device pixel per CSS pixel past that, and `too_large` past even that."""
+    assert diagrams._picture_scale(640, 400) == diagrams.RASTER_SCALE
+    assert diagrams._picture_scale(2_048, 2_048) == diagrams.RASTER_SCALE
+    assert diagrams._picture_scale(2_049, 2_048) == 1
+    assert diagrams._picture_scale(5_000, 300) == 1
+    assert diagrams._picture_scale(8_192, 2_048) == 1
+    for width, height in ((8_193, 100), (4_097, 4_097)):
+        with pytest.raises(diagrams.DiagramValidationError) as refused:
+            diagrams._picture_scale(width, height)
+        assert refused.value.reason is diagrams.DiagramInvalidReason.TOO_LARGE
 
 
 # ------------------------------------------------------- Eulen's colors, in the drawing ---
 #
 # The values themselves are measured in `test_diagram_colors.py`; these prove the drawing uses
-# them, and only them, and that a shown chart follows the viewer's appearance while an export
-# stays light (`eulen-frontend` `docs/design/06-color.md` §5).
+# them, and only them: each scheme's drawing its own scheme's colors, and an export the light
+# drawing (`eulen-frontend` `docs/design/06-color.md` §5).
 
 _GENERIC_PALETTE = (
     "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2",
@@ -1050,9 +1072,17 @@ round and the closing slice of a pie are all drawn."""
 
 
 def _drawings(spec: dict[str, object]) -> tuple[str, str]:
-    """What a client shows, and what an export embeds."""
+    """The light picture's drawing, which an export embeds too, and the dark picture's."""
     chart = diagrams.validate_chart(spec)
-    return diagrams.render_chart_svg(chart).decode(), diagrams.render_chart(chart).data.decode()
+    return _svg(chart, "light"), _svg(chart, "dark")
+
+
+_COLOR_ATTRIBUTE = re.compile(r'(fill|stroke)="(#[0-9A-Fa-f]{6})"')
+
+
+def _geometry(svg: str) -> str:
+    """A drawing with every color it names blanked: what it draws, and where."""
+    return _COLOR_ATTRIBUTE.sub(r'\1=""', svg)
 
 
 def _painted(svg: str) -> set[str]:
@@ -1066,90 +1096,71 @@ def _painted(svg: str) -> set[str]:
     return found
 
 
-def _light_roles() -> set[str]:
-    light = diagrams.CHART_COLORS["light"]
-    return {*light.series, light.title, light.label, light.gridline, light.axis, light.surface}
+def _roles(scheme: diagrams.ColorScheme) -> list[str]:
+    """Every color a chart of `scheme` may draw, in role order."""
+    colors = diagrams.CHART_COLORS[scheme]
+    return [
+        *colors.series,
+        colors.title,
+        colors.label,
+        colors.gridline,
+        colors.axis,
+        colors.surface,
+    ]
 
 
 @pytest.mark.parametrize("spec", _EVERY_KIND, ids=lambda spec: str(spec["kind"]))
 def test_the_generic_palette_and_the_white_ground_are_gone(spec: dict[str, object]) -> None:
-    """Not one of the old palette's colors, no white or black, and no full-size painted rect,
-    in what a client shows or what an export embeds."""
+    """Not one of the old palette's colors, no white or black, and no painted ground at all, in
+    either picture's drawing or what an export embeds."""
     for svg in _drawings(spec):
         upper = svg.upper()
         for colour in _GENERIC_PALETTE:
             assert colour not in upper
         assert 'fill="white"' not in svg and "#FFF" not in upper and "black" not in svg
         for element in _parsed(svg).iter("{http://www.w3.org/2000/svg}rect"):
-            if element.get("width") == "100%":
-                assert element.get("fill") == "none" and element.get("class") == "cb"
+            assert element.get("width") != "100%"
 
 
 @pytest.mark.parametrize("spec", _EVERY_KIND, ids=lambda spec: str(spec["kind"]))
-def test_every_color_a_chart_draws_is_one_of_eulens(spec: dict[str, object]) -> None:
-    """The drawing's own attributes are the light chart colors (`CHART_COLORS["light"]`) and
-    nothing else, shown or exported."""
-    for svg in _drawings(spec):
-        assert _painted(svg) <= _light_roles(), _painted(svg) - _light_roles()
+def test_every_color_a_chart_draws_is_one_of_its_schemes(spec: dict[str, object]) -> None:
+    """Each drawing's attributes are its own scheme's chart colors and nothing else."""
+    schemes: tuple[diagrams.ColorScheme, ...] = ("light", "dark")
+    for scheme, svg in zip(schemes, _drawings(spec), strict=True):
+        assert _painted(svg) <= set(_roles(scheme)), _painted(svg) - set(_roles(scheme))
 
 
-def _stylesheet(svg: str) -> str:
-    (css,) = re.findall(r"<style>(.*?)</style>", svg, flags=re.S)
-    return str(css)
+@pytest.mark.parametrize("spec", _EVERY_KIND, ids=lambda spec: str(spec["kind"]))
+def test_the_dark_picture_is_the_light_one_in_the_dark_colors(spec: dict[str, object]) -> None:
+    """One drawing in two palettes: every light role swapped for its dark counterpart turns the
+    light drawing into the dark one exactly, so the two pictures can never disagree about the
+    data. And no stylesheet, media query or class: nothing in a drawing is left to whatever
+    shows it."""
+    light, dark = _drawings(spec)
+    swap = dict(zip(_roles("light"), _roles("dark"), strict=True))
 
-
-def _media_block(css: str, query: str) -> str:
-    """The rules inside `@media <query>{...}` — the stylesheet nests one level only."""
-    start = css.index(f"@media {query}{{") + len(f"@media {query}{{")
-    depth, index = 1, start
-    while depth:
-        depth += {"{": 1, "}": -1}.get(css[index], 0)
-        index += 1
-    return css[start : index - 1]
-
-
-def test_a_shown_chart_carries_its_dark_and_forced_colors() -> None:
-    """The colors under `prefers-color-scheme: dark` are exactly the dark chart colors; the
-    forced-colors rules name only system colors and the chart's own patterns; nothing is keyed
-    to `prefers-contrast`, which an image never sees; and every rule is scoped to the chart's
-    root, so the stylesheet could restyle nothing outside it."""
-    shown, _ = _drawings(_EVERY_KIND[0])
-    css = _stylesheet(shown)
-    dark = diagrams.CHART_COLORS["dark"]
-
-    dark_rules = _media_block(css, "(prefers-color-scheme: dark)")
-    assert {colour.upper() for colour in re.findall(r"#[0-9A-Fa-f]{6}", dark_rules)} == {
-        *dark.series,
-        dark.title,
-        dark.label,
-        dark.gridline,
-        dark.axis,
-        dark.surface,
-    }
-    forced_rules = _media_block(css, "(forced-colors: active)")
-    assert not re.findall(r"#[0-9A-Fa-f]{3,6}\b", forced_rules)
-    assert set(re.findall(r"(?:fill|stroke):([A-Za-z]+)", forced_rules)) <= {
-        "Canvas",
-        "CanvasText",
-        "GrayText",
-        "url",
-    }
-    assert "prefers-contrast" not in css
-    for rules in (dark_rules, forced_rules):
-        for selectors in re.findall(r"(?:^|})([^{}]+)\{", rules):
-            for selector in selectors.split(","):
-                assert selector.startswith(".eulen-chart "), selector
+    assert len(swap) == len(_roles("light")), "every light role is its own color"
+    assert _COLOR_ATTRIBUTE.sub(lambda m: f'{m[1]}="{swap[m[2]]}"', light) == dark
+    for svg in (light, dark):
+        assert "<style" not in svg and "@media" not in svg and "class=" not in svg
 
 
 @pytest.mark.parametrize("spec", _EVERY_KIND[:3], ids=lambda spec: str(spec["kind"]))
-def test_an_export_is_the_light_drawing_alone(spec: dict[str, object]) -> None:
-    """No stylesheet, no media query and no forced-colors ground: a document to print or share
-    is drawn in the light palette, deliberately — and it is the shown chart's own drawing."""
-    shown, exported = _drawings(spec)
+def test_an_export_is_the_light_drawing(spec: dict[str, object]) -> None:
+    """A document to print or share is drawn in the light palette, deliberately — the light
+    picture's own drawing, as vectors."""
+    light, _ = _drawings(spec)
 
-    assert "<style" not in exported and "@media" not in exported
-    assert 'class="cb"' not in exported and "ec-f" not in exported
-    assert exported == _light_only(shown)
+    assert diagrams.render_chart(diagrams.validate_chart(spec)).data.decode() == light
+
+
+def _paint(fill: str, scheme: diagrams.ColorScheme = "light") -> str:
+    """A bar, slice or swatch's paint as `f<slot>` for a slot's own color, or `x<slot>` for that
+    slot under a texture."""
+    textured = re.fullmatch(r"url\(#ec-t\d-(\d)\)", fill)
+    if textured is not None:
+        return f"x{textured[1]}"
+    return f"f{diagrams.CHART_COLORS[scheme].series.index(fill)}"
 
 
 def test_every_pattern_a_chart_refers_to_is_defined() -> None:
@@ -1165,11 +1176,14 @@ def test_series_past_the_sixth_are_textured_or_dashed() -> None:
     bars, _ = _drawings(_EVERY_KIND[0])
     lines, _ = _drawings(_EVERY_KIND[1])
 
-    paints = re.findall(r'width="10" height="10" class="([^"]+)" fill="([^"]+)"', bars)
+    paints = re.findall(r'width="10" height="10" fill="([^"]+)"', bars)
     assert len(paints) == 20 and len(set(paints)) == 20
-    assert paints[0] == ("f0", diagrams.CHART_COLORS["light"].series[0])
-    assert paints[6] == ("x0", "url(#ec-t0-0)")
-    keys = re.findall(r'<line [^>]*class="(o\d)"[^>]*?(?: stroke-dasharray="([^"]+)")?/>', lines)
+    assert paints[0] == diagrams.CHART_COLORS["light"].series[0]
+    assert paints[6] == "url(#ec-t0-0)"
+    keys = re.findall(
+        r'<line [^>]*stroke="([^"]+)" stroke-width="2"[^>]*?(?: stroke-dasharray="([^"]+)")?/>',
+        lines,
+    )
     assert len(keys) == 20 and len(set(keys)) == 20
     assert {dash for _, dash in keys} == {"", "6 4", "2 3", "8 3 2 3"}
 
@@ -1181,7 +1195,7 @@ def test_a_dash_is_drawn_the_length_it_is_given() -> None:
     lines, _ = _drawings(_EVERY_KIND[1])
     strokes = re.findall(r"<(?:polyline|line) [^>]*?/>", lines)
     dashed = [stroke for stroke in strokes if "stroke-dasharray" in stroke]
-    solid = [stroke for stroke in strokes if 'class="o' in stroke and stroke not in dashed]
+    solid = [stroke for stroke in strokes if 'stroke-width="2"' in stroke and stroke not in dashed]
 
     assert dashed and solid
     assert all('stroke-linecap="butt"' in stroke for stroke in dashed)
@@ -1192,7 +1206,13 @@ def test_a_line_carries_its_slots_marker_and_spaces_them_out() -> None:
     """Each line names itself by a marker shape as well as a color — the shape its legend key
     shows too — with at most `_MARKERS_PER_SERIES` on a line, its last point always among them."""
     lines, _ = _drawings(_EVERY_KIND[1])
-    markers = re.findall(r'<path class="f(\d) ck cm" d="([^"]+)"', lines)
+    series = diagrams.CHART_COLORS["light"].series
+    markers = [
+        (str(series.index(fill)), path)
+        for path, fill in re.findall(
+            r'<path d="(M[^" ][^"]*)" fill="([^"]+)" stroke="[^"]+" stroke-width="1.5"/>', lines
+        )
+    ]
     plotted = [marker for marker in markers if marker[1].count("M") > 1]
     keyed = [marker for marker in markers if marker[1].count("M") == 1]
 
@@ -1224,8 +1244,8 @@ def test_the_slice_closing_a_pie_never_matches_the_first() -> None:
             "series": [{"name": "s", "values": [1] * 7}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode()
-    wedges = re.findall(r'<path d="M [^"]+" class="([^"]+) ck"', svg)
+    svg = _svg(chart)
+    wedges = [_paint(fill) for fill in re.findall(r'<path d="M [^"]+" fill="([^"]+)"', svg)]
 
     assert wedges[0] == "f0"
     assert wedges[-1] == f"x{diagrams._WRAP_SLOT}"
@@ -1251,8 +1271,8 @@ def test_the_ring_closes_on_the_slices_that_are_drawn(values: list[int]) -> None
             "series": [{"name": "s", "values": values}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode()
-    slots = [paint[1:] for paint in re.findall(r'<path d="M [^"]+" class="([^"]+) ck"', svg)]
+    svg = _svg(chart)
+    slots = [_paint(fill)[1:] for fill in re.findall(r'<path d="M [^"]+" fill="([^"]+)"', svg)]
 
     assert len(slots) == sum(1 for value in values if value)
     assert slots[-1] != slots[0] and slots[-1] != slots[-2]
@@ -1266,7 +1286,7 @@ def test_neighbouring_bars_keep_a_gap_between_them() -> None:
             "series": [{"name": "s", "values": [1]}, {"name": "t", "values": [2]}],
         }
     )
-    svg = diagrams.render_chart_svg(chart).decode()
+    svg = _svg(chart)
     first, second = (
         (float(x), float(width))
         for x, _, width, _ in _RECT.findall(svg.partition(_LEGEND_SWATCH)[0])
@@ -1275,25 +1295,7 @@ def test_neighbouring_bars_keep_a_gap_between_them() -> None:
     assert second[0] - (first[0] + first[1]) == pytest.approx(diagrams._BAR_GAP, abs=0.11)
 
 
-# --------------------------------------------------- the appearances, in a real browser ---
-
-_PAGE = (
-    "<!doctype html><meta charset=utf-8><style>"
-    ":root{{color-scheme:light dark;--bg:{light}}}"
-    "@media (prefers-color-scheme: dark){{:root{{--bg:{dark}}}}}"
-    "@media (prefers-color-scheme: dark) and (prefers-contrast: more){{:root{{--bg:{darker}}}}}"
-    "body{{margin:0;background:var(--bg)}} img{{display:block}}</style>"
-    '<img id="chart" src="data:image/svg+xml;base64,{data}">'
-)
-"""A page as Eulen's is built — `color-scheme: light dark`, its background `color.background`
-in each appearance — showing a chart the way the contract says, as an image."""
-
-_EMULATIONS: dict[diagrams.Appearance, dict[str, str]] = {
-    "light": {"color_scheme": "light", "contrast": "no-preference", "forced_colors": "none"},
-    "dark": {"color_scheme": "dark", "contrast": "no-preference", "forced_colors": "none"},
-    "light_more_contrast": {"color_scheme": "light", "contrast": "more", "forced_colors": "none"},
-    "dark_more_contrast": {"color_scheme": "dark", "contrast": "more", "forced_colors": "none"},
-}
+# ----------------------------------------------------------- pictures, in a real browser ---
 
 _SIX_BARS: dict[str, object] = {
     "kind": "bar",
@@ -1308,37 +1310,55 @@ def _hex(pixel: object) -> str:
     return "#{:02X}{:02X}{:02X}".format(*pixel[:3])
 
 
-def _chart_page(svg: bytes) -> str:
-    return _PAGE.format(
-        light=diagrams.NEUTRALS["light"].background,
-        dark=diagrams.NEUTRALS["dark"].background,
-        darker=diagrams.NEUTRALS["dark_more_contrast"].background,
-        data=base64.b64encode(svg).decode(),
+def _image(png: bytes) -> Image.Image:
+    return Image.open(io.BytesIO(png)).convert("RGBA")
+
+
+def _alpha(image: Image.Image, x: int, y: int) -> int:
+    pixel = image.getpixel((x, y))
+    assert isinstance(pixel, tuple)
+    return int(pixel[3])
+
+
+def _opaque(image: Image.Image) -> Counter[str]:
+    """How often each fully opaque color is painted: anti-aliased edges are partly transparent,
+    so this is what the picture paints solid."""
+    return Counter(
+        _hex(pixel)
+        for x in range(image.width)
+        for y in range(image.height)
+        if isinstance(pixel := image.getpixel((x, y)), tuple) and pixel[3] == 255
     )
 
 
-async def _screenshot(
-    browser_endpoint: str, html: str, emulation: dict[str, str], height: int = 400
-) -> Image.Image:
-    from playwright.async_api import async_playwright
+def _channels(colour: str) -> tuple[int, int, int]:
+    return int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16)
 
-    async with async_playwright() as driver:
-        browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
-        try:
-            context = await browser.new_context(
-                viewport={"width": 700, "height": height + 60},
-                device_scale_factor=1,
-                color_scheme=emulation["color_scheme"],  # type: ignore[arg-type]
-                contrast=emulation["contrast"],  # type: ignore[arg-type]
-                forced_colors=emulation["forced_colors"],  # type: ignore[arg-type]
+
+def _blended_from(colour: str, palette: set[str], tolerance: int = 3) -> bool:
+    """Whether `colour` is one of `palette`, or lies between two of them — what an edge drawn
+    over another of them blends to — each channel within `tolerance`."""
+    target = _channels(colour)
+    for a, b in itertools.combinations_with_replacement(sorted(palette), 2):
+        start, end = _channels(a), _channels(b)
+        span = [e - s for s, e in zip(start, end, strict=True)]
+        reach = sum(d * d for d in span)
+        t = (
+            0.0
+            if reach == 0
+            else max(
+                0.0,
+                min(
+                    1.0,
+                    sum((c - s) * d for c, s, d in zip(target, start, span, strict=True)) / reach,
+                ),
             )
-            page = await context.new_page()
-            await page.set_content(html)
-            await page.wait_for_function("document.getElementById('chart').complete")
-            shot = await page.screenshot(clip={"x": 0, "y": 0, "width": 640, "height": height})
-        finally:
-            await browser.close()
-    return Image.open(io.BytesIO(shot)).convert("RGB")
+        )
+        if all(
+            abs(c - (s + t * d)) <= tolerance for c, s, d in zip(target, start, span, strict=True)
+        ):
+            return True
+    return False
 
 
 def _bar_centres(svg: str) -> list[tuple[int, int]]:
@@ -1348,54 +1368,87 @@ def _bar_centres(svg: str) -> list[tuple[int, int]]:
     ]
 
 
-@pytest.mark.parametrize("appearance", list(_EMULATIONS))
-async def test_a_shown_chart_follows_the_appearance_it_is_seen_in(
-    browser_endpoint: str, appearance: diagrams.Appearance
+async def _pictures(
+    browser_endpoint: str, spec: diagrams.MermaidSpec | diagrams.ChartSpec
+) -> diagrams.DiagramPictures:
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    try:
+        drawn = await renderer.pictures(spec)
+    finally:
+        await renderer.close()
+    assert drawn is not None
+    return drawn
+
+
+async def test_a_chart_is_drawn_as_a_picture_for_each_scheme(browser_endpoint: str) -> None:
+    """Each bar is its slot's color for the picture's scheme, at `RASTER_SCALE` times the
+    chart's layout size, and nothing is painted around the drawing: the page is its ground."""
+    chart = diagrams.validate_chart(_SIX_BARS)
+
+    drawn = await _pictures(browser_endpoint, chart)
+
+    height = diagrams._canvas_height(chart)
+    assert (drawn.width, drawn.height, drawn.scale) == (640.0, height, diagrams.RASTER_SCALE)
+    pictures: tuple[tuple[diagrams.ColorScheme, bytes], ...] = (
+        ("light", drawn.light),
+        ("dark", drawn.dark),
+    )
+    for scheme, png in pictures:
+        image = _image(png)
+        assert image.size == (640 * diagrams.RASTER_SCALE, height * diagrams.RASTER_SCALE)
+        assert _alpha(image, 2, 2) == 0, "the ground is transparent"
+        bars = [
+            _hex(image.getpixel((x * diagrams.RASTER_SCALE, y * diagrams.RASTER_SCALE)))
+            for x, y in _bar_centres(_svg(chart))
+        ]
+        assert bars == list(diagrams.CHART_COLORS[scheme].series)
+
+
+async def test_every_chart_kind_and_diagram_family_is_drawn_in_both_schemes(
+    browser_endpoint: str,
 ) -> None:
-    """Shown as an image on a page as Eulen's is built, each bar is its slot's color for the
-    page's color scheme — on the dark more-contrast page too, whose chart is the dark one — and
-    the empty plot is the page's own background, through the chart's transparent ground."""
-    svg = diagrams.render_chart_svg(diagrams.validate_chart(_SIX_BARS))
-    scheme: diagrams.ColorScheme = "dark" if appearance.startswith("dark") else "light"
-
-    image = await _screenshot(browser_endpoint, _chart_page(svg), _EMULATIONS[appearance])
-
-    bars = [_hex(image.getpixel(centre)) for centre in _bar_centres(svg.decode())]
-    assert bars == list(diagrams.CHART_COLORS[scheme].series)
-    assert _hex(image.getpixel((600, 380))) == diagrams.NEUTRALS[appearance].background
-
-
-@pytest.mark.parametrize("scheme", ["light", "dark"])
-async def test_in_forced_colors_a_chart_tells_its_series_apart_without_color(
-    browser_endpoint: str, scheme: str
-) -> None:
-    """Every series in the system's ink, on the system's ground the chart paints itself: the
-    first slot solid, the next four in their own patterns, the sixth an outline — six bars no
-    two of which look alike, and not one of Eulen's colors left anywhere."""
-    svg = diagrams.render_chart_svg(diagrams.validate_chart(_SIX_BARS))
-    emulation = {"color_scheme": scheme, "contrast": "no-preference", "forced_colors": "active"}
-
-    image = await _screenshot(browser_endpoint, _chart_page(svg), emulation)
-
-    used = {_hex(image.getpixel((x, y))) for x in range(0, 640, 2) for y in range(0, 400, 2)}
-    series = {*diagrams.CHART_COLORS["light"].series, *diagrams.CHART_COLORS["dark"].series}
-    assert not used & series
-    centres = _bar_centres(svg.decode())
-    textures = [
-        tuple(_hex(image.getpixel((x + dx, y + dy))) for dx in range(-6, 6) for dy in range(-6, 6))
-        for x, y in centres
+    """Every chart kind at its most series, and every Mermaid family, Arabic included: two
+    pictures each, at the diagram's layout size, each painting its own scheme's colors: every
+    color painted over at least a fifth of a percent of a picture's solid pixels is one of its
+    scheme's, or the blend of two of them that an anti-aliased edge or a texture's stripe
+    makes. Each drawing's exact colors are asserted where they are named, in `_chart_svg` and
+    in the browser's computed styles. One renderer draws them all on its kept pages."""
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    specs: list[diagrams.MermaidSpec | diagrams.ChartSpec] = [
+        *(diagrams.validate_chart(spec) for spec in _EVERY_KIND),
+        *(_mermaid(text) for text in _CORPUS),
     ]
-    assert len(set(textures)) == 6, "every slot's pattern is its own"
-    assert len(set(textures[0])) == 1, "the first slot is solid ink"
-    assert textures[5][0] != textures[0][0], "the sixth slot is an outline around the ground"
+    try:
+        for spec in specs:
+            drawn = await renderer.pictures(spec)
+            assert drawn is not None, spec
+            pictures: tuple[tuple[diagrams.ColorScheme, bytes], ...] = (
+                ("light", drawn.light),
+                ("dark", drawn.dark),
+            )
+            for scheme, png in pictures:
+                image = _image(png)
+                assert abs(image.width - drawn.width * drawn.scale) <= drawn.scale
+                assert abs(image.height - drawn.height * drawn.scale) <= drawn.scale
+                assert _alpha(image, 0, 0) == 0, "the ground is transparent"
+                if isinstance(spec, diagrams.ChartSpec):
+                    own = set(_roles(scheme))
+                else:
+                    own = set(astuple(diagrams.PICTURE_NEUTRALS[scheme]))
+                painted = _opaque(image)
+                assert painted, "the picture drew nothing"
+                floor = sum(painted.values()) * 0.002
+                solid = {colour for colour, count in painted.items() if count >= floor}
+                assert all(_blended_from(colour, own) for colour in solid), (scheme, solid - own)
+    finally:
+        await renderer.close()
 
 
-@pytest.mark.parametrize("forced", ["none", "active"])
 async def test_lines_that_share_a_slot_have_legend_keys_told_apart(
-    browser_endpoint: str, forced: str
+    browser_endpoint: str,
 ) -> None:
     """Series 1, 7, 13 and 19 share a color and a marker; their keys must still differ, by the
-    dash each key shows past its marker — with colors and in forced colors alike."""
+    dash each key shows past its marker."""
     chart = diagrams.validate_chart(
         {
             "kind": "line",
@@ -1404,26 +1457,28 @@ async def test_lines_that_share_a_slot_have_legend_keys_told_apart(
             "series": [{"name": f"s{i}", "values": [i, i + 1]} for i in range(19)],
         }
     )
-    svg = diagrams.render_chart_svg(chart)
-    rendered = diagrams.render_chart(chart)
-    emulation = {"color_scheme": "light", "contrast": "no-preference", "forced_colors": forced}
+    first = diagrams.CHART_COLORS["light"].series[0]
 
-    image = await _screenshot(
-        browser_endpoint, _chart_page(svg), emulation, height=int(rendered.height)
-    )
+    image = _image((await _pictures(browser_endpoint, chart)).light)
 
     keys = re.findall(
-        r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="[\d.]+" class="o(\d)"',
-        svg.decode(),
+        r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="[\d.]+" stroke="([^"]+)" '
+        r'stroke-width="2"',
+        _svg(chart),
     )
     assert len(keys) == 19
+    scale = diagrams.RASTER_SCALE
     crops = []
     for index in (0, 6, 12, 18):
-        x1, y1, x2, slot = keys[index]
-        assert slot == "0"
+        x1, y1, x2, stroke = keys[index]
+        assert stroke == first
         left, top, right = round(float(x1)), round(float(y1)) - 4, round(float(x2))
         crops.append(
-            [image.getpixel((x, y)) for x in range(left, right) for y in range(top, top + 9)]
+            [
+                image.getpixel((x * scale, y * scale))
+                for x in range(left, right)
+                for y in range(top, top + 9)
+            ]
         )
     for a, b in itertools.combinations(crops, 2):
         assert sum(pa != pb for pa, pb in zip(a, b, strict=True)) >= 15
@@ -1471,6 +1526,10 @@ _PAINTED = """() => {
   return out;
 }"""
 
+_WORDS = """() => Array.from(
+  document.querySelectorAll('#diagram svg text, #diagram svg foreignObject')
+).map(e => e.textContent.trim()).filter(Boolean)"""
+
 _CORPUS = [
     "flowchart TD\n  subgraph S[Plan]\n    A[Read] --> B{Clear?}\n  end\n  B -->|yes| C(Practice)\n"
     "  B -.->|no| D[(Notes)]\n  C ==> E((Exam))\n  D --o F[/Ask/]\n  F --x G[[Review]]\n"
@@ -1482,13 +1541,94 @@ _CORPUS = [
     "  par Both\n    E-)U: Later\n  end\n  deactivate E",
     "classDiagram\n  class Animal {\n    +String name\n    +eat() void\n  }\n"
     "  <<interface>> Animal\n  Animal <|-- Dog\n  Animal *-- Leg\n  Animal o-- Tail\n"
-    "  Animal --> Food : eats\n  Animal ..> Water\n  Animal ..|> Living\n  Animal -- Bone",
+    "  Animal --> Food : eats\n  Animal ..> Water\n  Animal ..|> Living\n  Animal -- Bone\n"
+    '  note for Dog "A note"',
     "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE : contains\n"
     "  CUSTOMER }|..|{ ADDRESS : uses\n  CUSTOMER |o--o| CARD : holds\n"
     "  CUSTOMER {\n    string name\n    int id PK\n  }",
 ]
-"""Every family, and the shapes, edges, arrowheads and boxes a model is likely to write — and
-none of Mermaid's styling statements, whose colors are the specification's own."""
+"""Every family, and the shapes, edges, arrowheads, boxes and notes a model is likely to write."""
+
+_STYLED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "style": (
+        "flowchart TD\n  A[Start] --> B[End]\n  style A fill:#f9f,stroke:#333,stroke-width:4px,"
+        "color:#f00",
+        ("Start", "End"),
+    ),
+    "classDef and class": (
+        "flowchart TD\n  A[Start] --> B[End]\n  classDef hot fill:#f96,stroke:#0f0,color:#00f\n"
+        "  class A hot",
+        ("Start", "End"),
+    ),
+    "classDef default": (
+        "flowchart TD\n  A[Start] --> B[End]\n  classDef default fill:#f96,stroke:#0f0",
+        ("Start", "End"),
+    ),
+    "shorthand": (
+        "flowchart TD\n  A[Start]:::hot --> B:::hot-->C\n  classDef hot fill:#f96",
+        ("Start", "B", "C"),
+    ),
+    "linkStyle": (
+        "flowchart TD\n  A --> B\n  B --> C\n  linkStyle 0 stroke:#ff3,stroke-width:4px,color:red\n"
+        "  linkStyle default stroke:#0f0",
+        ("A", "B", "C"),
+    ),
+    "after a semicolon": (
+        "graph TD\n  A-->B; style A fill:#f00\n  B-->C; linkStyle 0 stroke:#0f0",
+        ("A", "B", "C"),
+    ),
+    "a styled subgraph": (
+        "flowchart TD\n  subgraph S[Group]\n    A-->B\n  end\n  style S fill:#f0f,stroke:#0ff",
+        ("Group", "A", "B"),
+    ),
+    "markup in labels": (
+        "flowchart TD\n  A[\"<span style='color:#f00;background:#ff0'>red</span>\"] -->"
+        '|"<font color=red>edge</font>"| B["<mark>marked</mark> <a href=\'https://e.test\'>'
+        'link</a>"]',
+        ("red", "edge", "marked link"),
+    ),
+    "class diagram": (
+        'classDiagram\n  class Animal:::hot\n  class Car {\n    style\n  }\n  cssClass "Car" hot\n'
+        "  classDef hot fill:#f96\n  style Animal fill:#f9f,stroke:#333",
+        ("Animal", "Car", "style"),
+    ),
+    "entity-relationship diagram": (
+        "erDiagram\n  CUSTOMER:::hot ||--o{ ORDER:::cold : places\n  CUSTOMER {\n    string style\n"
+        "  }\n  classDef hot fill:#f96\n  classDef cold fill:#0ff\n  class ORDER hot\n"
+        "  style CUSTOMER fill:#f9f,stroke:#f00\n  ORDER ||--o{ LINE : \"<span style='color:#f00'>"
+        'has</span>"',
+        ("CUSTOMER", "ORDER", "places", "style", "has"),
+    ),
+    "sequence regions": (
+        "sequenceDiagram\n  box Purple Group\n    participant A\n    participant B\n  end\n"
+        "  rect rgb(255, 0, 0)\n    A->>B: hi\n    rect rgba(0, 0, 255, 0.5)\n      B->>A: back\n"
+        "    end\n  end",
+        ("Group", "hi", "back"),
+    ),
+    "directives": (
+        '%%{init: {"theme": "dark", "themeVariables": {"primaryColor": "#ff0000"}}}%%\n'
+        "flowchart TD\n  %%{initialize: {'theme': 'forest'}}%%\n  A --> B\n"
+        '%%{init: {"theme": "neutral"}}',
+        ("A", "B"),
+    ),
+    "front matter": (
+        "---\ntitle: Kept title\nconfig:\n  theme: forest\n  themeCSS: '.node rect { fill: #ff0000 "
+        "!important; }'\n  themeVariables:\n    primaryColor: '#00ff00'\n---\nflowchart TD\n"
+        "  A --> B",
+        ("Kept title", "A", "B"),
+    ),
+    "everything at once": (
+        '---\ntitle: Combined\nconfig:\n  theme: dark\n---\n%%{init: {"theme": "forest"}}%%\n'
+        'flowchart LR\n  %% a comment with a " quote\n  A[Start]:::hot --> B(Next):::cold\n'
+        "  B -->|go| C{Choose}\n  subgraph G[Group]\n    C --> D\n  end\n"
+        "  classDef hot fill:#f96,stroke:#f00\n  classDef cold fill:#0ff\n"
+        "  classDef default fill:#ff0\n  class C,D hot\n  style G fill:#f0f\n"
+        "  linkStyle 0,1 stroke:#0f0\n  linkStyle default stroke:#00f; style D fill:#123456",
+        ("Combined", "Start", "Next", "go", "Choose", "Group", "D"),
+    ),
+}
+"""Every way a specification can color itself, each form and all of them together, with the
+words each must still show."""
 
 
 def _rgb(value: str) -> str | None:
@@ -1499,88 +1639,203 @@ def _rgb(value: str) -> str | None:
     return "#" + "".join(f"{round(float(c)):02X}" for c in channels[:3])
 
 
-async def _paint_corpus(
-    browser_endpoint: str, config: dict[str, object], emulation: dict[str, str]
-) -> tuple[list[list[str]], tuple[str, str]]:
-    """Every color the corpus paints, drawn inline with `config` under `emulation`, and the
-    page's own `Canvas` and `CanvasText`."""
+async def _draw_corpus(
+    browser_endpoint: str, scheme: diagrams.ColorScheme, specs: list[str]
+) -> list[tuple[list[list[str]], list[str]]]:
+    """Every color each specification paints, and the words it shows, drawn as its picture is:
+    the drawable text, in `scheme`'s configuration, on the renderer's own page."""
     from playwright.async_api import async_playwright
 
     async with async_playwright() as driver:
         browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
         try:
-            context = await browser.new_context(
-                color_scheme=emulation["color_scheme"],  # type: ignore[arg-type]
-                contrast=emulation["contrast"],  # type: ignore[arg-type]
-                forced_colors=emulation["forced_colors"],  # type: ignore[arg-type]
-            )
-            page = await context.new_page()
-            await page.set_content(
-                diagrams._MERMAID_PAGE.replace("color-scheme: light;", "color-scheme: light dark;")
-            )
-            await page.add_script_tag(content=diagrams.mermaid_script())
-            await page.evaluate(diagrams._INITIALISE, config)
-            painted: list[list[str]] = []
-            for index, text in enumerate(_CORPUS):
-                await page.evaluate(diagrams._DRAW, [f"corpus-{index}", text])
-                painted.extend(await page.evaluate(_PAINTED))
-            canvas, canvas_text = await page.evaluate(
-                "() => { const d = document.body; d.style.color = 'Canvas';"
-                " const a = getComputedStyle(d).color; d.style.color = 'CanvasText';"
-                " return [a, getComputedStyle(d).color]; }"
-            )
+            page = await diagrams._open_page(browser, 30.0)
+            drawn: list[tuple[list[list[str]], list[str]]] = []
+            for index, text in enumerate(specs):
+                size = await diagrams._draw_mermaid(
+                    page, f"painted-{index}", diagrams.drawable(_mermaid(text)), scheme
+                )
+                assert size is not None, text
+                drawn.append((await page.evaluate(_PAINTED), await page.evaluate(_WORDS)))
         finally:
             await browser.close()
-    return painted, (canvas, canvas_text)
+    return drawn
 
 
-@pytest.mark.parametrize("appearance", list(_EMULATIONS))
-async def test_mermaid_paints_only_its_appearances_neutrals(
-    browser_endpoint: str, appearance: diagrams.Appearance
-) -> None:
-    """Drawn in a real browser with the appearance's configuration, every fill, stroke, word
-    and label ground of every family is one of that appearance's neutrals — nothing Mermaid
-    derived, and none of its default lavender, yellow or grey."""
-    allowed = set(astuple(diagrams.NEUTRALS[appearance]))
-
-    painted, _ = await _paint_corpus(
-        browser_endpoint, diagrams.MERMAID_APPEARANCES[appearance], _EMULATIONS[appearance]
-    )
-
-    assert painted
-    strays = {
+def _strays(painted: list[list[str]], allowed: set[str]) -> set[tuple[str, str, str]]:
+    return {
         (kind, colour, where)
         for kind, value, where in painted
         if (colour := _rgb(value)) is not None and colour not in allowed
     }
-    assert not strays, sorted(strays)[:10]
 
 
-@pytest.mark.parametrize("appearance", ["light", "dark"])
-async def test_mermaid_in_forced_colors_paints_only_the_systems_colors(
-    browser_endpoint: str, appearance: diagrams.Appearance
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+async def test_mermaid_paints_only_its_pictures_neutrals(
+    browser_endpoint: str, scheme: diagrams.ColorScheme
 ) -> None:
-    """In forced colors every color a diagram paints is the system's `Canvas` or `CanvasText`,
-    whichever appearance's configuration the client drew with — a class diagram's note aside,
-    which this corpus leaves out because Mermaid writes its colors inline with `!important`
-    (`_MERMAID_FORCED_COLORS`)."""
-    emulation = dict(_EMULATIONS[appearance], forced_colors="active")
+    """Every fill, stroke, word and label ground of every family is one of the picture's
+    neutrals — nothing Mermaid derived, and none of its default lavender, yellow or grey."""
+    allowed = set(astuple(diagrams.PICTURE_NEUTRALS[scheme]))
 
-    painted, (canvas, canvas_text) = await _paint_corpus(
-        browser_endpoint, diagrams.MERMAID_APPEARANCES[appearance], emulation
+    for painted, _ in await _draw_corpus(browser_endpoint, scheme, _CORPUS):
+        assert painted
+        assert not _strays(painted, allowed), sorted(_strays(painted, allowed))[:10]
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+async def test_a_specifications_own_colors_never_reach_a_picture(
+    browser_endpoint: str, scheme: diagrams.ColorScheme
+) -> None:
+    """Founder decision, 2026-11-23: `style`, `classDef`, `linkStyle`, `cssClass`, `class` and
+    `:::`, directives and front matter, alone and all together, and the colors a sequence
+    diagram's regions and a label's markup name — drawn, every color is one of the picture's
+    neutrals, and every word the specification wrote is still there."""
+    allowed = set(astuple(diagrams.PICTURE_NEUTRALS[scheme]))
+    forms = list(_STYLED)
+
+    drawn = await _draw_corpus(browser_endpoint, scheme, [_STYLED[form][0] for form in forms])
+
+    for form, (painted, words) in zip(forms, drawn, strict=True):
+        assert not _strays(painted, allowed), (form, sorted(_strays(painted, allowed))[:6])
+        shown = " | ".join(words)
+        for word in _STYLED[form][1]:
+            assert word in shown, (form, word, shown)
+
+
+async def test_a_page_fetches_nothing_a_specification_names(browser_endpoint: str) -> None:
+    """A label may name an image, at any address; the browser sits on Eulen's private network,
+    so every request the drawing page would make is refused before it leaves (`_open_page`)."""
+    from playwright.async_api import async_playwright
+
+    attempted: list[str] = []
+    failed: list[str] = []
+    async with async_playwright() as driver:
+        browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
+        try:
+            page = await diagrams._open_page(browser, 30.0)
+            page.on("request", lambda request: attempted.append(request.url))
+            page.on("requestfailed", lambda request: failed.append(request.url))
+            text = (
+                "flowchart TD\n  A[\"<img src='http://diagram-test.invalid/a.png'> words\"] --> "
+                "B[\"<img src='http://127.0.0.1:9/b.png'>\"]"
+            )
+            size = await diagrams._draw_mermaid(page, "fetching", text, "light")
+            await page.wait_for_timeout(500)
+        finally:
+            await browser.close()
+
+    assert size is not None
+    assert attempted, "the label's images were asked for"
+    assert sorted(failed) == sorted(attempted), "and every request was refused"
+
+
+async def test_the_browser_sets_every_word_in_the_faces_it_is_drawn_in(
+    browser_endpoint: str,
+) -> None:
+    """A picture's words are the browser's alone, so the production image must hold Noto Sans
+    and Noto Naskh Arabic: a face it lacks falls back, which measures differently. Asserted on
+    the production image only — a development machine's own browser has whatever faces it
+    has."""
+    if not os.environ.get(BROWSER_URL_VARIABLE):
+        pytest.skip("the production image's faces are checked against the production image")
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as driver:
+        browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
+        try:
+            page = await diagrams._open_page(browser, 30.0)
+            widths = await page.evaluate(
+                """() => {
+                  const context = document.createElement('canvas').getContext('2d');
+                  const measure = (face, text) => {
+                    context.font = `32px ${face}`;
+                    return context.measureText(text).width;
+                  };
+                  return {
+                    latin: [measure('"Noto Sans", monospace', 'Eulen draws'),
+                            measure('monospace', 'Eulen draws')],
+                    arabic: [measure('"Noto Naskh Arabic", monospace', 'المراجعة الأولى'),
+                             measure('monospace', 'المراجعة الأولى')],
+                  };
+                }"""
+            )
+        finally:
+            await browser.close()
+
+    for face, (named, fallback) in widths.items():
+        assert named != fallback, f"the {face} face is not installed"
+
+
+async def test_a_diagram_is_drawn_once_and_remembered(browser_endpoint: str) -> None:
+    """The same specification asked for again is answered from memory: `admit` — what the route
+    counts a drawing against the account's limit with — is awaited for the drawing alone. A
+    specification Mermaid refuses is remembered as refused, so it is not drawn again either."""
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    admitted: list[None] = []
+
+    async def admit() -> None:
+        admitted.append(None)
+
+    try:
+        spec = _mermaid("flowchart TD\n  A --> B")
+        first = await renderer.pictures(spec, admit=admit)
+        second = await renderer.pictures(spec, admit=admit)
+        broken = _mermaid("flowchart TD\n  A -->")
+        for _ in range(2):
+            with pytest.raises(diagrams.DiagramValidationError) as refused:
+                await renderer.pictures(broken, admit=admit)
+            assert refused.value.reason is diagrams.DiagramInvalidReason.MALFORMED
+        after = await renderer.pictures(_mermaid("flowchart TD\n  B --> C"), admit=admit)
+    finally:
+        await renderer.close()
+
+    assert first is not None and second is first
+    assert after is not None, "a refusal leaves the page fit to draw the next diagram"
+    assert len(admitted) == 3
+
+
+async def test_a_diagram_too_wide_for_twice_its_size_is_drawn_at_its_own(
+    browser_endpoint: str,
+) -> None:
+    """A long chain lays out wider than `MAX_PICTURE_SIDE` allows at `RASTER_SCALE`, and is
+    drawn at one device pixel per CSS pixel instead — at its own size, never the viewport's."""
+    chain = "\n".join(
+        f"  N{i}[Step number {i}] --> N{i + 1}[Step number {i + 1}]" for i in range(25)
     )
 
-    system = {_rgb(canvas), _rgb(canvas_text)}
-    strays = {
-        (kind, colour, where)
-        for kind, value, where in painted
-        if (colour := _rgb(value)) is not None and colour not in system
-    }
-    assert not strays, sorted(strays)[:10]
-    # Words are ink, except a sequence diagram's step numbers, set in the ground's color on an
-    # ink disc.
-    words = {_rgb(value) for kind, value, _ in painted if kind == "text"}
-    assert words <= system and _rgb(canvas_text) in words
+    drawn = await _pictures(browser_endpoint, _mermaid(f"flowchart LR\n{chain}"))
+
+    assert drawn.scale == 1
+    assert drawn.width * diagrams.RASTER_SCALE > diagrams.MAX_PICTURE_SIDE
+    for png in (drawn.light, drawn.dark):
+        image = _image(png)
+        assert abs(image.width - drawn.width) <= 1
+
+
+async def test_no_browser_means_no_picture_and_nothing_counted() -> None:
+    """Unconfigured, or unreachable: `None`, never an error, and `admit` is not awaited — a
+    drawing that cannot happen is not charged. After a failed connection the renderer waits
+    `_RECONNECT_SECONDS` before trying again, answering at once meanwhile."""
+    admitted: list[None] = []
+
+    async def admit() -> None:
+        admitted.append(None)
+
+    spec = _mermaid("flowchart TD\n  A --> B")
+    unconfigured = diagrams.PictureRenderer(browser_url=None, timeout_seconds=5.0)
+    assert await unconfigured.pictures(spec, admit=admit) is None
+
+    unreachable = diagrams.PictureRenderer(browser_url=_refused_endpoint(), timeout_seconds=5.0)
+    try:
+        assert await unreachable.pictures(spec, admit=admit) is None
+        started = asyncio.get_running_loop().time()
+        assert await unreachable.pictures(spec, admit=admit) is None
+        assert asyncio.get_running_loop().time() - started < 0.5
+    finally:
+        await unreachable.close()
+
+    assert len(admitted) == 1, "only the attempt that reached for a browser was admitted"
 
 
 async def test_an_exported_mermaid_diagram_is_light_on_a_transparent_ground(
@@ -1595,15 +1850,9 @@ async def test_an_exported_mermaid_diagram_is_light_on_a_transparent_ground(
 
     _assert_picture(rendered)
     assert rendered is not None
-    image = Image.open(io.BytesIO(rendered.data)).convert("RGBA")
-    corner = image.getpixel((0, 0))
-    assert isinstance(corner, tuple) and corner[3] == 0, "the corner is transparent"
-    opaque = Counter(
-        _hex(pixel)
-        for x in range(image.width)
-        for y in range(image.height)
-        if isinstance(pixel := image.getpixel((x, y)), tuple) and pixel[3] == 255
-    )
+    image = _image(rendered.data)
+    assert _alpha(image, 0, 0) == 0, "the corner is transparent"
+    opaque = _opaque(image)
     light, dark = diagrams.NEUTRALS["light"], diagrams.NEUTRALS["dark"]
     # The nodes' fill is the most of what is painted, and their outline is there too. Nothing
     # is darker than the light text — the anti-aliased edges of letters are lighter — so the
@@ -1611,3 +1860,21 @@ async def test_an_exported_mermaid_diagram_is_light_on_a_transparent_ground(
     assert opaque.most_common(1)[0][0] == light.fill
     assert light.control in opaque
     assert dark.background not in opaque
+
+
+async def test_an_export_is_drawn_without_the_specifications_colors(
+    browser_endpoint: str,
+) -> None:
+    """Exports leave a specification's own colors out exactly as pictures do (`drawable`)."""
+    renderer = diagrams.MermaidRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    text, _ = _STYLED["everything at once"]
+
+    (rendered,) = await renderer.render([_mermaid(text)])
+
+    _assert_picture(rendered)
+    assert rendered is not None
+    opaque = _opaque(_image(rendered.data))
+    for foreign in ("#FF9966", "#FF0000", "#00FFFF", "#FFFF00", "#FF00FF", "#123456", "#00FF00"):
+        assert foreign not in opaque
+    light = set(astuple(diagrams.PICTURE_NEUTRALS["light"]))
+    assert {colour for colour, _ in opaque.most_common(3)} <= light

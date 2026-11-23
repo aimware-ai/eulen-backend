@@ -259,9 +259,10 @@ class EventKind(StrEnum):
     Emitted once, after the answer is complete and persisted and before `done` or
     `stopped`, and only when the answer has a block fenced as a diagram. Carries the
     message's own `diagrams` list — the same entries `GET /v1/threads/{id}` returns — so a
-    client that watched the answer stream and one that reads it later draw the same thing.
-    Until it arrives a client shows a diagram block as the code it is: the text has streamed,
-    but a specification is judged only whole, and one that fails is never drawn."""
+    client that watched the answer stream and one that reads it later show the same pictures
+    (`POST /v1/diagrams/preview`). Until it arrives a client shows a diagram block as the code
+    it is: the text has streamed, but a specification is judged only whole, and one that fails
+    is never drawn."""
 
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
