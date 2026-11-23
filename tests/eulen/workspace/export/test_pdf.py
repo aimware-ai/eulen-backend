@@ -498,7 +498,8 @@ def test_a_chart_rasterises_to_a_png_at_the_raster_scale_with_its_labels_drawn()
     assert min(title_band.tobytes()) < 128, "the title drew no ink"
 
 
-_BAR = re.compile(r'<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" class')
+_BAR = re.compile(r'<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill=')
+"""A drawn bar: its box, then its paint — a slot's color, or a texture past the sixth series."""
 
 
 def _seven_series() -> diagrams.ChartSpec:
