@@ -832,7 +832,7 @@ async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(
     provider: Provider,
 ) -> None:
     """§16.4.1 on Council's surface: a take's diagram blocks are judged as a chat answer's
-    are, so a client draws a valid one and shows an invalid one as code."""
+    are, so a client shows a valid one's pictures and an invalid one as code."""
     await _student(api, identity, subscribe)
     session_id = await _council(api)
     count = bounded.settings.council_panelist_count
@@ -851,8 +851,8 @@ async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(
     read = (await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))).json()
     (final,) = [take for take in read["takes"] if take["stage"] == CouncilStage.SYNTHESIS.value]
     chart, mermaid = final["diagrams"]
-    assert (chart["format"], chart["status"]) == ("chart", "valid")
-    assert chart["svg"].startswith("<svg")
+    assert (chart["format"], chart["status"], chart["reason"]) == ("chart", "valid", None)
+    assert set(chart) == {"ordinal", "format", "status", "reason"}
     assert (mermaid["format"], mermaid["status"], mermaid["reason"]) == (
         "mermaid",
         "invalid",

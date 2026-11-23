@@ -5,7 +5,8 @@
 diagrams and "a constrained chart schema" for plots. Both are validated server-side
 before either reaches a client — "a malformed diagram specification fails validation
 server-side and never reaches a client" is §11's own verification line for this phase —
-and both can be rendered server-side for export embedding.
+and both are drawn by the server alone: as the pictures a client shows (`PictureRenderer`) and
+as what an export embeds. A client never draws a diagram.
 
 **Why it is on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, B5). A chat turn draws an
 answer's charts with it (`chat.turn`, `chat.streaming`), `agent` a Council session's takes
@@ -13,10 +14,10 @@ answer's charts with it (`chat.turn`, `chat.streaming`), `agent` a Council sessi
 one renderer per family, and none of them owns it. Held in `workspace` it made `chat` and
 `agent` reach sideways into a sibling block. Its one first-party dependency, `xml_safe`, came
 with it (`services.xml_text`), and so did the Mermaid build it hands the browser (`assets/`);
-it reads no configuration — the composition root hands `MermaidRenderer` its browser and its
-timeout — and no block's rows, so the tier's admission rule holds. Rendering a Mermaid
-specification is also §3.3's extension point: export jobs depend on `DiagramRenderer`, and
-`MermaidRenderer` is what fills it.
+it reads no configuration — the composition root hands `MermaidRenderer` and `PictureRenderer`
+their browser and their timeout — and no block's rows, so the tier's admission rule holds.
+Rendering a Mermaid specification is also §3.3's extension point: export jobs depend on
+`DiagramRenderer`, and `MermaidRenderer` is what fills it.
 
 **Mermaid is validated structurally, not executed, to decide whether it is well-formed.**
 This module never runs Mermaid's own parser to check a specification; it checks the
@@ -46,23 +47,53 @@ the format can hold them (a chart in a PDF), PNG everywhere else. DOCX cannot ho
 `eulen/workspace/export/pdf_export.py`'s `rasterise` — through the same WeasyPrint the PDF
 draws it with, so a chart looks the same in both files, Arabic labels included.
 
+**Every color is Eulen's** (`eulen-frontend` `docs/design/06-color.md` §5, whose values the
+constants under "colors" below copy exactly), **and a client is handed pictures, never a
+drawing to make.** Every diagram a student sees, a chart or Mermaid, in chat, Council or
+Writer, is a pair of PNGs the server drew (`PictureRenderer`): one in the light palette and one
+in the dark, each on a transparent ground, and the client shows the one for the color scheme
+its page is in. PNG because the words are the server's: Chromium sets them in Noto Sans and
+Noto Naskh Arabic, installed beside the diagram browser, and shapes Arabic with its own text
+engine. An SVG would set the same words in whatever faces the student's device has, and
+Mermaid, which sizes every box around the text it measured, would then draw words that no
+longer fit their boxes. A picture cannot see `prefers-contrast`, so each scheme's colors
+already clear the more-contrast floors, and forced colors does not repaint a picture, so the
+client keeps it on a plate of its own ground (`06-color.md` §5.4). **An export is a document to
+print or share, so it is drawn in the light palette, deliberately**: `render_chart`'s light
+chart and `MermaidRenderer`'s light Mermaid, each on a transparent ground the document's own
+page shows through.
+
+**A specification's own colors are taken out before it is drawn, never out of what is
+stored** (`drawable`). Mermaid lets a specification color itself: `style`, `classDef`,
+`linkStyle`, `cssClass`, the `class` and `:::` assignments that apply a `classDef`, `%%{init}%%`
+directives and front matter that change the theme. Each is left out of the text Mermaid is
+handed, and the theme itself repaints what a specification can color without a statement (a
+sequence diagram's `rect` and `box`, and markup inside a label), so every picture and every
+export is in Eulen's palette, while the student's specification is kept as written and
+validates as it did.
+
 **Mermaid is drawn by Eulen's own diagram browser** — Playwright's official server on the
 private network (`deploy/diagram-browser/`, `DIAGRAM_RENDER_BROWSER_URL`), handed the Mermaid
 build vendored in `assets/`. Chosen over a hosted-browser vendor (2026-09-27) because a
 diagram is a student's content and this keeps it inside Eulen's infrastructure, needs no
 route to the internet, costs a small service rather than a per-minute plan, and runs the
 exact Playwright release the client library is — see `EULEN_BACKEND_ARCHITECTURE.md`
-§16.4.1. **Unavailable is still not an error** (§32.44): with no browser reachable, the
-export carries the diagram's labelled source in place of its picture.
+§16.4.1. Charts are drawn there too, for a client: one text engine and one set of faces sets
+every word a student sees in a figure. **The page fetches nothing**: every request it would
+make, an image a label names included, is refused (`_open_page`), so a specification can never
+send the browser to a host, inside Eulen's network or outside it. **Unavailable is still not
+an error** (§32.44): with no browser reachable, an export carries the diagram's labelled source
+in place of its picture, and a client shows the source until a picture can be drawn.
 
-**The browser returns a PNG of the diagram, not its SVG.** Mermaid draws flowchart and class
-diagram labels as HTML inside `<foreignObject>`, which only a browser lays out: WeasyPrint's
+**The browser returns a PNG of the diagram, not its SVG**, for an export as for a picture.
+Mermaid draws flowchart and class diagram labels as HTML inside `<foreignObject>`, which only a
+browser lays out: WeasyPrint's
 SVG renderer has no `foreignObject` at all, so an embedded Mermaid SVG would reach the PDF
 as empty boxes (measured 2026-09-27: every flowchart and class-diagram label is a
 `foreignObject`, none a `<text>`). Mermaid's SVG-text mode avoids that but breaks Arabic
 labels under a non-browser renderer (measured the same day: resvg dropped the first letter of
 each label to a line of its own). A screenshot of what Chromium drew is Mermaid rendered
-exactly as the student saw it, shaped by the browser's own text engine, and it embeds
+exactly as a student sees it in light, shaped by the browser's own text engine, and it embeds
 unchanged in either format.
 """
 
@@ -70,19 +101,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
 import re
 import time
 import unicodedata
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from importlib import resources
-from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, get_args
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -91,7 +126,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from eulen.services.xml_text import xml_safe
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page
+    from playwright.async_api import Browser, Page, Playwright, Route, WebSocketRoute
 
 logger = logging.getLogger(__name__)
 
@@ -112,9 +147,8 @@ _DISALLOWED_PATTERN: Final = re.compile(
     r"(?im)^[ \t]*(?:click|href|links?)\b"  # Mermaid's interactive-statement keywords, line-start
     r"|</?script"  # markup, in either direction
     r"|javascript:"  # a script URL
-    r"|%%\s*\{"  # any Mermaid directive block, `%%{init: ...}%%` and `%% {` included
 )
-"""Mermaid's interactivity and directive surface, refused outright.
+"""Mermaid's interactivity, refused outright.
 
 **Every interactivity keyword is refused, in every family's spelling.** Mermaid attaches a URL
 or a callback to a node through a statement whose first word is `click` (flowchart), `href`
@@ -129,17 +163,17 @@ passed validation while this module's docstring promised interactivity was refus
 link inside a diagram. `linkStyle` — a styling statement, and no URL — is not matched, because
 the word boundary after `link` falls inside it.
 
-**Any `%%{ ... }%%` directive, not only `init`**, with or without space before the brace.
-Mermaid accepts `init` and its alias `initialize` (and `wrap`), all of which reconfigure the
-renderer — including the security level this module sets explicitly below — and
-`%%{initialize: ...}%%` slips past a pattern that names only `init`. None of §16.4.1's four
-families needs a directive to be a correct diagram, so the whole construct is refused.
+**A `%%{ ... }%%` directive or front matter is not refused** (founder decision, 2026-11-23). Each
+can reconfigure the renderer, its theme above all, so `drawable` leaves both out of the text
+Mermaid is handed, and a specification that carries one still validates, and a document holding
+it still saves. Mermaid itself keeps `securityLevel` among the keys no directive may set, and
+this module sets it to `strict`.
 
-`</?script` catches both directions of the tag, not only `<script`. A specification is
-rendered by a client's own Mermaid as well as by `MermaidRenderer`, and markup that can
-open or close a script block has no place in any of §16.4.1's four families. The server's
-renderer never places the text in markup at all — it reaches Mermaid as a call argument —
-so this pattern protects every other renderer the specification reaches, not that one.
+`</?script` catches both directions of the tag, not only `<script`. Markup that can open or
+close a script block has no place in any of §16.4.1's four families, and a specification is
+shown to a student as code wherever it has no picture, as well as handed to the renderer. The
+renderer never places the text in markup at all — it reaches Mermaid as a call argument — so
+this pattern guards every other place the text is read, not that one.
 """
 
 
@@ -158,18 +192,18 @@ class DiagramInvalidReason(StrEnum):
     """A Mermaid diagram that is not one of §16.4.1's four families."""
 
     DISALLOWED_CONSTRUCT = "disallowed_construct"
-    """Interactivity, an init directive or markup (`_DISALLOWED_PATTERN`)."""
+    """Interactivity or markup (`_DISALLOWED_PATTERN`)."""
 
     TOO_LARGE = "too_large"
-    """A valid chart whose drawing would take the answer past `MAX_ANSWER_SVG_CHARACTERS`.
+    """A valid diagram whose picture would be larger than any picture is drawn
+    (`MAX_PICTURE_SIDE`, `MAX_PICTURE_PIXELS`). Known only once it is laid out.
 
     A member of its own, decided 2026-10-24, rather than `MALFORMED` or `TOO_LONG`: either
-    would describe a valid chart falsely, and the client writes per-reason copy. A client that
-    renders every `invalid` block as its source needs no new behaviour; only one that switches
-    over the members exhaustively needs a new arm."""
+    would describe a valid diagram falsely, and the client writes per-reason copy."""
 
     MALFORMED = "malformed"
-    """A chart that is not JSON, or not the constrained schema."""
+    """A chart that is not JSON, or not the constrained schema; or a Mermaid specification
+    Mermaid's own parser refuses, which is known only when it is drawn."""
 
 
 class DiagramValidationError(ValueError):
@@ -237,31 +271,95 @@ def validate_mermaid(spec: str, *, max_characters: int) -> MermaidSpec:
     interactive constructs a generated diagram never needs.
     """
     stripped = _bounded(spec, max_characters=max_characters)
-    # The first line that is neither blank nor a comment. Mermaid's own comment is a line
-    # beginning `%%` and it may precede the directive — a specification opening with one is a
-    # valid diagram, and reading only the literal first line refused it (measured 2026-10-23).
-    opening = next(
-        (
-            candidate
-            for line in markdown_lines(stripped)
-            if (candidate := line.strip()) and not candidate.startswith("%%")
-        ),
-        "",
-    )
-    # The whole first word, not a prefix of it: `startswith` accepted `graphviz` because it
-    # begins with `graph`, letting a diagram through that Mermaid cannot parse.
-    directive = opening.split(maxsplit=1)[0] if opening else ""
+    directive = _kind(stripped)
     if directive not in MERMAID_DIRECTIVES:
         raise DiagramValidationError(
             DiagramInvalidReason.UNSUPPORTED_KIND,
-            f"{opening!r} does not open with a recognised Mermaid directive",
+            f"{directive!r} is not a recognised Mermaid directive",
         )
     if _DISALLOWED_PATTERN.search(stripped):
         raise DiagramValidationError(
             DiagramInvalidReason.DISALLOWED_CONSTRUCT,
-            "the specification uses a disallowed construct (click/href/script/init)",
+            "the specification uses a disallowed construct (click/href/script)",
         )
     return MermaidSpec(text=stripped)
+
+
+_FRONT_MATTER: Final = re.compile(r"\A---[ \t]*\n(?P<body>.*?)\n---[ \t]*(?:\n|\Z)", re.S)
+"""Mermaid's front matter, opening the specification: a `---` line, YAML that may carry a
+`title` and a `config` with a theme, its variables and its stylesheet, and a closing `---`
+line. Matched on text whose line endings are already `\n` (`_lines`)."""
+
+_TOP_LEVEL_KEY: Final = re.compile(r"""^(?P<key>"[^"]*"|'[^']*'|[^\s#"'][^:]*):""")
+"""A line that opens one of the front matter's top-level keys: at the first column, a key and a
+colon."""
+
+_CONFIGURATION_DIRECTIVE: Final = re.compile(r"%%\{\s*\w.*?(?:\}%%|\Z)", re.S)
+"""A `%%{ ... }%%` directive: `init`, its alias `initialize`, `wrap` and any other. As Mermaid
+reads one: `%%{` and a word, then everything to the next `}%%` across lines, or to the end of the
+text where nothing closes it, applied wherever it stands. `%%{` with no word after it is text
+(`A["50%%{"]`), and stays."""
+
+
+def _lines(text: str) -> str:
+    """`text` with every line ending `\n`, as Mermaid reads it."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _front_matter_title(body: str) -> str | None:
+    """The front matter's `title`, exactly as written — its key's line and every line that
+    continues it (indented, or blank), so a folded or quoted title over several lines is kept
+    whole — and nothing else: every other top-level key is configuration."""
+    kept: list[str] = []
+    keeping = False
+    for line in body.split("\n"):
+        key = _TOP_LEVEL_KEY.match(line)
+        if key is not None:
+            keeping = key["key"].strip("\"'") == "title"
+        elif line[:1] not in ("", " ", "\t"):
+            keeping = False
+        if keeping:
+            kept.append(line)
+    return "\n".join(kept) if kept else None
+
+
+def _split_front_matter(text: str) -> tuple[str, str]:
+    """`text`'s front matter reduced to its title, and the diagram after it. Mermaid reads the
+    front matter before anything else, so a directive inside it is not a directive."""
+    matched = _FRONT_MATTER.match(text)
+    if matched is None:
+        return "", text
+    title = _front_matter_title(matched["body"])
+    return (f"---\n{title}\n---\n" if title is not None else ""), text[matched.end() :]
+
+
+def _without_configuration(text: str) -> tuple[str, str]:
+    """`text` as Mermaid is to read it, configured by Eulen alone: its front matter keeping only
+    its `title`, which is content (a heading drawn over the diagram), and the diagram after it
+    with every `%%{ ... }%%` directive left out."""
+    front, diagram = _split_front_matter(_lines(text))
+    return front, _CONFIGURATION_DIRECTIVE.sub("", diagram)
+
+
+def _kind(text: str) -> str:
+    """The specification's diagram kind: the first word of its first line that is neither blank
+    nor a comment, once its front matter and directives are set aside.
+
+    Mermaid's own comment is a line beginning `%%` and it may precede the kind — a specification
+    opening with one is a valid diagram, and reading only the literal first line refused it
+    (measured 2026-10-23). The whole first word, not a prefix of it: `startswith` accepted
+    `graphviz` because it begins with `graph`, letting a diagram through that Mermaid cannot
+    parse."""
+    _, diagram = _without_configuration(text)
+    opening = next(
+        (
+            candidate
+            for line in diagram.split("\n")
+            if (candidate := line.strip()) and not candidate.startswith("%%")
+        ),
+        "",
+    )
+    return opening.split(maxsplit=1)[0] if opening else ""
 
 
 def validate_chart(spec: dict[str, object]) -> ChartSpec:
@@ -362,6 +460,144 @@ def scale_to_fit(picture: RenderedDiagram, *, width: float, height: float) -> fl
     return min(width / picture.width, height / picture.height, RASTER_SCALE)
 
 
+# --------------------------------------------------------------------------- colors ---
+#
+# The backend's copy of `eulen-frontend` `docs/design/06-color.md`: the neutrals of §1.2 and the
+# chart and diagram colors of §5. Every value here equals the spec's exactly, and a change is
+# made in both places together; `tests/eulen/services/test_diagram_colors.py` measures each one
+# against the floors the spec states. Nothing else in this repository spells a chart or
+# diagram color.
+
+Appearance = Literal["light", "dark", "light_more_contrast", "dark_more_contrast"]
+"""The four appearances a client is shown in (`06-color.md` §1.2): the device's color scheme,
+and whether it asks for more contrast. Forced colors is not one of them — it overrides every
+appearance with the system's own colors (`06-color.md` §4, rule 9)."""
+
+ColorScheme = Literal["light", "dark"]
+"""What a picture is drawn for. A client shows the picture for the color scheme its page is in;
+nothing in a picture can follow `prefers-contrast`, so one picture per scheme serves both of its
+appearances (`06-color.md` §5)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Neutrals:
+    """One appearance's neutral tokens (`06-color.md` §1.2) — shades of Ivory's warm tone."""
+
+    background: str
+    fill: str
+    hairline: str
+    control: str
+    text: str
+    text_secondary: str
+
+
+NEUTRALS: Final[Mapping[Appearance, Neutrals]] = MappingProxyType(
+    {
+        "light": Neutrals(
+            background="#FAF9F7",
+            fill="#EFECE8",
+            hairline="#DEDCD8",
+            control="#82807B",
+            text="#1F1E1B",
+            text_secondary="#5D5A56",
+        ),
+        "dark": Neutrals(
+            background="#171613",
+            fill="#242320",
+            hairline="#302F2C",
+            control="#7C7A75",
+            text="#FAF9F7",
+            text_secondary="#BAB7B2",
+        ),
+        "light_more_contrast": Neutrals(
+            background="#FAF9F7",
+            fill="#EAE8E3",
+            hairline="#94928D",
+            control="#54524E",
+            text="#110F0C",
+            text_secondary="#423F3B",
+        ),
+        "dark_more_contrast": Neutrals(
+            background="#0A0907",
+            fill="#1A1815",
+            hairline="#74716C",
+            control="#B3B1AB",
+            text="#FAF9F7",
+            text_secondary="#DCDAD6",
+        ),
+    }
+)
+"""`06-color.md` §1.2's neutral tokens: `color.background`, `color.fill`, `color.border.hairline`,
+`color.border.control`, `color.text.primary` and `color.text.secondary`, in each appearance."""
+
+PICTURE_NEUTRALS: Final[Mapping[ColorScheme, Neutrals]] = MappingProxyType(
+    {
+        # The more-contrast secondary text, in the light picture: a picture cannot see the
+        # contrast preference, and the ordinary secondary text (6.52:1) is short of the 7:1
+        # floor that preference sets. The dark one (9.05:1) already clears it.
+        "light": replace(
+            NEUTRALS["light"], text_secondary=NEUTRALS["light_more_contrast"].text_secondary
+        ),
+        "dark": NEUTRALS["dark"],
+    }
+)
+"""The neutrals every picture is drawn in, one set per color scheme (`06-color.md` §5.2, §5.4):
+each value clears its floor in both appearances of its scheme, more contrast included."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChartColors:
+    """One color scheme's chart colors (`06-color.md` §5.1–§5.2)."""
+
+    series: tuple[str, ...]
+    """The categorical slots, in their fixed order: Royal Blue first, `color.brand` itself in
+    the scheme's ordinary appearance, because the chart is Eulen's own drawing. Every series past
+    the last slot takes the slots again, with a texture (bars and slices) or a dash (lines) for
+    each further round, so no two series look alike."""
+
+    title: str
+    label: str
+    """Value-axis numbers, category labels and legend text."""
+
+    gridline: str
+    axis: str
+    """The value axis and the zero line a bar grows from."""
+
+    surface: str
+    """The gap between slices, the ring around a line's markers, and the stripes of a texture —
+    painted in the background color of the scheme's page, so on that page a gap reads as the page
+    itself (on another, an export's white for one, it is a near match)."""
+
+
+def _chart_colors(scheme: ColorScheme, series: tuple[str, ...]) -> ChartColors:
+    """A scheme's chart colors: its series, and every structural role a picture neutral."""
+    neutrals = PICTURE_NEUTRALS[scheme]
+    return ChartColors(
+        series=series,
+        title=neutrals.text,
+        label=neutrals.text_secondary,
+        gridline=neutrals.hairline,
+        axis=neutrals.control,
+        surface=neutrals.background,
+    )
+
+
+CHART_COLORS: Final[Mapping[ColorScheme, ChartColors]] = MappingProxyType(
+    {
+        "light": _chart_colors(
+            "light", ("#0035D0", "#D36495", "#521E8D", "#6189F0", "#7E2F80", "#9E76BB")
+        ),
+        "dark": _chart_colors(
+            "dark", ("#4F90F5", "#C3518D", "#CD99FE", "#2663C9", "#D56FCB", "#7C5792")
+        ),
+    }
+)
+"""`06-color.md` §5's chart colors. The series are the only values new to the spec, and the
+first of each is `color.brand`; every other role is a neutral token of §1.2."""
+
+CHART_SLOTS: Final = len(CHART_COLORS["light"].series)
+
+
 # --------------------------------------------------------------- chart SVG rendering ---
 
 _CHART_WIDTH: Final = 640
@@ -376,8 +612,44 @@ _LEGEND_FONT_SIZE: Final = 11
 """The size a legend entry is set in, in CSS pixels — `font-size="11"` on every legend label."""
 
 _LEGEND_TEXT_INDENT: Final = 14
-"""Where a legend entry's label starts, in CSS pixels from the entry's swatch: the 10-pixel
-swatch and the 4-pixel gap after it."""
+"""Where a bar or pie legend entry's label starts, in CSS pixels from the entry's swatch: the
+10-pixel swatch and the 4-pixel gap after it."""
+
+_LINE_KEY_WIDTH: Final = 32
+"""A line chart's legend key, in CSS pixels: the series' marker, then a stretch of its own line
+dashed as the line is — long enough past the marker (22 pixels) to show a whole period of the
+longest dash (16), so two series that share a slot have keys told apart by their dash."""
+
+_LINE_TEXT_INDENT: Final = _LINE_KEY_WIDTH + 6
+
+_BAR_GAP: Final = 2.0
+"""The gap, in CSS pixels, between bars that would otherwise touch: the page shows through it,
+so two neighbouring series never meet edge to edge (`06-color.md` §5.3)."""
+
+_MARKERS_PER_SERIES: Final = 20
+"""At most this many markers on one line, evenly spaced and always including its last point:
+enough to name the line by its shape anywhere along it, without a 200-point series turning into
+a solid band of markers."""
+
+_DASHES: Final[tuple[str | None, ...]] = (None, "6 4", "2 3", "8 3 2 3")
+"""A line's dash by the round its series is in: solid the first time the slots come round, then
+dashed, dotted and dash-dotted — twenty series, the schema's most, all look different. Drawn
+with butt caps (`_line_stroke`): a round cap adds the stroke's width to every dash, which
+measured 2026-11-23 closed "2 3" into a chain of pills and "8 3 2 3" into a nearly solid line."""
+
+_WRAP_SLOT: Final = 4
+"""The slot a pie's last drawn slice takes when it would otherwise wear the same slot as the
+first drawn slice it closes the ring beside (`_slice_marks`). The fifth slot is the one that
+stays clear of both its neighbours when those are the sixth and the first slots, in both
+schemes (`06-color.md` §5.3); where it is one of them, the next slot that is neither is taken."""
+
+_TEXTURES: Final[tuple[str, ...]] = (
+    "M0 8L8 0M-2 2L2 -2M6 10L10 6",
+    "M0 0L8 8M-2 6L2 10M6 -2L10 2",
+    "M0 8L8 0M-2 2L2 -2M6 10L10 6M0 0L8 8M-2 6L2 10M6 -2L10 2",
+)
+"""The stripes, in an 8-pixel tile, that mark a bar or slice whose series is past the first round
+of slots: 45°, then 135°, then both — drawn in the surface color over the series' own color."""
 
 _ADVANCE_EM: Final = 0.62
 """A conservative average glyph advance, as a fraction of the font size.
@@ -392,10 +664,6 @@ _WIDE_ADVANCE_EM: Final = 1.0
 digits set wide, and every East Asian character."""
 
 _WIDE_GLYPHS: Final = frozenset("MWmw@%#&")
-_PALETTE: Final[tuple[str, ...]] = (
-    "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2",
-    "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD",
-)  # fmt: skip
 
 
 _FONT_FAMILY: Final = "Noto Sans,Noto Naskh Arabic,sans-serif"
@@ -489,21 +757,118 @@ def _format_number(value: float) -> str:
     return f"{value:.3g}"
 
 
-def render_chart_svg(chart: ChartSpec) -> bytes:
-    """Render a validated chart to SVG — bar, line or pie, in bounded pure Python.
+def _series_mark(index: int) -> tuple[int, int]:
+    """A series' slot and round: the color it wears, and how many times the slots had come
+    round before it — 0 the first time, when it needs nothing but its color."""
+    return index % CHART_SLOTS, index // CHART_SLOTS
+
+
+def _slice_marks(values: Sequence[float]) -> list[tuple[int, int]]:
+    """Every pie slice's slot and round, by its category — `_series_mark`, except that the last
+    drawn slice never wears the slot of the first drawn slice it closes the ring beside, nor of
+    the drawn slice before it (`_WRAP_SLOT`). A zero share draws no wedge, so it is nobody's
+    neighbour: the rule is decided on the slices that are drawn (measured 2026-11-23, deciding it
+    on the last index let a zero final share put the first slot's texture beside the first
+    slot)."""
+    marks = [_series_mark(index) for index in range(len(values))]
+    drawn = [index for index, value in enumerate(values) if value > 0]
+    if len(drawn) >= 2 and marks[drawn[-1]][0] == marks[drawn[0]][0]:
+        taken = {marks[drawn[0]][0], marks[drawn[-2]][0]}
+        slot = next(slot for slot in (_WRAP_SLOT, *range(CHART_SLOTS)) if slot not in taken)
+        marks[drawn[-1]] = (slot, marks[drawn[-1]][1])
+    return marks
+
+
+def _texture(laps: int) -> int:
+    """Which of `_TEXTURES` marks a bar or slice in round `laps` (1 and later)."""
+    return (laps - 1) % len(_TEXTURES)
+
+
+def _area_paint(slot: int, laps: int, colors: ChartColors) -> str:
+    """The fill of a bar, slice or swatch: its slot's color the first time round, that color
+    under a texture after."""
+    if laps == 0:
+        return colors.series[slot]
+    return f"url(#ec-t{_texture(laps)}-{slot})"
+
+
+def _texture_patterns(chart: ChartSpec, colors: ChartColors) -> str:
+    """The texture patterns this chart's bars or slices use, defined once each."""
+    if chart.kind == "line":
+        return ""
+    if chart.kind == "pie":
+        marks = set(_slice_marks(chart.series[0].values))
+    else:
+        marks = {_series_mark(index) for index in range(len(chart.series))}
+    used = sorted({(_texture(laps), slot) for slot, laps in marks if laps > 0})
+    return "".join(
+        f'<pattern id="ec-t{texture}-{slot}" patternUnits="userSpaceOnUse" width="8" height="8">'
+        f'<rect width="8" height="8" fill="{colors.series[slot]}"/>'
+        f'<path d="{_TEXTURES[texture]}" fill="none" stroke="{colors.surface}" '
+        f'stroke-width="1.5"/></pattern>'
+        for texture, slot in used
+    )
+
+
+def _marker(slot: int, x: float, y: float) -> str:
+    """A slot's marker shape centred on (x, y), as path data: circle, square, diamond, triangle,
+    inverted triangle, plus — about nine pixels across, so a line is named by its shape in
+    grayscale as well as by its color."""
+    if slot == 0:
+        return f"M{x - 4.5:.1f} {y:.1f}a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0Z"
+    if slot == 1:
+        return f"M{x - 4:.1f} {y - 4:.1f}h8v8h-8Z"
+    if slot == 2:
+        return f"M{x:.1f} {y - 5.5:.1f}l5.5 5.5l-5.5 5.5l-5.5 -5.5Z"
+    if slot == 3:
+        return f"M{x:.1f} {y - 5:.1f}l5 9h-10Z"
+    if slot == 4:
+        return f"M{x:.1f} {y + 5:.1f}l5 -9h-10Z"
+    return f"M{x - 1.75:.1f} {y - 5:.1f}h3.5v3.25h3.25v3.5h-3.25v3.25h-3.5v-3.25h-3.25v-3.5h3.25Z"
+
+
+def _marker_indices(count: int) -> list[int]:
+    """Which points of a line carry a marker: every one, up to `_MARKERS_PER_SERIES`; past
+    that, that many spread evenly from the first point to the last."""
+    if count <= _MARKERS_PER_SERIES:
+        return list(range(count))
+    last = count - 1
+    steps = _MARKERS_PER_SERIES - 1
+    return sorted({round(step * last / steps) for step in range(_MARKERS_PER_SERIES)})
+
+
+def _line_stroke(laps: int) -> str:
+    """A line's cap and dash for its round: a round cap on a solid line, and a butt cap with its
+    round's dash otherwise, so every dash and gap is drawn the length `_DASHES` gives it."""
+    dash = _DASHES[laps % len(_DASHES)]
+    if dash is None:
+        return ' stroke-linecap="round"'
+    return f' stroke-linecap="butt" stroke-dasharray="{dash}"'
+
+
+def _chart_svg(chart: ChartSpec, scheme: ColorScheme) -> bytes:
+    """Render a validated chart to SVG in one color scheme's colors — bar, line or pie, in
+    bounded pure Python.
 
     Simple deliberately: §16.4.1 names a *constrained* schema, and a hand-drawn chart of
     labelled categories and one or a few series is what that schema actually describes.
-    Nothing here reads a font file or shells out; every glyph is the viewer's own,
-    exactly as any other inline SVG text element is.
+    Nothing here reads a font file or shells out: the drawing names its faces, and whatever
+    draws it sets them — the diagram browser for a picture (`PictureRenderer`), WeasyPrint for
+    an export, each with Noto installed. The ground is transparent: the page or the document
+    the chart is shown on is its background.
     """
-    body, height = _render_pie(chart) if chart.kind == "pie" else _render_cartesian(chart)
+    colors = CHART_COLORS[scheme]
+    if chart.kind == "pie":
+        body, height = _render_pie(chart, colors)
+    else:
+        body, height = _render_cartesian(chart, colors)
+    defs = _texture_patterns(chart, colors)
     svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{_CHART_WIDTH}" '
-        f'height="{height}" viewBox="0 0 {_CHART_WIDTH} {height}">'
-        f'<rect width="100%" height="100%" fill="white"/>'
-        f'<text x="{_CHART_WIDTH / 2}" y="24" text-anchor="middle" '
-        f'font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'width="{_CHART_WIDTH}" height="{height}" viewBox="0 0 {_CHART_WIDTH} {height}">'
+        + (f"<defs>{defs}</defs>" if defs else "")
+        + f'<text fill="{colors.title}" x="{_CHART_WIDTH / 2}" y="24" '
+        f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
         f"{_escape(chart.title)}</text>"
         f"{body}</svg>"
     )
@@ -511,16 +876,18 @@ def render_chart_svg(chart: ChartSpec) -> bytes:
 
 
 def render_chart(chart: ChartSpec) -> RenderedDiagram:
-    """A validated chart as the SVG `render_chart_svg` draws, with its layout size."""
+    """A validated chart as an export embeds it, with its layout size: the light picture's
+    drawing, as vectors. An export is a document to print or share, so it does not follow the
+    appearance of whoever made it (`06-color.md` §5.5)."""
     return RenderedDiagram(
-        data=render_chart_svg(chart),
+        data=_chart_svg(chart, "light"),
         media_type="image/svg+xml",
         width=_CHART_WIDTH,
         height=_canvas_height(chart),
     )
 
 
-def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
+def _render_cartesian(chart: ChartSpec, colors: ChartColors) -> tuple[str, int]:
     height = _canvas_height(chart)
     plot_left = _MARGIN + 20
     plot_right = _CHART_WIDTH - _MARGIN
@@ -534,8 +901,9 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
     # measured from it. Half of that rule was already here — `min(0.0, ...)` pins the floor —
     # and the ceiling was left at the data's own maximum, so an all-negative chart put zero
     # off the top of the plot and every bar was drawn from a baseline that was not zero.
-    maximum = max(0.0, max(all_values) if all_values else 0.0)
-    minimum = min(0.0, min(all_values) if all_values else 0.0)
+    # `ChartSpec` holds at least one series of at least one value, so `all_values` is never empty.
+    maximum = max(0.0, *all_values)
+    minimum = min(0.0, *all_values)
     span = maximum - minimum
     if not math.isfinite(span) or span == 0.0:
         # `1e308 - (-1e308)` overflows to infinity — a span no coordinate can divide by.
@@ -555,22 +923,23 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
         y = y_of(value)
         parts.append(
             f'<line x1="{plot_left}" y1="{y:.1f}" x2="{plot_right}" y2="{y:.1f}" '
-            f'stroke="#e6e6e6" stroke-width="1"/>'
+            f'stroke="{colors.gridline}" stroke-width="1"/>'
         )
         parts.append(
-            f'<text x="{plot_left - 6}" y="{y + 3:.1f}" text-anchor="end" '
-            f'font-family="{_FONT_FAMILY}" font-size="10">{_escape(_format_number(value))}</text>'
+            f'<text fill="{colors.label}" x="{plot_left - 6}" y="{y + 3:.1f}" '
+            f'text-anchor="end" font-family="{_FONT_FAMILY}" font-size="10">'
+            f"{_escape(_format_number(value))}</text>"
         )
     parts.append(
         # The value axis's own rule, which for a Cartesian chart is the zero line rather than
         # the bottom edge of the plot: where the data has no negatives the two coincide and
         # this is unchanged, and where it has, zero is where a bar grows from or hangs from.
         f'<line x1="{plot_left}" y1="{y_of(0.0):.1f}" x2="{plot_right}" y2="{y_of(0.0):.1f}" '
-        f'stroke="black" stroke-width="1"/>'
+        f'stroke="{colors.axis}" stroke-width="1"/>'
     )
     parts.append(
         f'<line x1="{plot_left}" y1="{plot_top}" x2="{plot_left}" y2="{plot_bottom}" '
-        f'stroke="black" stroke-width="1"/>'
+        f'stroke="{colors.axis}" stroke-width="1"/>'
     )
 
     category_count = len(chart.categories)
@@ -579,14 +948,18 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
     for index, label in enumerate(chart.categories):
         x = plot_left + slot_width * (index + 0.5)
         parts.append(
-            f'<text x="{x:.1f}" y="{plot_bottom + 16}" text-anchor="middle" '
-            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(label)}</text>'
+            f'<text fill="{colors.label}" x="{x:.1f}" y="{plot_bottom + 16}" '
+            f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="11">'
+            f"{_escape(label)}</text>"
         )
 
     if chart.kind == "bar":
         series_count = len(chart.series)
         bar_group_width = slot_width * 0.7
         bar_width = bar_group_width / series_count
+        # Neighbouring bars are inset from each other by the surface gap — where a bar is wide
+        # enough to keep a visible body after it.
+        inset = _BAR_GAP / 2 if bar_width > 2 * _BAR_GAP else 0.0
         # A bar's length is its value's magnitude, so it is measured from the zero line and
         # not from the bottom of the plot. Measured from the plot bottom, a zero drew a bar,
         # a negative drew nothing, and a positive drew its own value *plus* whatever the
@@ -594,7 +967,7 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
         # chart was wrong by the same amount.
         baseline = y_of(0.0)
         for series_index, series in enumerate(chart.series):
-            colour = _PALETTE[series_index % len(_PALETTE)]
+            fill = _area_paint(*_series_mark(series_index), colors)
             for category_index, value in enumerate(series.values):
                 x = (
                     plot_left
@@ -606,55 +979,83 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
                 top = min(y, baseline)
                 bar_height = abs(y - baseline)
                 parts.append(
-                    f'<rect x="{x:.1f}" y="{top:.1f}" width="{bar_width:.1f}" '
-                    f'height="{bar_height:.1f}" fill="{colour}"/>'
+                    f'<rect x="{x + inset:.1f}" y="{top:.1f}" width="{bar_width - 2 * inset:.1f}" '
+                    f'height="{bar_height:.1f}" fill="{fill}"/>'
                 )
     else:  # line
         for series_index, series in enumerate(chart.series):
-            colour = _PALETTE[series_index % len(_PALETTE)]
-            points = " ".join(
-                f"{plot_left + slot_width * (index + 0.5):.1f},{y_of(value):.1f}"
+            slot, laps = _series_mark(series_index)
+            colour = colors.series[slot]
+            xy = [
+                (plot_left + slot_width * (index + 0.5), y_of(value))
                 for index, value in enumerate(series.values)
-            )
+            ]
+            points = " ".join(f"{x:.1f},{y:.1f}" for x, y in xy)
             parts.append(
-                f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="2"/>'
+                f'<polyline points="{points}" fill="none" stroke="{colour}" '
+                f'stroke-width="2" stroke-linejoin="round"{_line_stroke(laps)}/>'
+            )
+            markers = "".join(_marker(slot, *xy[index]) for index in _marker_indices(len(xy)))
+            parts.append(
+                f'<path d="{markers}" fill="{colour}" '
+                f'stroke="{colors.surface}" stroke-width="1.5"/>'
             )
 
-    parts.append(_cartesian_legend(chart, plot_left, plot_width, plot_bottom))
+    parts.append(_cartesian_legend(chart, colors, plot_left, plot_width, plot_bottom))
     return "".join(parts), height
 
 
 def _cartesian_legend(
-    chart: ChartSpec, plot_left: float, plot_width: float, plot_bottom: float
+    chart: ChartSpec, colors: ChartColors, plot_left: float, plot_width: float, plot_bottom: float
 ) -> str:
     """The series legend, wrapped so every entry stays on the canvas.
 
     Row 0 sits in the top margin; any further row drops below the category labels, into the
     band `_canvas_height` grew for it. Unbounded horizontal spacing put a fifth series off the
     right edge, where no viewer could read it.
+
+    A bar chart's key is a swatch painted as its bars are; a line chart's is its marker followed
+    by a stretch of the line itself, dashed as it is.
     """
+    line = chart.kind == "line"
+    indent = _LINE_TEXT_INDENT if line else _LEGEND_TEXT_INDENT
     columns = _legend_columns(len(chart.series), plot_width, _LEGEND_ITEM_WIDTH)
-    label_width = _LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
+    label_width = _LEGEND_ITEM_WIDTH - indent
     parts: list[str] = []
     for series_index, series in enumerate(chart.series):
-        colour = _PALETTE[series_index % len(_PALETTE)]
+        slot, laps = _series_mark(series_index)
         column = series_index % columns
         row = series_index // columns
         legend_x = plot_left + column * _LEGEND_ITEM_WIDTH
         legend_y = _MARGIN - 8 if row == 0 else plot_bottom + 28 + (row - 1) * _LEGEND_ROW_HEIGHT
+        if line:
+            key_y = legend_y - 5
+            parts.append(
+                f'<line x1="{legend_x:.1f}" y1="{key_y:.1f}" x2="{legend_x + _LINE_KEY_WIDTH:.1f}" '
+                f'y2="{key_y:.1f}" stroke="{colors.series[slot]}" stroke-width="2"'
+                f"{_line_stroke(laps)}/>"
+            )
+            # At the key's start, so the rest of the key shows the dash whole.
+            marker = _marker(slot, legend_x + 5, key_y)
+            parts.append(
+                f'<path d="{marker}" fill="{colors.series[slot]}" '
+                f'stroke="{colors.surface}" stroke-width="1.5"/>'
+            )
+        else:
+            fill = _area_paint(slot, laps, colors)
+            parts.append(
+                f'<rect x="{legend_x:.1f}" y="{legend_y - 10:.1f}" width="10" height="10" '
+                f'fill="{fill}"/>'
+            )
         parts.append(
-            f'<rect x="{legend_x:.1f}" y="{legend_y - 10:.1f}" width="10" height="10" '
-            f'fill="{colour}"/>'
-        )
-        parts.append(
-            f'<text x="{legend_x + _LEGEND_TEXT_INDENT:.1f}" y="{legend_y - 1:.1f}" '
-            f'font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f'<text fill="{colors.label}" x="{legend_x + indent:.1f}" '
+            f'y="{legend_y - 1:.1f}" font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
             f"{_escape(_fitted_label(series.name, label_width))}</text>"
         )
     return "".join(parts)
 
 
-def _render_pie(chart: ChartSpec) -> tuple[str, int]:
+def _render_pie(chart: ChartSpec, colors: ChartColors) -> tuple[str, int]:
     height = _canvas_height(chart)
     centre_x = _CHART_WIDTH / 2
     centre_y = _CHART_HEIGHT / 2 + 10
@@ -664,12 +1065,14 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     # No `or 1.0` guard: `ChartSpec` refuses a set whose total is zero or not finite, so a
     # validated pie's total is a finite positive number by construction.
     total = sum(values)
+    marks = _slice_marks(values)
     parts: list[str] = []
     angle = -math.pi / 2
     for index, value in enumerate(values):
         sweep = (value / total) * 2 * math.pi
-        colour = _PALETTE[index % len(_PALETTE)]
-        label = chart.categories[index] if index < len(chart.categories) else ""
+        fill = _area_paint(*marks[index], colors)
+        # `ChartSpec` holds one value per category, so every share has its label.
+        label = chart.categories[index]
         if sweep <= 0.0:
             # A zero share has no wedge; drawing one is a degenerate path that renders nothing.
             continue
@@ -678,7 +1081,7 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
             # coincide — which SVG draws as nothing — so a full pie is a circle.
             parts.append(
                 f'<circle cx="{centre_x:.1f}" cy="{centre_y:.1f}" r="{radius:.1f}" '
-                f'fill="{colour}"><title>{_escape(label)}</title></circle>'
+                f'fill="{fill}"><title>{_escape(label)}</title></circle>'
             )
             break
         end_angle = angle + sweep
@@ -687,10 +1090,12 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
         x2 = centre_x + radius * math.cos(end_angle)
         y2 = centre_y + radius * math.sin(end_angle)
         large_arc = 1 if sweep > math.pi else 0
+        # Outlined in the surface color: the two-pixel gap between neighbouring slices.
         parts.append(
             f'<path d="M {centre_x:.1f} {centre_y:.1f} L {x1:.1f} {y1:.1f} '
             f'A {radius:.1f} {radius:.1f} 0 {large_arc} 1 {x2:.1f} {y2:.1f} Z" '
-            f'fill="{colour}"><title>{_escape(label)}</title></path>'
+            f'fill="{fill}" stroke="{colors.surface}" stroke-width="2" '
+            f'stroke-linejoin="round"><title>{_escape(label)}</title></path>'
         )
         angle = end_angle
 
@@ -699,16 +1104,14 @@ def _render_pie(chart: ChartSpec) -> tuple[str, int]:
     )
     label_width = _PIE_LEGEND_ITEM_WIDTH - _LEGEND_TEXT_INDENT
     for index, label in enumerate(chart.categories):
-        colour = _PALETTE[index % len(_PALETTE)]
+        fill = _area_paint(*marks[index], colors)
         legend_x = _MARGIN + (index % columns) * _PIE_LEGEND_ITEM_WIDTH
         row = index // columns
         legend_y = _PIE_LEGEND_TOP + row * _LEGEND_ROW_HEIGHT
+        parts.append(f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" fill="{fill}"/>')
         parts.append(
-            f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" fill="{colour}"/>'
-        )
-        parts.append(
-            f'<text x="{legend_x + _LEGEND_TEXT_INDENT}" y="{legend_y + 9}" '
-            f'font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f'<text fill="{colors.label}" x="{legend_x + _LEGEND_TEXT_INDENT}" '
+            f'y="{legend_y + 9}" font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
             f"{_escape(_fitted_label(label, label_width))}</text>"
         )
     return "".join(parts), height
@@ -804,14 +1207,16 @@ def fenced_diagrams(markdown: str) -> tuple[FencedDiagram, ...]:
 
 
 class InlineDiagram(BaseModel):
-    """One diagram inside an answer's text, as a client learns whether to draw it (§16.4.1).
+    """One diagram inside an answer's text, as a client learns whether to show its picture
+    (§16.4.1).
 
-    **The text carries the specification; this says whether it may be drawn.** A client
-    draws the `ordinal`-th diagram block of the answer — counting only blocks fenced as
-    `mermaid` or `chart` — when its `status` is `valid`, and shows its source as ordinary
-    code otherwise. So a specification that failed validation reaches a student as text and
-    never as a drawing, which is §16.4.1's server-side guarantee for chat, where the text
-    has already streamed by the time the whole answer can be judged.
+    **The text carries the specification; this says whether it may be drawn.** A client shows
+    the `ordinal`-th diagram block of the answer — counting only blocks fenced as `mermaid` or
+    `chart` — as its picture when its `status` is `valid`, asking `POST /v1/diagrams/preview`
+    for the pictures, and shows its source as ordinary code otherwise. So a specification that
+    failed validation reaches a student as text and never as a drawing, which is §16.4.1's
+    server-side guarantee for chat, where the text has already streamed by the time the whole
+    answer can be judged.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -826,35 +1231,11 @@ class InlineDiagram(BaseModel):
     reason: DiagramInvalidReason | None = None
     """Why an `invalid` block failed; `None` otherwise."""
 
-    svg: str | None = None
-    """A valid chart as the SVG `render_chart_svg` draws — the drawing every export embeds,
-    so a chart looks the same wherever it appears. Display it as an image (`<img>` with a
-    `data:` URL), never as inline markup. `None` for Mermaid, which the client draws with
-    `MERMAID_VERSION` and `MERMAID_CONFIG`."""
-
-
-MAX_ANSWER_SVG_CHARACTERS: Final = 2_000_000
-"""How much drawn chart SVG one answer's diagrams may carry between them.
-
-A single chart is bounded by its own schema — 200 categories by 20 series — but nothing
-bounded their *sum*, so every diagram in a long answer drew at full size: measured
-2026-10-23, ten maximal charts turned a 40-kilobyte answer into 2.6 megabytes of SVG in one
-response. This holds the drawn payload to the same order as
-`eulen.chat.schemas.MAX_MESSAGE_CHARACTERS`, the bound on the text that produced it. A chart
-that would cross it is described as `too_large` and shown as its source — the same
-degradation an invalid specification gets, and one a client needs no new behaviour for.
-
-**[DECIDED — founders, 2026-10-24]**: this ceiling is retained, the constant stays `Final` and
-independent of `document_content_max_bytes` — the two bound different resources — and
-degradation stays greedy in fence order, with a refused chart carrying no charge against the
-budget. Recorded as §32.102 in `EULEN_BACKEND_ARCHITECTURE.md`, together with the conditions
-under which a founder would revisit it."""
-
 
 def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagram, ...]:
-    """Every diagram block in an answer, validated, with each valid chart drawn."""
+    """Every diagram block in an answer, validated. Nothing is drawn here: a client asks for each
+    valid diagram's pictures when it shows them (`POST /v1/diagrams/preview`)."""
     described: list[InlineDiagram] = []
-    drawn_characters = 0
     for ordinal, fenced in enumerate(fenced_diagrams(markdown)):
         if not fenced.complete:
             described.append(
@@ -862,7 +1243,7 @@ def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagra
             )
             continue
         try:
-            spec = validate(fenced.format, fenced.spec, max_characters=max_characters)
+            validate(fenced.format, fenced.spec, max_characters=max_characters)
         except DiagramValidationError as error:
             described.append(
                 InlineDiagram(
@@ -870,68 +1251,133 @@ def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagra
                 )
             )
             continue
-        if not isinstance(spec, ChartSpec):
-            described.append(InlineDiagram(ordinal=ordinal, format=fenced.format, status="valid"))
-            continue
-        svg = render_chart_svg(spec).decode("utf-8")
-        if drawn_characters + len(svg) > MAX_ANSWER_SVG_CHARACTERS:
-            described.append(
-                InlineDiagram(
-                    ordinal=ordinal,
-                    format=fenced.format,
-                    status="invalid",
-                    reason=DiagramInvalidReason.TOO_LARGE,
-                )
-            )
-            continue
-        drawn_characters += len(svg)
-        described.append(
-            InlineDiagram(ordinal=ordinal, format=fenced.format, status="valid", svg=svg)
-        )
+        described.append(InlineDiagram(ordinal=ordinal, format=fenced.format, status="valid"))
     return tuple(described)
 
 
 # ---------------------------------------------------------------- Mermaid rendering ---
 
 MERMAID_VERSION: Final = "11.17.2"
-"""The one Mermaid release every renderer of a Eulen diagram runs — this module's, and every
-client's (`GET /v1/capabilities/diagrams`).
+"""The one Mermaid release that draws a Eulen diagram — `assets/mermaid.min.js`, for every
+picture a client shows and every export.
 
 Pinned exactly, because what a diagram looks like is decided by this number: a student who
 sees a diagram in chat and then exports it must get the same drawing. 11 is the line Mermaid
 maintains beside 12.0.0 (2026-09-10), which re-lays out and recolours existing flowcharts,
 class and ER diagrams by default; moving to 12 is a deliberate change of how students'
-diagrams look, made here — with the vendored file, both hashes and the clients' pin — never
-something a dependency range or a CDN decides."""
-
-MERMAID_NPM_INTEGRITY: Final = (
-    "sha512-V6K3C8EBdEsPFZXSKMJe6ppQOENxuHARr9GvHX4hh47lAbhMRD9qf4oEK7L"
-    "oaRQxULMa80/qt5gHO73aCleBBg=="
-)
-"""npm's published integrity for the `mermaid@11.17.2` tarball — what a client's lockfile
-records for the same release, so a client's build can prove it bundles exactly this one."""
+diagrams look, made here — with the vendored file and its hash — never something a
+dependency range or a CDN decides."""
 
 MERMAID_SCRIPT_INTEGRITY: Final = (
     "sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2"
 )
 """Subresource Integrity of `assets/mermaid.min.js`, byte-identical to `dist/mermaid.min.js`
-in that tarball (verified 2026-09-27). `mermaid_script` refuses a file that does not match."""
+in npm's `mermaid@11.17.2` tarball (verified 2026-09-27). `mermaid_script` refuses a file that
+does not match."""
 
-MERMAID_CONFIG: Final[dict[str, object]] = {
-    "startOnLoad": False,
-    "securityLevel": "strict",
-    "suppressErrorRendering": True,
-    "theme": "default",
-    "fontFamily": '"Noto Sans", "Noto Naskh Arabic", sans-serif',
-}
-"""`mermaid.initialize`'s argument, for this module and every client alike.
+_MERMAID_FONT_FAMILY: Final = '"Noto Sans", "Noto Naskh Arabic", sans-serif'
+
+_LABEL_MARKUP_COLORS: Final = (
+    "span.nodeLabel *,span.edgeLabel *{color:inherit!important;background:none!important;"
+    "border-color:currentColor!important;outline-color:currentColor!important;"
+    "text-decoration-color:currentColor!important;-webkit-text-fill-color:currentColor!important;"
+    "-webkit-text-stroke-color:currentColor!important;fill:currentColor!important;"
+    "box-shadow:none!important;text-shadow:none!important;filter:none!important;"
+    "appearance:none!important}"
+)
+"""What markup inside a label is drawn in: the label's own color, on no ground of its own.
+
+Mermaid keeps a label's markup (a `<span style="color:…">`, a `<font color>`, a `<mark>`, a
+link, a table, a heading) and the browser paints each its own way, measured 2026-11-23 in a
+flowchart's nodes and edges and an entity-relationship diagram's relationships. Everything a
+specification writes in a label sits inside the span Mermaid sets the label in (`span.nodeLabel`,
+`span.edgeLabel`), whose own ground, and the label's frame around it, stay Mermaid's: the
+ground behind an edge label is the span's, so the paragraph inside it can lose its own.
+`!important` outranks both a browser default and a style written inline."""
+
+
+def _mermaid_initialize(scheme: ColorScheme) -> dict[str, object]:
+    """`mermaid.initialize`'s argument for one color scheme: Mermaid's `base` theme (the one it
+    lets a caller recolor) with every color it draws one of the picture neutrals (§5.4).
+
+    Nodes and boxes are filled with `color.fill`, outlined with `color.border.control` and
+    lettered with `color.text.primary`; edges, messages and arrowheads are the secondary text;
+    clusters, notes, label grounds and a sequence diagram's `rect` and `box` regions are
+    `color.background`. No variable is left for Mermaid to derive, because what it derives is
+    a new hue."""
+    tokens = PICTURE_NEUTRALS[scheme]
+    return {
+        "startOnLoad": False,
+        "securityLevel": "strict",
+        "suppressErrorRendering": True,
+        "theme": "base",
+        "fontFamily": _MERMAID_FONT_FAMILY,
+        "themeVariables": {
+            "darkMode": scheme == "dark",
+            "background": tokens.background,
+            "fontFamily": _MERMAID_FONT_FAMILY,
+            "primaryColor": tokens.fill,
+            "primaryTextColor": tokens.text,
+            "primaryBorderColor": tokens.control,
+            "secondaryColor": tokens.fill,
+            "secondaryTextColor": tokens.text,
+            "secondaryBorderColor": tokens.control,
+            "tertiaryColor": tokens.background,
+            "tertiaryTextColor": tokens.text,
+            "tertiaryBorderColor": tokens.control,
+            "mainBkg": tokens.fill,
+            "nodeBorder": tokens.control,
+            "nodeTextColor": tokens.text,
+            "textColor": tokens.text,
+            "titleColor": tokens.text,
+            "classText": tokens.text,
+            "lineColor": tokens.text_secondary,
+            "defaultLinkColor": tokens.text_secondary,
+            "edgeLabelBackground": tokens.background,
+            "clusterBkg": tokens.background,
+            "clusterBorder": tokens.control,
+            "noteBkgColor": tokens.background,
+            "noteTextColor": tokens.text,
+            "noteBorderColor": tokens.control,
+            "actorBkg": tokens.fill,
+            "actorBorder": tokens.control,
+            "actorTextColor": tokens.text,
+            "actorLineColor": tokens.control,
+            "signalColor": tokens.text_secondary,
+            "signalTextColor": tokens.text,
+            "labelBoxBkgColor": tokens.fill,
+            "labelBoxBorderColor": tokens.control,
+            "labelTextColor": tokens.text,
+            "loopTextColor": tokens.text,
+            "activationBkgColor": tokens.fill,
+            "activationBorderColor": tokens.control,
+            "sequenceNumberColor": tokens.background,
+            "rowOdd": tokens.background,
+            "rowEven": tokens.fill,
+        },
+        "themeCSS": (
+            # An entity-relationship diagram's "zero" rings are filled white by Mermaid itself,
+            # not by any theme variable: hollow, they take the page's own color.
+            f"marker.er circle{{fill:{tokens.background}}}"
+            # A sequence diagram's `rect` and `box` take the color the specification names, as
+            # an attribute no theme variable reaches; they are regions, drawn as a cluster is.
+            f"rect.rect{{fill:{tokens.background}!important;stroke:{tokens.control}!important}}"
+            f"{_LABEL_MARKUP_COLORS}"
+        ),
+    }
+
+
+MERMAID_CONFIGS: Final[Mapping[ColorScheme, dict[str, object]]] = MappingProxyType(
+    {scheme: _mermaid_initialize(scheme) for scheme in get_args(ColorScheme)}
+)
+"""`mermaid.initialize`'s argument for each color scheme's picture. An export takes the light
+one, because an export is a document to print or share (`06-color.md` §5.5).
 
 `strict` sanitises every label and disables interactivity — defence in depth behind
 `_DISALLOWED_PATTERN`. The theme and the typeface are stated rather than left to defaults,
-because Mermaid's default face is Trebuchet MS: present on a student's laptop, absent from
-the rendering browser, so the two drawings would differ. Noto is what the export stack
-already sets a document in (`export/pdf_export.py`), carries Arabic, and is installed on the
-rendering browser (`deploy/diagram-browser/Dockerfile`); a client loads the same two faces.
+because Mermaid's default face is Trebuchet MS, absent from the rendering browser. Noto is what
+the export stack already sets a document in (`export/pdf_export.py`), carries Arabic, and is
+installed on the rendering browser (`deploy/diagram-browser/Dockerfile`).
 
 **The bundled sanitiser is older than its advisories, and none of them is reachable through
 this configuration.** `mermaid@11.17.2` bundles DOMPurify 3.4.12; five advisories cover that
@@ -944,15 +1390,14 @@ Mermaid release bundles it: 11.17.2 is the newest 11.x (2026-08-25), and 12.2.0 
 node-removing `afterSanitize` hook. Mermaid supplies none — its call sites (`removeScript`,
 `sanitizeText`, the hover tooltip) pass `DOMPurify.sanitize` no options at all, or
 `{FORBID_TAGS: ["style"]}`, and this configuration adds no `dompurifyConfig`, asserted by
-`tests/eulen/services/test_diagrams.py`. The exposure is theoretical for this renderer and
-for a client drawing with the same release.
+`tests/eulen/services/test_diagrams.py`. The exposure is theoretical for this renderer, which
+runs in Eulen's own browser on a page that fetches nothing and holds nothing but the diagram.
 
 **Decided 2026-10-24: retain 3.4.12.** Both ways out cost more than the residual risk. Moving
 to 12.x re-lays out every student's diagrams (`MERMAID_VERSION`), and patching this bundle
-would fork the release clients pin and break the byte-identity both integrity constants exist
-to prove. Revisit if a Mermaid release bundles 3.4.17 or later — the bump is then a
-`MERMAID_VERSION` change with both constants — or if any release starts passing one of those
-options."""
+would break the byte-identity `MERMAID_SCRIPT_INTEGRITY` exists to prove. Revisit if a Mermaid
+release bundles 3.4.17 or later — the bump is then a `MERMAID_VERSION` change with the vendored
+file and its hash — or if any release starts passing one of those options."""
 
 _MERMAID_SCRIPT: Final = resources.files("eulen.services").joinpath("assets", "mermaid.min.js")
 
@@ -975,20 +1420,192 @@ def mermaid_script() -> str:
     return data.decode("utf-8")
 
 
+_STYLE_STATEMENTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "flowchart": frozenset({"style", "classDef", "class", "linkStyle"}),
+        "graph": frozenset({"style", "classDef", "class", "linkStyle"}),
+        "classDiagram": frozenset({"style", "classDef", "cssClass"}),
+        "erDiagram": frozenset({"style", "classDef", "class"}),
+        "sequenceDiagram": frozenset(),
+    }
+)
+"""The statements that color a diagram, by its kind: each names its parts and the colors to paint
+them, or applies a `classDef`'s. Matched as Mermaid matches them, as a statement's whole first
+word and case-sensitively (`Style A fill:red` is a parse error, measured 2026-11-23). A class
+diagram's `class` is not among them: there it declares a class, which is content."""
+
+_CLASS_SHORTHAND: Final = re.compile(r":::[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*")
+"""`:::name`, which applies a `classDef` to the node, class or entity it follows. A hyphen joins
+two parts of a name and never ends one, so `A:::hot-->B` keeps its arrow."""
+
+_SHORTHAND_KINDS: Final = frozenset({"flowchart", "graph", "classDiagram", "erDiagram"})
+"""The kinds whose grammar has `:::`. In a sequence diagram the same three colons are words."""
+
+_BODY_KINDS: Final = frozenset({"classDiagram", "erDiagram"})
+"""The kinds whose classes and entities have a body over several lines (`Car {` … `}`), whose
+lines are members and attributes: a member named `style` is content, never a statement."""
+
+_EDGE_TEXT_OPENINGS: Final = ("--", "==", "-.")
+"""What opens a flowchart edge's text (`A -- text --> B`, `A == text ==> B`, `A -. text .-> B`)
+when what follows is not more of an arrow (`_ARROW_CONTINUATIONS`)."""
+
+_ARROW_CONTINUATIONS: Final = frozenset("->=.ox|&")
+
+_EDGE_TEXT_CLOSINGS: Final = ("-->", "---", "--x", "--o", "==>", "===", "==x", "==o", ".->", ".-")
+"""What closes a flowchart edge's text: the rest of its arrow."""
+
+
+def drawable(spec: MermaidSpec) -> str:
+    """The text Mermaid is handed for `spec`: everything the student or the model wrote, without
+    the statements and configuration that would color it (founder decision, 2026-11-23).
+
+    Left out: `style`, `classDef`, `linkStyle` and `cssClass` statements, the `class` statements
+    and `:::` shorthands that apply a `classDef` (`_STYLE_STATEMENTS`), every `%%{ ... }%%`
+    directive, every front matter key but its `title`, and comments, which Mermaid ignores
+    anyway. Every node, edge, label, title and member is kept, so the diagram is drawn with the
+    content and structure it was written with, in Eulen's palette. **Only at render time**: the
+    stored specification is never changed, and validation is unaffected, so a document holding
+    these statements saves.
+
+    A statement is found as Mermaid's grammar finds one: at the start of a line or, in a
+    flowchart, after a `;`; outside quoted text, a bracketed label, an edge's text, and a class
+    or entity body. A shorthand is a `:::name` straight after a node, class or entity — never one
+    inside a label, an edge's text or a member. The front matter is never read for either.
+    """
+    front, diagram = _without_configuration(spec.text)
+    kind = _kind(diagram)
+    statements = _STYLE_STATEMENTS.get(kind, frozenset())
+    flowchart = kind in ("flowchart", "graph")
+    shorthand = kind in _SHORTHAND_KINDS
+    kept: list[str] = []
+    quoted = False
+    body = False
+    for line in diagram.split("\n"):
+        stripped = line.strip()
+        if body:
+            kept.append(line)
+            # Mermaid closes a body on a `}` of its own or at the end of its last member.
+            body = not stripped.endswith("}")
+            continue
+        if not quoted and stripped.startswith("%%"):
+            continue
+        # Only a flowchart has a string that runs over several lines (a Markdown label); in
+        # every other kind a stray quote is a character, and must not hide the lines after it.
+        opened_quoted = quoted if flowchart else False
+        line, quoted = _without_styling(
+            line, opened_quoted, statements, flowchart=flowchart, shorthand=shorthand
+        )
+        kept.append(line)
+        body = (
+            kind in _BODY_KINDS
+            and not quoted
+            and stripped.endswith("{")
+            and stripped.split(maxsplit=1)[0] != "namespace"
+        )
+    return front + "\n".join(kept)
+
+
+def _without_styling(
+    line: str, quoted: bool, statements: frozenset[str], *, flowchart: bool, shorthand: bool
+) -> tuple[str, bool]:
+    """One line without its styling statements and `:::` shorthands, and whether a quoted string
+    is still open at its end. `quoted` says whether one was open at its start: a flowchart's
+    Markdown label may run over several lines, and a line that starts inside one starts no
+    statement."""
+    opening, closing = ("[({", "])}") if flowchart else ("[(", "])")
+    segments: list[tuple[str, bool]] = []
+    current: list[str] = []
+    starts = not quoted
+    depth = 0
+    piped = False
+    edge_text = False
+    labelled = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        before = line[index - 1] if index else " "
+        if char == '"':
+            quoted = not quoted
+        elif quoted:
+            pass
+        elif flowchart and char == "|":
+            piped = not piped
+        elif piped:
+            pass
+        elif edge_text:
+            closing_run = next(
+                (run for run in _EDGE_TEXT_CLOSINGS if line.startswith(run, index)), None
+            )
+            if closing_run is not None:
+                edge_text = False
+                current.append(closing_run)
+                index += len(closing_run)
+                continue
+        elif char in opening or (flowchart and char == ">" and (before.isalnum() or before == "_")):
+            # `A>text]` is a flowchart's asymmetric node; an arrow's `>` follows `-`, `=` or `.`.
+            depth += 1
+        elif char in closing:
+            depth = max(0, depth - 1)
+        elif depth:
+            pass
+        elif flowchart and before not in "-=." and line.startswith(_EDGE_TEXT_OPENINGS, index):
+            following = line[index + 2 : index + 3]
+            edge_text = following not in _ARROW_CONTINUATIONS and following != ""
+            current.append(line[index : index + 2])
+            index += 2
+            continue
+        elif flowchart and char == ";":
+            current.append(char)
+            segments.append(("".join(current), starts))
+            current, starts = [], True
+            index += 1
+            continue
+        elif (
+            shorthand
+            and not labelled
+            and (before.isalnum() or before in "_])}~")
+            and (applied := _CLASS_SHORTHAND.match(line, index))
+        ):
+            index = applied.end()
+            continue
+        elif not flowchart and char == ":" and not line.startswith(":::", index):
+            # A class diagram's member or label, or a relationship's label, runs to the end of
+            # the line: words, where three colons are words too.
+            labelled = True
+        current.append(char)
+        index += 1
+    segments.append(("".join(current), starts))
+    kept = (
+        segment
+        for segment, starting in segments
+        if not (starting and (words := segment.split(maxsplit=1)) and words[0] in statements)
+    )
+    return "".join(kept), quoted
+
+
 _MERMAID_PAGE: Final = (
     '<!doctype html><html><head><meta charset="utf-8">'
-    "<style>html, body { margin: 0; background: white; }</style></head>"
+    "<style>:root { color-scheme: light; } html, body { margin: 0; background: transparent; }"
+    "</style></head>"
     '<body><div id="diagram"></div></body></html>'
 )
-"""The page every render draws in. It carries no specification: a diagram reaches Mermaid as
-an argument to `_DRAW`, serialised by the browser protocol as data, so nothing a student or
-a model wrote is ever parsed as this page's markup or script."""
+"""The page every picture is drawn in. It carries no specification: a diagram reaches Mermaid as
+an argument to `_DRAW`, serialised by the browser protocol as data, so nothing a student or a
+model wrote is ever parsed as this page's markup or script. Its ground is transparent, and so is
+every picture captured from it, so the page or document it is shown on is its background."""
 
-_INITIALISE: Final = "config => mermaid.initialize(config)"
-
-_DRAW: Final = """async ([id, text]) => {
-  const { svg } = await mermaid.render(id, text);
+_DRAW: Final = """async ([id, text, config]) => {
   const host = document.getElementById('diagram');
+  host.replaceChildren();
+  mermaid.initialize(config);
+  let svg;
+  try {
+    ({ svg } = await mermaid.render(id, text));
+  } catch (error) {
+    return /limit exceeded|maximum text size/i.test(String(error && error.message))
+      ? 'too_large'
+      : 'malformed';
+  }
   host.innerHTML = svg;
   const drawn = host.querySelector('svg');
   const box = drawn.viewBox.baseVal;
@@ -997,11 +1614,85 @@ _DRAW: Final = """async ([id, text]) => {
   drawn.style.maxWidth = 'none';
   return [box.width, box.height];
 }"""
-"""Draw one specification into `#diagram` at its natural size, returning that size.
+"""Draw one specification into `#diagram` at its natural size, returning that size — or, where
+Mermaid refuses it, why: `too_large` for one of Mermaid's own limits (`maxEdges`, `maxTextSize`),
+`malformed` for anything else its parser refuses. Either is a verdict on the specification rather
+than a failure of the browser, and Mermaid's message is never returned: it quotes the
+specification.
 
-Mermaid sizes its SVG to its container (`width="100%"`), which would shrink a wide
-diagram to the browser's viewport before it is captured; pinning it to its own `viewBox`
+The host is emptied first, so whatever is captured after a draw is that draw's and never the
+previous one's. Mermaid sizes its SVG to its container (`width="100%"`), which would shrink a
+wide diagram to the browser's viewport before it is captured; pinning it to its own `viewBox`
 keeps every label at the size Mermaid laid it out."""
+
+_PLACE: Final = """svg => {
+  document.getElementById('diagram').innerHTML = svg;
+}"""
+"""Place a chart's drawing in `#diagram`. The drawing is this module's own (`_chart_svg`), every
+word in it escaped."""
+
+
+async def _refuse(route: Route) -> None:
+    await route.abort()
+
+
+async def _refuse_socket(socket: WebSocketRoute) -> None:
+    await socket.close()
+
+
+async def _open_page(browser: Browser, timeout_seconds: float) -> Page:
+    """A page in a context of its own, ready to draw: Mermaid loaded, the network refused.
+
+    Light, without more contrast and without forced colors, stated rather than left to the
+    browser: every color a picture carries is one this module chose (`MERMAID_CONFIGS`,
+    `CHART_COLORS`), whatever the machine rendering it prefers. **Every request the page would
+    make is refused**, WebSockets included: the page needs none, since it is set as content and
+    Mermaid is handed as a script, while a label may name an image, and a browser on Eulen's
+    private network must never fetch an address a specification chose."""
+    timeout_ms = timeout_seconds * 1000
+    context = await browser.new_context(
+        device_scale_factor=RASTER_SCALE,
+        color_scheme="light",
+        contrast="no-preference",
+        forced_colors="none",
+    )
+    try:
+        await context.route("**/*", _refuse)
+        await context.route_web_socket("**/*", _refuse_socket)
+        page = await context.new_page()
+        page.set_default_timeout(timeout_ms)
+        await page.set_content(_MERMAID_PAGE)
+        await page.add_script_tag(content=mermaid_script())
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await context.close()
+        raise
+    return page
+
+
+async def _draw_mermaid(
+    page: Page, name: str, text: str, scheme: ColorScheme
+) -> tuple[float, float]:
+    """Draw Mermaid `text` on `page` in `scheme`, returning its layout size. Raises
+    `DiagramValidationError` where Mermaid refused it."""
+    size = await page.evaluate(_DRAW, [name, text, MERMAID_CONFIGS[scheme]])
+    if isinstance(size, str):
+        reason = (
+            DiagramInvalidReason.TOO_LARGE
+            if size == "too_large"
+            else DiagramInvalidReason.MALFORMED
+        )
+        raise DiagramValidationError(reason, "Mermaid refused the specification")
+    width, height = size
+    return float(width), float(height)
+
+
+async def _capture(page: Page, *, device: bool) -> bytes:
+    """What `#diagram` holds, as a PNG with a transparent ground: at `RASTER_SCALE` device pixels
+    per CSS pixel, or at one where `device` is false."""
+    return await page.locator("#diagram > svg").screenshot(
+        type="png", omit_background=True, scale="device" if device else "css"
+    )
 
 
 class DiagramRenderer(Protocol):
@@ -1082,68 +1773,487 @@ class MermaidRenderer:
     ) -> None:
         from playwright.async_api import async_playwright
 
-        timeout_ms = self.timeout_seconds * 1000
         async with async_playwright() as driver:
-            browser = await driver.chromium.connect(browser_url, timeout=timeout_ms)
+            browser = await driver.chromium.connect(
+                browser_url, timeout=self.timeout_seconds * 1000
+            )
             try:
-                context = await browser.new_context(device_scale_factor=RASTER_SCALE)
-                page = await context.new_page()
-                page.set_default_timeout(timeout_ms)
-                await page.set_content(_MERMAID_PAGE)
-                await page.add_script_tag(content=mermaid_script())
-                await page.evaluate(_INITIALISE, MERMAID_CONFIG)
+                page = await asyncio.wait_for(
+                    _open_page(browser, self.timeout_seconds), timeout=self.timeout_seconds
+                )
                 for index, spec in enumerate(specs):
                     drawn.append(
                         await asyncio.wait_for(
-                            _draw(page, index, spec), timeout=self.timeout_seconds
+                            _export_picture(page, index, spec), timeout=self.timeout_seconds
                         )
                     )
-                await context.close()
             finally:
                 await browser.close()
 
 
-async def _draw(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | None:
-    """One diagram's PNG, or `None` where Mermaid refused the specification.
+async def _export_picture(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | None:
+    """One diagram's light PNG for an export, or `None` where Mermaid refused the specification.
 
-    Logged without the error's text: Mermaid's parse errors quote the specification, and a
-    specification is a student's content (§25.1).
+    Logged without the specification: it is a student's content (§25.1).
     """
-    from playwright.async_api import Error as PlaywrightError
-
     try:
-        width, height = await page.evaluate(_DRAW, [f"diagram-{index}", spec.text])
-        png = await page.locator("#diagram > svg").screenshot(type="png")
-    except PlaywrightError as error:
+        size = await _draw_mermaid(page, f"diagram-{index}", drawable(spec), "light")
+    except DiagramValidationError as refused:
         logger.warning(
             "A Mermaid diagram could not be rendered; it embeds as source",
-            extra={"diagram_index": index, "diagram_error": type(error).__name__},
+            extra={"diagram_index": index, "diagram_reason": refused.reason.value},
         )
         return None
-    return RenderedDiagram(data=png, media_type="image/png", width=width, height=height)
+    png = await _capture(page, device=True)
+    return RenderedDiagram(data=png, media_type="image/png", width=size[0], height=size[1])
+
+
+MAX_PICTURE_SIDE: Final = 8_192
+"""The longest side of a picture, in device pixels: within what every current browser decodes
+and lays out, and twice the width of the widest screen a diagram is likely shown on."""
+
+MAX_PICTURE_PIXELS: Final = 4_096 * 4_096
+"""The most pixels one picture holds: a diagram 2,048 CSS pixels square at `RASTER_SCALE`. A
+larger one is drawn at one device pixel per CSS pixel instead, and one too large even for that is
+`too_large` — a diagram that size is not one a student can read on any screen."""
+
+PICTURE_PAGES: Final = 2
+"""Pages each process keeps ready to draw on, Mermaid already loaded: how many pictures it draws
+at once. Two, so one slow diagram never holds up every other; each costs one renderer process
+in the diagram browser, and a browser's connection limit is shared with the export workers
+(`DIAGRAM_BROWSER_MAX_CLIENTS`)."""
+
+_PAGE_DRAWS: Final = 200
+"""How many diagrams a kept page draws before it is closed and a fresh one opened: whatever a
+long-lived page accumulates — Mermaid's own state, anything a drawing left behind — is bounded,
+for the price of one Mermaid load every couple of hundred pictures."""
+
+_PICTURE_CACHE_BYTES: Final = 64 * 1024 * 1024
+"""How many bytes of pictures a process keeps, most recently drawn first: the same diagram, shown
+again, is not drawn again by this process. In memory and never in Redis, which holds queues and
+credit buckets under `noeviction` and must never fill with pictures (`OPERATIONS.md`)."""
+
+_REFUSED_ENTRY_BYTES: Final = 64
+"""What a remembered refusal counts against `_PICTURE_CACHE_BYTES`: a reason, not a picture."""
+
+_RECONNECT_SECONDS: Final = 5.0
+"""How long a process waits, after failing to reach the diagram browser — refused, unanswered
+or timed out — before trying again. Meanwhile every request answers at once that no picture can
+be drawn, rather than each waiting out its own connection timeout against a browser that is
+down, and a client is told to ask again after the wait (`retry_after`)."""
+
+
+class _UnavailableError(Exception):
+    """No picture can be drawn now: the browser is down, busy past the timeout, or waiting out
+    `_RECONNECT_SECONDS`."""
+
+
+@dataclass(frozen=True, slots=True)
+class DiagramPictures:
+    """One diagram as a client shows it: a PNG for each color scheme, at one layout size.
+
+    `width` and `height` are CSS pixels, what the diagram occupies; each PNG holds `RASTER_SCALE`
+    times as many in each dimension, or as many where that would be too large
+    (`_picture_scale`). Both are drawn on a transparent ground."""
+
+    light: bytes
+    dark: bytes
+    width: float
+    height: float
+
+    @property
+    def size(self) -> int:
+        """The bytes both pictures hold."""
+        return len(self.light) + len(self.dark)
+
+
+def _picture_scale(width: float, height: float) -> int:
+    """The device pixels per CSS pixel a picture of this layout size is drawn at."""
+    for scale in (RASTER_SCALE, 1):
+        across, down = math.ceil(width * scale), math.ceil(height * scale)
+        if max(across, down) <= MAX_PICTURE_SIDE and across * down <= MAX_PICTURE_PIXELS:
+            return scale
+    raise DiagramValidationError(
+        DiagramInvalidReason.TOO_LARGE,
+        f"the diagram lays out at {width:.0f} by {height:.0f} CSS pixels, too large to draw",
+    )
+
+
+def _entry_size(outcome: DiagramPictures | DiagramInvalidReason) -> int:
+    """What a remembered outcome counts against `_PICTURE_CACHE_BYTES`."""
+    return outcome.size if isinstance(outcome, DiagramPictures) else _REFUSED_ENTRY_BYTES
+
+
+def _picture_key(spec: MermaidSpec | ChartSpec) -> bytes:
+    """What identifies a diagram's pictures: its format and its whole validated specification."""
+    if isinstance(spec, ChartSpec):
+        payload = "chart\0" + spec.model_dump_json()
+    else:
+        payload = "mermaid\0" + spec.text
+    return hashlib.sha256(payload.encode("utf-8")).digest()
+
+
+_Outcome = DiagramPictures | DiagramInvalidReason | None
+"""What one drawing ends in: its pictures, a refusal, or no picture now."""
+
+
+@dataclass(slots=True)
+class _KeptPage:
+    """A page ready to draw on, and how many diagrams it has drawn."""
+
+    page: Page
+    draws: int = 0
+
+
+class PictureRenderer:
+    """Draws every diagram a client shows — charts and Mermaid alike — as `DiagramPictures`, in
+    Eulen's diagram browser (`MermaidRenderer`'s browser and timeout, handed in by the composition
+    root).
+
+    **One connection per process, kept open, with `PICTURE_PAGES` pages ready.** A picture is
+    asked for while a student waits, so it cannot pay for a browser launch and a Mermaid load
+    each time (about 1.3 s, `MermaidRenderer.render`) on top of the drawing itself (about 0.1 to
+    0.25 s a scheme, measured 2026-11-23). A page is reused only after a draw that finished: the
+    host is emptied before every draw, a page whose draw failed, outlasted its timeout or was
+    cancelled is closed with its context rather than trusted again, and every page is replaced
+    after `_PAGE_DRAWS` drawings. The connection is re-made when it drops, and the Playwright
+    driver too if it died.
+
+    **Bounded waits.** Waiting for a free page, connecting and opening a page, and each step of a
+    drawing are each bounded by the timeout; a connection that fails in any way — refused,
+    unanswered, timed out — starts `_RECONNECT_SECONDS` of answering at once.
+
+    **Drawn once.** Two requests for the same diagram while it is being drawn share the one
+    drawing. Both outcomes of a drawing are remembered (`_PICTURE_CACHE_BYTES`), so neither is
+    drawn again by this process.
+
+    **Never a client's failure.** `pictures` returns `None` where no picture can be drawn now —
+    no browser configured, the browser unreachable or busy, a draw that timed out — and raises
+    `DiagramValidationError` only for a verdict on the specification itself: Mermaid refused it
+    (`malformed`), or it is larger than any picture (`too_large`).
+    """
+
+    __slots__ = (
+        "_browser",
+        "_browser_url",
+        "_cache",
+        "_cached_bytes",
+        "_drawing",
+        "_driver",
+        "_idle",
+        "_lock",
+        "_names",
+        "_pages",
+        "_retry_at",
+        "_timeout_seconds",
+    )
+
+    def __init__(self, *, browser_url: str | None, timeout_seconds: float) -> None:
+        self._browser_url = browser_url
+        self._timeout_seconds = timeout_seconds
+        self._lock = asyncio.Lock()
+        self._pages = asyncio.Semaphore(PICTURE_PAGES)
+        self._idle: list[_KeptPage] = []
+        self._driver: Playwright | None = None
+        self._browser: Browser | None = None
+        self._retry_at = 0.0
+        self._names = itertools.count()
+        self._cache: OrderedDict[bytes, DiagramPictures | DiagramInvalidReason] = OrderedDict()
+        self._cached_bytes = 0
+        self._drawing: dict[bytes, asyncio.Future[_Outcome]] = {}
+
+    def extension_states(self) -> dict[str, bool]:
+        """The diagram extension's state for a role's startup line, as `MermaidRenderer` reports
+        it: whether there is a browser to draw in."""
+        return {DIAGRAMS_EXTENSION: self._browser_url is not None}
+
+    def retry_after(self) -> float | None:
+        """After `pictures` returned `None`: how many seconds until asking again could draw, or
+        `None` where it never will (no browser is configured)."""
+        if self._browser_url is None:
+            return None
+        return max(self._retry_at - time.monotonic(), _RECONNECT_SECONDS)
+
+    async def pictures(
+        self,
+        spec: MermaidSpec | ChartSpec,
+        *,
+        admit: Callable[[], Awaitable[None]] | None = None,
+    ) -> DiagramPictures | None:
+        """`spec`'s pictures, or `None` where none can be drawn now.
+
+        `admit` is awaited before a drawing is actually made — not for a remembered one, not for
+        one already being drawn, and not when no browser can be reached — so a caller can count
+        only the work it causes against a limit; whatever it raises propagates.
+        """
+        key = _picture_key(spec)
+        remembered = self._cache.get(key)
+        if remembered is not None:
+            self._cache.move_to_end(key)
+            return _answer(remembered)
+        if self._browser_url is None or time.monotonic() < self._retry_at:
+            return None
+        drawing = self._drawing.get(key)
+        if drawing is not None:
+            return _answer(await asyncio.shield(drawing))
+        if admit is not None:
+            await admit()
+        drawing = asyncio.get_running_loop().create_future()
+        self._drawing[key] = drawing
+        try:
+            outcome = await self._outcome(self._browser_url, spec)
+        except BaseException:
+            drawing.set_result(None)
+            raise
+        else:
+            drawing.set_result(outcome)
+        finally:
+            del self._drawing[key]
+        if outcome is not None:
+            self._remember(key, outcome)
+        return _answer(outcome)
+
+    async def close(self) -> None:
+        """Close the connection and the Playwright driver; the process is shutting down."""
+        async with self._lock:
+            self._idle.clear()
+            browser, driver = self._browser, self._driver
+            self._browser = self._driver = None
+            if browser is not None:
+                with contextlib.suppress(Exception):
+                    await browser.close()
+            if driver is not None:
+                with contextlib.suppress(Exception):
+                    await driver.stop()
+
+    async def _outcome(self, browser_url: str, spec: MermaidSpec | ChartSpec) -> _Outcome:
+        """One drawing's outcome, logged — the pictures, a refusal, or `None` where none could be
+        drawn now. Never logs the specification, a student's content (§25.1): Mermaid's own
+        messages, which quote it, never leave the page (`_DRAW`)."""
+        diagram_format = "chart" if isinstance(spec, ChartSpec) else "mermaid"
+        started = time.perf_counter()
+        try:
+            drawn = await self._render(browser_url, spec)
+        except DiagramValidationError as refused:
+            logger.info(
+                "A diagram was refused when drawn",
+                extra={"diagram_format": diagram_format, "diagram_reason": refused.reason.value},
+            )
+            return refused.reason
+        except _UnavailableError:
+            logger.info(
+                "No diagram pictures can be drawn now; the client shows its source",
+                extra={"diagram_format": diagram_format},
+            )
+            return None
+        except Exception:
+            logger.warning(
+                "A diagram's pictures could not be drawn; the client shows its source",
+                exc_info=True,
+                extra={"diagram_format": diagram_format},
+            )
+            return None
+        logger.info(
+            "Diagram pictures drawn",
+            extra={
+                "diagram_format": diagram_format,
+                "diagram_picture_bytes": drawn.size,
+                "diagram_render_seconds": round(time.perf_counter() - started, 3),
+            },
+        )
+        return drawn
+
+    def _remember(self, key: bytes, outcome: DiagramPictures | DiagramInvalidReason) -> None:
+        """Keep `outcome`, forgetting the least recently shown pictures past the budget."""
+        size = _entry_size(outcome)
+        if size > _PICTURE_CACHE_BYTES:
+            return
+        replaced = self._cache.pop(key, None)
+        if replaced is not None:
+            self._cached_bytes -= _entry_size(replaced)
+        self._cache[key] = outcome
+        self._cached_bytes += size
+        while self._cached_bytes > _PICTURE_CACHE_BYTES:
+            _, forgotten = self._cache.popitem(last=False)
+            self._cached_bytes -= _entry_size(forgotten)
+
+    async def _render(self, browser_url: str, spec: MermaidSpec | ChartSpec) -> DiagramPictures:
+        try:
+            await asyncio.wait_for(self._pages.acquire(), timeout=self._timeout_seconds)
+        except TimeoutError as error:
+            raise _UnavailableError("every page stayed busy past the timeout") from error
+        try:
+            try:
+                kept = await asyncio.wait_for(
+                    self._ready_page(browser_url), timeout=self._timeout_seconds
+                )
+            except _UnavailableError:
+                raise
+            except Exception:
+                await self._reset()
+                raise
+            try:
+                drawn = await self._draw(kept.page, spec)
+            except DiagramValidationError:
+                await self._keep(kept)
+                raise
+            except BaseException as error:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(kept.page.context.close(), timeout=self._timeout_seconds)
+                if isinstance(error, Exception) and not _timed_out(error):
+                    await self._reset()
+                raise
+            await self._keep(kept)
+            return drawn
+        finally:
+            self._pages.release()
+
+    async def _reset(self) -> None:
+        """Drop the connection and the driver after a failure that may have left either dead — a
+        browser whose driver died can still say it is connected — and wait `_RECONNECT_SECONDS`
+        before making both again. A drawing that merely took too long resets nothing: one heavy
+        diagram must not take every other student's pictures with it."""
+        async with self._lock:
+            self._retry_at = time.monotonic() + _RECONNECT_SECONDS
+            self._idle.clear()
+            browser, driver = self._browser, self._driver
+            self._browser = self._driver = None
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(browser.close(), timeout=self._timeout_seconds)
+        if driver is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(driver.stop(), timeout=self._timeout_seconds)
+
+    async def _keep(self, kept: _KeptPage) -> None:
+        """Put a page back to draw on again, or retire it after `_PAGE_DRAWS` drawings."""
+        kept.draws += 1
+        if kept.draws < _PAGE_DRAWS:
+            self._idle.append(kept)
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(kept.page.context.close(), timeout=self._timeout_seconds)
+
+    async def _ready_page(self, browser_url: str) -> _KeptPage:
+        """An idle page of the live connection, or a new one."""
+        browser = await self._connected(browser_url)
+        while self._idle:
+            kept = self._idle.pop()
+            if not kept.page.is_closed():
+                return kept
+        return _KeptPage(await _open_page(browser, self._timeout_seconds))
+
+    async def _connected(self, browser_url: str) -> Browser:
+        """The live connection, made — or made again, with a new driver if the last one died —
+        if there is none. Any failure, cancellation by the caller's timeout included, starts
+        `_RECONNECT_SECONDS` of answering at once."""
+        async with self._lock:
+            if self._browser is not None and self._browser.is_connected():
+                return self._browser
+            if time.monotonic() < self._retry_at:
+                raise _UnavailableError("waiting before reaching the diagram browser again")
+            self._idle.clear()
+            self._browser = None
+            connected = False
+            try:
+                if self._driver is None:
+                    from playwright.async_api import async_playwright
+
+                    self._driver = await async_playwright().start()
+                self._browser = await self._driver.chromium.connect(
+                    browser_url, timeout=self._timeout_seconds * 1000
+                )
+                connected = True
+            finally:
+                if not connected:
+                    self._retry_at = time.monotonic() + _RECONNECT_SECONDS
+                    driver, self._driver = self._driver, None
+                    if driver is not None:
+                        with contextlib.suppress(Exception):
+                            await driver.stop()
+            return self._browser
+
+    async def _draw(self, page: Page, spec: MermaidSpec | ChartSpec) -> DiagramPictures:
+        """Both pictures of `spec`, each step bounded by the timeout."""
+        timeout = self._timeout_seconds
+        captured: dict[ColorScheme, bytes] = {}
+        if isinstance(spec, ChartSpec):
+            width, height = float(_CHART_WIDTH), float(_canvas_height(spec))
+            device = _picture_scale(width, height) == RASTER_SCALE
+            for scheme in get_args(ColorScheme):
+                svg = _chart_svg(spec, scheme).decode("utf-8")
+                await asyncio.wait_for(page.evaluate(_PLACE, svg), timeout=timeout)
+                captured[scheme] = await asyncio.wait_for(
+                    _capture(page, device=device), timeout=timeout
+                )
+        else:
+            text = drawable(spec)
+            name = f"picture-{next(self._names)}"
+            width = height = 0.0
+            device = True
+            for scheme in get_args(ColorScheme):
+                size = await asyncio.wait_for(
+                    _draw_mermaid(page, name, text, scheme), timeout=timeout
+                )
+                if scheme == "light":
+                    width, height = size
+                    device = _picture_scale(width, height) == RASTER_SCALE
+                captured[scheme] = await asyncio.wait_for(
+                    _capture(page, device=device), timeout=timeout
+                )
+        return DiagramPictures(
+            light=captured["light"], dark=captured["dark"], width=width, height=height
+        )
+
+
+def _timed_out(error: Exception) -> bool:
+    """Whether a drawing failed by taking too long — the timeout this module set, or one of
+    Playwright's own — rather than because the browser broke."""
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    return isinstance(error, TimeoutError | PlaywrightTimeoutError)
+
+
+def _answer(outcome: _Outcome) -> DiagramPictures | None:
+    """A drawing's outcome as `pictures` answers it: the pictures, `None`, or the refusal raised."""
+    if isinstance(outcome, DiagramInvalidReason):
+        raise DiagramValidationError(outcome, "the diagram was refused when drawn")
+    return outcome
 
 
 __all__ = [
+    "CHART_COLORS",
+    "CHART_SLOTS",
     "DIAGRAMS_EXTENSION",
     "FENCE_LANGUAGES",
-    "MAX_ANSWER_SVG_CHARACTERS",
-    "MERMAID_CONFIG",
+    "MAX_PICTURE_PIXELS",
+    "MAX_PICTURE_SIDE",
+    "MERMAID_CONFIGS",
     "MERMAID_DIRECTIVES",
-    "MERMAID_NPM_INTEGRITY",
     "MERMAID_SCRIPT_INTEGRITY",
     "MERMAID_VERSION",
+    "NEUTRALS",
+    "PICTURE_NEUTRALS",
+    "PICTURE_PAGES",
     "RASTER_SCALE",
+    "Appearance",
+    "ChartColors",
     "ChartSeries",
     "ChartSpec",
+    "ColorScheme",
     "DiagramFormat",
     "DiagramInvalidReason",
+    "DiagramPictures",
     "DiagramRenderer",
     "DiagramValidationError",
     "FencedDiagram",
     "InlineDiagram",
     "MermaidRenderer",
     "MermaidSpec",
+    "Neutrals",
+    "PictureRenderer",
     "RenderedDiagram",
+    "drawable",
     "fence_closed",
     "fence_format",
     "fenced_diagrams",
@@ -1151,7 +2261,6 @@ __all__ = [
     "markdown_lines",
     "mermaid_script",
     "render_chart",
-    "render_chart_svg",
     "scale_to_fit",
     "validate",
     "validate_chart",

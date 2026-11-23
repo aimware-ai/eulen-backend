@@ -2037,14 +2037,16 @@ class AppSettings(BaseSettings):
     input before spending a parse on it."""
 
     diagram_render_browser_url: str | None = None
-    """Playwright-server endpoint of Eulen's diagram browser, which draws a Mermaid diagram
-    for DOCX, PDF and PPTX export embedding (§16.4.1).
+    """Playwright-server endpoint of Eulen's diagram browser, which draws every diagram a client
+    shows — its two pictures — and a Mermaid diagram for DOCX, PDF and PPTX export embedding
+    (§16.4.1).
 
     In production, the private `diagram-browser` service (`deploy/diagram-browser/`):
     `ws://diagram-browser.railway.internal:3000/<DIAGRAM_BROWSER_TOKEN>`. The path is the
     service's shared secret — it refuses any other — so the value is a credential and is
-    scrubbed from every log line (`eulen/observability/logging.py`). Set on
-    `worker-long-running`, the one process that renders exports.
+    scrubbed from every log line (`eulen/observability/logging.py`). Set on `api`, which draws
+    the pictures `POST /v1/diagrams/preview` answers with, and on `worker-long-running`, which
+    renders exports.
 
     **Deliberately its own variable, and never `BROWSER_CDP_URL`'s browser.** §10.9's fetch
     ladder sends a hosted browser to *external* pages a turn chose; this one runs only a
@@ -2052,16 +2054,17 @@ class AppSettings(BaseSettings):
     policy and no trust boundary — and a browser on the private network must never be
     handed an arbitrary external page.
 
-    Absent — a development machine, or the service down — means Mermaid export-embedding is
-    unavailable, never an error (§32.44): the export carries the diagram's labelled
-    specification instead, and a client still draws it in chat and Writer. A chart needs no
-    browser and is always embedded."""
+    Absent — a development machine, or the service down — means no diagram can be drawn for a
+    client and Mermaid export-embedding is unavailable, never an error (§32.44): a client shows
+    the diagram's specification as code, and an export carries it labelled. An export's chart
+    needs no browser and is always embedded."""
 
     diagram_render_timeout_seconds: float = Field(default=10.0, gt=0.0)
-    """Ceiling on each step of a Mermaid render, in seconds — connecting and loading
-    Mermaid, then each diagram. A diagram that has not been drawn by then ends the
-    session, and it and every diagram after it embed as their source rather than leave
-    a worker hanging."""
+    """Ceiling on each step of a diagram render, in seconds — connecting and loading
+    Mermaid, then each diagram, and each of a client's two pictures. An export's diagram that
+    has not been drawn by then ends the session, and it and every diagram after it embed as
+    their source rather than leave a worker hanging; a client's picture is then not drawn, and
+    the page it was drawn on is closed."""
 
     document_content_max_bytes: int = Field(default=2_000_000, gt=0)
     """Bound on one Writer document's serialised `content` (§16.2, §32.54).
@@ -2083,6 +2086,13 @@ class AppSettings(BaseSettings):
 
     export_rate_limit_per_hour: int = Field(default=60, gt=0)
     """Export renders one account may request per hour (§16.4)."""
+
+    diagram_render_rate_limit_per_hour: int = Field(default=1_200, gt=0)
+    """Diagrams one account may have drawn per hour (§16.4.1): a pair of pictures in the diagram
+    browser, for `POST /v1/diagrams/preview`. Only a drawing counts — a diagram the same server
+    process drew before is answered from its memory, and one being drawn is shared. Sized for the
+    busiest honest use, Writer previewing a diagram while it is edited: one drawing every three
+    seconds for a whole hour."""
 
     reference_import_rate_limit_per_hour: int = Field(default=30, gt=0)
     """Reference-manager syncs and file imports one account may start per hour (§16.1)."""
@@ -2106,6 +2116,7 @@ class AppSettings(BaseSettings):
         ceiling = self.rate_limit_per_user_per_minute * 60
         for name in (
             "export_rate_limit_per_hour",
+            "diagram_render_rate_limit_per_hour",
             "reference_import_rate_limit_per_hour",
             "library_upload_rate_limit_per_hour",
         ):

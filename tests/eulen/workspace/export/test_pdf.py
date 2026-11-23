@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import io
+import re
 import unicodedata
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -495,6 +496,74 @@ def test_a_chart_rasterises_to_a_png_at_the_raster_scale_with_its_labels_drawn()
     assert abs(image.height - chart.height * RASTER_SCALE) <= 1
     title_band = image.crop((0, 0, image.width, 36 * RASTER_SCALE))
     assert min(title_band.tobytes()) < 128, "the title drew no ink"
+
+
+_BAR = re.compile(r'<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill=')
+"""A drawn bar: its box, then its paint — a slot's color, or a texture past the sixth series."""
+
+
+def _seven_series() -> diagrams.ChartSpec:
+    """One more series than there are slots, so the last bar is the first slot under a
+    texture."""
+    return diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": "",
+            "categories": ["a"],
+            "series": [{"name": f"s{i}", "values": [6]} for i in range(7)],
+        }
+    )
+
+
+def _bar_boxes(rendered: RenderedDiagram) -> list[tuple[float, ...]]:
+    """Each bar's box in the rasterised picture's pixels, in series order."""
+    svg = rendered.data.decode().partition('width="10" height="10"')[0]
+    return [tuple(float(value) * RASTER_SCALE for value in bar) for bar in _BAR.findall(svg)]
+
+
+def _close(pixel: tuple[int, ...], colour: str) -> bool:
+    """Within two levels a channel: the color a PDF carries, read back through PDFium."""
+    want = tuple(int(colour[i : i + 2], 16) for i in (1, 3, 5))
+    return all(abs(a - b) <= 2 for a, b in zip(pixel[:3], want, strict=True))
+
+
+@renders
+def test_an_exported_chart_is_drawn_in_the_light_palette_on_the_documents_own_page() -> None:
+    """§5.5 of `06-color.md`: an export is drawn in the light palette, deliberately, and on no
+    ground of its own — each bar is its slot's light color and the chart's corner is the
+    page's white, through WeasyPrint and PDFium exactly as DOCX's picture is made."""
+    from eulen.workspace.export.pdf_export import rasterise
+
+    chart = diagrams.render_chart(_seven_series())
+    image = Image.open(io.BytesIO(rasterise(chart).data)).convert("RGB")
+
+    light = diagrams.CHART_COLORS["light"].series
+    for slot, (x, y, width, height) in enumerate(_bar_boxes(chart)[:6]):
+        centre = image.getpixel((round(x + width / 2), round(y + height / 2)))
+        assert isinstance(centre, tuple) and _close(centre, light[slot]), (slot, centre)
+    corner = image.getpixel((2, image.height - 3))
+    assert isinstance(corner, tuple) and _close(corner, "#FFFFFF")
+
+
+@renders
+def test_a_texture_reaches_the_export() -> None:
+    """The seventh series is the first slot again, told apart by its stripes: WeasyPrint draws
+    the pattern, so the bar holds both Royal Blue and the stripes' surface color."""
+    from eulen.workspace.export.pdf_export import rasterise
+
+    chart = diagrams.render_chart(_seven_series())
+    image = Image.open(io.BytesIO(rasterise(chart).data)).convert("RGB")
+    x, y, width, height = _bar_boxes(chart)[6]
+
+    patch = [
+        pixel
+        for dx in range(2, int(width) - 2)
+        for dy in range(int(height / 3), int(height / 3) + 24)
+        if isinstance(pixel := image.getpixel((round(x + dx), round(y + dy))), tuple)
+    ]
+    light = diagrams.CHART_COLORS["light"]
+    assert any(_close(pixel, light.series[0]) for pixel in patch)
+    assert any(_close(pixel, light.surface) for pixel in patch)
 
 
 def test_rasterising_a_png_returns_it_unchanged() -> None:

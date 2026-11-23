@@ -100,6 +100,7 @@ from eulen.security.headers import (
     SecurityHeadersMiddleware,
     cors_middleware,
 )
+from eulen.services.diagrams import PictureRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
@@ -288,6 +289,12 @@ def _build_lifespan(
             queue_of,
             metering,
             http,
+            # §16.4.1: every diagram a client shows is a picture drawn here, in the diagram
+            # browser the export workers draw in, with the same timeout.
+            PictureRenderer(
+                browser_url=settings.diagram_render_browser_url,
+                timeout_seconds=settings.diagram_render_timeout_seconds,
+            ),
         )
         setattr(app.state, WORKSPACE_STATE_ATTRIBUTE, workspace)
 
@@ -341,7 +348,7 @@ def _build_lifespan(
         # one line, and production stops here without one it cannot honestly run without.
         assess_extensions(
             (block for block in MANIFESTS if block.name in served),
-            (knowledge, ingestion, mailer, workspace),
+            (knowledge, ingestion, mailer, workspace, workspace.pictures),
             settings,
         )
 
@@ -359,6 +366,7 @@ def _build_lifespan(
             register_agent_reads(None)
             register_attachment_references(None)
             await chat.hub.close()
+            await workspace.pictures.close()
             if queue is not None:
                 await queue.aclose()
             await inference.metered.client.aclose()

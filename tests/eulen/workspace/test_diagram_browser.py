@@ -51,7 +51,8 @@ def test_the_image_is_the_locked_playwright_release() -> None:
 
 
 def test_the_image_installs_the_faces_diagrams_are_set_in() -> None:
-    """`MERMAID_CONFIG` names Noto Sans and Noto Naskh Arabic; the browser must have them."""
+    """`MERMAID_CONFIGS` and every chart name Noto Sans and Noto Naskh Arabic, and a picture's
+    words are set by the browser alone: it must have them."""
     assert "fonts-noto-core" in DOCKERFILE
 
 

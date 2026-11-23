@@ -23,7 +23,7 @@ entry per queue class — eight entries, declared in `Procfile`:
 | `worker-long-running` | `python -m eulen.worker long_running` | Minutes, a student is waiting | Scaled with agentic volume |
 | `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
 | `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release — hours; not a queue worker | On demand |
-| `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws Mermaid diagrams for exports (§16.4.1) — see below | 1, always on, private |
+| `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws every diagram a client shows, and Mermaid diagrams for exports (§16.4.1) — see below | 1, always on, private |
 
 **One worker process consumes one queue** (§24.2). The queue is an argument to the entry
 point rather than an environment variable, because it is a fact about which command ran.
@@ -47,8 +47,11 @@ Playwright on loopback with the token in neither its arguments nor its environme
 credential cannot be read from a process list.
 `worker-long-running` connects once per export that contains Mermaid diagrams, is handed a
 fresh browser, draws every diagram with the Mermaid build vendored in
-`eulen/services/assets/`, and closes it. Charts never touch it. Chosen 2026-09-27 over a
-hosted-browser vendor — the reasoning is §16.4.1 of the architecture.
+`eulen/services/assets/`, and closes it. An export's charts never touch it. `api` keeps one
+connection per process, opened on the first picture asked for, and draws every diagram a client
+shows on it — charts and Mermaid, a picture for each color scheme (`POST /v1/diagrams/preview`,
+since 2026-11-23). Chosen 2026-09-27 over a hosted-browser vendor — the reasoning is §16.4.1 of
+the architecture.
 
 **Setting it up** (once per environment):
 
@@ -61,9 +64,10 @@ hosted-browser vendor — the reasoning is §16.4.1 of the architecture.
    than 32 characters, or with anything but `A–Z a–z 0–9 _ -`, because the token is the URL
    path the server accepts and the only thing standing between the private network and a
    browser.
-3. On **`worker-long-running` only**:
+3. On **`api` and `worker-long-running`**, and no other service:
    `DIAGRAM_RENDER_BROWSER_URL=ws://${{diagram-browser.RAILWAY_PRIVATE_DOMAIN}}:3000/${{diagram-browser.DIAGRAM_BROWSER_TOKEN}}`.
-   Reference variables, so rotating the token updates the worker's value too.
+   Reference variables, so rotating the token updates both values too. Without it on `api`,
+   no client sees a diagram's picture: every diagram is shown as its source.
 4. **Never** point `BROWSER_CDP_URL` (§10.9's fetch ladder) at this service. That browser
    visits pages a turn chose on the open internet; this one sits beside the database.
 
@@ -82,20 +86,28 @@ that does.
 **Checking it works.** Export a Writer document containing a Mermaid diagram as PDF. The
 diagram is a picture, not its labelled source, and `worker-long-running` logs
 `Mermaid diagrams rendered` with `diagram_rendered` equal to `diagram_count` and a
-`diagram_render_seconds` of about 1.5 plus 0.2 per diagram. The service's own log shows
+`diagram_render_seconds` of about 1.5 plus 0.2 per diagram. Then open an answer with a diagram
+in the app: it shows as a picture, and `api` logs `Diagram pictures drawn` with a
+`diagram_render_seconds` of about 1.5 for its first picture after a start (the connection and
+Mermaid's load) and well under a second after that. The service's own log shows
 `Listening on ws://[::]:3000/…` once per start.
 
 **Sizing.** One Chromium per concurrent export, and `worker-long-running` runs exports in its
 ten-job pool (Deep Research and Council have a pool of their own beside it, which opens no
-browser), so `DIAGRAM_BROWSER_MAX_CLIENTS` defaults to 10. One browser drawing a 61-node
-flowchart measured 254 MB (2026-09-27), so the service peaks near 2.5 GB with ten exports
-drawing at once; idle, it holds only the Node server, and each browser exits with its export. If
-that pool's concurrency is raised, raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it —
-a connection past the limit waits rather than fails.
+browser); and one Chromium for each `api` replica, kept open, with two pages
+(`PICTURE_PAGES`). One browser drawing a 61-node flowchart measured 254 MB (2026-09-27), so the
+service peaks near 2.5 GB with ten exports drawing at once, plus about that much for each `api`
+replica; idle, it holds the Node server and the `api` replicas' browsers. Every client counts
+against `DIAGRAM_BROWSER_MAX_CLIENTS` (default 10): with more than one or two `api` replicas,
+raise it by their number, and raise it with the export pool's concurrency too — a connection
+past the limit waits rather than fails, and a picture that waits past
+`DIAGRAM_RENDER_TIMEOUT_SECONDS` is shown as its source.
 
 **When it is down**, nothing fails: an export's Mermaid diagrams carry their labelled source
-(§32.44), and the worker logs `Mermaid rendering was unavailable` with the exception. Charts
-are unaffected, and so is every client, which draws Mermaid itself.
+(§32.44), and the worker logs `Mermaid rendering was unavailable` with the exception; an
+export's charts are unaffected. A client shows every diagram it has no picture for as its
+source, and `api` logs `A diagram's pictures could not be drawn`, trying the browser again at
+most every five seconds; pictures drawn before the outage are still answered from memory.
 
 **Upgrading Playwright** is one change: `uv.lock`, the Dockerfile's tag, digest and
 `PLAYWRIGHT_VERSION` together. `tests/eulen/workspace/test_diagram_browser.py` fails the build
@@ -103,9 +115,8 @@ while any of the three disagree, and CI renders every Mermaid test through the r
 
 **Upgrading Mermaid** is a deliberate change of how every student's diagram looks, in chat
 and in exports alike: replace `eulen/services/assets/mermaid.min.js` with the new release's
-`dist/mermaid.min.js`, and update `MERMAID_VERSION`, `MERMAID_SCRIPT_INTEGRITY` and
-`MERMAID_NPM_INTEGRITY` in `eulen/services/diagrams.py`. `GET /v1/capabilities/diagrams`
-then publishes the new release, and every client's build must follow before it ships.
+`dist/mermaid.min.js`, and update `MERMAID_VERSION` and `MERMAID_SCRIPT_INTEGRITY` in
+`eulen/services/diagrams.py`. No client changes: every client shows the server's pictures.
 
 **Two scheduler replicas are safe by construction** (§32.8). The claim is a single
 `FOR UPDATE SKIP LOCKED` statement with a lease; there is no leader election and no lock
@@ -249,7 +260,8 @@ weights that were already there.
 
 **The Arabic font is a system package.** `fonts-noto-core` supplies `Noto Naskh Arabic` and
 `Noto Sans`, the two faces `eulen/workspace/export/pdf_export.py`'s stylesheet names (and the
-chart SVG and Mermaid configuration name with it). Pango still lays Arabic text out without such
+chart drawing and Mermaid configuration name with it, and which the diagram browser's image
+installs for every picture). Pango still lays Arabic text out without such
 a face, so the letters survive in the text layer and every other PDF assertion passes — the file
 simply embeds a Latin face and the student is shown missing-glyph boxes, which is what the two
 tests that read the embedded font names exist to catch. Install it locally the same way CI and
@@ -702,7 +714,7 @@ presented — those rows say so.
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
-| `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source; nothing fails |
+| `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `api`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `api` and `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source, and clients show diagrams not drawn before as source; nothing fails |
 
 **Two rules that apply to every row.**
 

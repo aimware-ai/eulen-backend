@@ -8,8 +8,8 @@ that no longer does.
 B4 moves notification delivery in, the one truncation rule that names a task on every surface
 with it, and the two settings the mailer reads, claimed here rather than by `retention`, which
 no longer reads them. B5 moves the diagram renderer in, and with it the two settings the
-composition root builds `MermaidRenderer` from — its browser and its timeout — out of
-`workspace`.
+composition root builds `MermaidRenderer` and `PictureRenderer` from — their browser and their
+timeout — out of `workspace`.
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ MANIFEST: Final = BlockManifest(
         }
     ),
     # §3.3's two tier extension points. Both degrade (D5 (b), §32.44): a notification without
-    # its email is still the durable row and the stream, and a diagram without its picture
-    # carries its source.
+    # its email is still the durable row and the stream, and a diagram without its picture is
+    # shown, and exported, as its source.
     extensions=(
         Extension(name=MAIL_EXTENSION, point="Mailer"),
         Extension(name=DIAGRAMS_EXTENSION, point="DiagramRenderer"),
