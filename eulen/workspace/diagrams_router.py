@@ -13,6 +13,7 @@ as it shows it, and Writer asks it as a student edits.
 from __future__ import annotations
 
 import base64
+import math
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -83,8 +84,13 @@ class DiagramPreview(BaseModel):
 
     pictures: DiagramPictureSet | None = None
     """A `valid` diagram's pictures. `None` only where none could be drawn just now — the
-    drawing service is unreachable, or did not finish in time — so show the specification as
-    code and ask again later."""
+    drawing service is unreachable, busy, or did not finish in time — so show the specification
+    as code, and ask again after `retry_after_seconds`."""
+
+    retry_after_seconds: int | None = None
+    """With a `valid` diagram and no `pictures`: how long to wait before asking again. `None`
+    there means asking again will not help (this deployment draws no pictures); `None` always
+    otherwise."""
 
 
 def _data_url(png: bytes) -> str:
@@ -113,17 +119,20 @@ async def read_diagram_capabilities(
 async def preview_diagram(
     request: Request, principal: PrincipalDep, body: DiagramPreviewRequest
 ) -> DiagramPreview:
-    """The validator every write and export uses, applied to one specification, and the one way
-    a client gets a diagram's pictures (§16.4.1).
+    """The validator every write and export uses, applied to one specification, then the drawing
+    itself — the one way a client gets a diagram's pictures (§16.4.1).
 
     What Writer shows beside a diagram while the student edits it, so a specification that would
     be refused on save is flagged as it is typed, and what chat and Council show for every valid
-    diagram block. `200` either way: an invalid specification is an answer, not a failed request.
+    diagram block. Drawing can refuse what saving accepts — `malformed` where Mermaid's own parser
+    refuses it, `too_large` where it is larger than any picture — and a client shows such a
+    diagram as code. `200` either way: an invalid specification is an answer, not a failed request.
 
     **A drawing counts against its own hourly limit** (`diagram_render_rate_limit_per_hour`,
-    §6.4): a picture is browser work on a shared service. A diagram drawn before — by anyone,
-    since the same specification draws the same pictures — is answered from memory and counts
-    for nothing, and so is one that cannot be drawn just now. Over the limit is a bare `429`.
+    §6.4): a picture is browser work on a shared service. A diagram this server process drew
+    before — for anyone, since the same specification draws the same pictures — is answered from
+    its memory and counts for nothing, and so is one that cannot be drawn just now. Over the
+    limit is a bare `429`.
     """
     runtime = runtime_of(request)
 
@@ -140,7 +149,10 @@ async def preview_diagram(
     except diagrams.DiagramValidationError as error:
         return DiagramPreview(status="invalid", reason=error.reason)
     if drawn is None:
-        return DiagramPreview(status="valid")
+        wait = runtime.pictures.retry_after()
+        return DiagramPreview(
+            status="valid", retry_after_seconds=None if wait is None else max(1, math.ceil(wait))
+        )
     return DiagramPreview(
         status="valid",
         pictures=DiagramPictureSet(

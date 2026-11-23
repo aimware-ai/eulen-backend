@@ -1388,7 +1388,7 @@ async def test_a_chart_is_drawn_as_a_picture_for_each_scheme(browser_endpoint: s
     drawn = await _pictures(browser_endpoint, chart)
 
     height = diagrams._canvas_height(chart)
-    assert (drawn.width, drawn.height, drawn.scale) == (640.0, height, diagrams.RASTER_SCALE)
+    assert (drawn.width, drawn.height) == (640.0, height)
     pictures: tuple[tuple[diagrams.ColorScheme, bytes], ...] = (
         ("light", drawn.light),
         ("dark", drawn.dark),
@@ -1428,8 +1428,9 @@ async def test_every_chart_kind_and_diagram_family_is_drawn_in_both_schemes(
             )
             for scheme, png in pictures:
                 image = _image(png)
-                assert abs(image.width - drawn.width * drawn.scale) <= drawn.scale
-                assert abs(image.height - drawn.height * drawn.scale) <= drawn.scale
+                scale = diagrams._picture_scale(drawn.width, drawn.height)
+                assert abs(image.width - drawn.width * scale) <= scale
+                assert abs(image.height - drawn.height * scale) <= scale
                 assert _alpha(image, 0, 0) == 0, "the ground is transparent"
                 if isinstance(spec, diagrams.ChartSpec):
                     own = set(_roles(scheme))
@@ -1616,6 +1617,31 @@ _STYLED: dict[str, tuple[str, tuple[str, ...]]] = {
         "!important; }'\n  themeVariables:\n    primaryColor: '#00ff00'\n---\nflowchart TD\n"
         "  A --> B",
         ("Kept title", "A", "B"),
+    ),
+    "a stray quote in a class diagram": (
+        'classDiagram\n  Pipe --> Fitting : 5" bore\n  style Pipe fill:#f00\n'
+        '  classDef hot fill:#0f0\n  cssClass "Fitting" hot',
+        ("Pipe", "Fitting", '5" bore'),
+    ),
+    "a stray quote in the title": (
+        '---\ntitle: The 12" ruler\n---\nflowchart TD\n  A --> B\n  style A fill:#f00\n'
+        "  classDef hot fill:#0f0\n  class B hot",
+        ('The 12" ruler', "A", "B"),
+    ),
+    "a body closed on its last member": (
+        "classDiagram\n  class Car {\n    +drive() }\n  style Car fill:#f00",
+        ("Car", "+drive()"),
+    ),
+    "an entity body closed on its last attribute": (
+        "erDiagram\n  CUSTOMER {\n    string name }\n  style CUSTOMER fill:#f00",
+        ("CUSTOMER", "name"),
+    ),
+    "block markup and effects in labels": (
+        "flowchart TD\n  A[\"<table style='background:#f00'><tr><td style='color:#0f0'>cell</td>"
+        '</tr></table>"] --> B["<h1 style=\'color:#f00\'>head</h1>"]\n'
+        "  B --> C[\"<span style='filter:drop-shadow(2px 2px 0 #f00);"
+        "-webkit-text-stroke:2px #f00'>glow</span>\"]",
+        ("cell", "head", "glow"),
     ),
     "everything at once": (
         '---\ntitle: Combined\nconfig:\n  theme: dark\n---\n%%{init: {"theme": "forest"}}%%\n'
@@ -1806,7 +1832,7 @@ async def test_a_diagram_too_wide_for_twice_its_size_is_drawn_at_its_own(
 
     drawn = await _pictures(browser_endpoint, _mermaid(f"flowchart LR\n{chain}"))
 
-    assert drawn.scale == 1
+    assert diagrams._picture_scale(drawn.width, drawn.height) == 1
     assert drawn.width * diagrams.RASTER_SCALE > diagrams.MAX_PICTURE_SIDE
     for png in (drawn.light, drawn.dark):
         image = _image(png)
@@ -1878,3 +1904,238 @@ async def test_an_export_is_drawn_without_the_specifications_colors(
         assert foreign not in opaque
     light = set(astuple(diagrams.PICTURE_NEUTRALS["light"]))
     assert {colour for colour, _ in opaque.most_common(3)} <= light
+
+
+def test_remembered_pictures_stay_within_their_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same diagram drawn twice at once is counted once, and past the budget the least
+    recently shown outcome is forgotten first — a refusal counting for little, a picture for its
+    bytes."""
+    monkeypatch.setattr(diagrams, "_PICTURE_CACHE_BYTES", 150)
+    renderer = diagrams.PictureRenderer(browser_url=None, timeout_seconds=1.0)
+
+    def drawn(size: int) -> diagrams.DiagramPictures:
+        return diagrams.DiagramPictures(light=b"l" * size, dark=b"d" * size, width=1.0, height=1.0)
+
+    renderer._remember(b"a", drawn(20))
+    renderer._remember(b"a", drawn(20))
+    assert renderer._cached_bytes == 40
+    renderer._remember(b"b", diagrams.DiagramInvalidReason.MALFORMED)
+    renderer._remember(b"c", drawn(20))
+    assert renderer._cached_bytes == 80 + diagrams._REFUSED_ENTRY_BYTES
+    renderer._remember(b"d", drawn(10))
+    assert list(renderer._cache) == [b"b", b"c", b"d"]
+    assert renderer._cached_bytes == diagrams._REFUSED_ENTRY_BYTES + 60
+    renderer._remember(b"huge", drawn(80))
+    assert b"huge" not in renderer._cache
+
+
+# ------------------------------------------------- what drawable keeps, as Mermaid reads it ---
+
+
+@pytest.mark.parametrize(
+    ("spec", "kept"),
+    [
+        # `%%{` with no word after it is text to Mermaid, not a directive.
+        ('flowchart TD\n  A["50%%{"] --> B\n  B --> C[Kept]', ('A["50%%{"]', "C[Kept]")),
+        # A `;` inside an asymmetric node's text is text.
+        ("flowchart TD\n  A>Note; class B] --> C", ("A>Note; class B]",)),
+        # Three colons in an edge's text, and in a member, are words.
+        ("flowchart TD\n  A -- ratio 1:::2 --> B", ("ratio 1:::2",)),
+        ("classDiagram\n  Animal : +ns:::Type value", ("+ns:::Type value",)),
+        # The front matter is never read for statements or shorthands, and its title is kept as
+        # written, a folded one over several lines included.
+        ("---\ntitle: Ratio 1:::2\n---\nflowchart TD\n  A --> B", ("title: Ratio 1:::2",)),
+        (
+            "---\ntitle: >\n  Folded title\n  over two lines\nconfig:\n  theme: dark\n---\n"
+            "flowchart TD\n  A --> B",
+            ("title: >\n  Folded title\n  over two lines\n---",),
+        ),
+        # A longer open link is an arrow, not the start of an edge's text.
+        ("flowchart TD\n  A ---- B; style B fill:#f00", ("A ---- B;",)),
+    ],
+)
+def test_drawable_keeps_what_mermaid_reads_as_content(spec: str, kept: tuple[str, ...]) -> None:
+    drawn = diagrams.drawable(_mermaid(spec))
+
+    for content in kept:
+        assert content in drawn, (content, drawn)
+    assert "style" not in drawn.split("---")[-1] and "config" not in drawn
+
+
+@pytest.mark.parametrize(
+    ("spec", "removed"),
+    [
+        ('classDiagram\n  Pipe --> Fitting : 5" bore\n  style Pipe fill:#f00', "style Pipe"),
+        ('---\ntitle: The 12" ruler\n---\nflowchart TD\n  A --> B\n  style A fill:#f00', "style A"),
+        ("classDiagram\n  class Car {\n    +drive() }\n  style Car fill:#f00", "style Car"),
+        (
+            "erDiagram\n  CUSTOMER {\n    string name }\n  style CUSTOMER fill:#f00",
+            "style CUSTOMER",
+        ),
+        ("flowchart TD\n  A -- go --> B:::hot\n  classDef hot fill:#f00", ":::hot"),
+        ("classDiagram\n  class Square~Shape~:::hot\n  classDef hot fill:#f00", ":::hot"),
+    ],
+)
+def test_drawable_finds_every_statement_after_what_once_hid_it(spec: str, removed: str) -> None:
+    """A stray quote outside a flowchart, a body closed on its last member, a shorthand after an
+    edge's text or a generic: none of them hides a statement from `drawable` any more."""
+    assert removed not in diagrams.drawable(_mermaid(spec))
+
+
+# ------------------------------------------------------ the renderer under strain ---
+
+
+async def test_a_browser_that_never_answers_costs_one_timeout_then_answers_at_once() -> None:
+    """A browser that accepts the connection and never completes it — down, or at its client
+    limit. The first request waits out the timeout; it starts the back-off, so the requests
+    queued behind it and every one after answer at once, with a wait to tell the client."""
+    accepted: list[asyncio.StreamWriter] = []
+
+    async def hold(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        accepted.append(writer)
+
+    server = await asyncio.start_server(hold, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    renderer = diagrams.PictureRenderer(
+        browser_url=f"ws://127.0.0.1:{port}/{secrets.token_urlsafe(16)}", timeout_seconds=1.0
+    )
+    loop = asyncio.get_running_loop()
+    try:
+        started = loop.time()
+        answers = await asyncio.gather(
+            *(renderer.pictures(_mermaid(f"flowchart TD\n  A --> N{i}")) for i in range(6))
+        )
+        spent = loop.time() - started
+        retry = renderer.retry_after()
+        again = loop.time()
+        assert await renderer.pictures(_mermaid("flowchart TD\n  B --> C")) is None
+        assert loop.time() - again < 0.2
+    finally:
+        await renderer.close()
+        for writer in accepted:
+            writer.close()
+        server.close()
+        await server.wait_closed()
+
+    assert answers == [None] * 6
+    assert spent < 3.0, "the queue did not wait out a timeout per request"
+    assert retry is not None and 0 < retry <= diagrams._RECONNECT_SECONDS
+
+
+async def test_mermaids_own_limits_are_too_large_not_malformed(browser_endpoint: str) -> None:
+    """Five hundred and one edges, inside Eulen's length bound, past Mermaid's `maxEdges`."""
+    edges = "\n".join(f"  A{i} --> A{i + 1}" for i in range(501))
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    try:
+        with pytest.raises(diagrams.DiagramValidationError) as refused:
+            await renderer.pictures(_mermaid(f"flowchart TD\n{edges}"))
+    finally:
+        await renderer.close()
+
+    assert refused.value.reason is diagrams.DiagramInvalidReason.TOO_LARGE
+
+
+async def test_a_picture_too_large_to_draw_is_refused_and_remembered(
+    browser_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(diagrams, "MAX_PICTURE_SIDE", 100)
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    admitted: list[None] = []
+
+    async def admit() -> None:
+        admitted.append(None)
+
+    try:
+        for _ in range(2):
+            with pytest.raises(diagrams.DiagramValidationError) as refused:
+                await renderer.pictures(_mermaid("flowchart LR\n  A[One] --> B[Two]"), admit=admit)
+            assert refused.value.reason is diagrams.DiagramInvalidReason.TOO_LARGE
+    finally:
+        await renderer.close()
+
+    assert len(admitted) == 1
+
+
+async def test_the_same_diagram_asked_for_at_once_is_drawn_once(browser_endpoint: str) -> None:
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    admitted: list[None] = []
+
+    async def admit() -> None:
+        admitted.append(None)
+
+    spec = _mermaid("flowchart TD\n  A --> B")
+    try:
+        first, second, third = await asyncio.gather(
+            *(renderer.pictures(spec, admit=admit) for _ in range(3))
+        )
+    finally:
+        await renderer.close()
+
+    assert first is not None and first is second is third
+    assert len(admitted) == 1
+
+
+async def test_the_renderer_reconnects_and_replaces_a_dead_driver(
+    browser_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dropped connection is made again on the next request; a driver that died is replaced
+    once the back-off has passed, rather than failing every request until the process restarts.
+    Pages are replaced after `_PAGE_DRAWS` drawings along the way."""
+    monkeypatch.setattr(diagrams, "_RECONNECT_SECONDS", 0.2)
+    monkeypatch.setattr(diagrams, "_PAGE_DRAWS", 1)
+    renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+    try:
+        assert await renderer.pictures(_mermaid("flowchart TD\n  A --> B")) is not None
+        assert renderer._idle == [], "a page that reached its drawings is retired"
+        assert renderer._browser is not None
+        await renderer._browser.close()
+        assert await renderer.pictures(_mermaid("flowchart TD\n  B --> C")) is not None
+
+        assert renderer._driver is not None
+        await renderer._driver.stop()
+        assert await renderer.pictures(_mermaid("flowchart TD\n  C --> D")) is None
+        await asyncio.sleep(0.3)
+        assert await renderer.pictures(_mermaid("flowchart TD\n  D --> E")) is not None
+    finally:
+        await renderer.close()
+
+
+async def test_a_page_opens_no_websocket(browser_endpoint: str) -> None:
+    """The page's WebSockets are refused too: even script running on the page — which nothing a
+    specification can write gets to do — could not reach a host through one. Checked against a
+    listener the browser can reach where it runs on this machine; in CI's container the address
+    is the container's own, and the page's own view (the socket never opens to a server) is what
+    is checked there."""
+    from playwright.async_api import async_playwright
+
+    connected: list[bytes] = []
+
+    async def listen(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connected.append(await reader.read(64))
+        writer.close()
+
+    server = await asyncio.start_server(listen, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        async with async_playwright() as driver:
+            browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
+            try:
+                page = await diagrams._open_page(browser, 30.0)
+                received = await page.evaluate(
+                    """url => new Promise(done => {
+                      const socket = new WebSocket(url);
+                      socket.onmessage = () => done('message');
+                      socket.onclose = () => done('closed');
+                      socket.onerror = () => done('error');
+                      setTimeout(() => done('timeout'), 3000);
+                    })""",
+                    f"ws://127.0.0.1:{port}/socket",
+                )
+            finally:
+                await browser.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert received in ("closed", "error")
+    assert connected == []

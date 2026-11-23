@@ -88,16 +88,16 @@ def test_the_roles_report_exactly_the_extensions_the_manifests_declare(
     reported: list[dict[str, bool]],
 ) -> None:
     """Both roles, every queue served: each reports what it built, and together they report every
-    declared extension and nothing else. The API offers the reference managers; only a worker
-    draws diagrams; both read documents, retrieve and send mail."""
+    declared extension and nothing else. The API offers the reference managers and draws the
+    diagram pictures a client shows; a worker draws an export's diagrams; both read documents,
+    retrieve and send mail."""
     _start_api(load_settings(Environment.LOCAL).model_copy(update={"redis_url": None}))
     _start_worker()
     api, worker = reported
 
     assert set(api) | set(worker) == set(DECLARED)
-    assert {"reference.zotero", "reference.mendeley", "ocr", "mail"} <= set(api)
+    assert {"reference.zotero", "reference.mendeley", "ocr", "mail", "diagrams"} <= set(api)
     assert {"diagrams", "ocr", "mail", "academic.openalex"} <= set(worker)
-    assert "diagrams" not in api
 
 
 def test_hosted_ocr_is_the_one_extension_production_refuses_to_run_without() -> None:

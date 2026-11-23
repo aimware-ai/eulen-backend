@@ -36,12 +36,20 @@ class _Drawing(PictureRenderer):
     """A renderer that draws without a browser: each call is recorded, `admit` is awaited as the
     real one awaits it before a drawing, and the answer is `outcome`."""
 
-    __slots__ = ("asked", "outcome")
+    __slots__ = ("asked", "outcome", "wait")
 
-    def __init__(self, outcome: DiagramPictures | diagrams.DiagramInvalidReason | None) -> None:
+    def __init__(
+        self,
+        outcome: DiagramPictures | diagrams.DiagramInvalidReason | None,
+        wait: float | None = None,
+    ) -> None:
         super().__init__(browser_url=None, timeout_seconds=1.0)
         self.asked: list[MermaidSpec | ChartSpec] = []
         self.outcome = outcome
+        self.wait = wait
+
+    def retry_after(self) -> float | None:
+        return self.wait
 
     async def pictures(
         self,
@@ -65,7 +73,7 @@ def _install(app: FastAPI, renderer: _Drawing) -> _Drawing:
 
 
 def _drawn() -> DiagramPictures:
-    return DiagramPictures(light=LIGHT, dark=DARK, width=320.0, height=180.5, scale=2)
+    return DiagramPictures(light=LIGHT, dark=DARK, width=320.0, height=180.5)
 
 
 async def _signed_in(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> None:
@@ -121,6 +129,7 @@ async def test_a_valid_chart_is_answered_with_its_two_pictures(
             "light": "data:image/png;base64," + base64.b64encode(LIGHT).decode(),
             "dark": "data:image/png;base64," + base64.b64encode(DARK).decode(),
         },
+        "retry_after_seconds": None,
     }
     assert renderer.asked == [diagrams.validate_chart(chart)]
 
@@ -171,6 +180,7 @@ async def test_an_invalid_specification_is_an_answer_with_its_reason_and_never_d
         "status": "invalid",
         "reason": "disallowed_construct",
         "pictures": None,
+        "retry_after_seconds": None,
     }
     assert renderer.asked == []
 
@@ -184,31 +194,48 @@ async def test_a_verdict_reached_while_drawing_is_an_invalid_answer(
 
     response = await _preview(api, "mermaid", "flowchart TD\n  A -->")
 
-    assert response.json() == {"status": "invalid", "reason": "malformed", "pictures": None}
+    assert response.json() == {
+        "status": "invalid",
+        "reason": "malformed",
+        "pictures": None,
+        "retry_after_seconds": None,
+    }
 
 
-async def test_a_diagram_that_cannot_be_drawn_now_is_valid_without_pictures(
+async def test_a_diagram_that_cannot_be_drawn_now_is_valid_and_says_when_to_ask_again(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
+    """A client shows the source meanwhile; the wait is whole seconds, rounded up, never 0."""
     await _signed_in(api, identity)
-    _install(api_app, _Drawing(None))
+    _install(api_app, _Drawing(None, wait=4.2))
 
     response = await _preview(api, "mermaid", "flowchart TD\n  A --> B")
 
     assert response.status_code == status.HTTP_200_OK
-    assert response.json() == {"status": "valid", "reason": None, "pictures": None}
+    assert response.json() == {
+        "status": "valid",
+        "reason": None,
+        "pictures": None,
+        "retry_after_seconds": 5,
+    }
 
 
 async def test_the_configured_renderer_draws_nothing_without_a_browser(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:
     """The lifespan's own renderer, with no browser configured (a development machine): the
-    answer is valid, with no pictures, and nothing fails."""
+    answer is valid, with no pictures and no wait — asking again will not draw one — and nothing
+    fails."""
     await _signed_in(api, identity)
 
     response = await _preview(api, "mermaid", "flowchart TD\n  A --> B")
 
-    assert response.json() == {"status": "valid", "reason": None, "pictures": None}
+    assert response.json() == {
+        "status": "valid",
+        "reason": None,
+        "pictures": None,
+        "retry_after_seconds": None,
+    }
 
 
 async def test_drawing_counts_against_the_accounts_hourly_limit(

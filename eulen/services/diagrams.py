@@ -126,7 +126,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from eulen.services.xml_text import xml_safe
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, Page, Playwright, Route
+    from playwright.async_api import Browser, Page, Playwright, Route, WebSocketRoute
 
 logger = logging.getLogger(__name__)
 
@@ -288,33 +288,57 @@ def validate_mermaid(spec: str, *, max_characters: int) -> MermaidSpec:
 _FRONT_MATTER: Final = re.compile(r"\A---[ \t]*\n(?P<body>.*?)\n---[ \t]*(?:\n|\Z)", re.S)
 """Mermaid's front matter, opening the specification: a `---` line, YAML that may carry a
 `title` and a `config` with a theme, its variables and its stylesheet, and a closing `---`
-line. Matched on text whose line endings are already `\\n` (`_lines`)."""
+line. Matched on text whose line endings are already `\n` (`_lines`)."""
 
-_FRONT_MATTER_TITLE: Final = re.compile(r"^title:[ \t]*(?P<value>[^|>\s].*?)[ \t]*$", re.M)
-"""A front matter's top-level `title` on one line — the one key in it that is content."""
+_TOP_LEVEL_KEY: Final = re.compile(r"""^(?P<key>"[^"]*"|'[^']*'|[^\s#"'][^:]*):""")
+"""A line that opens one of the front matter's top-level keys: at the first column, a key and a
+colon."""
 
-_CONFIGURATION_DIRECTIVE: Final = re.compile(r"%%\{.*?(?:\}%%|\Z)", re.S)
-"""A `%%{ ... }%%` directive: `init`, its alias `initialize`, `wrap` and any other. Mermaid reads
-one from `%%{` to the next `}%%` across lines, or to the end of the text where nothing closes
-it, and applies it wherever it stands, so this removes exactly that span."""
+_CONFIGURATION_DIRECTIVE: Final = re.compile(r"%%\{\s*\w.*?(?:\}%%|\Z)", re.S)
+"""A `%%{ ... }%%` directive: `init`, its alias `initialize`, `wrap` and any other. As Mermaid
+reads one: `%%{` and a word, then everything to the next `}%%` across lines, or to the end of the
+text where nothing closes it, applied wherever it stands. `%%{` with no word after it is text
+(`A["50%%{"]`), and stays."""
 
 
 def _lines(text: str) -> str:
-    """`text` with every line ending `\\n`, as Mermaid reads it."""
+    """`text` with every line ending `\n`, as Mermaid reads it."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _without_configuration(text: str) -> str:
-    """`text` without its front matter's `config` or any `%%{ ... }%%` directive: what Mermaid
-    draws, configured by Eulen alone. The front matter keeps only its `title`, which is
-    content (a heading drawn over the diagram); everything else in it is configuration."""
-    text = _lines(text)
+def _front_matter_title(body: str) -> str | None:
+    """The front matter's `title`, exactly as written — its key's line and every line that
+    continues it (indented, or blank), so a folded or quoted title over several lines is kept
+    whole — and nothing else: every other top-level key is configuration."""
+    kept: list[str] = []
+    keeping = False
+    for line in body.split("\n"):
+        key = _TOP_LEVEL_KEY.match(line)
+        if key is not None:
+            keeping = key["key"].strip("\"'") == "title"
+        elif line[:1] not in ("", " ", "\t"):
+            keeping = False
+        if keeping:
+            kept.append(line)
+    return "\n".join(kept) if kept else None
+
+
+def _split_front_matter(text: str) -> tuple[str, str]:
+    """`text`'s front matter reduced to its title, and the diagram after it. Mermaid reads the
+    front matter before anything else, so a directive inside it is not a directive."""
     matched = _FRONT_MATTER.match(text)
-    if matched is not None:
-        title = _FRONT_MATTER_TITLE.search(matched["body"])
-        kept = f"---\ntitle: {title['value']}\n---\n" if title is not None else ""
-        text = kept + text[matched.end() :]
-    return _CONFIGURATION_DIRECTIVE.sub("", text)
+    if matched is None:
+        return "", text
+    title = _front_matter_title(matched["body"])
+    return (f"---\n{title}\n---\n" if title is not None else ""), text[matched.end() :]
+
+
+def _without_configuration(text: str) -> tuple[str, str]:
+    """`text` as Mermaid is to read it, configured by Eulen alone: its front matter keeping only
+    its `title`, which is content (a heading drawn over the diagram), and the diagram after it
+    with every `%%{ ... }%%` directive left out."""
+    front, diagram = _split_front_matter(_lines(text))
+    return front, _CONFIGURATION_DIRECTIVE.sub("", diagram)
 
 
 def _kind(text: str) -> str:
@@ -326,11 +350,11 @@ def _kind(text: str) -> str:
     (measured 2026-10-23). The whole first word, not a prefix of it: `startswith` accepted
     `graphviz` because it begins with `graph`, letting a diagram through that Mermaid cannot
     parse."""
-    body = _FRONT_MATTER.sub("", _without_configuration(text), count=1)
+    _, diagram = _without_configuration(text)
     opening = next(
         (
             candidate
-            for line in body.split("\n")
+            for line in diagram.split("\n")
             if (candidate := line.strip()) and not candidate.startswith("%%")
         ),
         "",
@@ -1254,19 +1278,22 @@ does not match."""
 _MERMAID_FONT_FAMILY: Final = '"Noto Sans", "Noto Naskh Arabic", sans-serif'
 
 _LABEL_MARKUP_COLORS: Final = (
-    ".nodeLabel p *,.edgeLabel p *{color:inherit!important;background:none!important;"
+    "span.nodeLabel *,span.edgeLabel *{color:inherit!important;background:none!important;"
     "border-color:currentColor!important;outline-color:currentColor!important;"
     "text-decoration-color:currentColor!important;-webkit-text-fill-color:currentColor!important;"
-    "box-shadow:none!important;text-shadow:none!important;appearance:none!important}"
+    "-webkit-text-stroke-color:currentColor!important;fill:currentColor!important;"
+    "box-shadow:none!important;text-shadow:none!important;filter:none!important;"
+    "appearance:none!important}"
 )
 """What markup inside a label is drawn in: the label's own color, on no ground of its own.
 
 Mermaid keeps a label's markup (a `<span style="color:…">`, a `<font color>`, a `<mark>`, a
-link) and the browser paints each its own way, measured 2026-11-23 in a flowchart's nodes and
-edges and an entity-relationship diagram's relationships. Every element a specification writes
-sits inside the paragraph Mermaid wraps a label in (`.nodeLabel p`, `.edgeLabel p`), so this
-reaches the specification's markup and none of Mermaid's own, and `!important` outranks both a
-browser default and a style written inline."""
+link, a table, a heading) and the browser paints each its own way, measured 2026-11-23 in a
+flowchart's nodes and edges and an entity-relationship diagram's relationships. Everything a
+specification writes in a label sits inside the span Mermaid sets the label in (`span.nodeLabel`,
+`span.edgeLabel`), whose own ground, and the label's frame around it, stay Mermaid's: the
+ground behind an edge label is the span's, so the paragraph inside it can lose its own.
+`!important` outranks both a browser default and a style written inline."""
 
 
 def _mermaid_initialize(scheme: ColorScheme) -> dict[str, object]:
@@ -1418,6 +1445,15 @@ _BODY_KINDS: Final = frozenset({"classDiagram", "erDiagram"})
 """The kinds whose classes and entities have a body over several lines (`Car {` … `}`), whose
 lines are members and attributes: a member named `style` is content, never a statement."""
 
+_EDGE_TEXT_OPENINGS: Final = ("--", "==", "-.")
+"""What opens a flowchart edge's text (`A -- text --> B`, `A == text ==> B`, `A -. text .-> B`)
+when what follows is not more of an arrow (`_ARROW_CONTINUATIONS`)."""
+
+_ARROW_CONTINUATIONS: Final = frozenset("->=.ox|&")
+
+_EDGE_TEXT_CLOSINGS: Final = ("-->", "---", "--x", "--o", "==>", "===", "==x", "==o", ".->", ".-")
+"""What closes a flowchart edge's text: the rest of its arrow."""
+
 
 def drawable(spec: MermaidSpec) -> str:
     """The text Mermaid is handed for `spec`: everything the student or the model wrote, without
@@ -1425,44 +1461,48 @@ def drawable(spec: MermaidSpec) -> str:
 
     Left out: `style`, `classDef`, `linkStyle` and `cssClass` statements, the `class` statements
     and `:::` shorthands that apply a `classDef` (`_STYLE_STATEMENTS`), every `%%{ ... }%%`
-    directive, a front matter's `config`, and comments, which Mermaid ignores anyway. Every node,
-    edge, label, title and member is kept, so the diagram is drawn with the content and structure
-    it was written with, in Eulen's palette. **Only at render time**: the stored specification is
-    never changed, and validation is unaffected, so a document holding these statements saves.
+    directive, every front matter key but its `title`, and comments, which Mermaid ignores
+    anyway. Every node, edge, label, title and member is kept, so the diagram is drawn with the
+    content and structure it was written with, in Eulen's palette. **Only at render time**: the
+    stored specification is never changed, and validation is unaffected, so a document holding
+    these statements saves.
 
     A statement is found as Mermaid's grammar finds one: at the start of a line or, in a
-    flowchart, after a `;`, outside quoted text, a bracketed label, an edge label between `|`s
-    and a class or entity body.
+    flowchart, after a `;`; outside quoted text, a bracketed label, an edge's text, and a class
+    or entity body. A shorthand is a `:::name` straight after a node, class or entity — never one
+    inside a label, an edge's text or a member. The front matter is never read for either.
     """
-    text = _without_configuration(spec.text)
-    kind = _kind(text)
+    front, diagram = _without_configuration(spec.text)
+    kind = _kind(diagram)
     statements = _STYLE_STATEMENTS.get(kind, frozenset())
     flowchart = kind in ("flowchart", "graph")
     shorthand = kind in _SHORTHAND_KINDS
     kept: list[str] = []
     quoted = False
     body = False
-    for line in text.split("\n"):
+    for line in diagram.split("\n"):
         stripped = line.strip()
         if body:
             kept.append(line)
-            body = stripped != "}"
+            # Mermaid closes a body on a `}` of its own or at the end of its last member.
+            body = not stripped.endswith("}")
             continue
         if not quoted and stripped.startswith("%%"):
             continue
-        opened_quoted = quoted
+        # Only a flowchart has a string that runs over several lines (a Markdown label); in
+        # every other kind a stray quote is a character, and must not hide the lines after it.
+        opened_quoted = quoted if flowchart else False
         line, quoted = _without_styling(
-            line, quoted, statements, flowchart=flowchart, shorthand=shorthand
+            line, opened_quoted, statements, flowchart=flowchart, shorthand=shorthand
         )
         kept.append(line)
         body = (
             kind in _BODY_KINDS
-            and not opened_quoted
             and not quoted
             and stripped.endswith("{")
             and stripped.split(maxsplit=1)[0] != "namespace"
         )
-    return "\n".join(kept)
+    return front + "\n".join(kept)
 
 
 def _without_styling(
@@ -1478,27 +1518,60 @@ def _without_styling(
     starts = not quoted
     depth = 0
     piped = False
+    edge_text = False
+    labelled = False
     index = 0
     while index < len(line):
         char = line[index]
+        before = line[index - 1] if index else " "
         if char == '"':
             quoted = not quoted
-        elif not quoted and flowchart and char == "|":
+        elif quoted:
+            pass
+        elif flowchart and char == "|":
             piped = not piped
-        elif not quoted and not piped:
-            if char in opening:
-                depth += 1
-            elif char in closing:
-                depth = max(0, depth - 1)
-            elif depth == 0 and flowchart and char == ";":
-                current.append(char)
-                segments.append(("".join(current), starts))
-                current, starts = [], True
-                index += 1
+        elif piped:
+            pass
+        elif edge_text:
+            closing_run = next(
+                (run for run in _EDGE_TEXT_CLOSINGS if line.startswith(run, index)), None
+            )
+            if closing_run is not None:
+                edge_text = False
+                current.append(closing_run)
+                index += len(closing_run)
                 continue
-            elif depth == 0 and shorthand and (applied := _CLASS_SHORTHAND.match(line, index)):
-                index = applied.end()
-                continue
+        elif char in opening or (flowchart and char == ">" and (before.isalnum() or before == "_")):
+            # `A>text]` is a flowchart's asymmetric node; an arrow's `>` follows `-`, `=` or `.`.
+            depth += 1
+        elif char in closing:
+            depth = max(0, depth - 1)
+        elif depth:
+            pass
+        elif flowchart and before not in "-=." and line.startswith(_EDGE_TEXT_OPENINGS, index):
+            following = line[index + 2 : index + 3]
+            edge_text = following not in _ARROW_CONTINUATIONS and following != ""
+            current.append(line[index : index + 2])
+            index += 2
+            continue
+        elif flowchart and char == ";":
+            current.append(char)
+            segments.append(("".join(current), starts))
+            current, starts = [], True
+            index += 1
+            continue
+        elif (
+            shorthand
+            and not labelled
+            and (before.isalnum() or before in "_])}~")
+            and (applied := _CLASS_SHORTHAND.match(line, index))
+        ):
+            index = applied.end()
+            continue
+        elif not flowchart and char == ":" and not line.startswith(":::", index):
+            # A class diagram's member or label, or a relationship's label, runs to the end of
+            # the line: words, where three colons are words too.
+            labelled = True
         current.append(char)
         index += 1
     segments.append(("".join(current), starts))
@@ -1529,7 +1602,9 @@ _DRAW: Final = """async ([id, text, config]) => {
   try {
     ({ svg } = await mermaid.render(id, text));
   } catch (error) {
-    return null;
+    return /limit exceeded|maximum text size/i.test(String(error && error.message))
+      ? 'too_large'
+      : 'malformed';
   }
   host.innerHTML = svg;
   const drawn = host.querySelector('svg');
@@ -1539,9 +1614,11 @@ _DRAW: Final = """async ([id, text, config]) => {
   drawn.style.maxWidth = 'none';
   return [box.width, box.height];
 }"""
-"""Draw one specification into `#diagram` at its natural size, returning that size — or `null`
-where Mermaid refuses it, which is a verdict on the specification rather than a failure of the
-browser.
+"""Draw one specification into `#diagram` at its natural size, returning that size — or, where
+Mermaid refuses it, why: `too_large` for one of Mermaid's own limits (`maxEdges`, `maxTextSize`),
+`malformed` for anything else its parser refuses. Either is a verdict on the specification rather
+than a failure of the browser, and Mermaid's message is never returned: it quotes the
+specification.
 
 The host is emptied first, so whatever is captured after a draw is that draw's and never the
 previous one's. Mermaid sizes its SVG to its container (`width="100%"`), which would shrink a
@@ -1559,15 +1636,19 @@ async def _refuse(route: Route) -> None:
     await route.abort()
 
 
+async def _refuse_socket(socket: WebSocketRoute) -> None:
+    await socket.close()
+
+
 async def _open_page(browser: Browser, timeout_seconds: float) -> Page:
     """A page in a context of its own, ready to draw: Mermaid loaded, the network refused.
 
     Light, without more contrast and without forced colors, stated rather than left to the
     browser: every color a picture carries is one this module chose (`MERMAID_CONFIGS`,
     `CHART_COLORS`), whatever the machine rendering it prefers. **Every request the page would
-    make is refused**: the page needs none, since it is set as content and Mermaid is handed as
-    a script, while a label may name an image, and a browser on Eulen's private network must
-    never fetch an address a specification chose."""
+    make is refused**, WebSockets included: the page needs none, since it is set as content and
+    Mermaid is handed as a script, while a label may name an image, and a browser on Eulen's
+    private network must never fetch an address a specification chose."""
     timeout_ms = timeout_seconds * 1000
     context = await browser.new_context(
         device_scale_factor=RASTER_SCALE,
@@ -1577,6 +1658,7 @@ async def _open_page(browser: Browser, timeout_seconds: float) -> Page:
     )
     try:
         await context.route("**/*", _refuse)
+        await context.route_web_socket("**/*", _refuse_socket)
         page = await context.new_page()
         page.set_default_timeout(timeout_ms)
         await page.set_content(_MERMAID_PAGE)
@@ -1590,12 +1672,17 @@ async def _open_page(browser: Browser, timeout_seconds: float) -> Page:
 
 async def _draw_mermaid(
     page: Page, name: str, text: str, scheme: ColorScheme
-) -> tuple[float, float] | None:
-    """Draw Mermaid `text` on `page` in `scheme`, returning its layout size, or `None` where
-    Mermaid refused it."""
+) -> tuple[float, float]:
+    """Draw Mermaid `text` on `page` in `scheme`, returning its layout size. Raises
+    `DiagramValidationError` where Mermaid refused it."""
     size = await page.evaluate(_DRAW, [name, text, MERMAID_CONFIGS[scheme]])
-    if size is None:
-        return None
+    if isinstance(size, str):
+        reason = (
+            DiagramInvalidReason.TOO_LARGE
+            if size == "too_large"
+            else DiagramInvalidReason.MALFORMED
+        )
+        raise DiagramValidationError(reason, "Mermaid refused the specification")
     width, height = size
     return float(width), float(height)
 
@@ -1709,11 +1796,12 @@ async def _export_picture(page: Page, index: int, spec: MermaidSpec) -> Rendered
 
     Logged without the specification: it is a student's content (§25.1).
     """
-    size = await _draw_mermaid(page, f"diagram-{index}", drawable(spec), "light")
-    if size is None:
+    try:
+        size = await _draw_mermaid(page, f"diagram-{index}", drawable(spec), "light")
+    except DiagramValidationError as refused:
         logger.warning(
             "A Mermaid diagram could not be rendered; it embeds as source",
-            extra={"diagram_index": index},
+            extra={"diagram_index": index, "diagram_reason": refused.reason.value},
         )
         return None
     png = await _capture(page, device=True)
@@ -1735,32 +1823,43 @@ at once. Two, so one slow diagram never holds up every other; each costs one ren
 in the diagram browser, and a browser's connection limit is shared with the export workers
 (`DIAGRAM_BROWSER_MAX_CLIENTS`)."""
 
+_PAGE_DRAWS: Final = 200
+"""How many diagrams a kept page draws before it is closed and a fresh one opened: whatever a
+long-lived page accumulates — Mermaid's own state, anything a drawing left behind — is bounded,
+for the price of one Mermaid load every couple of hundred pictures."""
+
 _PICTURE_CACHE_BYTES: Final = 64 * 1024 * 1024
 """How many bytes of pictures a process keeps, most recently drawn first: the same diagram, shown
-again, is not drawn again. In memory and never in Redis, which holds queues and credit buckets
-under `noeviction` and must never fill with pictures (`OPERATIONS.md`)."""
+again, is not drawn again by this process. In memory and never in Redis, which holds queues and
+credit buckets under `noeviction` and must never fill with pictures (`OPERATIONS.md`)."""
 
 _REFUSED_ENTRY_BYTES: Final = 64
 """What a remembered refusal counts against `_PICTURE_CACHE_BYTES`: a reason, not a picture."""
 
 _RECONNECT_SECONDS: Final = 5.0
-"""How long a process waits, after failing to reach the diagram browser, before trying again.
-Meanwhile every request answers at once that no picture can be drawn, rather than each waiting
-out its own connection timeout against a browser that is down."""
+"""How long a process waits, after failing to reach the diagram browser — refused, unanswered
+or timed out — before trying again. Meanwhile every request answers at once that no picture can
+be drawn, rather than each waiting out its own connection timeout against a browser that is
+down, and a client is told to ask again after the wait (`retry_after`)."""
+
+
+class _UnavailableError(Exception):
+    """No picture can be drawn now: the browser is down, busy past the timeout, or waiting out
+    `_RECONNECT_SECONDS`."""
 
 
 @dataclass(frozen=True, slots=True)
 class DiagramPictures:
     """One diagram as a client shows it: a PNG for each color scheme, at one layout size.
 
-    `width` and `height` are CSS pixels, what the diagram occupies; each PNG holds `scale` times
-    as many in each dimension. Both are drawn on a transparent ground."""
+    `width` and `height` are CSS pixels, what the diagram occupies; each PNG holds `RASTER_SCALE`
+    times as many in each dimension, or as many where that would be too large
+    (`_picture_scale`). Both are drawn on a transparent ground."""
 
     light: bytes
     dark: bytes
     width: float
     height: float
-    scale: int
 
     @property
     def size(self) -> int:
@@ -1780,6 +1879,11 @@ def _picture_scale(width: float, height: float) -> int:
     )
 
 
+def _entry_size(outcome: DiagramPictures | DiagramInvalidReason) -> int:
+    """What a remembered outcome counts against `_PICTURE_CACHE_BYTES`."""
+    return outcome.size if isinstance(outcome, DiagramPictures) else _REFUSED_ENTRY_BYTES
+
+
 def _picture_key(spec: MermaidSpec | ChartSpec) -> bytes:
     """What identifies a diagram's pictures: its format and its whole validated specification."""
     if isinstance(spec, ChartSpec):
@@ -1787,6 +1891,18 @@ def _picture_key(spec: MermaidSpec | ChartSpec) -> bytes:
     else:
         payload = "mermaid\0" + spec.text
     return hashlib.sha256(payload.encode("utf-8")).digest()
+
+
+_Outcome = DiagramPictures | DiagramInvalidReason | None
+"""What one drawing ends in: its pictures, a refusal, or no picture now."""
+
+
+@dataclass(slots=True)
+class _KeptPage:
+    """A page ready to draw on, and how many diagrams it has drawn."""
+
+    page: Page
+    draws: int = 0
 
 
 class PictureRenderer:
@@ -1798,14 +1914,23 @@ class PictureRenderer:
     asked for while a student waits, so it cannot pay for a browser launch and a Mermaid load
     each time (about 1.3 s, `MermaidRenderer.render`) on top of the drawing itself (about 0.1 to
     0.25 s a scheme, measured 2026-11-23). A page is reused only after a draw that finished: the
-    host is emptied before every draw, and a page whose draw failed or outlasted its timeout is
-    closed with its context rather than trusted again. The connection is re-made when it drops.
+    host is emptied before every draw, a page whose draw failed, outlasted its timeout or was
+    cancelled is closed with its context rather than trusted again, and every page is replaced
+    after `_PAGE_DRAWS` drawings. The connection is re-made when it drops, and the Playwright
+    driver too if it died.
+
+    **Bounded waits.** Waiting for a free page, connecting and opening a page, and each step of a
+    drawing are each bounded by the timeout; a connection that fails in any way — refused,
+    unanswered, timed out — starts `_RECONNECT_SECONDS` of answering at once.
+
+    **Drawn once.** Two requests for the same diagram while it is being drawn share the one
+    drawing. Both outcomes of a drawing are remembered (`_PICTURE_CACHE_BYTES`), so neither is
+    drawn again by this process.
 
     **Never a client's failure.** `pictures` returns `None` where no picture can be drawn now —
-    no browser configured, the browser unreachable, a draw that timed out — and raises
+    no browser configured, the browser unreachable or busy, a draw that timed out — and raises
     `DiagramValidationError` only for a verdict on the specification itself: Mermaid refused it
-    (`malformed`) or it lays out larger than any picture (`too_large`). Both outcomes of a draw
-    are remembered (`_PICTURE_CACHE_BYTES`), so neither is drawn twice.
+    (`malformed`), or it is larger than any picture (`too_large`).
     """
 
     __slots__ = (
@@ -1813,6 +1938,7 @@ class PictureRenderer:
         "_browser_url",
         "_cache",
         "_cached_bytes",
+        "_drawing",
         "_driver",
         "_idle",
         "_lock",
@@ -1827,18 +1953,26 @@ class PictureRenderer:
         self._timeout_seconds = timeout_seconds
         self._lock = asyncio.Lock()
         self._pages = asyncio.Semaphore(PICTURE_PAGES)
-        self._idle: list[Page] = []
+        self._idle: list[_KeptPage] = []
         self._driver: Playwright | None = None
         self._browser: Browser | None = None
         self._retry_at = 0.0
         self._names = itertools.count()
         self._cache: OrderedDict[bytes, DiagramPictures | DiagramInvalidReason] = OrderedDict()
         self._cached_bytes = 0
+        self._drawing: dict[bytes, asyncio.Future[_Outcome]] = {}
 
     def extension_states(self) -> dict[str, bool]:
         """The diagram extension's state for a role's startup line, as `MermaidRenderer` reports
         it: whether there is a browser to draw in."""
         return {DIAGRAMS_EXTENSION: self._browser_url is not None}
+
+    def retry_after(self) -> float | None:
+        """After `pictures` returned `None`: how many seconds until asking again could draw, or
+        `None` where it never will (no browser is configured)."""
+        if self._browser_url is None:
+            return None
+        return max(self._retry_at - time.monotonic(), _RECONNECT_SECONDS)
 
     async def pictures(
         self,
@@ -1848,44 +1982,36 @@ class PictureRenderer:
     ) -> DiagramPictures | None:
         """`spec`'s pictures, or `None` where none can be drawn now.
 
-        `admit` is awaited before a drawing is actually made — not for a remembered one, and not
-        when no browser can be reached — so a caller can count only the work it causes against a
-        limit; whatever it raises propagates.
+        `admit` is awaited before a drawing is actually made — not for a remembered one, not for
+        one already being drawn, and not when no browser can be reached — so a caller can count
+        only the work it causes against a limit; whatever it raises propagates.
         """
         key = _picture_key(spec)
         remembered = self._cache.get(key)
         if remembered is not None:
             self._cache.move_to_end(key)
-            if isinstance(remembered, DiagramInvalidReason):
-                raise DiagramValidationError(remembered, "the diagram was refused when drawn")
-            return remembered
+            return _answer(remembered)
         if self._browser_url is None or time.monotonic() < self._retry_at:
             return None
+        drawing = self._drawing.get(key)
+        if drawing is not None:
+            return _answer(await asyncio.shield(drawing))
         if admit is not None:
             await admit()
-        diagram_format = "chart" if isinstance(spec, ChartSpec) else "mermaid"
-        started = time.perf_counter()
+        drawing = asyncio.get_running_loop().create_future()
+        self._drawing[key] = drawing
         try:
-            drawn = await self._render(self._browser_url, spec)
-        except DiagramValidationError as error:
-            self._remember(key, error.reason, _REFUSED_ENTRY_BYTES)
+            outcome = await self._outcome(self._browser_url, spec)
+        except BaseException:
+            drawing.set_result(None)
             raise
-        except Exception as error:
-            logger.warning(
-                "A diagram's pictures could not be drawn; the client shows its source",
-                extra={"diagram_format": diagram_format, "diagram_error": type(error).__name__},
-            )
-            return None
-        self._remember(key, drawn, drawn.size)
-        logger.info(
-            "Diagram pictures drawn",
-            extra={
-                "diagram_format": diagram_format,
-                "diagram_picture_bytes": drawn.size,
-                "diagram_render_seconds": round(time.perf_counter() - started, 3),
-            },
-        )
-        return drawn
+        else:
+            drawing.set_result(outcome)
+        finally:
+            del self._drawing[key]
+        if outcome is not None:
+            self._remember(key, outcome)
+        return _answer(outcome)
 
     async def close(self) -> None:
         """Close the connection and the Playwright driver; the process is shutting down."""
@@ -1900,52 +2026,135 @@ class PictureRenderer:
                 with contextlib.suppress(Exception):
                     await driver.stop()
 
-    def _remember(
-        self, key: bytes, outcome: DiagramPictures | DiagramInvalidReason, size: int
-    ) -> None:
+    async def _outcome(self, browser_url: str, spec: MermaidSpec | ChartSpec) -> _Outcome:
+        """One drawing's outcome, logged — the pictures, a refusal, or `None` where none could be
+        drawn now. Never logs the specification, a student's content (§25.1): Mermaid's own
+        messages, which quote it, never leave the page (`_DRAW`)."""
+        diagram_format = "chart" if isinstance(spec, ChartSpec) else "mermaid"
+        started = time.perf_counter()
+        try:
+            drawn = await self._render(browser_url, spec)
+        except DiagramValidationError as refused:
+            logger.info(
+                "A diagram was refused when drawn",
+                extra={"diagram_format": diagram_format, "diagram_reason": refused.reason.value},
+            )
+            return refused.reason
+        except _UnavailableError:
+            logger.info(
+                "No diagram pictures can be drawn now; the client shows its source",
+                extra={"diagram_format": diagram_format},
+            )
+            return None
+        except Exception:
+            logger.warning(
+                "A diagram's pictures could not be drawn; the client shows its source",
+                exc_info=True,
+                extra={"diagram_format": diagram_format},
+            )
+            return None
+        logger.info(
+            "Diagram pictures drawn",
+            extra={
+                "diagram_format": diagram_format,
+                "diagram_picture_bytes": drawn.size,
+                "diagram_render_seconds": round(time.perf_counter() - started, 3),
+            },
+        )
+        return drawn
+
+    def _remember(self, key: bytes, outcome: DiagramPictures | DiagramInvalidReason) -> None:
         """Keep `outcome`, forgetting the least recently shown pictures past the budget."""
+        size = _entry_size(outcome)
         if size > _PICTURE_CACHE_BYTES:
             return
+        replaced = self._cache.pop(key, None)
+        if replaced is not None:
+            self._cached_bytes -= _entry_size(replaced)
         self._cache[key] = outcome
         self._cached_bytes += size
         while self._cached_bytes > _PICTURE_CACHE_BYTES:
             _, forgotten = self._cache.popitem(last=False)
-            self._cached_bytes -= (
-                forgotten.size if isinstance(forgotten, DiagramPictures) else _REFUSED_ENTRY_BYTES
-            )
+            self._cached_bytes -= _entry_size(forgotten)
 
     async def _render(self, browser_url: str, spec: MermaidSpec | ChartSpec) -> DiagramPictures:
-        async with self._pages:
-            page = await asyncio.wait_for(
-                self._ready_page(browser_url), timeout=self._timeout_seconds
-            )
+        try:
+            await asyncio.wait_for(self._pages.acquire(), timeout=self._timeout_seconds)
+        except TimeoutError as error:
+            raise _UnavailableError("every page stayed busy past the timeout") from error
+        try:
             try:
-                drawn = await self._draw(page, spec)
+                kept = await asyncio.wait_for(
+                    self._ready_page(browser_url), timeout=self._timeout_seconds
+                )
+            except _UnavailableError:
+                raise
+            except Exception:
+                await self._reset()
+                raise
+            try:
+                drawn = await self._draw(kept.page, spec)
             except DiagramValidationError:
-                self._idle.append(page)
+                await self._keep(kept)
                 raise
-            except BaseException:
+            except BaseException as error:
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(page.context.close(), timeout=self._timeout_seconds)
+                    await asyncio.wait_for(kept.page.context.close(), timeout=self._timeout_seconds)
+                if isinstance(error, Exception) and not _timed_out(error):
+                    await self._reset()
                 raise
-            self._idle.append(page)
+            await self._keep(kept)
             return drawn
+        finally:
+            self._pages.release()
 
-    async def _ready_page(self, browser_url: str) -> Page:
+    async def _reset(self) -> None:
+        """Drop the connection and the driver after a failure that may have left either dead — a
+        browser whose driver died can still say it is connected — and wait `_RECONNECT_SECONDS`
+        before making both again. A drawing that merely took too long resets nothing: one heavy
+        diagram must not take every other student's pictures with it."""
+        async with self._lock:
+            self._retry_at = time.monotonic() + _RECONNECT_SECONDS
+            self._idle.clear()
+            browser, driver = self._browser, self._driver
+            self._browser = self._driver = None
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(browser.close(), timeout=self._timeout_seconds)
+        if driver is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(driver.stop(), timeout=self._timeout_seconds)
+
+    async def _keep(self, kept: _KeptPage) -> None:
+        """Put a page back to draw on again, or retire it after `_PAGE_DRAWS` drawings."""
+        kept.draws += 1
+        if kept.draws < _PAGE_DRAWS:
+            self._idle.append(kept)
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(kept.page.context.close(), timeout=self._timeout_seconds)
+
+    async def _ready_page(self, browser_url: str) -> _KeptPage:
         """An idle page of the live connection, or a new one."""
         browser = await self._connected(browser_url)
         while self._idle:
-            page = self._idle.pop()
-            if not page.is_closed():
-                return page
-        return await _open_page(browser, self._timeout_seconds)
+            kept = self._idle.pop()
+            if not kept.page.is_closed():
+                return kept
+        return _KeptPage(await _open_page(browser, self._timeout_seconds))
 
     async def _connected(self, browser_url: str) -> Browser:
-        """The live connection, made — or made again — if there is none."""
+        """The live connection, made — or made again, with a new driver if the last one died —
+        if there is none. Any failure, cancellation by the caller's timeout included, starts
+        `_RECONNECT_SECONDS` of answering at once."""
         async with self._lock:
             if self._browser is not None and self._browser.is_connected():
                 return self._browser
+            if time.monotonic() < self._retry_at:
+                raise _UnavailableError("waiting before reaching the diagram browser again")
             self._idle.clear()
+            self._browser = None
+            connected = False
             try:
                 if self._driver is None:
                     from playwright.async_api import async_playwright
@@ -1954,9 +2163,14 @@ class PictureRenderer:
                 self._browser = await self._driver.chromium.connect(
                     browser_url, timeout=self._timeout_seconds * 1000
                 )
-            except Exception:
-                self._retry_at = time.monotonic() + _RECONNECT_SECONDS
-                raise
+                connected = True
+            finally:
+                if not connected:
+                    self._retry_at = time.monotonic() + _RECONNECT_SECONDS
+                    driver, self._driver = self._driver, None
+                    if driver is not None:
+                        with contextlib.suppress(Exception):
+                            await driver.stop()
             return self._browser
 
     async def _draw(self, page: Page, spec: MermaidSpec | ChartSpec) -> DiagramPictures:
@@ -1981,10 +2195,6 @@ class PictureRenderer:
                 size = await asyncio.wait_for(
                     _draw_mermaid(page, name, text, scheme), timeout=timeout
                 )
-                if size is None:
-                    raise DiagramValidationError(
-                        DiagramInvalidReason.MALFORMED, "Mermaid could not draw the specification"
-                    )
                 if scheme == "light":
                     width, height = size
                     device = _picture_scale(width, height) == RASTER_SCALE
@@ -1992,12 +2202,23 @@ class PictureRenderer:
                     _capture(page, device=device), timeout=timeout
                 )
         return DiagramPictures(
-            light=captured["light"],
-            dark=captured["dark"],
-            width=width,
-            height=height,
-            scale=RASTER_SCALE if device else 1,
+            light=captured["light"], dark=captured["dark"], width=width, height=height
         )
+
+
+def _timed_out(error: Exception) -> bool:
+    """Whether a drawing failed by taking too long — the timeout this module set, or one of
+    Playwright's own — rather than because the browser broke."""
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    return isinstance(error, TimeoutError | PlaywrightTimeoutError)
+
+
+def _answer(outcome: _Outcome) -> DiagramPictures | None:
+    """A drawing's outcome as `pictures` answers it: the pictures, `None`, or the refusal raised."""
+    if isinstance(outcome, DiagramInvalidReason):
+        raise DiagramValidationError(outcome, "the diagram was refused when drawn")
+    return outcome
 
 
 __all__ = [

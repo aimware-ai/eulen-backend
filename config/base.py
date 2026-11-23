@@ -2089,9 +2089,10 @@ class AppSettings(BaseSettings):
 
     diagram_render_rate_limit_per_hour: int = Field(default=1_200, gt=0)
     """Diagrams one account may have drawn per hour (§16.4.1): a pair of pictures in the diagram
-    browser, for `POST /v1/diagrams/preview`. Only a drawing counts — a diagram drawn before is
-    answered from memory. Sized for the busiest honest use, Writer previewing a diagram while it
-    is edited: one drawing every three seconds for a whole hour."""
+    browser, for `POST /v1/diagrams/preview`. Only a drawing counts — a diagram the same server
+    process drew before is answered from its memory, and one being drawn is shared. Sized for the
+    busiest honest use, Writer previewing a diagram while it is edited: one drawing every three
+    seconds for a whole hour."""
 
     reference_import_rate_limit_per_hour: int = Field(default=30, gt=0)
     """Reference-manager syncs and file imports one account may start per hour (§16.1)."""
