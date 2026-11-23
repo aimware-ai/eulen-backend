@@ -1164,7 +1164,7 @@ requires-dist = [
     { name = "redis", specifier = ">=5.2" },
     { name = "rerankers", specifier = ">=0.10" },
     { name = "rispy", specifier = ">=0.9" },
-    { name = "sentry-sdk", extras = ["fastapi"], specifier = ">=2.19" },
+    { name = "sentry-sdk", extras = ["fastapi"], specifier = ">=2.19,<3" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "starlette", specifier = ">=1.6" },
     { name = "stripe", specifier = ">=11.4" },

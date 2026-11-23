@@ -13,7 +13,9 @@ dependencies = [
     "uvicorn[standard]>=0.34",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
-    "sentry-sdk[fastapi]>=2.19",
+    # Below 3: sentry-sdk 3.0.0 has no `sentry_sdk.scrubber`, which `eulen/observability/sentry.py`
+    # imports, and no `fastapi` extra; the wheel check in CI resolved it from this range and failed.
+    "sentry-sdk[fastapi]>=2.19,<3",
     # Data layer (§4, §27). `sqlalchemy[asyncio]` + `alembic` + `asyncpg` is §32.3's
     # decision. §27 also lists `pgvector`, which is not here yet: that package supplies
     # a SQLAlchemy column type, and no table maps an embedding column until Phase 9. The
