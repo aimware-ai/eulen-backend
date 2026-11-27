@@ -212,6 +212,8 @@ def test_live_configured_secret_is_scrubbed_from_free_text(redactor: Redactor) -
         ),
         ("stripe said sk_live_51H8xKzABCDEFGH is invalid", "sk_live_51H8xKzABCDEFGH"),
         ("signature whsec_9f8a7b6c5d4e3f2a mismatched", "whsec_9f8a7b6c5d4e3f2a"),
+        # A Standard Webhooks secret is base64, so `+`, `/` and `=` sit inside it.
+        ("hook secret v1,whsec_q+Zr/9Kp2LmN4xTy7UwB= refused", "Kp2LmN4xTy7UwB"),
         ("connect postgresql://eulen:hunter2hunter2@db.internal:5432/eulen", "hunter2hunter2"),
         ("connect rediss://default:AXbQm9ZkQ0NkYw@cache.internal:6379", "AXbQm9ZkQ0NkYw"),
     ],
