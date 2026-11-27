@@ -113,8 +113,7 @@ for _name in \
     GOTRUE_SITE_URL \
     GOTRUE_JWT_ISSUER \
     GOTRUE_JWT_AUD \
-    GOTRUE_SMTP_HOST \
-    GOTRUE_SMTP_ADMIN_EMAIL \
+    GOTRUE_HOOK_SEND_EMAIL_URI \
     AUTH_APPLE_TEAM_ID \
     AUTH_APPLE_KEY_ID; do
     require "$_name"
@@ -127,18 +126,34 @@ for _name in \
     require_secret "$_name" 16
 done
 
-# The mail provider's credentials are the deployment's to declare, and Resend's block in the template
-# sets both. The rule is that they arrive together, because a username with no password is a
-# configuration somebody half-finished — and it is a pair rule rather than a requirement because
-# GoTrue switches SMTP AUTH on the moment it sees a username, so a relay that wants none must be
-# able to say so by having neither. Requiring them would make every deployment invent credentials for
-# a relay that does not want any, which is how this was found: the deployment's own gate run failed
-# three checks with "Error sending confirmation email" because the driver supplied a username and a
-# throwaway password to a mail sink that needs neither.
-if [ -n "$(value_of GOTRUE_SMTP_USER)" ] || [ -n "$(value_of GOTRUE_SMTP_PASS)" ]; then
-    require GOTRUE_SMTP_USER
-    require_secret GOTRUE_SMTP_PASS 8
-fi
+# Account email is the backend's (§32.115, founder decision D20): GoTrue hands every message to the
+# send-email hook instead of its own mailer (`internal/api/mail.go:816-880`), and the backend renders
+# it in the student's language and sends it through the product's own mail provider. The hook is
+# required for the access-token hook's reason below, and a sharper one: with no SMTP host GoTrue's
+# own mailer is a no-op client (`internal/mailer/templatemailer/template.go:42-45`), so a deployment
+# with the hook switched off would accept every sign-up and send nobody a link.
+[ "$(value_of GOTRUE_HOOK_SEND_EMAIL_ENABLED)" = "true" ] ||
+    fatal "GOTRUE_HOOK_SEND_EMAIL_ENABLED must be true: the backend sends every account email"
+# `v1,whsec_` and at least 32 base64 characters, GoTrue's own floor (`configuration.go:35`); GoTrue
+# checks the whole format again at boot and refuses to start on a secret it cannot sign with.
+require_secret GOTRUE_HOOK_SEND_EMAIL_SECRETS 41
+case "$GOTRUE_HOOK_SEND_EMAIL_SECRETS" in
+    v1,whsec_*) : ;;
+    *) fatal "GOTRUE_HOOK_SEND_EMAIL_SECRETS must be v1,whsec_<base64>, as the backend holds it" ;;
+esac
+
+# Every SMTP setting but one configures a transport the hook replaces, and the credentials among them
+# would be the mail provider's key held by a service that never sends mail. They are refused rather
+# than ignored, so a deployment carried over from before the hook sheds them instead of keeping a
+# dead key. `GOTRUE_SMTP_MAX_FREQUENCY` is the exception and stays: despite its name it is the
+# per-address interval GoTrue checks before *every* account email, whatever carries it
+# (`mail.go:323-327, 402, 441-445, 487, 528`).
+for _name in $(env | sed -n 's/^\(GOTRUE_SMTP_[A-Z0-9_]*\)=.*/\1/p'); do
+    case "$_name" in
+        GOTRUE_SMTP_MAX_FREQUENCY) : ;;
+        *) fatal "$_name is set: account email goes through the backend's hook, so remove it" ;;
+    esac
+done
 
 # Turnstile's secret is required exactly when the check it belongs to is switched on. Requiring it
 # unconditionally would mean a deployment could not run with the captcha off, which is a legitimate

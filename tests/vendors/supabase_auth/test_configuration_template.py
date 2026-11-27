@@ -29,6 +29,7 @@ from typing import Final
 
 import httpx2
 
+from eulen.accounts.send_email_hook import HOOK_PATH
 from tools.identity_bakeoff import pki
 from tools.identity_bakeoff.candidates.base import Environment
 from tools.identity_bakeoff.candidates.supabase import SupabaseAuth
@@ -91,11 +92,31 @@ SUPPLIED_BY_THE_ENTRYPOINT: Final = {
     "GOTRUE_API_PORT": "exported from the platform's PORT, which is the port the proxy routes to",
 }
 
+# The harness measured GoTrue sending its own mail to a sink. Production hands every account message
+# to the backend's send-email hook instead (founder decision D20, architecture §32.115), so the
+# variables that configured GoTrue's own mailer have no place in the template — and the entrypoint
+# refuses every `GOTRUE_SMTP_*` but the frequency, which GoTrue still applies before each message.
+REPLACED_BY_THE_HOOK: Final = {
+    "GOTRUE_SMTP_HOST": (
+        "the harness's mail sink; production sends no mail from this service — the backend's hook "
+        "does, and the entrypoint refuses a configured SMTP transport"
+    ),
+    "GOTRUE_SMTP_PORT": "as above",
+    "GOTRUE_SMTP_ADMIN_EMAIL": "as above: the sender is the backend's EMAIL_FROM_ADDRESS",
+    "GOTRUE_SMTP_SENDER_NAME": "as above",
+    "GOTRUE_MAILER_URLPATHS_CONFIRMATION": (
+        "places links in GoTrue's own templates, which production does not use; `/verify` is also "
+        "GoTrue's default (`internal/conf/configuration.go:1185-1199`)"
+    ),
+    "GOTRUE_MAILER_URLPATHS_RECOVERY": "as above",
+}
+
 EXCUSED: Final = {
     **HARNESS_ONLY,
     **NOT_SKIPPED_IN_PRODUCTION,
     **OWNED_BY_THE_ROTATION,
     **SUPPLIED_BY_THE_ENTRYPOINT,
+    **REPLACED_BY_THE_HOOK,
 }
 
 # A value a deployment must supply rather than the template. Placeholders are the reason the
@@ -221,3 +242,19 @@ def test_no_secret_in_the_template_carries_a_usable_value() -> None:
     for name, value in template().items():
         if SECRET_NAME.search(name) and not name.endswith("_ENABLED"):
             assert value == "" or "<" in value, f"{name} must be a placeholder, not a value"
+
+
+def test_the_template_hands_every_account_email_to_the_backend() -> None:
+    """D20 (§32.115): the hook on, at the backend's own path over `https`, with a secret the
+    deployment supplies — and no transport of GoTrue's own beside it."""
+    documented = template()
+
+    assert documented["GOTRUE_HOOK_SEND_EMAIL_ENABLED"] == "true"
+    uri = documented["GOTRUE_HOOK_SEND_EMAIL_URI"]
+    assert uri.startswith("https://") and uri.endswith(HOOK_PATH)
+    assert "<" in documented["GOTRUE_HOOK_SEND_EMAIL_SECRETS"]
+    assert [name for name in documented if name.startswith("GOTRUE_SMTP_")] == [
+        "GOTRUE_SMTP_MAX_FREQUENCY"
+    ]
+    assert not [name for name in documented if name.startswith("GOTRUE_MAILER_URLPATHS_")]
+    assert documented["GOTRUE_MAILER_AUTOCONFIRM"] == "false"

@@ -241,6 +241,13 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         class_name="Handler",
         reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
     ),
+    Allowance(
+        path="tools/identity_bakeoff/hook_receiver.py",
+        name="do_POST",
+        kind="method",
+        class_name="Handler",
+        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
+    ),
     # Dispatch by name: `MockProviders.handle` builds the method name from the host
     # (`getattr(self, f"_route_{provider}"`), and `PROVIDER_OF_HOST` is what supplies
     # `provider`. Each of the six values that mapping can produce is named here, so the
