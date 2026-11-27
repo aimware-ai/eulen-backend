@@ -45,15 +45,33 @@ def test_the_service_role_is_the_one_gotrue_connects_as() -> None:
     )
 
 
+OWNER_ROLE = "postgres"
+"""The role the official Postgres image creates as the database's owner, which the bake-off's
+server therefore had without its bootstrap creating it. GoTrue's migration
+`20240612123726_enable_rls_update_grants` grants to it by name, so the bootstrap creates it where a
+server's owner has another name (CI's account-email run found that boot failing)."""
+
+
 def test_no_role_is_invented_that_the_proven_configuration_did_not_have() -> None:
-    """Every role created here is a role the bake-off's bootstrap created too."""
+    """Every role created here is one the bake-off's server had: created by its bootstrap, or its
+    owner."""
     created = set(re.findall(r"create role ([a-z_]+)", ROLES))
     proven = set(re.findall(r"create role ([a-z_]+)", _ROLES_SQL)) | set(
         re.findall(r"create role ([a-z_]+)", HOOK)
     )
 
-    assert created <= proven | {"supabase_auth_admin", "authenticated", "anon", "service_role"}
-    assert {"supabase_auth_admin", "authenticated", "anon", "service_role"} == created
+    assert created <= proven | {OWNER_ROLE}
+    assert {"supabase_auth_admin", "authenticated", "anon", "service_role", OWNER_ROLE} == created
+
+
+def test_the_owner_role_is_created_only_where_it_is_missing_and_never_as_a_login() -> None:
+    """On a server whose owner is `postgres` the statement must change nothing: creating it there
+    would fail, and altering it would touch the owner."""
+    assert (
+        "if not exists (select 1 from pg_roles where rolname = 'postgres') then "
+        "create role postgres nologin noinherit; end if;"
+    ) in normalise(ROLES)
+    assert "alter role postgres" not in normalise(ROLES)
 
 
 def test_the_claim_roles_cannot_be_used_as_credentials() -> None:

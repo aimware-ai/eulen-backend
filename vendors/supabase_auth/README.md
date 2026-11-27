@@ -57,7 +57,9 @@ Once per environment.
    refresh grant costs roughly 20 transactions per call (measured; see
    `tools/identity_refresh_diag/`), and a sign-in storm should not queue against Eulen's own
    queries. Any Postgres 15 or newer works; the role bootstrap needs a connection whose user may
-   create roles and schemas — the database's owner.
+   create roles and schemas — the database's owner. Its owner need not be called `postgres`: one
+   of GoTrue's migrations grants to a role of that name, and the bootstrap creates it, `nologin`,
+   where it is missing.
 2. **A volume mounted at `/var/lib/auth`.** It holds the signing keys, the audit trail and the
    rotation's state. A volume attaches to one service, which is why the rotation runs inside this
    container rather than as a separate job.
