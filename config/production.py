@@ -100,6 +100,22 @@ class ProductionSettings(AppSettings):
         return self
 
     @model_validator(mode="after")
+    def _account_email_travels_over_tls(self) -> Self:
+        """A production account email's link, and the request that sends it, use `https`.
+
+        The link carries a one-time value that signs a student in or resets their password, so
+        a `http` client origin would put it on the wire in the clear the moment it is
+        followed; the request to the mail provider carries the same link and the provider's
+        key. Plain `http` exists for CI's end-to-end run against local servers (§32.115) and
+        for no deployment.
+        """
+        if self.client_origin is not None and not self.client_origin.startswith("https://"):
+            raise ValueError("CLIENT_ORIGIN must use https in production")
+        if not self.email_api_url.startswith("https://"):
+            raise ValueError("EMAIL_API_URL must use https in production")
+        return self
+
+    @model_validator(mode="after")
     def _a_gateway_serves_the_retrieval_stages(self) -> Self:
         """A production deployment on the model gateway must name the reranker and page embedder.
 

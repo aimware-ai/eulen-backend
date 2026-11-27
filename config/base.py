@@ -32,9 +32,13 @@ configuration of a running process.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from enum import StrEnum
 from ipaddress import ip_network
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
+from urllib.parse import urlsplit
 
 from pydantic import Field, IPvAnyNetwork, SecretStr, model_validator
 from pydantic_settings import (
@@ -116,6 +120,48 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
         return super().__call__()
 
 
+HOOK_SECRET_PREFIX: Final = "v1,whsec_"
+"""How a Standard Webhooks symmetric secret is written for the identity provider (§32.115)."""
+
+HOOK_SECRET_FORMAT: Final = re.compile(r"v1,whsec_[A-Za-z0-9+/=]{32,88}")
+"""The identity provider's own rule for a symmetric hook secret, anchored at both ends here.
+
+GoTrue v2.197.0 checks each secret against `^v1,whsec_[A-Za-z0-9+/=]{32,88}`
+(`internal/conf/configuration.go:35`) and refuses to start on one that fails, so a secret this
+backend accepted and the provider refused would be a hook nobody could call. Matched whole,
+because the provider's pattern is open at its end and this one has no reason to be."""
+
+
+def _is_base64(text: str) -> bool:
+    """Whether `text` is standard base64 — what a `whsec_` body is decoded as on both sides."""
+    try:
+        base64.b64decode(text, validate=True)
+    except binascii.Error:
+        return False
+    return True
+
+
+def _is_origin(value: str) -> bool:
+    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else."""
+    try:
+        parts = urlsplit(value)
+        # `port` raises for a port outside 0-65535, which is why it is read inside the `try`.
+        port_is_usable = parts.port is None or parts.port > 0
+    except ValueError:
+        return False
+    return (
+        port_is_usable
+        and parts.scheme in {"http", "https"}
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and parts.path == ""
+        and parts.query == ""
+        and parts.fragment == ""
+        and not value.endswith(("?", "#"))
+    )
+
+
 _DEFAULT_TRUSTED_PROXY_NETWORKS: tuple[IPvAnyNetwork, ...] = (
     ip_network("127.0.0.0/8"),
     ip_network("::1/128"),
@@ -152,11 +198,20 @@ class AppSettings(BaseSettings):
         extra="forbid",
         env_prefix="",
         use_attribute_docstrings=True,
+        hide_input_in_errors=True,
     )
     """`use_attribute_docstrings` promotes each field's docstring below to its schema
     description, so the prose explaining why a variable exists is the same text a
     generated configuration reference would carry -- there is no second place for it to
-    drift from."""
+    drift from.
+
+    `hide_input_in_errors` keeps every value out of a validation error (§21.1). Without it a
+    model-level failure — a required variable missing in production, a validator below
+    refusing a combination — renders `input_value={...}`, the whole set of variables the
+    environment supplied, credentials included, and it renders it at the one moment nothing
+    redacts: the settings fail before logging and Sentry are configured, so the traceback
+    reaches the platform's log raw. The error still names each variable and what is wrong
+    with it, which is all an operator needs."""
 
     environment: ClassVar[Environment]
     """The active profile. Fixed by the subclass, never read from the environment, so
@@ -327,6 +382,34 @@ class AppSettings(BaseSettings):
 
     email_from_address: str | None = None
     """Envelope sender for transactional mail."""
+
+    email_api_url: str = "https://api.resend.com/emails"
+    """Where the mailer posts each message (§32.15): Resend's send endpoint, which is the
+    default and the only value a deployment uses.
+
+    A setting rather than a constant for one reason: CI's end-to-end run of the account emails
+    (§32.115) points it at a local capture server, so the request this backend really builds
+    is the one that run examines. Production refuses anything but `https`."""
+
+    account_email_hook_secrets: str | None = None
+    """The Standard Webhooks signing secret the identity provider signs its send-email hook
+    with (§32.115), written exactly as the provider is given it: `v1,whsec_<base64>`, and
+    two such entries separated by `|` while one replaces the other (OPERATIONS.md §6).
+
+    Every account email — confirming an address, resetting a password — arrives at
+    `POST /webhooks/account-email` signed with it, and a request it does not verify sends
+    nothing. Absent, the hook verifies nothing and so accepts nothing: it answers `503`, and
+    a production `api` refuses to start (`account_email`, D5 (a))."""
+
+    client_origin: str | None = None
+    """The client's public origin — `https://<host>`, no path, no trailing slash — and the base
+    of every link an account email carries, which is always `<client_origin>/verify`
+    (§32.115, `FRONTEND_TECH_STACK.md` §3.15).
+
+    Configuration rather than anything the request carries: the identity provider's own
+    `redirect_to` is a caller's value, and a link built from it would let a caller choose
+    where a student's one-time value is sent. It equals the identity provider's
+    `GOTRUE_SITE_URL`. Production refuses anything but `https`."""
 
     # ------------------------------------------------------ inference (§9.1) — P5 ---
 
@@ -2126,6 +2209,33 @@ class AppSettings(BaseSettings):
                     f"{name} is {limit}, above the {ceiling} requests an hour the per-minute "
                     "limit already admits — the global limiter would refuse first"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _account_email_settings_are_well_formed(self) -> AppSettings:
+        """Refuse a hook secret or a client origin that could only fail later (§32.115).
+
+        A secret the identity provider would refuse to sign with, or that is not the base64
+        it claims to be, is a hook that refuses every message — every sign-up confirmation
+        and every password reset — from its first request. A client origin with a path, a
+        query or credentials in it is a link that lands somewhere other than the client's
+        `/verify`. Both are configuration mistakes, so both stop the boot, and neither error
+        repeats the value: one of them is a secret.
+        """
+        if self.account_email_hook_secrets is not None:
+            for entry in self.account_email_hook_secrets.split("|"):
+                if not HOOK_SECRET_FORMAT.fullmatch(entry) or not _is_base64(
+                    entry.removeprefix(HOOK_SECRET_PREFIX)
+                ):
+                    raise ValueError(
+                        "ACCOUNT_EMAIL_HOOK_SECRETS must be `v1,whsec_<base64>` secrets "
+                        "separated by `|`, exactly as the identity provider is given them"
+                    )
+        if self.client_origin is not None and not _is_origin(self.client_origin):
+            raise ValueError(
+                "CLIENT_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
+                "no path, query, fragment, credentials or trailing slash"
+            )
         return self
 
     @model_validator(mode="after")

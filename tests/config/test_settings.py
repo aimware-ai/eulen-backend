@@ -8,6 +8,7 @@ than by inspection.
 
 from __future__ import annotations
 
+import base64
 from ipaddress import ip_network
 from pathlib import Path
 
@@ -392,6 +393,106 @@ def test_trusting_every_address_is_refused(
 
     with pytest.raises(ValidationError, match="trusts every address"):
         load_settings(Environment.LOCAL)
+
+
+# ------------------------------------------------- account emails (§32.115) ---
+
+HOOK_SECRET = "v1,whsec_" + base64.b64encode(b"k" * 32).decode()
+"""A well-formed secret: 32 bytes, 44 base64 characters, as `OPERATIONS.md` §6 generates one."""
+
+
+@pytest.mark.parametrize(
+    "secrets",
+    [HOOK_SECRET, f"{HOOK_SECRET}|v1,whsec_{base64.b64encode(b'n' * 32).decode()}"],
+)
+def test_a_hook_secret_is_accepted_alone_or_beside_its_replacement(
+    monkeypatch: pytest.MonkeyPatch, secrets: str
+) -> None:
+    monkeypatch.setenv("ACCOUNT_EMAIL_HOOK_SECRETS", secrets)
+
+    assert load_settings(Environment.LOCAL).account_email_hook_secrets == secrets
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        # No version prefix: the identity provider refuses it at boot.
+        "whsec_" + base64.b64encode(b"k" * 32).decode(),
+        # The asymmetric form the provider also knows; this backend verifies symmetric only.
+        "v1a,whpk_" + "A" * 44 + ":whsk_" + "B" * 44,
+        # Too short to be the provider's 32-88 characters.
+        "v1,whsec_" + base64.b64encode(b"k" * 8).decode(),
+        # The right alphabet and length, and not base64.
+        "v1,whsec_" + "A" * 33,
+        # An empty entry beside a real one.
+        f"{HOOK_SECRET}|",
+        f"{HOOK_SECRET} ",
+    ],
+)
+def test_a_hook_secret_nobody_could_sign_with_stops_the_boot_without_repeating_it(
+    monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    monkeypatch.setenv("ACCOUNT_EMAIL_HOOK_SECRETS", secret)
+
+    with pytest.raises(ValidationError, match="ACCOUNT_EMAIL_HOOK_SECRETS") as refused:
+        load_settings(Environment.LOCAL)
+
+    assert secret.strip() not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://eulen.app", "https://app.eulen.app:8443", "http://localhost:3000"]
+)
+def test_a_client_origin_is_scheme_host_and_port(
+    monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    monkeypatch.setenv("CLIENT_ORIGIN", origin)
+
+    assert load_settings(Environment.LOCAL).client_origin == origin
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://eulen.app/",
+        "https://eulen.app/verify",
+        "https://eulen.app?next=x",
+        "https://eulen.app#top",
+        "https://user:pass@eulen.app",
+        "ftp://eulen.app",
+        "javascript:alert(1)",
+        "eulen.app",
+        "https://",
+        "https://eulen.app:99999",
+    ],
+)
+def test_anything_but_an_origin_is_refused_as_the_client_origin(
+    monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    """A path, a query or credentials would send a student's one-time value somewhere other
+    than the client's `/verify`."""
+    monkeypatch.setenv("CLIENT_ORIGIN", origin)
+
+    with pytest.raises(ValidationError, match="CLIENT_ORIGIN"):
+        load_settings(Environment.LOCAL)
+
+
+def test_production_sends_account_email_links_and_requests_over_tls_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("CLIENT_ORIGIN", "http://eulen.app")
+    with pytest.raises(ValidationError, match="CLIENT_ORIGIN must use https"):
+        load_settings(Environment.PRODUCTION)
+
+    monkeypatch.setenv("CLIENT_ORIGIN", "https://eulen.app")
+    monkeypatch.setenv("EMAIL_API_URL", "http://127.0.0.1:8025/emails")
+    with pytest.raises(ValidationError, match="EMAIL_API_URL must use https"):
+        load_settings(Environment.PRODUCTION)
+
+    monkeypatch.delenv("EMAIL_API_URL")
+    settings = load_settings(Environment.PRODUCTION)
+    assert settings.email_api_url == "https://api.resend.com/emails"
 
 
 # ---------------------------------------------------------- blank is not unset ---
