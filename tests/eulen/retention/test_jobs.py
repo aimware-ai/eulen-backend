@@ -43,6 +43,7 @@ from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
 from eulen.retention.streak import MILESTONES, local_day, resolve_zone
+from eulen.services.mail import NullMailer
 from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.services.notifications import Notifier
 from tests.conftest import until_waiting_on_a_lock
@@ -101,13 +102,6 @@ class NullStream:
         self, user_id: str, *, notification_id: str, category: str, payload: Mapping[str, object]
     ) -> None:
         return None
-
-
-class NullMailer:
-    is_configured = False
-
-    async def send(self, *, to: str, subject: str, body: str) -> bool:
-        return False
 
 
 def real_notifier(database: Database) -> Notifier:
