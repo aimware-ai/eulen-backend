@@ -175,6 +175,7 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     documented = set(client.get("/openapi.json").json()["paths"])
     for path in (
         "/webhooks/stripe",
+        "/webhooks/account-email",
         "/internal/v1/admin/institutions",
         # Phase 12: §23.4's reconciliation counterpart and §25.4's account export. Neither
         # is product API either — one is Track A's, one is an operator's.
@@ -188,6 +189,7 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     # administrative endpoints have no signature on the request, so they are refused
     # (§19.6, §23.4, §25.4).
     assert client.post("/webhooks/stripe", content=b"{}").status_code == 503
+    assert client.post("/webhooks/account-email", content=b"{}").status_code == 503
     assert client.post("/internal/v1/admin/institutions", json={}).status_code == 401
     assert client.get("/internal/v1/events?since=2026-01-01&until=2026-01-02").status_code == 401
     assert client.get("/internal/v1/exports/accounts").status_code == 401

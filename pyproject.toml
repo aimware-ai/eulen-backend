@@ -1476,6 +1476,9 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
+    # §32.115's mail port: the account emails' message and delivery vocabulary, declared by the
+    # kernel and implemented by the tier's mailer, which the composition root hands back (D3(a)).
+    "eulen.services.** -> eulen.accounts.account_email",
     "eulen.billing.** -> eulen.accounts.buckets",
     "eulen.knowledge.** -> eulen.accounts.buckets",
     "eulen.memory.** -> eulen.accounts.buckets",

@@ -81,6 +81,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/health",
         "/health/ready",
         "/webhooks/stripe",
+        "/webhooks/account-email",
         "/internal/v1/admin/institutions",
         "/internal/v1/admin/institutions/quote",
         "/internal/v1/admin/institutions/{institution_id}",
@@ -105,6 +106,11 @@ the verification happens before anything else the route does.
 §5.3 names two: `/health` — here as the two paths §25.5 actually mounts — and the Stripe
 webhook, which `stripe.Webhook.construct_event` authenticates over the raw request bytes
 (§19.2).
+
+`/webhooks/account-email` is the identity provider's send-email hook (§32.115): GoTrue calls
+it, not a client, and it authenticates by a Standard Webhooks signature over the raw body,
+verified before the body is parsed. With no signing secret configured it is refused outright
+(`503`) — absent means unavailable, never open (§32.44).
 
 The two `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
 sales-assisted provisioning reaches this backend through. They take no bearer token

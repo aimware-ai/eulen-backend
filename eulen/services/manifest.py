@@ -6,10 +6,11 @@ the settings they read are claimed once, by the package that reads them rather t
 that no longer does.
 
 B4 moves notification delivery in, the one truncation rule that names a task on every surface
-with it, and the two settings the mailer reads, claimed here rather than by `retention`, which
-no longer reads them. B5 moves the diagram renderer in, and with it the two settings the
-composition root builds `MermaidRenderer` and `PictureRenderer` from — their browser and their
-timeout — out of `workspace`.
+with it, and the settings the mailer reads, claimed here rather than by `retention`, which
+no longer reads them — the key and the sender, and since §32.115 the endpoint, which CI's
+end-to-end run of the account emails points at a capture server. B5 moves the diagram renderer
+in, and with it the two settings the composition root builds `MermaidRenderer` and
+`PictureRenderer` from — their browser and their timeout — out of `workspace`.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ MANIFEST: Final = BlockManifest(
             "diagram_render_browser_url",
             "diagram_render_timeout_seconds",
             "email_api_key",
+            "email_api_url",
             "email_from_address",
         }
     ),

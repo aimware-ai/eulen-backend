@@ -1,41 +1,55 @@
-"""Transactional email, behind an internal interface (§32.15, §17.4).
+"""Transactional email, behind an internal interface (§32.15, §17.4, §32.115).
 
 **Resend, called through a `Mailer` protocol.** The provider is a key, a sender address
 and one HTTP shape; nothing above this module names it, so a provider swap is an
 implementation of the protocol and a settings change (§32.15's reversibility clause).
 
+**Two kinds of message, one integration.** Notification email (§17.4) and the account emails
+the identity provider hands to this backend (§32.115, founder decision D20) go through the same
+key, the same sender and the same endpoint, which keeps one sending reputation rather than two.
+They differ in what a failure means, so they differ in how they are sent:
+
+- **A notification** (`send`) is the second of two channels for a fact the durable row already
+  holds. It is plain text, it is re-asked through a rate limit, and it reports a bare yes or no.
+- **An account email** (`send_designed`) is the only channel for a one-time link, and a student
+  is waiting on the request that asked for it. It is a designed HTML part beside a plain-text
+  part with the same words and an inline app icon, it is tried once within the time the
+  identity provider waits for its hook, and it reports *why* it failed (`Delivery`), because
+  that decides what the student is told and whether an operator is alerted.
+
+**Plain text for notifications, and that is still §22.1's decision.** The alternative is HTML,
+where an Arabic message needs `dir="rtl"` and an English one does not — two templates, of which
+one gets tested. Plain text is rendered by the mail client's own bidi algorithm, identically
+well in both directions. D20 makes the account emails the one exception, by founder decision,
+and pays that cost there: `eulen/accounts/account_email.py` renders both languages from one
+template and the tests render every message in both.
+
 **An unconfigured mailer sends nothing and fails nothing** (§32.44). No key or no sender
-address is the ordinary state of a development deployment, and §17.4's other channel —
-the durable row plus the SSE stream — is what a student actually reads. An email that
-could not be sent costs a nudge; a notification that failed to be *recorded* would cost
-the fact, which is why the row is written first and the send is attempted after.
+address is the ordinary state of a development deployment. For a notification, §17.4's other
+channel is what a student reads; for an account email there is no other channel, so the hook
+answers that it could not send (`Delivery.NOT_CONFIGURED`) rather than pretending it did, and a
+production `api` refuses to start without one (`account_email`, D5 (a)).
 
-**Plain text in both languages, and that is a §22.1 decision rather than a shortcut.**
-The alternative is HTML, where an Arabic message needs `dir="rtl"` and an English one does
-not — two templates, of which one gets tested. Plain text is rendered by the mail client's
-own bidi algorithm, identically well in both directions, so the two languages get the same
-treatment by construction rather than by remembering to (§22.1: no surface is "good
-enough" in Arabic if it would not be acceptable in English).
-
-**Nothing here decides whether to send.** Category preferences, the student's language and
-the durable row all belong to `notifications.py`; this takes an address, a subject and a
-body, and reports whether the provider accepted them.
+**Nothing here decides whether to send, or what.** Category preferences and the durable row
+belong to `notifications.py`; the account emails' words, language and links to
+`eulen.accounts.account_email`. This takes a message and reports what the provider did with it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import re
 from typing import Final, Protocol
 
 import httpx2
 
 from config.base import AppSettings
+from eulen.accounts.account_email import Delivery, DesignedMessage
 from eulen.services.backoff import retry_after_delay
 
 logger = logging.getLogger(__name__)
-
-RESEND_ENDPOINT: Final = "https://api.resend.com/emails"
 
 MAIL_EXTENSION: Final = "mail"
 """The name the tier's manifest declares this extension under (§3.3)."""
@@ -52,6 +66,19 @@ team by default, `resend.com/docs/api-reference/rate-limit`). Its other two `429
 `daily_quota_exceeded` and `monthly_quota_exceeded`, mean the plan's allowance is spent, which no
 wait within a job's lifetime changes."""
 
+CONCURRENT_IDEMPOTENT_REQUEST: Final = "concurrent_idempotent_requests"
+"""The `409` Resend answers while another request with the same `Idempotency-Key` is still in
+flight (`resend.com/docs/api-reference/errors`): the first attempt may yet succeed, so it is a
+failure worth retrying, not a refusal."""
+
+IDEMPOTENCY_HEADER: Final = "Idempotency-Key"
+"""Resend's own header: the same key within 24 hours returns the first response rather than
+sending again (`resend.com/docs/api-reference/emails/send-email`)."""
+
+_ERROR_NAME: Final = re.compile(r"[a-z_]{1,64}")
+"""What a Resend error `name` looks like. Only a value of this shape is logged: the field is the
+provider's code for the failure, and nothing the provider echoes back is logged as free text."""
+
 sleep = asyncio.sleep
 """The wait, as a module attribute so a test spends none of it."""
 
@@ -65,7 +92,7 @@ two channels for a fact the student can already read in the app."""
 
 
 class Mailer(Protocol):
-    """§32.15's interface. One method, because one method is all §17.4 needs."""
+    """§32.15's interface: a notification's plain text, and an account email's designed parts."""
 
     @property
     def is_configured(self) -> bool:
@@ -73,11 +100,19 @@ class Mailer(Protocol):
         ...
 
     async def send(self, *, to: str, subject: str, body: str) -> bool:
-        """Send one message. Returns whether the provider accepted it.
+        """Send one notification. Returns whether the provider accepted it.
 
         **Never raises.** A transactional email is the second of two channels for the same
         fact (§17.4), and an exception here would fail a job whose durable half already
         succeeded.
+        """
+        ...
+
+    async def send_designed(self, message: DesignedMessage, *, timeout: float) -> Delivery:
+        """Send one account email once, within `timeout` seconds, and say what happened.
+
+        **Never raises**, for the hook's sake: whatever the provider does, the identity provider
+        is owed an answer in its own contract before it gives up waiting (§32.115).
         """
         ...
 
@@ -91,11 +126,17 @@ class ResendMailer:
     """
 
     def __init__(
-        self, client: httpx2.AsyncClient, *, api_key: str | None, from_address: str | None
+        self,
+        client: httpx2.AsyncClient,
+        *,
+        api_key: str | None,
+        from_address: str | None,
+        endpoint: str,
     ) -> None:
         self._client = client
         self._api_key = api_key
         self._from_address = from_address
+        self._endpoint = endpoint
 
     @property
     def is_configured(self) -> bool:
@@ -112,7 +153,7 @@ class ResendMailer:
             retries = 0
             while True:
                 response = await self._client.post(
-                    RESEND_ENDPOINT,
+                    self._endpoint,
                     json={"from": self._from_address, "to": [to], "subject": subject, "text": body},
                     headers={"Authorization": f"Bearer {self._api_key}"},
                     timeout=SEND_TIMEOUT,
@@ -136,6 +177,99 @@ class ResendMailer:
             return False
         return True
 
+    async def send_designed(self, message: DesignedMessage, *, timeout: float) -> Delivery:
+        """One attempt, as `multipart/alternative` with the icon as an inline attachment.
+
+        **One attempt, and no wait for a rate limit.** The identity provider gives its hook five
+        seconds in all (`hookshttp.go:27`), and a `retry-after` wait inside that budget would
+        spend the time the student is waiting on; a rate-limited send is reported as such and the
+        student asks again.
+
+        **The idempotency key is the message's own**, the same on every attempt the identity
+        provider makes at one request: if it retries a request whose answer it lost after this
+        send was accepted, the provider returns the first response instead of a second email.
+
+        **Nothing about the message is logged** — no address, no subject, no part, no key — only
+        the outcome, the provider's status and its error code.
+        """
+        if not self.is_configured:
+            return Delivery.NOT_CONFIGURED
+        payload = {
+            "from": self._from_address,
+            "to": [message.to],
+            "subject": message.subject,
+            "html": message.html,
+            "text": message.text,
+            "attachments": [
+                {
+                    "content": base64.b64encode(image.data).decode("ascii"),
+                    "filename": image.filename,
+                    "content_type": image.content_type,
+                    "content_id": image.content_id,
+                }
+                for image in message.inline_images
+            ],
+        }
+        try:
+            response = await self._client.post(
+                self._endpoint,
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    IDEMPOTENCY_HEADER: message.idempotency_key,
+                },
+                timeout=timeout,
+            )
+        except (httpx2.HTTPError, httpx2.InvalidURL) as error:
+            logger.warning(
+                "Account email was not sent",
+                extra={"mail_outcome": Delivery.UNAVAILABLE, "mail_error": type(error).__name__},
+            )
+            return Delivery.UNAVAILABLE
+        outcome = _designed_outcome(response)
+        if outcome is not Delivery.SENT:
+            # A refusal is a configuration fault an operator has to fix — a key, a sender domain —
+            # so it is an error, which is what reaches Sentry; anything that may clear by itself
+            # is a warning.
+            level = logging.ERROR if outcome is Delivery.REFUSED else logging.WARNING
+            logger.log(
+                level,
+                "Account email was not sent",
+                extra={
+                    "mail_outcome": outcome,
+                    "mail_status": response.status_code,
+                    "mail_error_name": _error_name(response),
+                },
+            )
+        return outcome
+
+
+def _designed_outcome(response: httpx2.Response) -> Delivery:
+    """What Resend's answer means for an account email (`resend.com/docs/api-reference/errors`)."""
+    if response.is_success:
+        return Delivery.SENT
+    if _is_rate_limited(response):
+        return Delivery.RATE_LIMITED
+    if (
+        response.status_code == httpx2.codes.TOO_MANY_REQUESTS
+        or response.status_code >= httpx2.codes.INTERNAL_SERVER_ERROR
+        or _error_name(response) == CONCURRENT_IDEMPOTENT_REQUEST
+    ):
+        # A spent daily or monthly quota, the provider's own failure, or an earlier attempt at the
+        # same message still in flight: nothing the request can fix, and nothing permanent.
+        return Delivery.UNAVAILABLE
+    return Delivery.REFUSED
+
+
+def _error_name(response: httpx2.Response) -> str | None:
+    """The `name` of a Resend error body, if it has one of the documented shape."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    name = payload.get("name") if isinstance(payload, dict) else None
+    return name if isinstance(name, str) and _ERROR_NAME.fullmatch(name) else None
+
 
 def _is_rate_limited(response: httpx2.Response) -> bool:
     """Whether Resend refused for the rate, as opposed to a spent quota or anything else.
@@ -146,11 +280,7 @@ def _is_rate_limited(response: httpx2.Response) -> bool:
     """
     if response.status_code != httpx2.codes.TOO_MANY_REQUESTS:
         return False
-    try:
-        payload = response.json()
-    except ValueError:
-        return False
-    return isinstance(payload, dict) and payload.get("name") == RATE_LIMITED
+    return _error_name(response) == RATE_LIMITED
 
 
 class NullMailer:
@@ -173,19 +303,24 @@ class NullMailer:
         logger.debug("Notification email skipped; no mail provider is configured")
         return False
 
+    async def send_designed(self, message: DesignedMessage, *, timeout: float) -> Delivery:
+        return Delivery.NOT_CONFIGURED
+
 
 def build_mailer(settings: AppSettings, http: httpx2.AsyncClient) -> Mailer:
     """The process's mailer, or a null one where nothing is configured."""
     if settings.email_api_key is None or settings.email_from_address is None:
         return NullMailer()
     return ResendMailer(
-        http, api_key=settings.email_api_key, from_address=settings.email_from_address
+        http,
+        api_key=settings.email_api_key,
+        from_address=settings.email_from_address,
+        endpoint=settings.email_api_url,
     )
 
 
 __all__ = [
     "MAIL_EXTENSION",
-    "RESEND_ENDPOINT",
     "Mailer",
     "NullMailer",
     "ResendMailer",
