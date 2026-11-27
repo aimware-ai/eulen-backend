@@ -242,6 +242,13 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
     ),
     Allowance(
+        path="tools/account_email_e2e.py",
+        name="do_POST",
+        kind="method",
+        class_name="Handler",
+        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
+    ),
+    Allowance(
         path="tools/identity_bakeoff/hook_receiver.py",
         name="do_POST",
         kind="method",
