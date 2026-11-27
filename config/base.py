@@ -376,9 +376,9 @@ class AppSettings(BaseSettings):
     # ---------------------------------------------- transactional email (§6.2) — P3 ---
 
     email_api_key: str | None = None
-    """Resend API key (§32.15), behind the internal mail interface. Supabase Auth's
-    built-in mailer is deliberately not used in production, because its rate limits are
-    not sized for real signup volume."""
+    """Resend API key (§32.15), behind the internal mail interface. It sends notification
+    email and, since §32.115, every account email: the identity provider hands those to this
+    backend's send-email hook rather than sending them itself."""
 
     email_from_address: str | None = None
     """Envelope sender for transactional mail."""

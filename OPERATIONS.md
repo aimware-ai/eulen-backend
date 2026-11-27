@@ -706,7 +706,8 @@ presented — those rows say so.
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
 | `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
-| `EMAIL_API_KEY` | `api`, workers | Rotate in Resend, redeploy | Notification email is skipped; **the durable row still exists** (§17.4) |
+| `EMAIL_API_KEY` | `api`, workers | Create the new key in Resend, set it, redeploy `api` and the workers, then delete the old key | Notification email is skipped; **the durable row still exists** (§17.4). **Account emails fail closed**: while `api` holds a key Resend refuses, every sign-up confirmation and password reset fails and the student is asked to retry (§32.115) — so the old key is deleted only after the new one is live |
+| `ACCOUNT_EMAIL_HOOK_SECRETS` (`api`) and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (`auth`) | `api`; the identity service | **One value in two services, rotated so neither ever lacks the other's.** Generate the new secret: `python -c "import base64,secrets;print('v1,whsec_'+base64.b64encode(secrets.token_bytes(32)).decode())"`. 1) Set `api`'s to `<old>\|<new>` and redeploy `api`: it accepts either. 2) Set `auth`'s to `<new>` and redeploy `auth`: it signs with the new one. 3) Set `api`'s to `<new>` and redeploy `api`. Never the other order: an identity service signing with a secret `api` does not hold is a `401` on every account email | Between a wrong step and its correction every sign-up confirmation and password reset fails (GoTrue logs `Hook requires authorization token`); nothing is sent with a wrong signature and nothing is lost but the requests in the gap, which students retry |
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
@@ -1182,9 +1183,10 @@ the runbook's §2 table are all still to be supplied.
 | Flow | Who calls it | Depends on it? |
 |---|---|---|
 | Sign up, sign in, password reset, Google, Apple, Facebook, Microsoft and X OAuth, e-mail confirmation, refreshing an access token | **The client apps**, directly. This backend has no route for any of them (`accounts/router.py`: "no signup route, no sign-in route, no password-reset route and no OAuth callback") | Yes — nobody can obtain a token without it |
-| Every request outside the fourteen `PUBLIC_PATHS` | **The backend**, once per ten minutes at most: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
+| Every request outside `PUBLIC_PATHS` (`eulen/accounts/dependencies.py`) | **The backend**, once per ten minutes at most: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
 | First request of a new student | The backend creates the account from the verified token's `sub` and `email` (`accounts/dependencies.py`), after the abuse ladder (§6.3) | Reads two claims, nothing more |
-| `/health`, `/webhooks/stripe`, `/internal/*`, the Zotero and Mendeley callbacks | Nobody | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
+| Every account email — sign-up confirmation, password reset, sign-in link, email change, reauthentication code | **The identity service calls the backend**: `POST /webhooks/account-email`, signed with the shared Standard Webhooks secret (§32.115). The backend renders the message in the student's language and sends it through Resend | **Yes, in reverse** — a backend that cannot answer within five seconds, or cannot send, fails the student's sign-up or reset request (they retry); no token is minted without its email |
+| `/health`, `/webhooks/stripe`, `/webhooks/account-email`, `/internal/*`, the Zotero and Mendeley callbacks | Nobody with a bearer token | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
 | Chat, library, billing, memory, agent, everything student-facing | Nobody directly | Transitively: each needs the principal above |
 
 **The four backend settings** must agree with the service's, byte for byte, and `worker-scheduled`
@@ -1201,8 +1203,8 @@ needs them as well as `api` (the watch reads `IDENTITY_JWKS_URL`):
 and a gate in the deployed run, not a dashboard setting to remember): asymmetric signing keys only
 (Eulen refuses HS256); an `email_verified` claim from the Custom Access Token hook (without it §4.15
 leaves every account unable to spend a credit); the hook enabled; every provider fully configured or the
-container refuses to start; e-mail through the configured relay, with the pair of credentials required
-together; Turnstile's secret required when the captcha is on; the owner's database credentials gone from
+container refuses to start; every account e-mail handed to the backend's send-email hook — the hook on,
+its URI and a Standard Webhooks secret present, any `GOTRUE_SMTP_*` transport refused (§32.115); Turnstile's secret required when the captcha is on; the owner's database credentials gone from
 the environment before the service starts; `GOTRUE_JWT_KEYS` and the Apple client secret removed from
 the environment so that the rotation's document is their only source.
 
@@ -1225,6 +1227,61 @@ monitoring script can use it too.
 **Admin API.** `GOTRUE_JWT_SECRET` is the credential for admin-API tokens only, and the rotation keeps an
 HS256 entry for it in the key set (never published). The admin API is how a student's identity record is
 deleted on an erasure request; the backend does not call it.
+
+**Account email (§32.115, founder decision D20).** The identity service sends no mail. GoTrue hands
+every account message to the backend's hook, which renders it — designed HTML and plain text, in the
+student's language — and sends it through Resend. The contract and the upstream evidence are
+`vendors/supabase_auth/README.md` §8; what an operator needs is here.
+
+*Configuration.* On `api`: `ACCOUNT_EMAIL_HOOK_SECRETS` (generated as in §6), `CLIENT_ORIGIN` (the
+client's origin, `https://<host>`, equal to the identity service's `GOTRUE_SITE_URL`; every mail
+link is `<CLIENT_ORIGIN>/verify`), `EMAIL_API_KEY` and `EMAIL_FROM_ADDRESS` (`Eulen <no-reply@<domain>>`,
+an address on the Resend-verified domain). A production `api` **refuses to start** without all four
+(`RequiredExtensionError: account_email`). On the identity service:
+`GOTRUE_HOOK_SEND_EMAIL_ENABLED=true`, `GOTRUE_HOOK_SEND_EMAIL_URI=https://<api origin>/webhooks/account-email`
+and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (the same value as `api`'s); keep `GOTRUE_SMTP_MAX_FREQUENCY=1s`
+and **delete** `GOTRUE_SMTP_HOST`, `_PORT`, `_USER`, `_PASS`, `_ADMIN_EMAIL`, `_SENDER_NAME` and
+`GOTRUE_MAILER_URLPATHS_*` — its entrypoint refuses to start while any of the SMTP ones remains.
+The hook must be `https`: GoTrue accepts plain `http` only for a loopback host.
+
+*Order of the first deployment.* `api` first, then the identity service. An identity service whose
+hook points at an `api` that is not yet serving it fails every sign-up until it is. Both services
+build from this repository (`railway.json`, `vendors/supabase_auth/image/railway.json` — the latter
+watches `vendors/supabase_auth/**`), so **set both services' variables before the change reaches the
+branch they deploy from**: a rebuilt identity service without the hook variables refuses to start
+(exit 64, the variable named), which keeps the previous deployment serving but is an alarm nobody
+needs.
+
+*Acceptance checks, once, before the first student signs up, and again after any change to the
+sending domain or the mail provider:*
+
+1. **Click and open tracking are off for the sending domain.** Resend has no per-message switch
+   (`resend.com/docs/api-reference/emails/send-email` documents none); tracking is a domain setting
+   (`resend.com/docs/api-reference/domains/update-domain`: `click_tracking`, `open_tracking`), and a
+   tracked link would carry the one-time value through Resend's tracking host. Check it from the
+   domain's own record — `GET https://api.resend.com/domains/<domain id>` answers `"click_tracking":
+   false` and `"open_tracking": false` (`resend.com/docs/api-reference/domains/get-domain`) — and,
+   if either is `true`, set both to `false` with `PATCH` on the same path before going on.
+2. **A real sign-up, in each language.** Sign up once with the client in Arabic and once in English,
+   to mailboxes on at least Gmail, Outlook.com and Apple Mail: each message arrives from
+   `EMAIL_FROM_ADDRESS`, in its language and direction, the icon shown, the button and the full link
+   both pointing at `<CLIENT_ORIGIN>/verify?token_hash=…&type=signup` (not at a tracking host), and
+   following it confirms the address. Then request a password reset for one of them and follow it.
+   The design spec leaves exactly this to real clients (`AuthEmail.md`, "unknowns").
+3. **A wrong secret fails closed.** Change one character of `api`'s secret, redeploy, attempt a
+   sign-up: it fails, nothing arrives, and the backend logs `Account email hook refused a request`
+   with `hook_refusal: no_matching_signature`. Restore the secret.
+4. **The log carries nothing it should not.** Search the `api` log for the run above: no
+   `token_hash=`, no `/verify?`, no student address in an `Account email …` line.
+
+*When account emails fail.* The student's request fails and they retry; nothing half-issued is left.
+The backend's `Account email …` log lines name the cause without any value from the request:
+`mail_outcome` (`rate_limited`, `unavailable`, `refused`, `timed_out`), `mail_status` and
+`mail_error_name` (Resend's code), `email_action_type`. `refused` is an error, and reaches Sentry:
+it is a configuration fault — a key Resend no longer accepts, a sender off the verified domain.
+`Account email refused: Eulen does not send this type` means the identity service was asked for an
+invite or a notification type Eulen does not send (README §8) — a configuration change on that
+service, not a student's doing.
 
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.
