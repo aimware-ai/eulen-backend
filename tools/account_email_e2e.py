@@ -18,8 +18,8 @@ What it proves, each step against the server's own answers: a sign-up makes the 
 call the backend's hook; the backend sends a message in the student's language whose link is the
 client's `/verify` with a token hash and a type; that token hash, posted to the identity provider's
 `POST /verify` as the client posts it, confirms the address. Then the same for a password reset, a
-sign-in link and an email change to both addresses; the saved preference overriding the sign-up
-language once the student has a Eulen account; English when the client sent no language; the
+sign-in link and an email change to both addresses; the saved preference deciding the language
+once the student has a Eulen account; English when the client sent no language; the
 per-address interval still refusing a second message inside a second; and afterwards no token hash
 or link in the backend's log, its database or its Redis.
 
@@ -36,7 +36,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import secrets
 import subprocess
 import sys
@@ -58,6 +57,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from config import Environment, inherited_environment, load_settings
 from eulen.accounts.account_email import WORDS, MessageKind
 from eulen.accounts.models import Language
 from eulen.accounts.send_email_hook import HOOK_PATH
@@ -185,7 +185,7 @@ class CaptureServer:
             self._server.server_close()
 
     async def wait_for(self, to: str, *, count: int = 1, timeout: float = 20.0) -> list[Captured]:
-        """The first `count` messages to `to` not yet consumed, once they have arrived."""
+        """The last `count` messages to `to`, once `count` messages to it have arrived in all."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self._lock:
@@ -309,7 +309,7 @@ def start_backend(
     port: int, log: Path, capture: CaptureServer, hook_secret: str
 ) -> subprocess.Popen[bytes]:
     environment = {
-        **{name: value for name, value in os.environ.items() if not name.startswith("GOTRUE_")},
+        **inherited_environment(without_prefixes=("GOTRUE_",)),
         "EULEN_ENV": "local",
         "LOG_LEVEL": "DEBUG",
         "IDENTITY_ISSUER": GOTRUE,
@@ -348,7 +348,7 @@ def start_gotrue(environment: Mapping[str, str], work: Path) -> None:
     env_file.write_text("".join(f"{k}={v}\n" for k, v in environment.items()), encoding="utf-8")
     env_file.chmod(0o600)
     subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True, check=False)
-    subprocess.run(
+    started = subprocess.run(
         [
             "docker",
             "run",
@@ -361,9 +361,11 @@ def start_gotrue(environment: Mapping[str, str], work: Path) -> None:
             str(env_file),
             IMAGE_REFERENCE,
         ],
-        check=True,
+        check=False,
         capture_output=True,
+        text=True,
     )
+    require(started.returncode == 0, f"docker run failed: {started.stderr.strip()[-2000:]}")
 
 
 async def wait_until_healthy(client: httpx2.AsyncClient, url: str, timeout: float = 120.0) -> Any:
@@ -414,8 +416,45 @@ class Run:
         return answer
 
     async def receive(self, to: str, *, count: int = 1) -> list[Captured]:
-        """The last `count` messages the backend sent to `to`, once there are that many."""
+        """The last `count` messages the backend sent to `to`, once it has sent `count` in all."""
         return await self.capture.wait_for(to, count=count)
+
+
+INTERVAL_SECONDS: Final = 1.0
+"""`GOTRUE_SMTP_MAX_FREQUENCY` as the template sets it (`FROM_TEMPLATE`)."""
+
+
+async def reset_twice(run: Run, address: str) -> tuple[int, httpx2.Response, float]:
+    """A password reset and, at once, a second, timed from before the first is sent.
+
+    The identity provider takes the time stamped on the address inside the first request, before it
+    calls its hook (`internal/api/mail.go:411`), and refuses another message inside the interval
+    from that stamp (`mail.go:402`). Timing from before the first request therefore bounds the gap
+    from above: a pair answered inside the interval is a pair whose second request must be refused.
+    A runner too slow for that leaves the check inconclusive rather than failed, so the pair is
+    tried again past the interval, three times at most.
+
+    Returns the number of messages sent to `address` once the first request was answered — the hook
+    is called inside it, so its message has been captured by then — the second request's answer,
+    and the seconds the pair took.
+    """
+    require(
+        template_values()["GOTRUE_SMTP_MAX_FREQUENCY"] == f"{INTERVAL_SECONDS:.0f}s",
+        "the template's interval is the one timed here",
+    )
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(INTERVAL_SECONDS + 0.2)
+        started = time.monotonic()
+        first = await run.http.post(f"{GOTRUE}/recover", json={"email": address, **pkce()})
+        require(first.status_code == 200, f"recover answered {first.status_code}")
+        sent = run.capture.count_to(address)
+        second = await run.http.post(f"{GOTRUE}/recover", json={"email": address, **pkce()})
+        elapsed = time.monotonic() - started
+        if elapsed < INTERVAL_SECONDS:
+            return sent, second, round(elapsed, 3)
+        logger.info("a reset pair took %.2fs, past the interval; trying again", elapsed)
+    raise StepFailedError("three pairs of reset requests each took a second or more to answer")
 
 
 async def flows(run: Run) -> None:
@@ -443,53 +482,26 @@ async def flows(run: Run) -> None:
     require(user.get("email_confirmed_at") is not None, "the address is confirmed")
     run.step("sign-up confirmed through the backend's email", language="ar", type=link.type)
 
-    # Password reset, PKCE: the student still has no Eulen account, so still Arabic.
-    response = await run.http.post(f"{GOTRUE}/recover", json={"email": student, **pkce()})
-    require(response.status_code == 200, f"recover answered {response.status_code}")
-    messages = await run.receive(student, count=2)
+    # Password reset, PKCE: the student still has no Eulen account, so still Arabic. A second
+    # request straight after it is inside the per-address interval: the identity provider refuses
+    # it before its hook is called, so nothing is sent for it.
+    sent, refused, elapsed = await reset_twice(run, student)
+    require(
+        refused.status_code == 429, f"inside the interval, recover answered {refused.status_code}"
+    )
+    require(
+        refused.json().get("error_code") == "over_email_send_rate_limit", "the interval's refusal"
+    )
+    messages = await run.receive(student, count=sent)
+    await asyncio.sleep(1.0)
+    require(run.capture.count_to(student) == sent, "nothing was sent for the refused request")
+    run.step("the per-address interval still applies", second_request_after_seconds=elapsed)
     check_message(messages[-1], MessageKind.RESET_PASSWORD, Language.AR)
     link = link_in(messages[-1])
     require(link.type == "recovery", "a recovery link")
     recovered = await run.verify(link)
     require(bool(recovered.get("access_token")), "the reset link signs the student in")
     run.step("password reset link honoured", language="ar", type=link.type)
-
-    # The Eulen account, created by the first authenticated request, then English saved on it.
-    bearer = {"Authorization": f"Bearer {recovered['access_token']}"}
-    me = await run.http.get(f"{run.backend}/v1/me", headers=bearer)
-    require(me.status_code == 200, f"GET /v1/me answered {me.status_code}")
-    saved = await run.http.patch(
-        f"{run.backend}/v1/me/preferences", headers=bearer, json={"preferred_language": "en"}
-    )
-    require(saved.status_code == 200, f"PATCH /v1/me/preferences answered {saved.status_code}")
-    await asyncio.sleep(1.2)  # past the per-address interval since the last reset
-    started = time.monotonic()
-    response = await run.http.post(f"{GOTRUE}/recover", json={"email": student, **pkce()})
-    require(response.status_code == 200, f"recover answered {response.status_code}")
-    first_answered = time.monotonic() - started
-    messages = await run.receive(student, count=3)
-    check_message(messages[-1], MessageKind.RESET_PASSWORD, Language.EN)
-    run.hashes.add(link_in(messages[-1]).token_hash)
-    run.step("the saved preference outranks the sign-up language", language="en")
-
-    # A second request inside the interval is refused by the identity provider, and sends nothing.
-    before = run.capture.count_to(student)
-    response = await run.http.post(f"{GOTRUE}/recover", json={"email": student, **pkce()})
-    elapsed = time.monotonic() - started
-    require(elapsed < 1.0, f"the second request came {elapsed:.2f}s after the first")
-    require(
-        response.status_code == 429, f"inside the interval, recover answered {response.status_code}"
-    )
-    require(
-        response.json().get("error_code") == "over_email_send_rate_limit", "the interval's refusal"
-    )
-    await asyncio.sleep(1.0)
-    require(run.capture.count_to(student) == before, "nothing was sent for the refused request")
-    run.step(
-        "the per-address interval still applies",
-        first_request_seconds=round(first_answered, 3),
-        second_request_after_seconds=round(elapsed, 3),
-    )
 
     # A second student, implicit flow, no language from the client: English, the default.
     response = await run.http.post(f"{GOTRUE}/signup", json={"email": second, "password": PASSWORD})
@@ -502,26 +514,39 @@ async def flows(run: Run) -> None:
     require(bool(confirmed.get("access_token")), "the confirmation signs the student in")
     run.step("no language from the client means English", language="en")
 
-    # A sign-in link for a confirmed account.
+    # The Eulen account, created by the first authenticated request, then Arabic saved on it.
+    # Neither the sign-up (no language) nor the default (English) is Arabic, so an Arabic message
+    # after this can only have come from the saved preference.
+    bearer = {"Authorization": f"Bearer {confirmed['access_token']}"}
+    me = await run.http.get(f"{run.backend}/v1/me", headers=bearer)
+    require(me.status_code == 200, f"GET /v1/me answered {me.status_code}")
+    saved = await run.http.patch(
+        f"{run.backend}/v1/me/preferences", headers=bearer, json={"preferred_language": "ar"}
+    )
+    require(saved.status_code == 200, f"PATCH /v1/me/preferences answered {saved.status_code}")
+
+    # A sign-in link for a confirmed account, in the saved language.
     response = await run.http.post(f"{GOTRUE}/otp", json={"email": second, "create_user": False})
     require(response.status_code == 200, f"otp answered {response.status_code}")
     messages = await run.receive(second, count=2)
-    check_message(messages[-1], MessageKind.SIGN_IN_LINK, Language.EN)
+    check_message(messages[-1], MessageKind.SIGN_IN_LINK, Language.AR)
+    run.step("the saved preference decides the language", language="ar")
     link = link_in(messages[-1])
     require(link.type == "magiclink", "a sign-in link")
     signed_in = await run.verify(link)
     require(bool(signed_in.get("access_token")), "the sign-in link signs the student in")
     run.step("sign-in link honoured", type=link.type)
 
-    # An email change: a message to each address, each with its own hash, both needed.
+    # An email change: a message to each address, each with its own hash, both needed — and both
+    # in the student's saved language, the new address's included.
     bearer = {"Authorization": f"Bearer {signed_in['access_token']}"}
     response = await run.http.put(f"{GOTRUE}/user", headers=bearer, json={"email": changed})
     require(response.status_code == 200, f"PUT /user answered {response.status_code}")
     [to_new] = await run.receive(changed)
-    check_message(to_new, MessageKind.CONFIRM_NEW_EMAIL, Language.EN)
+    check_message(to_new, MessageKind.CONFIRM_NEW_EMAIL, Language.AR)
     current = await run.receive(second, count=3)
     to_current = current[-1]
-    check_message(to_current, MessageKind.CONFIRM_EMAIL_CHANGE, Language.EN)
+    check_message(to_current, MessageKind.CONFIRM_EMAIL_CHANGE, Language.AR)
     require(changed in to_current.body["text"], "the current address is told the new one")
     new_link, current_link = link_in(to_new), link_in(to_current)
     require(new_link.token_hash != current_link.token_hash, "each address has its own hash")
@@ -535,7 +560,9 @@ async def flows(run: Run) -> None:
 # ------------------------------------------------------------------------- confidentiality ---
 
 
-async def no_secret_anywhere(run: Run, backend_log: Path) -> None:
+async def no_secret_anywhere(
+    run: Run, backend_log: Path, *, database_url: str, redis_url: str
+) -> None:
     """No token hash or link in the backend's log, any row of its database, or any of its keys."""
     markers = {*run.hashes, "token_hash="}
     require(len(run.hashes) >= 6, "the run collected the hashes it sent")
@@ -544,7 +571,7 @@ async def no_secret_anywhere(run: Run, backend_log: Path) -> None:
     leaked = sorted(marker[:12] for marker in markers if marker in log)
     require(not leaked, f"the backend's log carries {leaked}")
 
-    database = _engine(os.environ["DATABASE_URL"])
+    database = _engine(database_url)
     try:
         async with database.connect() as connection:
             tables = (
@@ -564,7 +591,7 @@ async def no_secret_anywhere(run: Run, backend_log: Path) -> None:
     finally:
         await database.dispose()
 
-    redis = Redis.from_url(os.environ["REDIS_URL"])
+    redis = Redis.from_url(redis_url)
     try:
         recorded = 0
         async for key in redis.scan_iter(match="eulen:*"):
@@ -589,6 +616,12 @@ async def no_secret_anywhere(run: Run, backend_log: Path) -> None:
 
 
 async def main(out: Path) -> int:
+    settings = load_settings(Environment.LOCAL)
+    if settings.database_url is None or settings.redis_url is None:
+        raise StepFailedError(
+            "DATABASE_URL and REDIS_URL must name a migrated Postgres and a Redis"
+        )
+    database_url, redis_url = settings.database_url, settings.redis_url
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="account-email-e2e-"))
     backend_log = out / "backend.log"
@@ -606,7 +639,7 @@ async def main(out: Path) -> int:
         try:
             await wait_until_healthy(http, f"{backend_url}/health")
             password = secrets.token_hex(16)
-            auth_url = await prepare_auth_database(os.environ["DATABASE_URL"], password)
+            auth_url = await prepare_auth_database(database_url, password)
             keys, admin_secret = signing_keys()
             start_gotrue(
                 {
@@ -642,7 +675,9 @@ async def main(out: Path) -> int:
                 reported_version=health.get("version"),
             )
             await flows(run)
-            await no_secret_anywhere(run, backend_log)
+            await no_secret_anywhere(
+                run, backend_log, database_url=database_url, redis_url=redis_url
+            )
             status = 0
         except Exception as error:
             logger.exception("the end-to-end run failed")
@@ -654,6 +689,11 @@ async def main(out: Path) -> int:
                 check=False,
             )
             (out / "gotrue.log").write_text(gotrue_log.stdout + gotrue_log.stderr, encoding="utf-8")
+            # Into the job's own log as well: nothing uploads `out`, and a failed run's cause is
+            # usually in one of these. Every value in them was generated for this run.
+            logger.error("the identity provider's log:\n%s", gotrue_log.stdout + gotrue_log.stderr)
+            tail = backend_log.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+            logger.error("the backend's log:\n%s", "\n".join(tail))
         finally:
             evidence["steps"] = run.steps
             evidence["seconds"] = round(time.monotonic() - started, 1)
