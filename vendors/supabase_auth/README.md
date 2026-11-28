@@ -332,8 +332,8 @@ the pinned source and implemented by `eulen/accounts/send_email_hook.py`:
   `GOTRUE_MAILER_URLPATHS_*` (its own templates' links; `/verify` was also their default).
 
 **Which messages exist.** Under this configuration GoTrue can ask for `signup`, `recovery`,
-`magiclink` (reachable through `POST /otp` and `POST /magiclink`, because magic-link sign-in is on
-by default even though the client offers none), `email_change` (one message to the new address and,
+`magiclink` (through `POST /otp` and `POST /magiclink`: magic-link sign-in stays enabled and
+supported, and its message is intended product behaviour — founder decision D21, 2026-11-28), `email_change` (one message to the new address and,
 with secure email change on by default, one to the current address) and `reauthentication` (a
 code). The backend sends each in the student's language. It refuses `invite` (only the admin
 credential can ask, and Eulen invites no one) and the seven `*_notification` types (each needs a
@@ -344,6 +344,13 @@ for, the request fails visibly instead of sending a message nobody designed.
 once by posting both to this service's `POST /verify` — not this service's own `GET /verify`, which
 GoTrue's templates used to link to. The hash goes in verbatim, `pkce_` prefix included: that is the
 value `POST /verify` looks up (`internal/api/verify.go:644-658`).
+
+**Go-live (founder decision D24, 2026-11-28).** The backend is deployed first with its four
+settings and verified ready; then this service gets the hook variables; then every
+`GOTRUE_SMTP_*` except `GOTRUE_SMTP_MAX_FREQUENCY` is removed. Real delivery is enabled only after
+three mandatory acceptance tests pass — (a) rendering verified in Gmail, Outlook and Apple Mail; (b) real delivery through Resend verified; (c) link tracking disabled, with proof that links are not rewritten and one-time tokens are not exposed — which have not been run yet
+(`OPERATIONS.md`, account email). Every email is in the language saved from sign-up until the
+student changes it (D23).
 
 **Proven in CI** on every pull request: the `Account email (end to end)` job runs this pinned image
 against the real backend and a capture of its mail-provider request, and follows each link through

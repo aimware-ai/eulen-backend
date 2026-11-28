@@ -1244,13 +1244,34 @@ and **delete** `GOTRUE_SMTP_HOST`, `_PORT`, `_USER`, `_PASS`, `_ADMIN_EMAIL`, `_
 `GOTRUE_MAILER_URLPATHS_*` — its entrypoint refuses to start while any of the SMTP ones remains.
 The hook must be `https`: GoTrue accepts plain `http` only for a loopback host.
 
-*Order of the first deployment.* `api` first, then the identity service. An identity service whose
-hook points at an `api` that is not yet serving it fails every sign-up until it is. Both services
+*Order of the first deployment — committed by founder decision D24 (2026-11-28).*
+
+1. **Deploy `api`** with its four settings: `ACCOUNT_EMAIL_HOOK_SECRETS`, `CLIENT_ORIGIN`,
+   `EMAIL_API_KEY`, `EMAIL_FROM_ADDRESS`.
+2. **Verify it is ready**: `/health` answers and the startup log carries no
+   `RequiredExtensionError: account_email`.
+3. **Update the identity service's configuration**: `GOTRUE_HOOK_SEND_EMAIL_ENABLED`,
+   `GOTRUE_HOOK_SEND_EMAIL_URI`, `GOTRUE_HOOK_SEND_EMAIL_SECRETS`.
+4. **Remove the obsolete email settings**: every `GOTRUE_SMTP_*` except `GOTRUE_SMTP_MAX_FREQUENCY`
+   (and `GOTRUE_MAILER_URLPATHS_*`).
+
+An identity service whose hook points at an `api` that is not yet serving it fails every sign-up
+until it is, which is why `api` comes first. Both services
 build from this repository (`railway.json`, `vendors/supabase_auth/image/railway.json` — the latter
 watches `vendors/supabase_auth/**`), so **set both services' variables before the change reaches the
 branch they deploy from**: a rebuilt identity service without the hook variables refuses to start
 (exit 64, the variable named), which keeps the previous deployment serving but is an alarm nobody
 needs.
+
+*Acceptance gate — mandatory, founder decision D24 (2026-11-28).* Real email delivery is not
+enabled until all three pass, and they have **not been run yet**:
+
+- **(a) Rendering** verified in Gmail, Outlook and Apple Mail (check 2 below).
+- **(b) Real delivery through Resend** verified (check 2 below: messages actually arrive from
+  `EMAIL_FROM_ADDRESS`).
+- **(c) Link tracking disabled**, with proof that links are not rewritten and one-time tokens are
+  not exposed (check 1 below, plus the received messages' links compared byte for byte with
+  `<CLIENT_ORIGIN>/verify?token_hash=…&type=…`, and check 4).
 
 *Acceptance checks, once, before the first student signs up, and again after any change to the
 sending domain or the mail provider:*
