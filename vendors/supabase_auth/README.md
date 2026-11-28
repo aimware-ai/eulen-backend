@@ -14,13 +14,19 @@ This file is the runbook: provisioning, startup, rotation, recovery, upgrade.
 
 ## 1. Where it sits
 
-The backend never talks to this service. Eulen's FastAPI application verifies bearer tokens itself,
-locally, against the JWKS document this service publishes (`eulen/accounts/identity.py`,
-`AIMWARE_CONCEPT.md` §5.2). Sign-up, sign-in, refresh, Google, Apple, Facebook, Microsoft and X all
-happen between the *clients* and this service.
+The backend calls this service for one thing, its JWKS document: Eulen's FastAPI application
+verifies bearer tokens itself, locally, against the keys this service publishes
+(`eulen/accounts/identity.py`, `AIMWARE_CONCEPT.md` §5.2). Sign-up, sign-in, refresh, Google, Apple,
+Facebook, Microsoft and X all happen between the *clients* and this service.
 
-Four backend settings have to agree with four settings here. They are the entire integration
-surface, and every one of them is a plain string:
+This service calls the backend for one thing too: **every account email** (founder decision D20,
+architecture §32.115). It sends no mail itself. When a student signs up, asks for a password reset
+or anything else that needs a message, GoTrue hands the message to the backend's send-email hook,
+`POST /webhooks/account-email`, signed with a shared Standard Webhooks secret; the backend writes it
+in the student's language, in Eulen's design, with a link to the client's `/verify`, and sends it
+through the product's own mail provider (§8 below).
+
+Seven backend settings have to agree with settings here. They are the entire integration surface:
 
 | Backend (`config/base.py`) | This service | Must be |
 |---|---|---|
@@ -28,6 +34,9 @@ surface, and every one of them is a plain string:
 | `IDENTITY_AUDIENCE` | `GOTRUE_JWT_AUD` | equal (`authenticated`) |
 | `IDENTITY_JWKS_URL` | — | `<GOTRUE_JWT_ISSUER>/.well-known/jwks.json` |
 | `IDENTITY_JWKS_CACHE_SECONDS` | — | 600; the rotation's overlap is derived from it |
+| `ACCOUNT_EMAIL_HOOK_SECRETS` | `GOTRUE_HOOK_SEND_EMAIL_SECRETS` | byte-for-byte equal, `v1,whsec_<base64>` |
+| `CLIENT_ORIGIN` | `GOTRUE_SITE_URL` | equal: the client's origin, where every mail link lands (`/verify`) |
+| the `api` service's public origin | `GOTRUE_HOOK_SEND_EMAIL_URI` | `https://<api origin>/webhooks/account-email` |
 
 **Self-hosted GoTrue serves at the root; hosted Supabase serves under `/auth/v1`.** Copying a hosted
 project's issuer (`https://<ref>.supabase.co/auth/v1`) into `IDENTITY_ISSUER` gives a service whose
@@ -48,7 +57,9 @@ Once per environment.
    refresh grant costs roughly 20 transactions per call (measured; see
    `tools/identity_refresh_diag/`), and a sign-in storm should not queue against Eulen's own
    queries. Any Postgres 15 or newer works; the role bootstrap needs a connection whose user may
-   create roles and schemas — the database's owner.
+   create roles and schemas — the database's owner. Its owner need not be called `postgres`: one
+   of GoTrue's migrations grants to a role of that name, and the bootstrap creates it, `nologin`,
+   where it is missing.
 2. **A volume mounted at `/var/lib/auth`.** It holds the signing keys, the audit trail and the
    rotation's state. A volume attaches to one service, which is why the rotation runs inside this
    container rather than as a separate job.
@@ -77,7 +88,8 @@ None of this is in source control, and none of it can be derived:
 | `AUTH_DATABASE_SERVICE_URL` | the same database, user `supabase_auth_admin` |
 | `AUTH_DB_ADMIN_PASSWORD` | the password inside the URL above (the bootstrap sets it) |
 | `GOTRUE_JWT_SECRET` | 32+ random bytes; the credential for admin-API tokens only. The entrypoint also writes it to `keys/jwt_secret` (`0600`) so the rotation can keep an HS256 entry in the key set — without one GoTrue refuses every admin call with `signing method HS256 is invalid`, and the admin API is how a student's identity record is deleted on an erasure request |
-| `GOTRUE_SMTP_*` | Resend: host `smtp.resend.com`, user `resend`, an API key as the password. A relay that wants no AUTH sets neither `USER` nor `PASS`; a username without a password is refused, because GoTrue switches AUTH on the moment it sees one |
+| `GOTRUE_HOOK_SEND_EMAIL_SECRETS` | generated once (`OPERATIONS.md` §6 has the command), and set to the same value as the backend's `ACCOUNT_EMAIL_HOOK_SECRETS`. No mail credential lives here any more: the mail provider's key is the backend's `EMAIL_API_KEY`, and the entrypoint refuses any `GOTRUE_SMTP_*` but the frequency |
+| `GOTRUE_HOOK_SEND_EMAIL_URI` | the backend `api` service's public `https` origin plus `/webhooks/account-email` |
 | `GOTRUE_SECURITY_CAPTCHA_SECRET` | Cloudflare Turnstile. Required when `GOTRUE_SECURITY_CAPTCHA_ENABLED=true` — which is how the entrypoint keeps a captcha-free rollout possible |
 | `AUTH_APPLE_TEAM_KEY`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID` | the Apple Developer portal |
 | `GOTRUE_EXTERNAL_{GOOGLE,FACEBOOK,APPLE,AZURE,X}_{CLIENT_ID,SECRET}` | each provider's console |
@@ -94,8 +106,9 @@ expires is nobody's calendar item.
 `image/entrypoint.sh` runs as root under `tini`, and does this in order:
 
 1. **Refuses a configuration that cannot work.** A missing variable, a value still carrying `<>`
-   from the template, a secret shorter than 16 characters, the hook disabled, a provider
-   half-configured — each exits 64 with the variable named.
+   from the template, a secret shorter than 16 characters, either hook disabled, a hook secret not
+   in Standard Webhooks form, a `GOTRUE_SMTP_*` transport left over from before the send-email hook,
+   a provider half-configured — each exits 64 with the variable named.
 2. **Prepares the volume.** `config/`, `state/`, `keys/` at `0700`, owned by the user GoTrue runs as,
    and the Apple team key and the admin credential (`jwt_secret`) written `0600`. The watched
    directory is always `<volume>/config`: it is derived, not configurable, because the rotation
@@ -228,6 +241,15 @@ it does not know. Expect one failed request per active client, not a sign-out.
 without updating `AUTH_APPLE_TEAM_KEY`, or the key id and team id do not match the key. Both are
 variable changes; the rotation re-mints on the next boot.
 
+**Sign-up or a password reset fails, and no email arrives.** The send-email hook answered with an
+error, which GoTrue turns into the student's request failing — by design: the token is rolled back
+with it, so nothing half-issued is left and the student simply asks again. The backend's log names
+the cause without any value from the request (`Account email …` lines, with `mail_outcome` and
+`email_action_type`), and its Sentry has the error-level ones. In GoTrue's own log, `Hook requires
+authorization token` means the two services hold different secrets, `Failed to reach hook within
+maximum time` means the backend was unreachable or slower than five seconds, and an error that
+quotes a message is the backend's own refusal.
+
 **GoTrue will not start.** The entrypoint exits 64 with the variable named, and the platform
 restarts the service up to ten times. Read that line: it is one of the checks in §3.1, and every one
 of them is a configuration mistake rather than a code failure.
@@ -246,7 +268,10 @@ one reviewed change:
 
 1. Read the upstream release notes for the version you are moving to.
 2. Update the digest and tag in three places that a test keeps in agreement: `image/Dockerfile`,
-   `pins.py`, and — if the bake-off's candidate still names it — `tools/identity_bakeoff`.
+   `pins.py`, and — if the bake-off's candidate still names it — `tools/identity_bakeoff`. The
+   send-email hook's payload is validated strictly against this release's fields (§8), so the pull
+   request's `Account email (end to end)` job is what says whether the new release still speaks
+   the same contract.
 3. Push. `test_image_pins.py` fails if the three disagree, the image rebuilds under
    `.github/workflows/identity-deployed.yml`, and that job runs the **25-gate contract battery
    against the built image** — the same battery that chose the provider, now measuring the artifact
@@ -277,3 +302,49 @@ curl -s "$API_EXTERNAL_URL/settings"
 
 The rotation's records are the audit trail (`state/audit.jsonl`) and the document currently in force
 (`config/50-managed.json`, which holds the private half of the signing key and is `0600`).
+
+---
+
+## 8. Account email
+
+GoTrue v2.197.0 hands each account message to an HTTP hook instead of its mailer when
+`GOTRUE_HOOK_SEND_EMAIL_ENABLED` is set (`internal/api/mail.go:816-880`). The contract, read from
+the pinned source and implemented by `eulen/accounts/send_email_hook.py`:
+
+- **Request.** `POST` of `{metadata, user, email_data}` (`internal/hooks/v0hooks/v0hooks.go:244-260`),
+  signed under Standard Webhooks: `webhook-id`, `webhook-timestamp`, and `webhook-signature` =
+  `v1,<base64 HMAC-SHA256 of "{id}.{timestamp}.{body}">`, keyed with the secret's base64 body
+  (`internal/hooks/hookshttp/hookshttp.go:136-155, 259-287`).
+- **Answer.** `204` is success; a `200` whose JSON body is `{"error": {"http_code", "message"}}`
+  fails the student's request with that status (`hookshttp.go:186-233`,
+  `internal/hooks/hookserrors/hookserrors.go`). The backend answers `429` (the mail provider's
+  per-second limit), `503` (anything else that might clear) or `500` (a type it does not send) this
+  way, never as a bare status, because GoTrue re-asks at once on a bare `429` or `503`.
+- **Time.** Five seconds in all, retries included (`hookshttp.go:27, 115`); the backend answers
+  within four.
+- **Failure fails the request.** GoTrue calls the hook inside the transaction that stores the new
+  token and rolls it back on an error (`mail.go:335-347`), so a message that could not be sent
+  leaves no half-issued link.
+- **What still applies.** `GOTRUE_SMTP_MAX_FREQUENCY` (checked before every message, whatever sends
+  it: `mail.go:323-327, 402, 441-445, 487, 528`) and `GOTRUE_RATE_LIMIT_EMAIL_SENT`
+  (`mail.go:793-814`). What stops applying: every other `GOTRUE_SMTP_*` (GoTrue's own mailer, a
+  no-op without a host: `internal/mailer/templatemailer/template.go:42-45`) and
+  `GOTRUE_MAILER_URLPATHS_*` (its own templates' links; `/verify` was also their default).
+
+**Which messages exist.** Under this configuration GoTrue can ask for `signup`, `recovery`,
+`magiclink` (reachable through `POST /otp` and `POST /magiclink`, because magic-link sign-in is on
+by default even though the client offers none), `email_change` (one message to the new address and,
+with secure email change on by default, one to the current address) and `reauthentication` (a
+code). The backend sends each in the student's language. It refuses `invite` (only the admin
+credential can ask, and Eulen invites no one) and the seven `*_notification` types (each needs a
+`GOTRUE_MAILER_NOTIFICATIONS_*_ENABLED` this configuration does not set), so if one is ever asked
+for, the request fails visibly instead of sending a message nobody designed.
+
+**The links** are `<CLIENT_ORIGIN>/verify?token_hash=<hash>&type=<type>`, which the client consumes
+once by posting both to this service's `POST /verify` — not this service's own `GET /verify`, which
+GoTrue's templates used to link to. The hash goes in verbatim, `pkce_` prefix included: that is the
+value `POST /verify` looks up (`internal/api/verify.go:644-658`).
+
+**Proven in CI** on every pull request: the `Account email (end to end)` job runs this pinned image
+against the real backend and a capture of its mail-provider request, and follows each link through
+`POST /verify` (`tools/account_email_e2e.py`).

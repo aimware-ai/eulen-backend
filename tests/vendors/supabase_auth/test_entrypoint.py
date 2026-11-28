@@ -14,6 +14,7 @@ server the watch directory with the database owner's credentials gone from its e
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -33,6 +34,7 @@ posix_shell = pytest.mark.skipif(
 )
 
 OWNER_PASSWORD: Final = "ownerpassword-distinctive"
+HOOK_SECRET: Final = "v1,whsec_" + base64.b64encode(b"hook-secret-for-the-entrypoint!!").decode()
 SERVICE_PASSWORD: Final = "servicepassword1234"
 
 PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
@@ -80,10 +82,10 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "GOTRUE_JWT_ISSUER": "https://auth.test",
         "GOTRUE_JWT_AUD": "authenticated",
         "GOTRUE_JWT_SECRET": "0123456789abcdef0123456789abcdef",
-        "GOTRUE_SMTP_HOST": "smtp.resend.com",
-        "GOTRUE_SMTP_USER": "resend",
-        "GOTRUE_SMTP_ADMIN_EMAIL": "no-reply@eulen.test",
-        "GOTRUE_SMTP_PASS": "re_0123456789abcdef",
+        "GOTRUE_HOOK_SEND_EMAIL_ENABLED": "true",
+        "GOTRUE_HOOK_SEND_EMAIL_URI": "https://api.eulen.test/webhooks/account-email",
+        "GOTRUE_HOOK_SEND_EMAIL_SECRETS": HOOK_SECRET,
+        "GOTRUE_SMTP_MAX_FREQUENCY": "1s",
         "GOTRUE_SECURITY_CAPTCHA_SECRET": "turnstile-0123456789abcdef",
         "AUTH_APPLE_TEAM_KEY": "-----BEGIN PRIVATE KEY-----\nTEAMKEY\n-----END PRIVATE KEY-----\n",
         "AUTH_APPLE_TEAM_ID": "TEAM123456",
@@ -143,8 +145,8 @@ def _calls(tmp_path: Path) -> list[str]:
         "AUTH_DATABASE_SERVICE_URL",
         "GOTRUE_JWT_ISSUER",
         "AUTH_APPLE_TEAM_ID",
-        "GOTRUE_SMTP_USER",
-        "GOTRUE_SMTP_PASS",
+        "GOTRUE_HOOK_SEND_EMAIL_URI",
+        "GOTRUE_HOOK_SEND_EMAIL_SECRETS",
     ],
 )
 def test_it_refuses_to_start_without_a_required_variable(tmp_path: Path, variable: str) -> None:
@@ -160,14 +162,52 @@ def test_it_refuses_to_start_without_a_required_variable(tmp_path: Path, variabl
 
 
 @posix_shell
-def test_a_relay_that_wants_no_credentials_is_allowed_to_have_none(tmp_path: Path) -> None:
-    """The pair rule is what lets a deployment that needs no SMTP AUTH say so by saying nothing.
+def test_it_refuses_to_start_with_the_send_email_hook_disabled(tmp_path: Path) -> None:
+    """With no SMTP host GoTrue's own mailer is a no-op (`template.go:42-45`), so a deployment with
+    the hook off would accept every sign-up and send nobody a link (§32.115)."""
+    ran = _run(tmp_path, GOTRUE_HOOK_SEND_EMAIL_ENABLED="false")
 
-    GoTrue switches AUTH on the moment it sees a username, so "neither" has to be a configuration a
-    deployment can express — and the battery's own candidate is one: it sends no credentials,
-    which is why the deployment's first gate run failed three checks by sending invented ones.
-    """
-    ran = _run(tmp_path, GOTRUE_SMTP_USER="", GOTRUE_SMTP_PASS="")
+    assert ran.returncode == 64
+    assert "GOTRUE_HOOK_SEND_EMAIL_ENABLED" in ran.stderr
+    assert _calls(tmp_path) == []
+
+
+@posix_shell
+def test_it_refuses_a_hook_secret_that_is_not_a_standard_webhooks_secret(tmp_path: Path) -> None:
+    ran = _run(tmp_path, GOTRUE_HOOK_SEND_EMAIL_SECRETS="whsec_" + "A" * 44)
+
+    assert ran.returncode == 64
+    assert "GOTRUE_HOOK_SEND_EMAIL_SECRETS" in ran.stderr
+    assert HOOK_SECRET not in ran.stderr and "A" * 44 not in ran.stderr
+
+
+@posix_shell
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "GOTRUE_SMTP_HOST",
+        "GOTRUE_SMTP_PORT",
+        "GOTRUE_SMTP_USER",
+        "GOTRUE_SMTP_PASS",
+        "GOTRUE_SMTP_ADMIN_EMAIL",
+        "GOTRUE_SMTP_SENDER_NAME",
+    ],
+)
+def test_it_refuses_a_mail_transport_the_hook_replaces(tmp_path: Path, variable: str) -> None:
+    """The mail provider's key has no business in a service that sends no mail; a deployment carried
+    over from before the hook sheds it rather than keeping it."""
+    ran = _run(tmp_path, **{variable: "smtp-value-carried-over"})
+
+    assert ran.returncode == 64
+    assert variable in ran.stderr
+    assert "smtp-value-carried-over" not in ran.stderr
+    assert _calls(tmp_path) == []
+
+
+@posix_shell
+def test_the_per_address_frequency_is_the_one_smtp_setting_that_stays(tmp_path: Path) -> None:
+    """GoTrue checks it before every account email, whatever sends it (`mail.go:323-327`)."""
+    ran = _run(tmp_path, GOTRUE_SMTP_MAX_FREQUENCY="1s")
 
     assert ran.returncode == 7, ran.stderr
 

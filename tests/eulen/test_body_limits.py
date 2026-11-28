@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from config import Environment, load_settings
 from eulen.main import create_app
 from eulen.security.body_limit import (
+    ACCOUNT_EMAIL_BODY_BYTES,
     INTERNAL_BODY_BYTES,
     MAX_BODY_BYTES,
     WEBHOOK_BODY_BYTES,
@@ -62,6 +63,27 @@ def test_the_webhook_bound_is_exact(client: TestClient, size: int, expected: int
     a webhook it cannot verify rather than accepting an unverified write to entitlements.
     """
     response = client.post("/webhooks/stripe", content=b"x" * size)
+
+    assert response.status_code == expected
+
+
+# --------------------------------------------- the account-email hook (64 KiB, §32.115) ---
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [
+        (ACCOUNT_EMAIL_BODY_BYTES, 503),
+        (ACCOUNT_EMAIL_BODY_BYTES + 1, 413),
+    ],
+    ids=["exactly at", "one byte over"],
+)
+def test_the_account_email_hook_bound_is_exact(
+    client: TestClient, size: int, expected: int
+) -> None:
+    """The identity provider's hook buffers its body before verifying the signature over it, so
+    its cap is decided first; under it, an unconfigured hook's own answer is the honest `503`."""
+    response = client.post("/webhooks/account-email", content=b"x" * size)
 
     assert response.status_code == expected
 

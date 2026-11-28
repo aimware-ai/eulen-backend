@@ -57,6 +57,8 @@ from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
+from eulen.accounts.send_email_hook import STATE_ATTRIBUTE as ACCOUNT_EMAIL_STATE_ATTRIBUTE
+from eulen.accounts.send_email_hook import AccountEmailHook
 from eulen.accounts.service import compose_departures, register_departure
 from eulen.agent import study_groups
 from eulen.agent.queries import AgentQueries
@@ -173,6 +175,20 @@ def _build_lifespan(
             ),
         )
 
+        # The mailer, built here rather than beside the notifier below because the identity
+        # provider's send-email hook needs it too (§32.115): the account emails go through the same
+        # integration as every other email, handed to the kernel through the port it declares
+        # (`AccountMailer`, D3(a)), so the kernel never imports the tier that implements it.
+        mailer = build_mailer(settings, http)
+        account_email = AccountEmailHook(
+            secrets=settings.account_email_hook_secrets,
+            client_origin=settings.client_origin,
+            mailer=mailer,
+            database=database,
+            redis=redis,
+        )
+        setattr(app.state, ACCOUNT_EMAIL_STATE_ATTRIBUTE, account_email)
+
         # §9 and §20, built after metering because nothing calls the provider except
         # through it (§0.3). The readiness registration is what makes `/health/ready`
         # answer for provider reachability rather than reporting three dependencies and
@@ -229,7 +245,6 @@ def _build_lifespan(
         # §17.4's deliverer, built before the agent runtime because Council and agent
         # tasks raise two of its six categories (§17.4) and both need durable rows rather
         # than stream events a closed laptop deletes.
-        mailer = build_mailer(settings, http)
         notifier = build_notifier(database, NotificationStream(redis), mailer)
 
         # §4.6 and §16.5: deleting an account leaves its study groups, and `accounts`
@@ -348,7 +363,7 @@ def _build_lifespan(
         # one line, and production stops here without one it cannot honestly run without.
         assess_extensions(
             (block for block in MANIFESTS if block.name in served),
-            (knowledge, ingestion, mailer, workspace, workspace.pictures),
+            (knowledge, ingestion, mailer, account_email, workspace, workspace.pictures),
             settings,
         )
 

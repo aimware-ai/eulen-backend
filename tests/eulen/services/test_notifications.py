@@ -28,6 +28,7 @@ import pytest
 from babel import Locale
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.base import AppSettings
 from eulen.accounts.copy import CountedText
 from eulen.accounts.models import Language, User
 from eulen.chat.streaming import EventKind, notification_event
@@ -35,13 +36,16 @@ from eulen.data.engine import Database
 from eulen.retention.streak import MILESTONES
 from eulen.services import copy as retention_copy
 from eulen.services import notifications
-from eulen.services.mail import RESEND_ENDPOINT, NullMailer, ResendMailer, build_mailer
+from eulen.services.mail import NullMailer, ResendMailer, build_mailer
 from eulen.services.models import (
     Notification,
     NotificationCategory,
     NotificationChannel,
 )
 from tests.conftest import until_waiting_on_a_lock
+
+ENDPOINT = AppSettings.model_fields["email_api_url"].default
+"""Resend's send endpoint, which is the setting's default and the only value a deployment uses."""
 
 
 async def account(session: AsyncSession, *, language: Language = Language.EN) -> User:
@@ -794,6 +798,7 @@ async def test_an_unreachable_provider_is_a_failed_send_rather_than_an_exception
         httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)),
         api_key="re_test",
         from_address="eulen@example.com",
+        endpoint=ENDPOINT,
     )
 
     assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
@@ -812,7 +817,9 @@ def test_the_mailer_needs_both_a_key_and_a_sender(
 ) -> None:
     import httpx2
 
-    mailer = ResendMailer(httpx2.AsyncClient(), api_key=api_key, from_address=from_address)
+    mailer = ResendMailer(
+        httpx2.AsyncClient(), api_key=api_key, from_address=from_address, endpoint=ENDPOINT
+    )
 
     assert mailer.is_configured is configured
 
@@ -842,6 +849,7 @@ async def test_a_configured_mailer_posts_the_message_to_the_provider() -> None:
         httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
         api_key="re_test",
         from_address="eulen@example.com",
+        endpoint=ENDPOINT,
     )
 
     sent = await mailer.send(
@@ -849,7 +857,7 @@ async def test_a_configured_mailer_posts_the_message_to_the_provider() -> None:
     )
 
     assert sent is True
-    assert seen[0]["url"] == RESEND_ENDPOINT
+    assert seen[0]["url"] == ENDPOINT
     assert seen[0]["auth"] == "Bearer re_test"
     body = seen[0]["body"]
     assert isinstance(body, dict)
@@ -869,6 +877,7 @@ async def test_a_rejected_send_is_reported_rather_than_raised() -> None:
         ),
         api_key="re_test",
         from_address="eulen@example.com",
+        endpoint=ENDPOINT,
     )
 
     assert await mailer.send(to="a@b.c", subject="s", body="b") is False
@@ -908,6 +917,7 @@ async def test_a_rate_limited_send_is_re_asked_after_the_wait_resend_states(
         httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: answers.pop(0))),
         api_key="re_test",
         from_address="eulen@example.com",
+        endpoint=ENDPOINT,
     )
 
     assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is True
@@ -937,6 +947,7 @@ async def test_a_spent_quota_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> 
         httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
         api_key="re_test",
         from_address="eulen@example.com",
+        endpoint=ENDPOINT,
     )
 
     assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
@@ -969,6 +980,7 @@ async def test_a_rate_limit_that_persists_gives_up_after_two_retries_and_a_long_
         httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
         api_key="re_test",
         from_address="eulen@example.com",
+        endpoint=ENDPOINT,
     )
 
     assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False

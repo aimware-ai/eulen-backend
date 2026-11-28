@@ -59,6 +59,17 @@ begin
     create role service_role nologin noinherit bypassrls;
   end if;
 
+  -- GoTrue's own migration `20240612123726_enable_rls_update_grants` grants select on every `auth`
+  -- table `to postgres with grant option`, so a role of that name must exist before the service's
+  -- first boot or the migration, and with it the boot, fails with `role "postgres" does not exist`.
+  -- A server whose owner is called `postgres` — the official image's default, and what the bake-off
+  -- ran on — already has it, and this is a no-op; CI's account-email run, on a server whose owner
+  -- is `eulen`, is where its absence was found. `nologin`: here it only receives those grants, and
+  -- it must not become a way in.
+  if not exists (select 1 from pg_roles where rolname = 'postgres') then
+    create role postgres nologin noinherit;
+  end if;
+
   -- Creating the schema is otherwise a superuser's job, and GoTrue's migrations expect to own
   -- theirs. The database name is read rather than written down because the service is configured
   -- with a connection string and never told which database it lands in.

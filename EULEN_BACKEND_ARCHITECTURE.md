@@ -180,7 +180,7 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Embeddings | Provider-served embedding model, dimension ≤ 2000 | [ARCHITECTURE — §32.14] |
 | Reranking | **hosted GPU rerank route** (`rerankers` retained as the in-process alternative) | [EVIDENCE — synthesis §4.3; ARCHITECTURE — 2026-09-29] |
 | Payments | **Stripe** (sole processor), official `stripe` SDK | [DECIDED — §4.9.4] |
-| Transactional email | **Resend**, behind an internal mail interface | [ARCHITECTURE — §32.15] |
+| Transactional email | **Resend**, behind an internal mail interface; account emails rendered by the backend and handed over by the identity provider's send-email hook | [ARCHITECTURE — §32.15; DECIDED — founder D20, §32.115] |
 | CAPTCHA | **Cloudflare Turnstile** | [ARCHITECTURE — §32.16] |
 | Product analytics sink | **Tinybird** | [DECIDED — §4.4.3] |
 | Internal reporting feed | Signed webhook to Track A, contract v1 | [DECIDED — `AIMWARE_BACKEND_ARCHITECTURE.md` §7.2] |
@@ -399,7 +399,7 @@ All three controls below are **MVP scope** (`AIMWARE_CONCEPT.md` §4.15) and all
 
 ### 6.2 Email verification gate
 
-Full account activation requires a verified email. **[DECIDED — §4.15]** An unverified account may sign in and see the product shell but **may not consume credits**: the entitlement resolver treats `email_verified_at is null` as a hard entitlement block with its own distinct, honest copy, separate from a usage-limit block. Delivery is via Resend (§32.15); Supabase Auth's built-in mailer is not used in production because its rate limits are not sized for real signup volume. **[DERIVED + ARCHITECTURE — §32.15]**
+Full account activation requires a verified email. **[DECIDED — §4.15]** An unverified account may sign in and see the product shell but **may not consume credits**: the entitlement resolver treats `email_verified_at is null` as a hard entitlement block with its own distinct, honest copy, separate from a usage-limit block. Delivery: the identity provider sends no mail. It hands every account email — the confirmation link, a password reset, and the rest of what it can send — to the backend's send-email hook, which writes it in the student's language and Eulen's design and sends it through Resend (§32.15). **[DERIVED + ARCHITECTURE — §32.15; DECIDED — founder D20, 2026-11-23, §32.115]**
 
 ### 6.3 Device fingerprinting
 
@@ -1887,7 +1887,7 @@ Rare and factual by default, each category independently toggleable: streak mile
 
 **No notification category exists purely to drive re-engagement.** Every one maps to something genuinely true happening. This is enforced by the category enum being closed and reviewed, not by convention. **[DECIDED]**
 
-Delivery at MVP (web-only) is **in-app via the SSE events stream (§7.5), plus email for categories the student has enabled for email**. `notifications` rows are durable so a student who was offline sees them on return. Native push is a Stage 2/3 concern; the notification model is transport-agnostic so adding push adds a deliverer, not a schema. **[ARCHITECTURE — §32.56]**
+Delivery at MVP (web-only) is **in-app via the SSE events stream (§7.5), plus email for categories the student has enabled for email** — plain text, in the student's language (§22.1). `notifications` rows are durable so a student who was offline sees them on return. Native push is a Stage 2/3 concern; the notification model is transport-agnostic so adding push adds a deliverer, not a schema. **[ARCHITECTURE — §32.56]**
 
 ### 17.5 Empty states
 
@@ -2142,7 +2142,7 @@ Queue priority by tier — Standard (Idle), Priority (Plus), Highest (Pro), with
 | **Supabase Auth (self-hosted)** | the Railway compute, database and volume it runs on; no vendor plan | Eulen | signup abuse controls (§6); the per-principal rate limit (§6.4); GoTrue's own limits are raised so that a campus behind one address is not throttled (`OPERATIONS.md` §7) |
 | **Tinybird** | compute seconds and storage | Eulen | appends batched per settlement; ingestion never gates the work |
 | **Sentry** | events beyond the plan's quota | Eulen | spike protection and a spend cap (`OPERATIONS.md` §7) |
-| **Resend** | emails beyond the plan | Eulen | one email per notification a student opted into, only to their own verified address, and every notification follows an action their windows already bound (§17.4) |
+| **Resend** | emails beyond the plan | Eulen | one email per notification a student opted into, only to their own verified address, and every notification follows an action their windows already bound (§17.4); one per account email the identity provider asks for (§32.115), at most one a second per address (`GOTRUE_SMTP_MAX_FREQUENCY`), behind Turnstile on sign-up and recovery (§6.1) |
 
 **Transaction-billed — Stripe.** 2.9% + $0.30 a card payment, +1.5% international, +1% currency conversion. **An overage buyer bears the processing fee**: credits are granted on what settled (§18.7). **Eulen bears what a buyer cannot be charged**: the fee on a refunded payment, which Stripe does not return, and $15 for every dispute received, which Stripe never returns, plus a further $15 each time Eulen counters one, returned only if it wins (US schedule; `docs.stripe.com/disputes/how-disputes-work`, read 2026-10-06). A lost dispute ends that account's overage purchases, which bounds how often either can recur.
 
@@ -2363,6 +2363,8 @@ This binds the backend in four concrete, testable ways, and they are the reason 
 2. **Every retrieval and ranking path is measured separately in Arabic** (§10.5, §10.13). A pipeline validated only in English is not validated.
 3. **Every export format has an Arabic shaping and direction acceptance test** (§16.4).
 4. **The ingestion stack cannot be chosen on English evidence alone** (§10.3.4).
+
+**Email: plain text for notifications, designed for account emails.** Notification email (§17.4) is plain text in both languages: a mail client lays plain text out with its own bidirectional algorithm, identically well in both directions, where HTML would need `dir="rtl"` for Arabic and not for English — two templates, of which one gets tested. **Account emails are the exception, by founder decision D20 (2026-11-23):** the confirmation and reset messages the identity provider hands to the backend are the first thing a student receives from Eulen, so they carry its design — a designed HTML part beside a plain-text part with the same words, the language and direction chosen per student. The cost the plain-text rule avoided is paid deliberately: one renderer serves both languages, direction, alignment and type sizes are data per language, and every message is rendered and tested in both (§32.115). Other email is unchanged. **[DECIDED — founder, 2026-11-23, D20]**
 
 ### 22.1.1 Equal to the student, not identical underneath
 
@@ -2907,6 +2909,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 94 | Integrity gate and sanitiser shield | The gate reads volume of prose before density (the 1% floor applies only under 1,000 characters); a page whose `hidden`/`visibility:hidden` masks hold half of its text is kept | DECIDED founder 2026-10-10 / ARCHITECTURE §32.81 |
 | 95 | The free retrieval path | Pages are read for recall before they are called empty; the escalation signal is the outcome; bodies are decoded as a browser decodes them; text PDFs are read in-process; the pages of a search are read together under a deadline | DECIDED founder 2026-10-10 / ARCHITECTURE §32.82 |
 | 96 | Purpose enum admission | §9.4's enum stays closed and admits a member only by rule: a distinct request-path call that existing members misclassify, expand-only, relabelled not repriced, recorded first. `deep_research_round` is the first admitted | DECIDED founder 2026-10-17 / ARCHITECTURE §32.84 |
+| 97 | Account emails | The identity provider sends no mail: every account email reaches the backend's send-email hook (Standard Webhooks, verified, replay-guarded), which renders designed HTML plus plain text in the student's language and sends it through Resend; failures fail the student's request; notification email stays plain text | DECIDED founder 2026-11-23 (D20) / ARCHITECTURE §32.115 |
 
 ---
 
@@ -3027,7 +3030,8 @@ Each record states the decision, the constraint that determines it, the alternat
 **Constraint.** §4.15's email-verification gate and §17.4's notification categories both require reliable transactional delivery. Supabase Auth's built-in mailer is explicitly not sized for production signup volume.
 **Ruled out.** Raw SMTP with no provider (deliverability becomes an unmanaged problem); coupling verification email to Supabase's mailer (rate-limited, and would split delivery across two systems).
 **Reversibility.** Provider swaps behind the interface.
-**Governs.** §3, §6.2, §17.4.
+**Since 2026-11-23** the account emails go through it too, handed over by the identity provider's send-email hook rather than sent by the identity provider's own mailer — which is what this record's second ruled-out option asked for (§32.115).
+**Governs.** §3, §6.2, §17.4, §32.115.
 
 ### 32.16 Abuse controls — Turnstile, disposable-domain check, correlated device signals
 **Decision.** Cloudflare Turnstile; a refreshed disposable-domain list as a *signal*, not a hard reject; server-side correlation of a client device signal with IP/ASN/header entropy.
@@ -4046,6 +4050,30 @@ No other document required an edit, and none was made to one.
 **Retry safety.** Each summary's id names its student, window and period, and each health event's its window and component, so neither is produced twice. The usage rollup's batched event had also been what kept a retried pass from streaming its Tinybird rows twice; that guard is now a marker per dispatched pass, kept in the cache keyspace under the due row's id (`_first_run`), and the stream is appended last.
 
 **Governs.** §23.2, §25.3, `eulen/analytics/jobs.py`, `eulen/analytics/metrics.py`, `eulen/security/abuse.py`, `eulen/accounts/service.py`, `eulen/worker.py`, `docs/integration-eulen.provenance.md`.
+
+### 32.115 Account emails: the identity provider hands them to the backend, which writes them in the student's language and Eulen's design
+**Decision** (founder, 2026-11-23, recorded in the frontend's decision log as D20). Sign-up confirmation, password reset and every other account message the identity provider can send are rendered by the backend and sent through Resend (§32.15), in the student's language, to the frontend's approved design (`eulen-frontend` `docs/design/components/AuthEmail.md`). The identity provider's own templates and mailer are no longer used.
+
+**How.** GoTrue v2.197.0 calls an HTTP hook instead of its mailer when one is enabled (`internal/api/mail.go:816-880`). The backend serves it at `POST /webhooks/account-email` (`eulen/accounts/send_email_hook.py`), a machine route in `PUBLIC_PATHS` authenticated by signature:
+
+- **Verified before anything is read.** Standard Webhooks, as GoTrue signs it — `v1,<base64 HMAC-SHA256 of "{id}.{timestamp}.{body}">` with the secret's base64 body as key (`internal/hooks/hookshttp/hookshttp.go:136-155, 259-287`) — every signature against every configured secret in constant time (two secrets during a rotation), the timestamp within five minutes, the request id recorded in Redis for ten so a copy is refused, and the body capped at 64 KiB. No secret configured is a bare `503`; a bad signature a bare `401`.
+- **Strict.** The payload must be exactly the pinned version's (`v0hooks.SendEmailInput`, `mailer.EmailData`): a field another version adds is refused until CI's end-to-end run has been through it.
+- **Every reachable message, and only those.** Under Eulen's configuration GoTrue can ask for `signup`, `recovery`, `magiclink` (reachable through `POST /otp`, because magic-link sign-in is on by default though the client offers none), `email_change` (one message to each address, each with its own hash; GoTrue's fields are crossed and are read the way its own templates read them, `templatemailer.go:264-279`) and `reauthentication` (a code). It never asks for `invite` (admin credential only) or the seven `*_notification` types (each needs a setting Eulen does not set); asked anyway, the backend refuses and the request fails visibly.
+- **Language.** The Eulen account's saved preference if the account exists; else `user_metadata.locale` if it is exactly `ar` or `en` (the client sends it at sign-up; for an OAuth sign-in GoTrue fills it from the provider's claim); else `DEFAULT_LANGUAGE`. The saved preference is never empty, so the sign-up language is carried into it: GoTrue puts `user_metadata` in every access token (`internal/tokens/service.go:84, 724`), and when the first authenticated request creates the Eulen account, `create_account` saves an exactly-`ar`-or-`en` `locale` from it as `users.preferred_language` (otherwise the default stands; `Accept-Language` is not used). An Arabic sign-up therefore stays Arabic after its account exists, in these emails and every other string the backend emits, until the student changes it (D20; `AuthEmail.md` §2, §6; 2026-11-28).
+- **Links** are `<CLIENT_ORIGIN>/verify?token_hash=…&type=…`, built from configuration and never from the request's `redirect_to`. The client posts both values to GoTrue's `POST /verify`, which finds the token by its hash, `pkce_` prefix included (`verify.go:644-658`).
+- **Rendered** as designed HTML and a plain-text part with the same words (`eulen/accounts/account_email.py`): `lang`/`dir` on the document and every layout table, alignment per language, the product name and addresses isolated, links and codes left to right, no remote content — the app icon travels as an inline attachment — and the mail provider's click tracking off for the sending domain (`OPERATIONS.md`).
+- **Failure fails the request.** GoTrue calls the hook inside the transaction that stores the token and rolls back on an error (`mail.go:335-347`), so the backend answers every failure in the hook's error contract (`hookserrors.go`): `429` for the provider's per-second limit, `503` for anything that may clear, `500` for a type it does not send — within four seconds of GoTrue's five (`hookshttp.go:27`). The student sees a failed request and asks again; nothing half-issued is left.
+- **Confidentiality.** The token, its hash, the link and the code reach no log line, no Sentry event and no row; the only thing stored is the request id. Resend's own message log keeps a sent message's content for its retention period, as it did when the identity provider sent through Resend's SMTP.
+
+**What still applies on the identity provider.** `GOTRUE_SMTP_MAX_FREQUENCY` (1 s per address, checked before every message whatever sends it, `mail.go:323-327`) and `GOTRUE_RATE_LIMIT_EMAIL_SENT` (`mail.go:793-814`). Its SMTP settings and `GOTRUE_MAILER_URLPATHS_*` are removed, and its entrypoint refuses to start with the hook off or an SMTP transport configured.
+
+**D5 (a).** The account emails have no second channel, so a production `api` refuses to start without a hook secret, a client origin and a configured mailer (`account_email`, `EULEN_MODULAR_MONOLITH.md` §3.3).
+
+**Ruled out.** (a) *GoTrue's own templates, customised* — they can branch on the sign-up metadata but cannot see the Eulen account's saved preference, they would be a second copy of the words and design outside the backend that owns every other student-facing string (§22.1), and the founder's decision routes these emails through the backend's mail service. (b) *Sending through the durable notification rows* (§17.4) — a one-time link stored in a row is a credential at rest, and an account email is not a notification a student can switch off. (c) *A dependency for Standard Webhooks* — the verification is a dozen lines over the standard library, held to the reference library's own test vector.
+
+**Evidence.** CI's `Account email (end to end)` job runs the pinned image against the real backend on every pull request and follows sign-up, reset, sign-in link and email change from GoTrue's hook call to the link honoured by `POST /verify` (`tools/account_email_e2e.py`).
+
+**Governs.** §6.2, §17.4, §22.1, `eulen/accounts/account_email.py`, `eulen/accounts/send_email_hook.py`, `eulen/services/mail.py`, `vendors/supabase_auth/`.
 
 ---
 

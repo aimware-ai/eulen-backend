@@ -26,10 +26,12 @@ from eulen.accounts.capabilities import router as capabilities_router
 from eulen.accounts.institution_admin import router as institution_router
 from eulen.accounts.jobs import ensure_accounts_schedules, sweep_holds, watch_identity_provider
 from eulen.accounts.router import router as session_router
+from eulen.accounts.send_email_hook import ACCOUNT_EMAIL_EXTENSION
+from eulen.accounts.send_email_hook import router as account_email_router
 from eulen.agent.manifest import MANIFEST as AGENT
 from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.billing.manifest import MANIFEST as BILLING
-from eulen.blocks import BlockKind, BlockManifest, Extension, JobQueue, QueuedJob
+from eulen.blocks import BlockKind, BlockManifest, Extension, JobQueue, QueuedJob, Unavailable
 from eulen.chat.manifest import MANIFEST as CHAT
 from eulen.knowledge.manifest import MANIFEST as KNOWLEDGE
 from eulen.memory.manifest import MANIFEST as MEMORY
@@ -45,6 +47,10 @@ KERNEL: Final = BlockManifest(
     # The health probes sit outside `/v1` because they are the platform's, not the product's
     # (§25.5); the session, capabilities and institution routes are the authorization boundary's.
     routes=(health_router, session_router, capabilities_router, institution_router),
+    # The identity provider's send-email hook (§32.115): its caller is the identity provider,
+    # authenticated by a Standard Webhooks signature rather than a bearer token, so it is a machine
+    # route outside `/v1` and the schema, like billing's Stripe webhook.
+    internal_routes=(account_email_router,),
     jobs=(
         QueuedJob(refresh_disposable_domains, JobQueue.SCHEDULED),
         QueuedJob(sweep_holds, JobQueue.SCHEDULED),
@@ -73,7 +79,15 @@ KERNEL: Final = BlockManifest(
     needs=frozenset({"agent", "billing", "workspace"}),
     # §33.1 item 5's visual ranking signal, built inside retrieval's runtime. It degrades (D5
     # (b)): an unconfigured model leaves the hybrid ranking unwrapped (§32.44).
-    extensions=(Extension(name="embedding.visual", point="VisualEmbedder"),),
+    extensions=(
+        Extension(name="embedding.visual", point="VisualEmbedder"),
+        # The account emails (§32.115) — every sign-up confirmation and password reset. D5 (a):
+        # they have no second channel, so a production `api` that cannot send them refuses to
+        # start rather than serving sign-ups nobody can confirm (founder decision D20).
+        Extension(
+            name=ACCOUNT_EMAIL_EXTENSION, point="AccountMailer", unavailable=Unavailable.REFUSES
+        ),
+    ),
 )
 """Context assembly and the one metered provider path, metering, identity and entitlement, and the
 platform beneath them (§3.1). Fixed: it cannot be disabled, and it owns every setting no block

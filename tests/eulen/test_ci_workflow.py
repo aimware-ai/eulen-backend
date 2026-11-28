@@ -179,3 +179,19 @@ def test_every_secret_read_is_either_repository_scope_or_inside_the_ci_environme
 
     assert outside == []
     assert reading_repository_scope == ["ci.yml:build"]
+
+
+def test_the_account_email_end_to_end_run_gates_every_build_and_reads_no_secret() -> None:
+    """§32.115: the only path to a confirmed address runs end to end on every push and pull
+    request, before anything is built, with nothing but what it generates for itself."""
+    jobs = _workflow()["jobs"]
+    job = jobs["account-email-e2e"]
+    steps = {step["name"]: step for step in job["steps"] if "name" in step}
+
+    assert "if" not in job, "no event skips it"
+    assert job["needs"] == "type-check"
+    assert "environment" not in job
+    assert "secrets." not in yaml.safe_dump(job)
+    assert "python -m tools.account_email_e2e" in steps["Run the account emails end to end"]["run"]
+    assert "account-email-e2e" in jobs["build"]["needs"]
+    assert "needs.account-email-e2e.result == 'success'" in jobs["build"]["if"]

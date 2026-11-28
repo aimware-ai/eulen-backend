@@ -951,6 +951,10 @@ source = ["config", "eulen", "tools", "vendors"]
 # Measured from run 37964365987's coverage.xml: 90.20% with them, 95.43% without.
 omit = [
     "tools/identity_bakeoff/**",
+    # The account emails' end-to-end run (§32.115): Docker, the pinned identity provider and a
+    # running backend, in CI's `Account email (end to end)` job only. What it drives — the hook,
+    # the renderer, the mailer — is measured by the suite.
+    "tools/account_email_e2e.py",
     "tools/identity_refresh_diag/**",
     "vendors/supabase_auth/rotation/proof.py",
     # The capacity simulation's process orchestration, load generator, sampler and seeding run
@@ -1476,6 +1480,9 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
+    # §32.115's mail port: the account emails' message and delivery vocabulary, declared by the
+    # kernel and implemented by the tier's mailer, which the composition root hands back (D3(a)).
+    "eulen.services.** -> eulen.accounts.account_email",
     "eulen.billing.** -> eulen.accounts.buckets",
     "eulen.knowledge.** -> eulen.accounts.buckets",
     "eulen.memory.** -> eulen.accounts.buckets",

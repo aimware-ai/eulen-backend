@@ -20,6 +20,13 @@ The environment handed to the container is the proven one, from `SupabaseAuth._e
 the variables the entrypoint requires. A variable the deployment needs and the proven configuration
 never set therefore shows up as a container that refuses to boot, not as a comment.
 
+**Mail is the one place the two differ by design** (founder decision D20, architecture §32.115).
+The proven configuration sent GoTrue's own mail to a sink; the deployment hands every message to
+the backend's send-email hook and its entrypoint refuses a mail transport of GoTrue's own. So this
+driver drops the proven SMTP and link-path variables, points the hook at a receiver of its own
+(`hook_receiver.py`), and completes a verification the way the client does — the token hash the
+hook was handed, posted to `POST /verify`.
+
 The rotation intervals are shortened so a gate can observe a publish and a promotion inside one job.
 The *base document* is the file the image ships — read, not restated — so a template that stops
 parsing fails the run, and the overlap stays longer than anything a gate waits for, so the overlap
@@ -30,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -51,6 +59,8 @@ from tools.identity_bakeoff.candidates.supabase import (
     SupabaseAuth,
 )
 from tools.identity_bakeoff.dockerx import Container, adocker, wait_http, wait_postgres
+from tools.identity_bakeoff.hook_receiver import PATH as HOOK_PATH
+from tools.identity_bakeoff.hook_receiver import HookReceiver
 
 ROOT: Final = Path(__file__).resolve().parents[3]
 DOCKERFILE: Final = ROOT / "vendors" / "supabase_auth" / "image" / "Dockerfile"
@@ -63,6 +73,9 @@ VOLUME_MOUNT: Final = "/var/lib/auth"
 """Where the entrypoint expects its volume, and where the runbook says to mount one."""
 
 ROTATION_TEMPLATE_MOUNT: Final = "/etc/auth/rotation.json"
+
+HOOK_HOST: Final = "host.docker.internal"
+"""The name the identity container reaches the runner by, for the send-email hook's receiver."""
 
 RUN_USER: Final = "supabase"
 """The user the upstream image already declares, which the entrypoint drops to."""
@@ -104,6 +117,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
         self._policy = env.work / "test-rotation.json"
         self._policy.write_text(json.dumps(_test_policy(), indent=2), encoding="utf-8")
         self._probe_ready = False
+        self._hook = HookReceiver(secrets.token_bytes(32))
 
     # ------------------------------------------------------------------ lifecycle
     async def _build(self) -> float:
@@ -113,9 +127,23 @@ class SupabaseAuthDeployed(SupabaseAuth):
         return round(time.monotonic() - started, 2)
 
     def _deployment_environment(self) -> dict[str, str]:
-        """The proven configuration, plus every variable the entrypoint requires."""
+        """The proven configuration, its mail handed to the hook, plus every variable the
+        entrypoint requires."""
+        proven = {
+            name: value
+            for name, value in self._environment().items()
+            if not (
+                (name.startswith("GOTRUE_SMTP_") and name != "GOTRUE_SMTP_MAX_FREQUENCY")
+                or name.startswith("GOTRUE_MAILER_URLPATHS_")
+            )
+        }
         return {
-            **self._environment(),
+            **proven,
+            "GOTRUE_HOOK_SEND_EMAIL_ENABLED": "true",
+            # GoTrue accepts plain `http` for this name only (`ValidateExtensibilityPoint`), which
+            # is what `extra_hosts` maps to the runner below.
+            "GOTRUE_HOOK_SEND_EMAIL_URI": f"http://{HOOK_HOST}:{self._hook.port}{HOOK_PATH}",
+            "GOTRUE_HOOK_SEND_EMAIL_SECRETS": self._hook.secret,
             "AUTH_BASE_DIR": VOLUME_MOUNT,
             "AUTH_RUN_USER": RUN_USER,
             "AUTH_DATABASE_ADMIN_URL": ADMIN_DB_URL,
@@ -128,14 +156,10 @@ class SupabaseAuthDeployed(SupabaseAuth):
             "AUTH_APPLE_TEAM_KEY": (self.env.certs / pki.APPLE_PRIVATE_KEY_FILE).read_text(
                 encoding="utf-8"
             ),
-            # Nothing beyond the proven environment is invented here. An earlier version of this
-            # driver supplied a mail username, a password and a captcha secret because the
-            # entrypoint required them; they were the only difference from the harness's own
-            # configuration, and they failed three gates with "Error sending confirmation email"
-            # by switching SMTP AUTH on against a mail sink that wants none. The entrypoint now
-            # requires the mail credentials as a pair and the captcha secret only when Turnstile
-            # is switched on, so this driver carries exactly what the battery's own candidate
-            # carries — which is the parity the comparison rests on.
+            # Nothing else beyond the proven environment is invented here: the entrypoint requires
+            # the captcha secret only when Turnstile is switched on, so outside the mail this driver
+            # carries exactly what the battery's own candidate carries — which is the parity the
+            # comparison rests on.
         }
 
     async def _start_identity(self) -> None:
@@ -153,6 +177,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
             ports={PORT: PORT},
             cpus=2.0,
             memory="2g",
+            extra_hosts={HOOK_HOST: "host-gateway"},
         )
         # This driver has its own start path, so it does its own bookkeeping: the container the
         # evidence bundle reads logs from and that `stop` tears down is the one that replaced the
@@ -162,6 +187,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
     async def start(self) -> dict[str, Any]:
         boot: dict[str, Any] = {}
         boot["image_build_seconds"] = await self._build()
+        self._hook.start()
         await self._db.start(
             network=self.env.network,
             aliases=["db"],
@@ -179,6 +205,20 @@ class SupabaseAuthDeployed(SupabaseAuth):
         await self._start_identity()
         boot["seconds_to_ready"] = round(await self._wait_for_health(), 2)
         return boot
+
+    async def stop(self) -> None:
+        await super().stop()
+        self._hook.stop()
+
+    async def complete_verification(self, email: str) -> None:
+        """The client's half of a mailed confirmation: the token hash the hook was handed, posted
+        with its type to `POST /verify`, which answers with a session when it is honoured."""
+        data = await self._hook.wait_for(email, "signup")
+        response = await self.env.http.post(
+            f"{BASE}/verify", json={"type": "signup", "token_hash": data["token_hash"]}
+        )
+        if response.status_code != 200 or not response.json().get("access_token"):
+            raise RuntimeError(f"verification refused: {response.status_code}")
 
     async def configure(self) -> SetupReport:
         report = await super().configure()

@@ -35,6 +35,8 @@ import sys
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from pydantic import SecretStr
+
 from config.base import AppSettings
 from eulen.observability.correlation import current_correlation_id
 from eulen.observability.escaping import escape_unsafe_characters
@@ -104,7 +106,13 @@ def collect_secret_values(settings: AppSettings) -> tuple[str, ...]:
         if not (is_credential_field(name) or name in _ALWAYS_SENSITIVE_SETTINGS):
             continue
         value = getattr(settings, name)
-        if isinstance(value, str):
+        # A `SecretStr` is not a `str`: it never prints, which is why a setting is declared as
+        # one, and that is exactly why its value has to be unwrapped here. The redactor is the
+        # one place that must know a secret in order to remove it from free text, and until this
+        # branch existed `OAUTH_TOKEN_ENCRYPTION_KEYS` was the one credential it did not know.
+        if isinstance(value, SecretStr):
+            values.append(value.get_secret_value())
+        elif isinstance(value, str):
             values.append(value)
     return tuple(values)
 

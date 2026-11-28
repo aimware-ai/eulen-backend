@@ -1,11 +1,12 @@
 """A byte bound on every request body, applied before any endpoint reads it (§21.7's
 transport hardening, numbat F4).
 
-**Why a bound at all.** Three handlers read whole bodies *before* anything has authenticated
-the caller: the Stripe webhook verifies a signature over the raw bytes, and the two signed
-internal surfaces (`/internal/v1/admin`, `/internal/v1/agent`, `/internal/v1`) verify before
-FastAPI parses their models. An unbounded read is an unbounded allocation — measured at
-256 MiB of attacker-shaped body the peak traced memory was 1 GiB, and even the rejection
+**Why a bound at all.** Four handlers read whole bodies *before* anything has authenticated
+the caller: the Stripe webhook and the identity provider's send-email hook verify a signature
+over the raw bytes, and the two signed internal surfaces (`/internal/v1/admin`,
+`/internal/v1/agent`, `/internal/v1`) verify before FastAPI parses their models. An unbounded
+read is an unbounded allocation — measured at 256 MiB of attacker-shaped body the peak traced
+memory was 1 GiB, and even the rejection
 that the logic would eventually reach happened only after every byte had been buffered. The
 bound lives at the ASGI layer, on the stream itself: a body that declares a length over its
 cap is refused `413` before a byte is read, and a body that declares no length is counted as
@@ -76,8 +77,20 @@ rather than a protocol one — chosen so that no plausible event is refused, and
 line if one ever is.
 """
 
+ACCOUNT_EMAIL_BODY_BYTES: Final = 64 * 1024
+"""The cap for the identity provider's send-email hook (§32.115), whose whole body is buffered
+before its signature is verified.
+
+The body is one user record and one message's fields: a few kilobytes, the largest part being the
+student's provider identities and the metadata the client sent at sign-up. Sixty-four kibibytes is
+an order of magnitude above that, and a sign-up whose own metadata exceeds it is refused at the hook
+rather than buffered — the identity provider then fails that sign-up, which is the right answer for
+a record nobody's interface writes.
+"""
+
 TIGHT_LIMITS: Final = (
     ("/webhooks/stripe", WEBHOOK_BODY_BYTES),
+    ("/webhooks/account-email", ACCOUNT_EMAIL_BODY_BYTES),
     ("/internal/", INTERNAL_BODY_BYTES),
 )
 """Path prefixes with a cap tighter than the default, first match wins.
@@ -116,6 +129,7 @@ class BodyLimitMiddleware:
 
 
 __all__ = [
+    "ACCOUNT_EMAIL_BODY_BYTES",
     "INTERNAL_BODY_BYTES",
     "MAX_BODY_BYTES",
     "TIGHT_LIMITS",

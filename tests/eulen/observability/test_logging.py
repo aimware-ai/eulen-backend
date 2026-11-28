@@ -235,6 +235,17 @@ def test_a_hosted_browser_endpoint_is_collected_as_a_secret(
     assert endpoint in collect_secret_values(load_settings(Environment.PRODUCTION))
 
 
+def test_a_secret_declared_as_secret_str_is_collected_too(
+    monkeypatch: pytest.MonkeyPatch, production_settings: AppSettings
+) -> None:
+    """A `SecretStr` never prints, which is no reason for the redactor not to know it: a value
+    that reaches a message by any other route is scrubbed only if it was collected."""
+    ring = "primary:" + "A" * 43 + "="
+    monkeypatch.setenv("OAUTH_TOKEN_ENCRYPTION_KEYS", ring)
+
+    assert ring in collect_secret_values(load_settings(Environment.PRODUCTION))
+
+
 def test_configure_logging_is_idempotent(production_settings: AppSettings) -> None:
     """Called twice, a line must appear once -- not twice."""
     redactor = build_redactor(production_settings)

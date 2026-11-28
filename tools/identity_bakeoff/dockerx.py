@@ -111,8 +111,13 @@ class Container:
         command: list[str] | None = None,
         entrypoint: str | None = None,
         user: str | None = None,
+        extra_hosts: dict[str, str] | None = None,
     ) -> None:
         args = ["run", "-d", "--name", self.name, "--network", network]
+        # A name the container resolves to one of the host's addresses, `host-gateway` most often:
+        # how a container reaches a server the harness runs on the runner itself.
+        for host, address in (extra_hosts or {}).items():
+            args += ["--add-host", f"{host}:{address}"]
         for alias in aliases or []:
             args += ["--network-alias", alias]
         for key, value in (env or {}).items():

@@ -1138,6 +1138,94 @@ jobs:
 
       - name: Memory decision record (B6)
         run: uv run --frozen python -m tools.memory_eval report --check
+
+  # §32.115's account emails, end to end, against the identity provider the deployment is built
+  # from (founder decision D20). The pinned image (`vendors/supabase_auth/pins.py`) runs with the
+  # template's own mail settings; the backend runs as the `api` process does, its mail endpoint
+  # pointed at a capture server; and each flow — sign-up, password reset, sign-in link, email
+  # change, the saved language outranking the sign-up one, the per-address interval — is followed
+  # from the identity provider's call to the backend's hook, through the request the backend sends,
+  # to the link's token hash honoured by the identity provider's `POST /verify`. Then it checks
+  # that no token hash or link reached the backend's log, database or Redis
+  # (`tools/account_email_e2e.py`).
+  #
+  # Every push and pull request, because the hook is the only way a student can confirm an address
+  # or reset a password, and both its halves — this backend's route and the pinned server's
+  # contract — change in this repository. It reads no secret and names no environment: everything
+  # it needs is generated for the run, and its evidence is the job's own log and summary.
+  account-email-e2e:
+    name: Account email (end to end)
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Migrate the backend's database
+        run: uv run --frozen alembic upgrade head
+
+      - name: Pull the pinned identity provider
+        run: |
+          image="$(uv run --frozen python -c 'from vendors.supabase_auth.pins import IMAGE_REFERENCE; print(IMAGE_REFERENCE)')"
+          docker pull "$image"
+
+      - name: Run the account emails end to end
+        run: uv run --frozen python -m tools.account_email_e2e --out account-email-e2e
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f account-email-e2e/account-email-e2e.json ]; then
+            {
+              echo '### Account email (end to end)'
+              echo '```json'
+              cat account-email-e2e/account-email-e2e.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # §18.5's hold calibration (`calibrate`, below)
   # reaches the live provider, so it spends money and takes hours, and it never runs because a
   # push or a test selection happened to. Like the evidence job it is the tool that writes the
   # bytes, in the environment the gate runs in, and the commit that records them carries the
@@ -1687,10 +1775,11 @@ jobs:
     # from also excusing a failed audit or a failed workflow scan. A skipped job's result is
     # `skipped`, so the half of the test pair this run did not take is satisfied by neither
     # requirement below and is asked about by neither.
-    needs: [test, test-pull-request, audit, workflow-security]
+    needs: [test, test-pull-request, audit, workflow-security, account-email-e2e]
     if: >-
       always() &&
       (needs.test.result == 'success' || needs.test-pull-request.result == 'success') &&
+      needs.account-email-e2e.result == 'success' &&
       needs.audit.result != 'failure' && needs.audit.result != 'cancelled' &&
       needs.workflow-security.result != 'failure' &&
       needs.workflow-security.result != 'cancelled'

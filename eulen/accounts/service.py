@@ -154,8 +154,15 @@ async def create_account(
     email_verified: bool,
     fingerprint: RequestFingerprint,
     now: datetime,
+    signed_up_in: Language | None = None,
 ) -> User:
     """Create the account, its identity, its device signal and its Track A event.
+
+    `signed_up_in` is the interface language the student signed up in, from the verified
+    token's `user_metadata.locale` (`identity.sign_up_language`). When present it becomes the
+    account's saved preference, so every string this backend emits — the account emails among
+    them (§32.115) — keeps the language the student chose before they had an account. Absent, the
+    column's default (`DEFAULT_LANGUAGE`) stands.
 
     One transaction, for the reason the module docstring gives. The caller supplies the
     session and owns the commit, so a failure anywhere in here leaves no half-created
@@ -168,6 +175,8 @@ async def create_account(
         email_verified_at=now if email_verified else None,
         institutional_email_detected=classification.institutional,
     )
+    if signed_up_in is not None:
+        user.preferred_language = signed_up_in
     session.add(user)
     await session.flush()
 
