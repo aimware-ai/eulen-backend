@@ -331,9 +331,10 @@ def test_the_plain_text_part_has_the_same_words_and_the_link_on_its_own_line(
     def isolated(value: str) -> str:
         return value.replace(
             PRODUCT_NAME, f"{LEFT_TO_RIGHT_ISOLATE}{PRODUCT_NAME}{POP_DIRECTIONAL_ISOLATE}"
-        )
+        ).replace(NEW_EMAIL, f"{LEFT_TO_RIGHT_ISOLATE}{NEW_ADDRESS}{POP_DIRECTIONAL_ISOLATE}")
 
     assert lines[0] == isolated(words.heading.resolve(language))
+    assert isolated(words.body.resolve(language)) in lines
     assert words.action is not None
     assert lines.index(LINK) == lines.index(f"{isolated(words.action.resolve(language))}:") + 1
     assert isolated(words.footer.resolve(language)) in lines

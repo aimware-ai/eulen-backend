@@ -302,7 +302,13 @@ def verification_link(client_origin: str, token_hash: str, kind: VerificationTyp
 
 SIGN_UP_LOCALE_KEY: Final = "locale"
 """The key the client puts the interface language under at sign-up, `options.data.locale`, which
-the identity provider stores as `user_metadata.locale` (`AuthEmail.md` §6)."""
+the identity provider stores as `user_metadata.locale` (`AuthEmail.md` §6).
+
+For an account that signed in through an OAuth provider the same key may hold that provider's
+`locale` claim instead: GoTrue merges the provider's claims into `user_metadata` when it links the
+identity (`internal/api/external.go:326`, `provider/provider.go:107`). That value is used under the
+same rule — exactly `ar` or `en`, or not at all — and only until the Eulen account exists, which
+for such a student is their first authenticated request."""
 
 
 def sign_up_language(user_metadata: Mapping[str, object] | None) -> Language | None:

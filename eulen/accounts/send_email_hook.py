@@ -49,7 +49,7 @@ import re
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 from hashlib import sha256
@@ -129,12 +129,18 @@ _CODE: Final = re.compile(r"[0-9]{6,10}")
 """GoTrue's one-time code: `GOTRUE_MAILER_OTP_LENGTH` digits, six to ten
 (`internal/conf/configuration.go`, `crypto.GenerateOtp`)."""
 
-_ADDRESS_PART: Final = r"[^\s@<>,;:\"'()\[\]\\]+"
+_ADDRESS_PART: Final = r"[^\s\x00-\x1f\x7f@<>,;:\"()\[\]\\]+"
 _ADDRESS: Final = re.compile(rf"{_ADDRESS_PART}@{_ADDRESS_PART}\.{_ADDRESS_PART}")
-"""An address a message may be sent to. The identity provider has validated it already; this is
-the second check, and the one that keeps a line break or a list separator out of the recipient."""
+"""An address a message may be sent to. The identity provider has validated it already
+(`internal/api/mail.go:710-722`); this is the second check, and the one that keeps a line break, a
+control character or a list separator out of the recipient. Every character RFC 5322 allows unquoted
+in a local part passes — the apostrophe of `o'neil@…` included — because an address the identity
+provider accepted and this route refused would be a student who can never receive a message."""
 
 _MAXIMUM_ADDRESS: Final = 254
+"""RFC 5321's limit (§4.5.3.1.3: a 256-octet path, angle brackets included). The identity provider
+accepts 255 (`mail.go:714`); an address of that length cannot be delivered, and is refused here
+rather than handed to the mail provider."""
 
 SEND_FAILED: Final = "The email could not be sent. Try again in a moment."
 TOO_MANY: Final = "Too many emails were requested. Try again in a moment."
@@ -164,9 +170,9 @@ class HookUser(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     id: uuid.UUID
-    email: str = Field(max_length=_MAXIMUM_ADDRESS)
-    new_email: str = Field(default="", max_length=_MAXIMUM_ADDRESS)
-    user_metadata: dict[str, Any] | None = None
+    email: str = Field(max_length=_MAXIMUM_ADDRESS, repr=False)
+    new_email: str = Field(default="", max_length=_MAXIMUM_ADDRESS, repr=False)
+    user_metadata: dict[str, Any] | None = Field(default=None, repr=False)
 
 
 class HookEmailData(BaseModel):
@@ -176,15 +182,15 @@ class HookEmailData(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    token: str = Field(max_length=16)
-    token_hash: str = Field(max_length=72)
-    redirect_to: str = Field(max_length=4096)
+    token: str = Field(max_length=16, repr=False)
+    token_hash: str = Field(max_length=72, repr=False)
+    redirect_to: str = Field(max_length=4096, repr=False)
     email_action_type: str = Field(max_length=64)
     site_url: str = Field(max_length=4096)
-    token_new: str = Field(max_length=16)
-    token_hash_new: str = Field(max_length=72)
-    old_email: str = Field(max_length=_MAXIMUM_ADDRESS)
-    old_phone: str = Field(max_length=32)
+    token_new: str = Field(max_length=16, repr=False)
+    token_hash_new: str = Field(max_length=72, repr=False)
+    old_email: str = Field(max_length=_MAXIMUM_ADDRESS, repr=False)
+    old_phone: str = Field(max_length=32, repr=False)
     provider: str = Field(max_length=64)
     factor_type: str = Field(max_length=32)
 
@@ -257,11 +263,11 @@ class PlannedMessage:
     recipient: str
     """Which address it is for, by role — never the address itself, which stays out of logs."""
 
-    to: str
+    to: str = field(repr=False)
     kind: MessageKind
-    link: str | None = None
-    code: str | None = None
-    new_email: str | None = None
+    link: str | None = field(default=None, repr=False)
+    code: str | None = field(default=None, repr=False)
+    new_email: str | None = field(default=None, repr=False)
 
 
 def _address(value: str, field: str) -> str:
@@ -599,6 +605,11 @@ class AccountEmailHook:
                     ),
                 )
             )
+        # An email change is two messages, and one can be accepted while the other fails, or both
+        # be accepted after the budget has run out. Either way the identity provider fails the
+        # request and rolls its tokens back (`mail.go:335-347`), so a message already delivered
+        # carries a link that no longer works; the student's retry issues both again. There is no
+        # way to recall a message the provider has accepted, so this is the honest outcome.
         outcomes = await asyncio.gather(
             *(
                 self._mailer.send_designed(message, timeout=SEND_TIMEOUT_SECONDS)

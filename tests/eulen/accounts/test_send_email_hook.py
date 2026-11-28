@@ -395,6 +395,24 @@ def test_a_secure_email_change_writes_to_both_addresses_with_each_ones_own_hash(
     assert {new.recipient, current.recipient} == {"new_address", "current_address"}
 
 
+def test_no_representation_of_a_request_or_its_messages_carries_a_value_from_it() -> None:
+    """A `repr` reaches a log line through any `%r`, a traceback's locals or a debugger; none of
+    these may carry a token, a hash, a link or an address."""
+    document = payload(
+        "email_change",
+        token=TOKEN,
+        token_hash=NEW_HASH,
+        token_new=NEW_TOKEN,
+        token_hash_new=CURRENT_HASH,
+        new_email=NEW_ADDRESS,
+    )
+    parsed = HookPayload.model_validate_json(json.dumps(document))
+    shown = repr(parsed) + "".join(repr(message) for message in _plan(document))
+
+    for value in (TOKEN, NEW_TOKEN, NEW_HASH, CURRENT_HASH, STUDENT, NEW_ADDRESS, "verify?"):
+        assert value not in shown
+
+
 def test_an_email_change_with_no_current_address_writes_to_the_new_one_only() -> None:
     [only] = _plan(payload("email_change", email="", token_hash=NEW_HASH, new_email=NEW_ADDRESS))
 
@@ -418,6 +436,17 @@ def test_every_type_the_pinned_server_defines_is_either_sent_or_refused_with_a_r
 
 
 @pytest.mark.parametrize(
+    "address", ["o'neil@example.edu.jo", "first+tag@example.edu.jo", "a.b-c_d@sub.example.edu.jo"]
+)
+def test_an_address_with_any_unquoted_character_the_rfc_allows_is_written_to(address: str) -> None:
+    """RFC 5322 allows each of these unquoted in a local part, and the identity provider accepts
+    them; refusing one would leave that student unable to receive any account email."""
+    [message] = _plan(payload(email=address))
+
+    assert message.to == address
+
+
+@pytest.mark.parametrize(
     "document",
     [
         payload(token_hash="PKCE_" + "A" * 56),
@@ -427,6 +456,8 @@ def test_every_type_the_pinned_server_defines_is_either_sent_or_refused_with_a_r
         payload("reauthentication", token="12345"),
         payload("reauthentication", token="12345a"),
         payload(email="student@example.edu.jo\nBcc: someone@example.com"),
+        payload(email="student\x00@example.edu.jo"),
+        payload(email="<student@example.edu.jo>"),
         payload(email="a@b.c, d@e.f"),
         payload(email="no-at-sign"),
         payload("email_change", new_email="", token_hash=NEW_HASH),
