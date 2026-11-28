@@ -44,7 +44,7 @@ from urllib.parse import urlencode
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.copy import LocalisedText
-from eulen.accounts.identity import LAUNCH_PROVIDER
+from eulen.accounts.identity import LAUNCH_PROVIDER, SIGN_UP_LOCALE_KEY, sign_up_language
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 from eulen.accounts.service import find_by_identity
 
@@ -299,32 +299,6 @@ def verification_link(client_origin: str, token_hash: str, kind: VerificationTyp
 
 
 # ---------------------------------------------------------------------------- the language ---
-
-SIGN_UP_LOCALE_KEY: Final = "locale"
-"""The key the client puts the interface language under at sign-up, `options.data.locale`, which
-the identity provider stores as `user_metadata.locale` (`AuthEmail.md` §6).
-
-For an account that signed in through an OAuth provider the same key may hold that provider's
-`locale` claim instead: GoTrue merges the provider's claims into `user_metadata` when it links the
-identity (`internal/api/external.go:326`, `provider/provider.go:107`). That value is used under the
-same rule — exactly `ar` or `en`, or not at all — and only until the Eulen account exists, which
-for such a student is their first authenticated request."""
-
-
-def sign_up_language(user_metadata: Mapping[str, object] | None) -> Language | None:
-    """The interface language the client sent at sign-up, or `None`.
-
-    Exactly `"ar"` or `"en"`, and nothing else: the value is whatever a caller wrote into its own
-    sign-up request, so anything that is not one of Eulen's two languages is ignored rather than
-    guessed at (`AuthEmail.md` §6).
-    """
-    if user_metadata is None:
-        return None
-    value = user_metadata.get(SIGN_UP_LOCALE_KEY)
-    for language in Language:
-        if value == language.value:
-            return language
-    return None
 
 
 def choose_language(saved: Language | None, signed_up_in: Language | None) -> Language:

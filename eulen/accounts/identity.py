@@ -29,11 +29,14 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
 import jwt
+
+from eulen.accounts.models import Language
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +77,42 @@ last ordinary fetch would otherwise be unreachable for the whole floor.
 """
 
 
+SIGN_UP_LOCALE_KEY: Final = "locale"
+"""The key the client puts the interface language under at sign-up, `options.data.locale`, which
+the identity provider stores as `user_metadata.locale` (`AuthEmail.md` §6).
+
+For an account that signed in through an OAuth provider the same key may hold that provider's
+`locale` claim instead: GoTrue merges the provider's claims into `user_metadata` when it links the
+identity (`internal/api/external.go:326`, `provider/provider.go:107`). That value is used under the
+same rule — exactly `ar` or `en`, or not at all — and only until the Eulen account exists, which
+for such a student is their first authenticated request.
+
+GoTrue puts `user_metadata` into every access token it issues (`internal/tokens/service.go:84`,
+`:724`; the custom access token hook in `sql/0002_email_verified_hook.sql` only adds
+`email_verified`), so the value reaches the backend twice: in the send-email hook's payload, and in
+the first authenticated request, where `create_account` saves it as the account's
+`preferred_language` (§32.115)."""
+
+
+def sign_up_language(user_metadata: Mapping[str, object] | None) -> Language | None:
+    """The interface language the client sent at sign-up, or `None`.
+
+    Exactly `"ar"` or `"en"`, and nothing else: the value is whatever a caller wrote into its own
+    sign-up request, so anything that is not one of Eulen's two languages is ignored rather than
+    guessed at (`AuthEmail.md` §6).
+    """
+    if user_metadata is None:
+        return None
+    value = user_metadata.get(SIGN_UP_LOCALE_KEY)
+    for language in Language:
+        if value == language.value:
+            return language
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedIdentity:
-    """What §5.2's interface returns: the four facts, and nothing else.
+    """What §5.2's interface returns: the five facts, and nothing else.
 
     Deliberately not the decoded token. A claim set is a provider-shaped object, and
     letting one past this boundary is how a provider's schema reaches the domain model —
@@ -87,11 +123,14 @@ class VerifiedIdentity:
     subject: str
     email: str
     email_verified: bool
+    signed_up_in: Language | None = None
+    """The interface language the student signed up in (`sign_up_language`), or `None`. Read only
+    when the account is created, to seed its saved preference."""
 
 
 @runtime_checkable
 class IdentityProvider(Protocol):
-    """§5.2's interface. Bearer token in, four facts out."""
+    """§5.2's interface. Bearer token in, five facts out."""
 
     async def verify(self, token: str) -> VerifiedIdentity:
         """Verify `token` and return the identity it asserts.
@@ -213,7 +252,7 @@ class OidcIdentityProvider:
         raise KeyError(kid)
 
     async def verify(self, token: str) -> VerifiedIdentity:
-        """Verify signature, expiry, audience and issuer, then return the four facts."""
+        """Verify signature, expiry, audience and issuer, then return the five facts."""
         if not self.is_configured:
             raise IdentityProviderNotConfiguredError
 
@@ -262,6 +301,7 @@ class OidcIdentityProvider:
         if not isinstance(email, str):
             email = ""
 
+        metadata = claims.get("user_metadata")
         return VerifiedIdentity(
             provider=self._provider,
             subject=subject,
@@ -270,4 +310,5 @@ class OidcIdentityProvider:
             # missing claim resolving to "verified" would open it for every provider
             # that does not publish the claim at all.
             email_verified=claims.get("email_verified") is True,
+            signed_up_in=sign_up_language(metadata if isinstance(metadata, Mapping) else None),
         )

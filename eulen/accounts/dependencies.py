@@ -357,6 +357,7 @@ async def _provision(
                 email_verified=identity.email_verified,
                 fingerprint=fingerprint,
                 now=now,
+                signed_up_in=identity.signed_up_in,
             )
             # Detached deliberately: the object outlives the session that made it, and a
             # detached instance cannot later emit a query against a connection that has

@@ -18,7 +18,8 @@ What it proves, each step against the server's own answers: a sign-up makes the 
 call the backend's hook; the backend sends a message in the student's language whose link is the
 client's `/verify` with a token hash and a type; that token hash, posted to the identity provider's
 `POST /verify` as the client posts it, confirms the address. Then the same for a password reset, a
-sign-in link and an email change to both addresses; the saved preference deciding the language
+sign-in link and an email change to both addresses; an Arabic sign-up's account keeping Arabic
+after its first authenticated request; the saved preference deciding the language
 once the student has a Eulen account; English when the client sent no language; the
 per-address interval still refusing a second message inside a second; and afterwards no token hash
 or link in the backend's log, its database or its Redis.
@@ -503,6 +504,24 @@ async def flows(run: Run) -> None:
     require(bool(recovered.get("access_token")), "the reset link signs the student in")
     run.step("password reset link honoured", language="ar", type=link.type)
 
+    # The Eulen account, created by the first authenticated request, keeps the Arabic the student
+    # signed up in (§32.115): the account exists now, so the next email's language is the saved
+    # preference, and it is Arabic only if account creation took it from the token.
+    bearer = {"Authorization": f"Bearer {recovered['access_token']}"}
+    me = await run.http.get(f"{run.backend}/v1/me", headers=bearer)
+    require(me.status_code == 200, f"GET /v1/me answered {me.status_code}")
+    require(
+        me.json().get("preferred_language") == "ar", "the new account saved the sign-up language"
+    )
+    await asyncio.sleep(INTERVAL_SECONDS + 0.2)
+    before = run.capture.count_to(student)
+    response = await run.http.post(f"{GOTRUE}/recover", json={"email": student, **pkce()})
+    require(response.status_code == 200, f"recover answered {response.status_code}")
+    messages = await run.receive(student, count=before + 1)
+    check_message(messages[-1], MessageKind.RESET_PASSWORD, Language.AR)
+    run.hashes.add(link_in(messages[-1]).token_hash)
+    run.step("an Arabic sign-up stays Arabic once the account exists", language="ar")
+
     # A second student, implicit flow, no language from the client: English, the default.
     response = await run.http.post(f"{GOTRUE}/signup", json={"email": second, "password": PASSWORD})
     require(response.status_code == 200, f"sign-up answered {response.status_code}")
@@ -606,10 +625,10 @@ async def no_secret_anywhere(
                         "a Redis value carries a hash",
                     )
             recorded += name.startswith("eulen:cache:account-email:webhook:")
-        # One request id per hook call: sign-up, reset, the second sign-up, the sign-in link and
-        # the email change — one call for its two messages. A retried call adds an id, never
-        # removes one, so five is the floor.
-        require(recorded >= 5, f"the request ids were recorded ({recorded} of at least 5)")
+        # One request id per hook call: sign-up, two resets, the second sign-up, the sign-in link
+        # and the email change — one call for its two messages. A retried call adds an id, never
+        # removes one, so six is the floor.
+        require(recorded >= 6, f"the request ids were recorded ({recorded} of at least 6)")
     finally:
         await redis.aclose()
     run.step("no token hash or link in the backend's log, database or Redis")

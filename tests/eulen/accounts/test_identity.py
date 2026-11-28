@@ -36,7 +36,7 @@ from eulen.accounts.identity import (
     OidcIdentityProvider,
     VerifiedIdentity,
 )
-from eulen.accounts.models import UserIdentity
+from eulen.accounts.models import DEFAULT_LANGUAGE, Language, UserIdentity
 from eulen.accounts.service import create_account, find_by_identity
 from eulen.security.abuse import RequestFingerprint
 
@@ -76,6 +76,7 @@ def _token(
     email_verified: bool | None = True,
     expires_in: int = 900,
     omit: tuple[str, ...] = (),
+    user_metadata: object = None,
 ) -> str:
     claims: dict[str, Any] = {
         "iss": issuer,
@@ -87,6 +88,8 @@ def _token(
     }
     if email_verified is not None:
         claims["email_verified"] = email_verified
+    if user_metadata is not None:
+        claims["user_metadata"] = user_metadata
     for name in omit:
         claims.pop(name, None)
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
@@ -148,8 +151,9 @@ def test_the_oidc_provider_satisfies_the_interface() -> None:
 # ------------------------------------------------------------------- verification ---
 
 
-async def test_a_valid_token_returns_the_four_facts() -> None:
-    """§5.2's contract: bearer token in, `(provider, subject, email, email_verified)`
+async def test_a_valid_token_returns_the_five_facts() -> None:
+    """§5.2's contract: bearer token in, `(provider, subject, email, email_verified,
+    signed_up_in)`
     out — and nothing else, so no provider-shaped claim set escapes this boundary."""
     key = _keypair()
     provider = _provider(_jwks((KEY_ID, key)))
@@ -200,6 +204,32 @@ async def test_a_token_signed_by_another_key_is_rejected() -> None:
 
     with pytest.raises(IdentityVerificationError):
         await provider.verify(_token(attacker))
+
+
+@pytest.mark.parametrize(
+    ("user_metadata", "expected"),
+    [
+        ({"locale": "ar"}, Language.AR),
+        ({"locale": "en"}, Language.EN),
+        ({"locale": "ar-JO"}, None),
+        ({"locale": "AR"}, None),
+        ({"locale": ["ar"]}, None),
+        ({"name": "Student"}, None),
+        ("ar", None),
+        (None, None),
+    ],
+)
+async def test_the_sign_up_language_is_read_from_user_metadata_only_when_exactly_ar_or_en(
+    user_metadata: object, expected: Language | None
+) -> None:
+    """GoTrue carries `user_metadata` in every access token (`internal/tokens/service.go:84`);
+    its `locale` is the language the student signed up in, and nothing else is guessed at."""
+    key = _keypair()
+    provider = _provider(_jwks((KEY_ID, key)))
+
+    identity = await provider.verify(_token(key, user_metadata=user_metadata))
+
+    assert identity.signed_up_in is expected
 
 
 async def test_a_missing_email_verified_claim_means_unverified() -> None:
@@ -428,3 +458,31 @@ async def test_a_second_provider_implementation_resolves_the_same_account(
 
     assert through_replacement is not None
     assert through_replacement.id == original_id
+
+
+@pytest.mark.parametrize(
+    ("signed_up_in", "saved"),
+    [(Language.AR, Language.AR), (Language.EN, Language.EN), (None, DEFAULT_LANGUAGE)],
+)
+async def test_the_account_keeps_the_language_its_student_signed_up_in(
+    session: AsyncSession, signed_up_in: Language | None, saved: Language
+) -> None:
+    """§32.115: the sign-up language becomes the saved preference when the account is created,
+    so an Arabic sign-up's later account emails stay Arabic; without one the default stands."""
+    fingerprint = RequestFingerprint(
+        signal_hash=None, ip_hash="ip", asn=None, header_hash="headers"
+    )
+    user = await create_account(
+        session,
+        provider=LAUNCH_PROVIDER,
+        subject=f"subject-{uuid.uuid4().hex}",
+        email="student@example.edu.jo",
+        email_verified=True,
+        fingerprint=fingerprint,
+        now=datetime.now(UTC),
+        signed_up_in=signed_up_in,
+    )
+    await session.flush()
+    await session.refresh(user)
+
+    assert user.preferred_language is saved
