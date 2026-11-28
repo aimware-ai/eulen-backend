@@ -606,7 +606,10 @@ async def no_secret_anywhere(
                         "a Redis value carries a hash",
                     )
             recorded += name.startswith("eulen:cache:account-email:webhook:")
-        require(recorded >= 6, "the request ids were recorded")
+        # One request id per hook call: sign-up, reset, the second sign-up, the sign-in link and
+        # the email change — one call for its two messages. A retried call adds an id, never
+        # removes one, so five is the floor.
+        require(recorded >= 5, f"the request ids were recorded ({recorded} of at least 5)")
     finally:
         await redis.aclose()
     run.step("no token hash or link in the backend's log, database or Redis")
