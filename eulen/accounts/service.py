@@ -330,6 +330,7 @@ async def apply_preference_edit(
     language: Language | None,
     reasoning_default: str | None,
     web_search_enabled: bool | None,
+    sounds_enabled: bool | None = None,
     timezone_name: str | None = None,
     council_reasoning_default: str | None = None,
 ) -> User:
@@ -337,7 +338,8 @@ async def apply_preference_edit(
 
     `None` means absent, not cleared. No preference here has an unset state — every string
     is emitted in some language, every turn is generated at some intensity, and every turn
-    either may reach the open web or may not — so there is nothing for a `null` to mean, and
+    either may reach the open web or may not, and the client either plays its interface sounds
+    or does not (D4) — so there is nothing for a `null` to mean, and
     a body that omits a field is a body that is not talking about it.
 
     **The reasoning tier gate is checked before this is called**, in the route, where the
@@ -358,6 +360,8 @@ async def apply_preference_edit(
         user.council_reasoning_default = council_reasoning_default
     if web_search_enabled is not None:
         user.web_search_enabled = web_search_enabled
+    if sounds_enabled is not None:
+        user.sounds_enabled = sounds_enabled
     if timezone_name is not None:
         # §14.2's stored default and §17.2's local-day source, one column. Validated in
         # the route rather than here, so an unrecognised zone is a typed refusal rather

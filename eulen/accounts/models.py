@@ -15,8 +15,9 @@ equipped to make it. Phase 3 created identity, the email gate, the optional prof
 `reasoning_default` alongside §9.5's tier gate and its refusal. Phase 8 adds
 `web_search_enabled` alongside §10.9's toggleable web-search rung and the separate quota
 that meters it. Phase 10 adds `council_reasoning_default` alongside §13.4's own dial and
-`timezone` alongside §14.2's scheduler. Adding each later is an ordinary additive migration
-under expand-migrate-contract (§30.4).
+`timezone` alongside §14.2's scheduler. `sounds_enabled` follows the founders' decision D4
+that interface sound is on by default and stored per account. Adding each later is an
+ordinary additive migration under expand-migrate-contract (§30.4).
 
 **Enumerated columns are native Postgres enums with explicit names.** Standard
 PostgreSQL, so §32.67 is unaffected, and a named type is one Alembic can create and drop
@@ -298,6 +299,22 @@ class User(Base):
     student has not enabled is recorded `not_checked` with `not_entitled` rather than
     omitted (§10.11), so an answer that could have been better with web search says so
     instead of quietly being worse.
+    """
+
+    sounds_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("true"), nullable=False
+    )
+    """Whether the client plays its interface sounds for this account (founder decision D4).
+
+    **A presentation preference the server stores and never acts on.** The backend emits no
+    sound and reads this nowhere but the account body; the client applies it. It is kept here
+    rather than on the device so the choice follows the student to every browser they sign in
+    from.
+
+    **On by default, the founders' decision**, so an existing row reads `true` the moment the
+    column exists. Not null, for the reason `web_search_enabled` is not: a client either plays
+    its sounds or does not, and there is no third state for a null to mean. No tier gate: it
+    changes nothing about what a plan includes.
     """
 
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
