@@ -841,7 +841,7 @@ consistent with the same line Anara and Perplexity's memory controls draw
 | Section | Contents |
 |---|---|
 | Account | Name, email, password/OAuth, residence, university, major, **delete account (§9.9)** |
-| Preferences | Language (English/Arabic), reasoning temperature default, role |
+| Preferences | Language (English/Arabic), reasoning temperature default, role, interface sounds (on by default; founder decision D4, 2026-11-21) |
 | Memory | The full "what I remember" panel (§6.6) |
 | Notifications | Category toggles (§9.6) |
 | Billing | Plan (Idle/Plus/Pro, or institutional seat, §5.9), usage window status, overage credits, payment method (Stripe) — a personal card is addable even on an institutional seat, as a standing overage/fallback method |

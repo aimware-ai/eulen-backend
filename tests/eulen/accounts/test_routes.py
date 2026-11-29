@@ -538,6 +538,72 @@ async def test_the_web_search_toggle_is_not_tier_gated(
     assert response.status_code == 200
 
 
+async def test_interface_sounds_are_on_by_default_and_round_trip(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Founder decision D4: interface sound is on by default and stored per account.
+
+    Settable both ways on an account with no paid subscription — no plan gates a presentation
+    preference — and returned on the body every preference edit returns.
+    """
+    body = await _signed_in(api, identity)
+    assert body["sounds_enabled"] is True
+
+    off = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": False}
+    )
+    assert off.status_code == 200
+    assert off.json()["sounds_enabled"] is False
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.sounds_enabled is False
+    me = await api.get("/v1/me", headers=bearer("token"))
+    assert me.json()["sounds_enabled"] is False
+
+    on = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": True}
+    )
+    assert on.status_code == 200
+    assert on.json()["sounds_enabled"] is True
+    await session.refresh(stored)
+    assert stored.sounds_enabled is True
+
+
+async def test_a_body_without_sounds_enabled_leaves_it_unchanged(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Absence is not a request to reset: a student changing their language does not restate
+    whether sounds play, and an explicit `null` means the same as absence, exactly as it does
+    for `web_search_enabled` — neither has an unset state for a null to return to."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": False})
+
+    for body in ({"preferred_language": "ar"}, {"sounds_enabled": None}):
+        response = await api.patch("/v1/me/preferences", headers=bearer("token"), json=body)
+        assert response.status_code == 200, body
+        assert response.json()["sounds_enabled"] is False, body
+
+
+@pytest.mark.parametrize("value", [None, "maybe", [], {}, "false", 0])
+async def test_sounds_enabled_validates_exactly_as_web_search_enabled_does(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, value: object
+) -> None:
+    """The two booleans of `PreferencesPatch` share one declaration, `bool | None`, so a value
+    one accepts the other accepts and a value one refuses the other refuses: `null` is absence,
+    a value that is not a boolean is a `422`, and the lenient forms Pydantic reads as a
+    boolean (`"false"`, `0`) are read the same way for both."""
+    await _signed_in(api, identity)
+
+    sounds = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": value}
+    )
+    web_search = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"web_search_enabled": value}
+    )
+
+    assert sounds.status_code == web_search.status_code
+    assert sounds.status_code == (422 if value in ("maybe", [], {}) else 200)
+
+
 # ------------------------------------------------------- reference-entity display ---
 
 

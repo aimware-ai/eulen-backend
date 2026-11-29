@@ -111,6 +111,7 @@ async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResp
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
+        sounds_enabled=user.sounds_enabled,
         reasoning_default=levels.resolve(user.reasoning_default),
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
@@ -182,7 +183,7 @@ async def update_preferences(
     request: Request, principal: PrincipalDep, patch: PreferencesPatch
 ) -> MeResponse:
     """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, Council's own
-    dial (§13.4), and §10.9's web-search toggle.
+    dial (§13.4), §10.9's web-search toggle, and whether the client plays interface sounds (D4).
 
     **The reasoning gate is enforced here, not rendered here.** On Idle, the most intensive
     level is visible but locked (§9.5): `GET /v1/capabilities` publishes the permitted levels so
@@ -206,6 +207,9 @@ async def update_preferences(
     Refusing the toggle for an Idle student would deny a capability their plan includes, and
     refusing it because their quota is spent would make a preference expire — a setting that
     silently reverts is the same lie as one that is silently downgraded.
+
+    **`sounds_enabled` is checked against nothing either.** It is a presentation preference the
+    client applies; it changes nothing a plan includes, so no plan has a reason to refuse it.
     """
     levels = reasoning_levels(runtime_of(request).settings)
     capabilities = principal.entitlements.capabilities
@@ -233,6 +237,7 @@ async def update_preferences(
             language=patch.preferred_language,
             reasoning_default=patch.reasoning_default,
             web_search_enabled=patch.web_search_enabled,
+            sounds_enabled=patch.sounds_enabled,
             timezone_name=patch.timezone,
             council_reasoning_default=patch.council_reasoning_default,
         )

@@ -94,6 +94,15 @@ class MeResponse(BaseModel):
     web searches is never told they are out of messages.
     """
 
+    sounds_enabled: bool
+    """Whether the client plays its interface sounds, as the student last set it — `true`
+    until they turn it off (founder decision D4).
+
+    The server stores it and never plays anything: the client applies it. Returned beside the
+    other preferences so the Sounds switch renders in its real position without a second
+    request, and so the choice follows the student to every browser they sign in from.
+    """
+
     reasoning_default: str
     """§9.5's reasoning level, as the student last set it — or the served model's default
     where they never chose one, or chose one the served model no longer accepts.
@@ -194,7 +203,8 @@ class PreferencesPatch(BaseModel):
     (§18.2): the capability is on every plan, and what differs is how much of it a window buys.
     `council_reasoning_default` is the dial a Council session is sized and run at
     (`agent.council.start`), so it ships now that Council does, under the Chat dial's gate and
-    Council's own entitlement.
+    Council's own entitlement. `sounds_enabled` has no gate: whether the client plays interface
+    sounds is a presentation preference on every plan (founder decision D4).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -217,6 +227,13 @@ class PreferencesPatch(BaseModel):
     A plain boolean rather than a mode: once enabled, invocation within it is agentic and
     per-turn, and **the student never fires individual queries** (§4.10.1). What they set is
     whether the router may reach the general web on their behalf at all, not when.
+    """
+
+    sounds_enabled: bool | None = Field(default=None)
+    """Whether the client plays its interface sounds (founder decision D4).
+
+    No gate: it is a presentation preference on every plan, applied by the client and never
+    by the server.
     """
 
     timezone: str | None = Field(default=None, max_length=64)
