@@ -376,7 +376,7 @@ _TYPE: Final[Mapping[Language, _Typography]] = {
         lang="en",
         direction="ltr",
         align="left",
-        fonts="'IBM Plex Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif",
+        fonts="'Inter',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif",
         heading=_Size(24, 32),
         body=_Size(16, 26),
         button=_Size(16, 20),
@@ -387,7 +387,7 @@ _TYPE: Final[Mapping[Language, _Typography]] = {
         lang="ar",
         direction="rtl",
         align="right",
-        fonts="'IBM Plex Sans Arabic','Segoe UI',Tahoma,'Geeza Pro',Arial,sans-serif",
+        fonts="'Rubik','Segoe UI',Tahoma,'Geeza Pro',Arial,sans-serif",
         heading=_Size(26, 40),
         body=_Size(17, 30),
         # 24 px of line height rather than English's 20: Arabic needs more height than Latin at
