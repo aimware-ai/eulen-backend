@@ -223,8 +223,8 @@ def test_each_language_names_its_own_font_stack_and_downloads_none() -> None:
     english = _render(MessageKind.CONFIRM_SIGN_UP, Language.EN)
     arabic = _render(MessageKind.CONFIRM_SIGN_UP, Language.AR)
 
-    assert "font-family:'IBM Plex Sans',-apple-system,'Segoe UI',Roboto," in english
-    assert "font-family:'IBM Plex Sans Arabic','Segoe UI',Tahoma,'Geeza Pro',Arial," in arabic
+    assert "font-family:'Inter',-apple-system,'Segoe UI',Roboto," in english
+    assert "font-family:'Rubik','Segoe UI',Tahoma,'Geeza Pro',Arial," in arabic
     for markup in (english, arabic):
         assert "@import" not in markup and "@font-face" not in markup and "url(" not in markup
         assert "<link" not in markup
