@@ -931,6 +931,38 @@ async def test_a_fact_written_without_a_vector_receives_one(
     assert entry.charged_credits <= entry.held_credits
 
 
+async def test_an_unverified_account_buys_no_vector_at_the_job(api_app: FastAPI) -> None:
+    """§6.2 holds at the job, not only at the route: a fact written before verification — or
+    a job already queued when the account is found unverified — takes no hold, calls no
+    provider and settles nothing. The row stays rankable on its other two arms (§11.6)."""
+    runtime = install(api_app, _transport("unused"))
+    async with runtime.database.session() as session:
+        student = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(student)
+        await session.flush()
+        memory = await memory_service.add(
+            session,
+            student.id,
+            content="Prefers worked examples",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+        )
+        memory_id = memory.id
+    asked: list[str] = []
+
+    async def embed(text: str) -> Embedded:
+        asked.append(text)
+        return await _vector(text)
+
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, embed)), str(memory_id), panel=True
+    )
+
+    assert outcome == "unverified"
+    assert asked == []
+    assert await _panel_entries(runtime) == []
+
+
 async def test_an_unconfigured_embedding_model_is_not_a_failure(api_app: FastAPI) -> None:
     """§11.5's three ranking arms and §11.6's degradation: no vector still ranks."""
     runtime = install(api_app, _transport("unused"))

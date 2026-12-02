@@ -434,6 +434,70 @@ async def test_a_fabricated_quote_in_a_report_never_reaches_the_student(
     assert (await _run(bounded, run_id)).status is DeepResearchStatus.COMPLETED
 
 
+async def test_a_fabricated_quote_in_a_page_range_never_reaches_a_report(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """The same fail-closed rule on the report path: a page range is parsed, the quotation is
+    checked against the passage and its page span, and the corrected report is what is
+    published."""
+    await _student(api, identity, subscribe)
+    await _corpus(bounded)
+    run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(
+        DEEP_RESEARCH_ROUND,
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found a textbook passage on mitosis."),
+    )
+    provider.say(
+        DEEP_RESEARCH_SYNTHESIS,
+        answer('Mitosis "takes exactly four hours" [1, pp. 41–42].'),
+        answer('Mitosis "separates the chromosomes" [1, p. 41].'),
+    )
+
+    await jobs.run_deep_research(_ctx(bounded), str(run_id))
+
+    [message] = await _assistant_messages(bounded, thread_id)
+    assert "four hours" not in message.content
+    assert "pp. 41–42" not in message.content
+    assert "separates the chromosomes" in message.content
+
+
+async def test_a_marker_a_report_cannot_read_is_corrected_before_publication(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """An unreadable numeric marker is a violation on the report path too, so it is
+    corrected once rather than published as prose."""
+    await _student(api, identity, subscribe)
+    await _corpus(bounded)
+    run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(
+        DEEP_RESEARCH_ROUND,
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found a textbook passage on mitosis."),
+    )
+    provider.say(
+        DEEP_RESEARCH_SYNTHESIS,
+        answer('Mitosis "separates the chromosomes" [1, ch. 3].'),
+        answer('Mitosis "separates the chromosomes" [1, p. 41].'),
+    )
+
+    await jobs.run_deep_research(_ctx(bounded), str(run_id))
+
+    [message] = await _assistant_messages(bounded, thread_id)
+    assert "ch. 3" not in message.content
+    assert "separates the chromosomes" in message.content
+
+
 async def test_a_report_released_uncited_shows_no_source_even_for_a_span_that_verified(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

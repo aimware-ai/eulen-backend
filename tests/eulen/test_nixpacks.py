@@ -1,10 +1,16 @@
-"""The deployed image's build step for Docling's models (§32.89).
+"""The deployed image's dependency groups and its build step for Docling's models (§27, §32.1,
+§32.44, §32.89).
 
-`nixpacks.toml` is shared by every Railway service, so what is asserted here is that the model
-download is **opt-in** and cannot touch a service that did not ask: a build command that ran
-`python` unconditionally would fail every service whose image lacks the ingestion group. The
-invocation itself (that `python` resolves in Nixpacks' build phase) can only be confirmed by a
-Railway build, and `OPERATIONS.md` says so.
+`nixpacks.toml` is shared by every Railway service, so both additions are **opt-in** and cannot
+touch a service that did not ask: a build command that ran `python` unconditionally would fail
+every service whose image lacks the ingestion group, and an install command that always named
+`--group ingest` would put Docling, torch and the OCR SDK into six images that never parse a
+document. What `api` cannot do without the group is start at all in production: its OCR
+extension is `REFUSES`, so an image with no Azure SDK exits in the lifespan rather than serving
+a product with no attachments.
+
+The invocation itself (that `python` and `uv` resolve in Nixpacks' phases) is confirmed by an
+actual build in CI's `Image install and startup` job; `OPERATIONS.md` records it.
 """
 
 from __future__ import annotations
@@ -14,16 +20,33 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 NIXPACKS = Path(__file__).resolve().parents[2] / "nixpacks.toml"
+PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 MODULE = "eulen.knowledge.ingestion.structural"
+INGEST_GROUP = "ingest"
+
+
+def _phases() -> dict[str, dict[str, object]]:
+    return cast(
+        dict[str, dict[str, object]],
+        tomllib.loads(NIXPACKS.read_text(encoding="utf-8"))["phases"],
+    )
 
 
 def _build_commands() -> list[str]:
-    phases = tomllib.loads(NIXPACKS.read_text(encoding="utf-8"))["phases"]
-    return [command for command in phases["build"]["cmds"] if command != "..."]
+    phases = _phases()
+    commands: list[str] = phases["build"]["cmds"]  # type: ignore[assignment]
+    return [command for command in commands if command != "..."]
+
+
+def _install_commands() -> list[str]:
+    phases = _phases()
+    commands: list[str] = phases["install"]["cmds"]  # type: ignore[assignment]
+    return [command for command in commands if command != "..."]
 
 
 def test_the_build_phase_extends_nixpacks_defaults_and_adds_one_command() -> None:
@@ -72,3 +95,102 @@ def test_a_service_that_did_not_opt_in_runs_nothing(tmp_path: Path) -> None:
     )
     assert opted_in.returncode == 0
     assert marker.exists()
+
+
+def test_the_install_phase_extends_nixpacks_defaults_and_adds_one_command() -> None:
+    phases = _phases()
+
+    assert phases["install"]["cmds"][0] == "..."  # type: ignore[index]
+    assert len(_install_commands()) == 1
+
+
+def test_the_install_command_installs_the_ingest_group_and_nothing_else() -> None:
+    """The base install runs first (Nixpacks' default); this command adds the one group the
+    parsing services need. `--no-dev` keeps the development tree out, and naming no other group
+    keeps the bake-off's local engines out of every deployed image."""
+    (command,) = _install_commands()
+
+    assert "uv sync" in command
+    assert "--frozen" in command
+    assert f"--group {INGEST_GROUP}" in command
+    assert "--no-dev" in command
+    assert "--all-groups" not in command
+    assert "bakeoff" not in command
+    assert "dev" not in command.replace("--no-dev", "")
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX shell on this machine")
+def test_the_ingest_install_runs_only_for_a_service_that_opts_in(tmp_path: Path) -> None:
+    """`api`, `worker-long-running` and `ingest` set `EULEN_INGEST_GROUP`; every other service
+    leaves it unset, so their build is the base set alone rather than a second install."""
+    (command,) = _install_commands()
+    marker = tmp_path / "installed"
+    stubbed = command.replace(
+        f"uv sync --frozen --no-dev --group {INGEST_GROUP}", f"touch {marker.as_posix()}"
+    )
+
+    unset = subprocess.run(
+        ["sh", "-c", stubbed], env={"PATH": "/usr/bin:/bin"}, check=False, capture_output=True
+    )
+    assert unset.returncode == 0
+    assert not marker.exists()
+
+    empty = subprocess.run(
+        ["sh", "-c", stubbed],
+        env={"PATH": "/usr/bin:/bin", "EULEN_INGEST_GROUP": ""},
+        check=False,
+        capture_output=True,
+    )
+    assert empty.returncode == 0
+    assert not marker.exists()
+
+    opted_in = subprocess.run(
+        ["sh", "-c", stubbed],
+        env={"PATH": "/usr/bin:/bin", "EULEN_INGEST_GROUP": "1"},
+        check=False,
+        capture_output=True,
+    )
+    assert opted_in.returncode == 0
+    assert marker.exists()
+
+
+def _dependency_groups() -> dict[str, list[str]]:
+    groups = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["dependency-groups"]
+    return {
+        name: [requirement for requirement in requirements if isinstance(requirement, str)]
+        for name, requirements in groups.items()
+    }
+
+
+def _names(requirements: list[str]) -> set[str]:
+    names: set[str] = set()
+    for requirement in requirements:
+        name = requirement.split()[0]
+        for separator in (">", "=", "<", "!"):
+            name = name.split(separator)[0]
+        names.add(name)
+    return names
+
+
+def test_the_ingest_group_carries_the_ocr_sdk_and_the_document_parsers() -> None:
+    """What the install phase buys: the API's OCR extension and the image routes it publishes,
+    and the heavy parsers only the ingestion roles import."""
+    names = _names(_dependency_groups()[INGEST_GROUP])
+
+    assert {
+        "azure-ai-documentintelligence",
+        "docling",
+        "docling-parse",
+        "pdfplumber",
+        "pypdf",
+    } <= names
+
+
+def test_the_base_set_does_not_carry_the_ingestion_group() -> None:
+    """The split is real: a service that does not opt in does not receive these packages, which
+    is why the install phase can be the only difference between the two images."""
+    base = _names(tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["dependencies"])
+
+    assert base.isdisjoint(
+        {"azure-ai-documentintelligence", "docling", "docling-parse", "pdfplumber", "pypdf"}
+    )

@@ -181,6 +181,39 @@ def test_every_secret_read_is_either_repository_scope_or_inside_the_ci_environme
     assert reading_repository_scope == ["ci.yml:build"]
 
 
+def test_the_image_job_installs_the_ingest_group_and_starts_a_production_api() -> None:
+    """The deployed image's dependency set is exercised on every run, not inferred (§27,
+    §32.44, D9). The install command is the one `nixpacks.toml` runs when the service asks
+    for the group, and the startup is the production lifespan that refuses to serve without
+    the OCR engine the group supplies. The job reads no secret, and `build` depends on it."""
+    jobs = _workflow()["jobs"]
+    job = jobs["image"]
+    steps = {step["name"]: step for step in job["steps"] if "name" in step}
+
+    assert job["needs"] == "type-check"
+    assert "if" not in job, "no event skips it"
+    assert "environment" not in job
+    assert "secrets." not in yaml.safe_dump(job)
+
+    install = steps["Install the group the deployed services ask for"]["run"]
+    assert "uv sync --frozen --no-dev --group ingest" in install
+    assert "--all-groups" not in install
+
+    imports = steps["The group carries the OCR SDK and the parsers, and nothing else"]["run"]
+    assert "azure.ai.documentintelligence" in imports
+    assert "docling" in imports
+    assert "easyocr" in imports and "onnxruntime" in imports
+
+    startup = steps["A production api starts with the group installed"]["run"]
+    assert "EULEN_ENV=production" in startup
+    assert "eulen.main:create_app" in startup
+    assert "http://127.0.0.1:8011/health" in startup
+    assert "RequiredExtensionError" in startup
+
+    assert "image" in jobs["build"]["needs"]
+    assert "needs.image.result == 'success'" in jobs["build"]["if"]
+
+
 def test_the_account_email_end_to_end_run_gates_every_build_and_reads_no_secret() -> None:
     """§32.115: the only path to a confirmed address runs end to end on every push and pull
     request, before anything is built, with nothing but what it generates for itself."""

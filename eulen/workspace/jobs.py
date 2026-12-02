@@ -728,6 +728,17 @@ async def _preprints_for(
     }
 
 
+async def _account_may_consume(jobs: WorkspaceJobs, owner_id: uuid.UUID) -> bool:
+    """Whether the importing account has verified its email (§6.2's hard entitlement block).
+
+    Read from the account's own row, not from the request that queued the job: a job already
+    in the queue when the account is found unverified must still be refused the charge.
+    """
+    async with jobs.database.session() as session:
+        owner = await session.get(User, owner_id)
+        return owner is not None and owner.email_verified_at is not None
+
+
 async def _write_entries(
     jobs: WorkspaceJobs,
     owner_id: uuid.UUID,
@@ -743,9 +754,23 @@ async def _write_entries(
     a registrant that is slow or unreachable costs these rows their specific label and never
     the import itself. The lookup is bounded by the same `reference_manager_import_max_entries`
     the write is, so a look-up is never spent on an entry that cannot be written.
+
+    **An unverified account imports without any of that** (§6.2): the rows are written
+    lexically, no hold is taken, no vector is bought and the outbound record lookup is skipped
+    — the same shape as §11.6's degradation for a fact with no embedding. The import itself is
+    a free operation and stays available, which is what the gate permits.
     """
-    preprints = await _preprints_for(jobs, entries[: jobs.reference_manager_import_max_entries])
-    if jobs.indexer is None:
+    verified = await _account_may_consume(jobs, owner_id)
+    preprints = (
+        await _preprints_for(jobs, entries[: jobs.reference_manager_import_max_entries])
+        if verified
+        else {}
+    )
+    if jobs.indexer is None or not verified:
+        if jobs.indexer is not None:
+            logger.info(
+                "Reference import written without indexing: the account has not verified its email"
+            )
         async with jobs.database.session() as session:
             await _one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(

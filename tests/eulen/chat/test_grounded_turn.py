@@ -439,6 +439,95 @@ async def test_a_fabricated_citation_never_reaches_the_student(
     assert "separates the chromosomes" in answered.text
 
 
+async def test_a_fabricated_quote_in_a_page_range_never_reaches_the_student(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """The form the parser used to skip (`pp. 41–42`) is checked, corrected once, and never
+    streamed: a range is a page claim, not prose."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "mitosis takes exactly four hours" [1, pp. 41–42].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("range", email="range@example.edu.jo")
+    thread = await _thread(api, "range")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("range"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert "four hours" not in answered.text
+    assert "pp. 41–42" not in answered.text
+    assert "separates the chromosomes" in answered.text
+
+
+async def test_a_marker_the_parser_cannot_read_is_corrected_before_release(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """The quotation is true and the citation is unreadable. Fail-closed means the unreadable
+    marker is a violation, not silence: the answer is corrected once and the marker never
+    reaches the student."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1, ch. 3].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("unreadable", email="unreadable@example.edu.jo")
+    thread = await _thread(api, "unreadable")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("unreadable"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert "ch. 3" not in answered.text
+    assert "separates the chromosomes" in answered.text
+
+
+async def test_a_run_cites_every_source_it_names(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """`[1]–[2]` names two sources; the second does not exist in this corpus, so the run is a
+    violation and the corrected answer replaces it."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1]–[2].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("run", email="run@example.edu.jo")
+    thread = await _thread(api, "run")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("run"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert "[2]" not in answered.text
+    assert "separates the chromosomes" in answered.text
+
+
 async def test_a_second_violation_degrades_to_an_uncited_answer(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
 ) -> None:

@@ -92,9 +92,11 @@ CITATION_INSTRUCTION: Final = (
 """What makes §10.12's guarantee checkable in code rather than promised in a prompt.
 
 The bracket form is the machine-readable half of the contract: `citations.py` extracts
-`"quote" [n]` and `"quote" [n, p. 14]` and verifies each against the chunk numbered `n`.
+`"quote" [n]`, `"quote" [n, p. 14]` and a page range, and expands a run `[2]–[5]` into one
+check per source. A numeric marker in any other form is a violation, not prose — the
+corrective retry is cheaper than a citation nothing verified.
 An instruction asking the model to "cite its sources" would produce prose nothing can
-parse, and a citation nothing parses is a citation nothing verifies.
+parse, which is why the form above is shown rather than described.
 
 The three prohibitions at the end are stated because each names a real failure the
 enforcer would otherwise have to catch after the fact — an invented number, a paraphrase

@@ -42,12 +42,15 @@ def test_the_deployed_set_is_audited_with_no_exception() -> None:
 
 
 def test_the_deployed_set_is_what_the_images_install() -> None:
-    """`Procfile` names the two installs; the export must be their union, not a guess."""
+    """`nixpacks.toml` names the install the parsing images run; the export must be the same
+    one, not a guess. The Procfile names the variable a service sets to receive it."""
+    nixpacks = (ROOT / "nixpacks.toml").read_text(encoding="utf-8")
     procfile = (ROOT / "Procfile").read_text(encoding="utf-8")
     export = _command("audit", "Export the deployed set and every group")
 
-    assert "uv sync --frozen --group ingest" in procfile
-    assert "uv sync --frozen " in procfile
+    assert "EULEN_INGEST_GROUP" in nixpacks
+    assert "--no-dev --group ingest" in nixpacks
+    assert "EULEN_INGEST_GROUP=1" in procfile
     assert "--no-dev --group ingest" in export
     assert "export-deployed.txt" in export
 
