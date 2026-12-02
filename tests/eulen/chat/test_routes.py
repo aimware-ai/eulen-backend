@@ -28,6 +28,7 @@ from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.data.redis import RedisConnection
 from eulen.memory import service as memory_service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryStatus, UserMemory
+from eulen.memory.runtime import MemoryRuntime
 from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
@@ -643,6 +644,7 @@ async def test_the_memory_panel_is_direct_crud(api: httpx2.AsyncClient, student:
 @pytest.mark.parametrize("tier", [None, Tier.PLUS], ids=["idle", "plus"])
 async def test_an_unverified_account_writes_facts_without_buying_a_vector(
     api: httpx2.AsyncClient,
+    api_app: FastAPI,
     subscribe: Any,
     unverified_student: uuid.UUID,
     monkeypatch: pytest.MonkeyPatch,
@@ -656,10 +658,10 @@ async def test_an_unverified_account_writes_facts_without_buying_a_vector(
         await subscribe(unverified_student, tier)
     dispatched: list[uuid.UUID] = []
 
-    async def record(self: ChatRuntime, memory_id: uuid.UUID) -> None:
+    async def record(memory_id: uuid.UUID) -> None:
         dispatched.append(memory_id)
 
-    monkeypatch.setattr(ChatRuntime, "dispatch_embedding", record)
+    monkeypatch.setattr(api_app.state, "memory", MemoryRuntime(dispatch_embedding=record))
 
     created = await api.post(
         "/v1/memories",
@@ -678,15 +680,18 @@ async def test_an_unverified_account_writes_facts_without_buying_a_vector(
 
 
 async def test_a_verified_account_still_dispatches_the_embedding(
-    api: httpx2.AsyncClient, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The control: the gate is about verification, not about disabling the vector."""
     dispatched: list[uuid.UUID] = []
 
-    async def record(self: ChatRuntime, memory_id: uuid.UUID) -> None:
+    async def record(memory_id: uuid.UUID) -> None:
         dispatched.append(memory_id)
 
-    monkeypatch.setattr(ChatRuntime, "dispatch_embedding", record)
+    monkeypatch.setattr(api_app.state, "memory", MemoryRuntime(dispatch_embedding=record))
 
     created = await api.post(
         "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
