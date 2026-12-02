@@ -10,9 +10,11 @@ retried until its last attempt, which records the fact instead.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -23,9 +25,17 @@ from fastapi import FastAPI
 from sqlalchemy import select
 
 from eulen.accounts.models import User
+from eulen.accounts.subscriptions import (
+    BillingInterval,
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    transition,
+)
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.security.secretbox import SecretBox
 from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.jobs import WorkspaceJobs
 from eulen.workspace.models import (
     ReferenceImportRecord,
@@ -100,6 +110,28 @@ def _jobs(api_app: FastAPI, runtime: WorkspaceRuntime, **overrides: Any) -> Work
     }
     configured.update(overrides)
     return replace(jobs_for(api_app, runtime), **configured)
+
+
+class _Indexing:
+    async def embed(self, _session: object, _chunks: object) -> None:
+        return None
+
+
+class RecordingIndexer:
+    """An indexer that records whether a charged action was opened.
+
+    Used only where the indexer must not be reached: if `charging` is entered, the test's
+    assertion that it was not fails, and the fake's own no-op `embed` keeps a mistaken run
+    from failing on an unrelated `AttributeError` instead.
+    """
+
+    def __init__(self) -> None:
+        self.entered = False
+
+    @asynccontextmanager
+    async def charging(self, _subscription: object) -> AsyncIterator[_Indexing]:
+        self.entered = True
+        yield _Indexing()
 
 
 async def _connect(runtime: WorkspaceRuntime, owner: uuid.UUID, vendor: str) -> None:
@@ -650,3 +682,54 @@ class TestAnUploadThatIsNotWhatWasDeclared:
 
         assert result == "unrecognised_file"
         assert not await stored.storage.exists(key)
+
+
+@pytest.mark.parametrize("tier", [None, Tier.PLUS], ids=["idle", "plus"])
+async def test_an_unverified_account_imports_without_indexing_or_charging(
+    api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID, tier: Tier | None
+) -> None:
+    """§6.2: the import is a free write and stays available; the charged indexing action is
+    not opened, so no hold is taken, no vector is bought and nothing is settled. Both an Idle
+    account and a paying one that has not confirmed its address are held to it."""
+    if tier is not None:
+        async with stored.database.session() as session:
+            await transition(
+                session,
+                owner,
+                tier=tier,
+                status=SubscriptionStatus.ACTIVE,
+                reason=TransitionReason.CHECKOUT,
+                at=datetime.now(UTC),
+                billing_interval=BillingInterval.YEAR,
+                stripe_customer_id=None,
+            )
+    indexer = RecordingIndexer()
+    jobs = replace(jobs_for(api_app, stored), indexer=cast(LibraryIndexer, indexer))
+    data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
+    key = await stored.storage.put(StoragePrefix.TEMPORARY, data, content_type="text/plain")
+
+    result = await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
+
+    assert result.startswith("imported=")
+    assert indexer.entered is False
+    assert not await stored.storage.exists(key)
+
+
+async def test_a_verified_account_still_indexes_its_import(
+    api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """The control: verification, not the absence of an indexer, is what decides."""
+    async with stored.database.session() as session:
+        user = await session.get(User, owner)
+        assert user is not None
+        user.email_verified_at = datetime.now(UTC)
+    indexer = RecordingIndexer()
+    jobs = replace(jobs_for(api_app, stored), indexer=cast(LibraryIndexer, indexer))
+    data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
+    key = await stored.storage.put(StoragePrefix.TEMPORARY, data, content_type="text/plain")
+
+    result = await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
+
+    assert result.startswith("imported=")
+    assert indexer.entered is True
+    assert not await stored.storage.exists(key)

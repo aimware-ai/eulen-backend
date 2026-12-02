@@ -71,6 +71,19 @@ def test_both_bracket_forms_parse() -> None:
     assert [entry.page for entry in found] == [None, 41]
 
 
+def test_a_page_range_is_one_citation() -> None:
+    [found] = citations.extract('One "is generally followed by" [1, pp. 41–42].')
+
+    assert (found.index, found.page, found.page_end) == (1, 41, 42)
+
+
+def test_a_run_is_one_citation_per_source() -> None:
+    found = citations.extract('One "is generally followed by" [1]–[3].')
+
+    assert [entry.index for entry in found] == [1, 2, 3]
+    assert len({entry.span for entry in found}) == 1
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -107,6 +120,100 @@ def test_a_fabricated_quote_is_refused() -> None:
 
     assert not verification.passed
     assert verification.violations[0].verdict is Verdict.QUOTE_NOT_FOUND
+
+
+@pytest.mark.parametrize("marker", ["[1, pp. 41–42]", "[1, pp. 41-42]", "[1, pages 41 to 42]"])
+def test_a_chunk_page_inside_a_cited_range_verifies(marker: str) -> None:
+    assert citations.verify(
+        f'The text says "is generally followed by" {marker}.', [passage()], chunks()
+    ).passed
+
+
+def test_a_chunk_page_outside_a_cited_range_is_a_page_mismatch() -> None:
+    verification = citations.verify(
+        'The text says "is generally followed by" [1, pp. 42–43].', [passage()], chunks()
+    )
+
+    assert not verification.passed
+    assert verification.violations[0].verdict is Verdict.PAGE_MISMATCH
+
+
+def test_a_fabricated_quote_in_a_page_range_is_refused_and_removed() -> None:
+    """The fail-closed case the grammar used to skip: a range is a page claim, and the
+    quotation in it is checked before the answer is released."""
+    answer = 'The text says "mitosis requires exactly four hours" [1, pp. 41–42].'
+
+    verification = citations.verify(answer, [passage()], chunks())
+
+    assert not verification.passed
+    assert verification.violations[0].verdict is Verdict.QUOTE_NOT_FOUND
+    stripped = citations.strip_all(answer)
+    assert "[" not in stripped
+    assert "mitosis requires exactly four hours" in stripped
+
+
+def test_a_run_is_checked_source_by_source() -> None:
+    other_id = uuid.uuid4()
+    other = Passage(
+        chunk_id=other_id,
+        document_id=uuid.uuid4(),
+        document_title="Genetics Today",
+        text="Cells rest before dividing.",
+        disclosure="course material",
+        score=1.0,
+        page=42,
+    )
+    answer = 'It "is generally followed by" [1]–[2].'
+
+    verification = citations.verify(
+        answer, [passage(), other], {CHUNK_ID: (BODY, 41), other_id: (other.text, 42)}
+    )
+
+    assert [citation.index for citation in verification.citations] == [1, 2]
+    assert [citation.verdict for citation in verification.citations] == [
+        Verdict.VERIFIED,
+        Verdict.QUOTE_NOT_FOUND,
+    ]
+    assert citations.strip_all(answer) == 'It "is generally followed by".'
+
+
+def test_a_run_verifies_when_every_source_holds_the_quote() -> None:
+    other_id = uuid.uuid4()
+    other = Passage(
+        chunk_id=other_id,
+        document_id=uuid.uuid4(),
+        document_title="Genetics Today",
+        text=BODY,
+        disclosure="course material",
+        score=1.0,
+        page=42,
+    )
+    answer = 'It "is generally followed by" [1]–[2].'
+
+    verification = citations.verify(
+        answer, [passage(), other], {CHUNK_ID: (BODY, 41), other_id: (BODY, 42)}
+    )
+
+    assert verification.passed
+    assert [citation.index for citation in verification.citations] == [1, 2]
+    assert citations.strip_bare(answer, [passage(), other]) == answer
+
+
+@pytest.mark.parametrize("marker", ["[1, ch. 3]", "[1, p. 41, 42]", "[1, § 3]"])
+def test_a_numeric_marker_the_grammar_cannot_read_is_refused(marker: str) -> None:
+    """A citation claim nothing can parse is a violation, never prose: otherwise
+    `Verification.passed` is true precisely because the answer was not understood."""
+    answer = f'The text says "is generally followed by" {marker}.'
+
+    verification = citations.verify(answer, [passage()], chunks())
+
+    assert not verification.passed
+    assert verification.violations[0].verdict is Verdict.UNPARSEABLE_MARKER
+    assert citations.strip_all(answer) == 'The text says "is generally followed by".'
+
+
+def test_an_editorial_bracket_after_a_quotation_is_not_a_citation_claim() -> None:
+    assert citations.verify('It "matters" [sic].', [passage()], chunks()).passed
 
 
 def test_a_paraphrase_presented_as_a_quotation_is_refused() -> None:
@@ -397,6 +504,22 @@ def _failed(
     quote: str, index: int, verdict: citations.Verdict, page: int | None = None
 ) -> citations.Citation:
     return citations.Citation(quote, index, page, (0, 0), verdict=verdict)
+
+
+def test_the_correction_explains_a_marker_it_could_not_read() -> None:
+    text = citations.corrective(
+        [_failed("the exact words", 1, citations.Verdict.UNPARSEABLE_MARKER)]
+    )
+
+    assert '- "the exact words" [1]: this citation cannot be read' in text
+
+
+def test_the_correction_restates_a_failed_page_range() -> None:
+    failed = citations.Citation(
+        "the exact words", 1, 41, (0, 0), verdict=Verdict.PAGE_MISMATCH, page_end=42
+    )
+
+    assert "[1, pp. 41–42]" in citations.corrective([failed])
 
 
 def test_the_correction_names_each_failed_citation_and_why() -> None:

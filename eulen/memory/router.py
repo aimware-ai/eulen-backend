@@ -292,7 +292,11 @@ async def create_memory(
             arabic=arabic,
         )
     # Queued after the write committed, so the job always finds the row (§11.4, §18.9).
-    await memory_runtime(request).dispatch_embedding(rendered.id)
+    # **§6.2: an unverified account may write a fact but may not spend a credit on its
+    # vector.** The row still ranks on its keyword and recency arms (§11.6), exactly as
+    # `library_router`'s pin does for an account that may not consume credits.
+    if principal.entitlements.may_consume_credits:
+        await memory_runtime(request).dispatch_embedding(rendered.id)
     return rendered
 
 
@@ -346,7 +350,7 @@ async def edit_memory(
             [service.Held(memory=memory, applies_now=service.holds(memory, context))],
             arabic=arabic,
         )
-    if patch.content is not None:
+    if patch.content is not None and principal.entitlements.may_consume_credits:
         await memory_runtime(request).dispatch_embedding(memory_id)
     return rendered
 

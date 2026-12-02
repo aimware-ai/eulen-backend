@@ -569,6 +569,15 @@ async def _embed_for_the_panel(
     model = runtime.settings.embedding_model
     if model is None:  # pragma: no cover — `runtime.embed` exists only beside a model
         return "not_configured"
+    # §6.2 holds at the job as well as at the route: a fact written before verification, or
+    # a job already queued when the account is found unverified, must not take a hold, call
+    # the provider or settle. The row stays rankable on its other two arms (§11.6).
+    async with runtime.database.session() as session:
+        student = await session.get(User, user_id)
+        verified = student is not None and student.email_verified_at is not None
+    if not verified:
+        logger.info("A fact's embedding was skipped: the account has not verified its email")
+        return "unverified"
     metering = runtime.metered.credits
     now = datetime.now(UTC)
     if await metering.fuse.closed(metering.model_account(model), now):

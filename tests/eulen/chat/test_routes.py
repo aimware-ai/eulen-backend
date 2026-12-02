@@ -28,10 +28,14 @@ from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.data.redis import RedisConnection
 from eulen.memory import service as memory_service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryStatus, UserMemory
+from eulen.memory.runtime import MemoryRuntime
 from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
 TOKEN = "chat-student"
+
+UNVERIFIED_TOKEN = "chat-student-unverified"
+"""A principal §6.2 permits to sign in and see the shell, and forbids from spending a credit."""
 
 BUDGET = "budget"
 """The event §18.8's first obligation is met by on a turn's stream: its name on the wire, which
@@ -47,6 +51,19 @@ async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uu
     # requests as one persona pours them into a single window (`signed_in_fresh`).
     identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK
+    return uuid.UUID(response.json()["id"])
+
+
+@pytest.fixture
+async def unverified_student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
+    """An account that has signed in but not confirmed its address (§6.2)."""
+    identity.issue(
+        UNVERIFIED_TOKEN,
+        subject=f"{UNVERIFIED_TOKEN}-{uuid.uuid4().hex}",
+        email_verified=False,
+    )
+    response = await api.get("/v1/me", headers=bearer(UNVERIFIED_TOKEN))
     assert response.status_code == status.HTTP_200_OK
     return uuid.UUID(response.json()["id"])
 
@@ -622,6 +639,66 @@ async def test_the_memory_panel_is_direct_crud(api: httpx2.AsyncClient, student:
     removed = await api.delete(f"/v1/memories/{memory_id}", headers=bearer(TOKEN))
     assert removed.status_code == status.HTTP_204_NO_CONTENT
     assert (await api.get("/v1/memories", headers=bearer(TOKEN))).json()["memories"] == []
+
+
+@pytest.mark.parametrize("tier", [None, Tier.PLUS], ids=["idle", "plus"])
+async def test_an_unverified_account_writes_facts_without_buying_a_vector(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    subscribe: Any,
+    unverified_student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: Tier | None,
+) -> None:
+    """§6.2: the write is free and stays available; the embedding it would otherwise queue is
+    a paid operation and is not dispatched. The fact remains rankable on its other two arms
+    (§11.6), which is the same degradation `library_router`'s pin applies. Both an Idle
+    account and a paying one that has not confirmed its address are held to it."""
+    if tier is not None:
+        await subscribe(unverified_student, tier)
+    dispatched: list[uuid.UUID] = []
+
+    async def record(memory_id: uuid.UUID) -> None:
+        dispatched.append(memory_id)
+
+    monkeypatch.setattr(api_app.state, "memory", MemoryRuntime(dispatch_embedding=record))
+
+    created = await api.post(
+        "/v1/memories",
+        json={"content": "I prefer worked examples"},
+        headers=bearer(UNVERIFIED_TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED
+    edited = await api.patch(
+        f"/v1/memories/{created.json()['id']}",
+        json={"content": "I prefer diagrams"},
+        headers=bearer(UNVERIFIED_TOKEN),
+    )
+
+    assert edited.status_code == status.HTTP_200_OK
+    assert dispatched == []
+
+
+async def test_a_verified_account_still_dispatches_the_embedding(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: the gate is about verification, not about disabling the vector."""
+    dispatched: list[uuid.UUID] = []
+
+    async def record(memory_id: uuid.UUID) -> None:
+        dispatched.append(memory_id)
+
+    monkeypatch.setattr(api_app.state, "memory", MemoryRuntime(dispatch_embedding=record))
+
+    created = await api.post(
+        "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
+    )
+
+    assert created.status_code == status.HTTP_201_CREATED
+    assert dispatched == [uuid.UUID(created.json()["id"])]
 
 
 async def test_a_panel_edit_waits_for_the_judges_change_and_keeps_it(

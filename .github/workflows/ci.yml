@@ -1225,6 +1225,102 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # The deployed image's dependency set, exercised rather than inferred (§27, §32.44, D9).
+  #
+  # Nixpacks installs the base runtime set alone; the `ingest` group is opt-in through
+  # `EULEN_INGEST_GROUP` (`nixpacks.toml`'s `[phases.install]`). This job runs the exact command
+  # the install phase runs for the three services that set it, asserts the OCR SDK, Docling and
+  # the PDF parsers are present while the development tree and the bake-off engines are not, and
+  # then starts a real production `api` against that environment. Without the group the API's OCR
+  # extension reports itself unavailable and `assess_extensions` refuses to serve — a deploy-time
+  # `RequiredExtensionError` that no unit test of the settings alone can catch, because the
+  # endpoint and key are present.
+  #
+  # It reads no secret: every value below is a dummy, and the service addresses are ones nothing
+  # listens on, because startup opens no database or broker socket. It runs on every push and pull
+  # request, and `build` depends on it, so the gate is structural rather than a required-check
+  # setting somebody has to remember.
+  image:
+    name: Image install and startup
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # The install phase's command, verbatim: `uv sync --frozen --no-dev --group ingest`.
+      # `UV_PROJECT_ENVIRONMENT` puts it in the runner's temp directory, so the repository's
+      # working tree is untouched and the environment is the one the image would have.
+      - name: Install the group the deployed services ask for
+        run: |
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/image" \
+            uv sync --frozen --no-dev --group ingest
+
+      - name: The group carries the OCR SDK and the parsers, and nothing else
+        run: |
+          "$RUNNER_TEMP/image/bin/python" - <<'PY'
+          import importlib.util
+
+          for present in ("azure.ai.documentintelligence", "docling", "pdfplumber", "pypdf"):
+              assert importlib.util.find_spec(present) is not None, present
+          for absent in ("pytest", "easyocr", "paddleocr", "onnxruntime"):
+              assert importlib.util.find_spec(absent) is None, absent
+          print("ingest group present; development and bake-off groups absent")
+          PY
+
+      # A production startup against the installed group. The process builds every runtime in
+      # the lifespan and survives `assess_extensions`; `/health` proves it serves. `/health/ready`
+      # is expected to be 503 here because the addresses are deliberately unreachable.
+      - name: A production api starts with the group installed
+        run: |
+          export EULEN_ENV=production
+          export DATABASE_URL="postgresql+asyncpg://eulen:eulen@127.0.0.1:9/eulen"
+          export REDIS_URL="rediss://127.0.0.1:9/0"
+          export INFERENCE_API_KEY="test-inference-key"
+          export INFERENCE_BASE_URL="https://inference.test"
+          export INFERENCE_MODEL="deepseek-flash"
+          export STRIPE_SECRET_KEY="sk_test_dummy"
+          export STRIPE_WEBHOOK_SECRET="whsec_dummy"
+          export TRACK_A_SHARED_SECRET="track-a-dummy"
+          export INGESTION_OCR_ENDPOINT="https://ocr.test"
+          export INGESTION_OCR_API_KEY="ocr-dummy"
+          export ACCOUNT_EMAIL_HOOK_SECRETS="v1,whsec_$(openssl rand -base64 32)"
+          export CLIENT_ORIGIN="https://eulen.test"
+          export EMAIL_API_URL="https://mail.test"
+          export EMAIL_API_KEY="re_test_dummy"
+          export EMAIL_FROM_ADDRESS="Eulen <no-reply@eulen.test>"
+
+          "$RUNNER_TEMP/image/bin/uvicorn" eulen.main:create_app --factory \
+            --host 127.0.0.1 --port 8011 > "$RUNNER_TEMP/api.log" 2>&1 &
+          pid=$!
+          ready=0
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8011/health > "$RUNNER_TEMP/health.json"; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            cat "$RUNNER_TEMP/api.log"
+            exit 1
+          fi
+          grep -q "Extensions assessed" "$RUNNER_TEMP/api.log"
+          grep -q '"ocr"' "$RUNNER_TEMP/api.log"
+          ! grep -q "RequiredExtensionError" "$RUNNER_TEMP/api.log"
+          cat "$RUNNER_TEMP/health.json"
+          kill "$pid"
+          wait "$pid" || true
+
   # §18.5's hold calibration (`calibrate`, below)
   # reaches the live provider, so it spends money and takes hours, and it never runs because a
   # push or a test selection happened to. Like the evidence job it is the tool that writes the
@@ -1775,11 +1871,12 @@ jobs:
     # from also excusing a failed audit or a failed workflow scan. A skipped job's result is
     # `skipped`, so the half of the test pair this run did not take is satisfied by neither
     # requirement below and is asked about by neither.
-    needs: [test, test-pull-request, audit, workflow-security, account-email-e2e]
+    needs: [test, test-pull-request, audit, workflow-security, account-email-e2e, image]
     if: >-
       always() &&
       (needs.test.result == 'success' || needs.test-pull-request.result == 'success') &&
       needs.account-email-e2e.result == 'success' &&
+      needs.image.result == 'success' &&
       needs.audit.result != 'failure' && needs.audit.result != 'cancelled' &&
       needs.workflow-security.result != 'failure' &&
       needs.workflow-security.result != 'cancelled'

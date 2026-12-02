@@ -131,9 +131,10 @@ few hundred bytes of the real format to decode, once, on first use. Both `api` a
 `ingestion_types_withdrawn` (a type whose route is served but whose decoder failed — the line to read
 when someone reports that a format is missing). After a deploy, check that the capabilities answer
 lists every type you expect; a missing `image/heic`, `application/pdf` or `.xlsx` means that
-service's image did not install the `ingest` dependency group (`uv sync --frozen --group ingest`) or
-a native library did not load, and a warning with `decoder_canary` names which check failed. Nothing
-fails for the student: the type is simply not offered.
+service's image did not install the `ingest` dependency group (it is missing `EULEN_INGEST_GROUP=1`,
+see below) or a native library did not load, and a warning with `decoder_canary` names which check
+failed. Nothing fails for the student: the type is simply not offered. An `api` without the group
+does not start at all in production — same variable, different symptom, named there.
 
 ### Grobid (optional)
 
@@ -157,14 +158,23 @@ reference export contains without a deploy. Sources: `grobid.readthedocs.io/en/l
 
 ### Dependency groups per image
 
-```
-uv sync --frozen --group ingest      # api, worker-long-running, ingest
-uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
-```
+Nixpacks installs the base runtime set (`uv sync --no-dev --frozen`). A service asks for the
+`ingest` group with one Railway variable, which `nixpacks.toml`'s `[phases.install]` reads and
+turns into `uv sync --frozen --no-dev --group ingest`:
 
-`api` installs the ingest group because §32.44 makes availability an **import probe** in
-the process that answers it, and `api` is what answers `GET /v1/capabilities/attachments`.
-An `api` image without the group publishes a product with no attachments.
+| Service | `EULEN_INGEST_GROUP` | What it gets |
+|---|---|---|
+| `api`, `worker-long-running`, `ingest` | `1` | base + `ingest` (Docling, `pdfplumber`, `pypdf`, the OCR SDK) |
+| `scheduler`, `worker-interactive`, `worker-post-turn` | unset | base only |
+
+`api` asks because §32.44 makes availability an **import probe** in the process that answers
+it, and `api` is what answers `GET /v1/capabilities/attachments`. An `api` image without the
+group does not start in production: its OCR extension reports itself unavailable and
+`assess_extensions` raises `RequiredExtensionError` before the first request. The two ingestion
+roles ask because they parse; the other three never do, and their images do not carry Docling,
+torch or the OCR SDK. `tests/eulen/test_nixpacks.py` holds the install phase, the opt-in guard
+and the group's contents; CI's **Image install and startup** job installs the group with that
+command, imports the OCR SDK and Docling, and starts a production `api` against it.
 
 **Docling's models are fetched at build, not at the first upload** (§32.89). The structural
 parser loads a layout model and a table model on its first document. Measured: with the models
