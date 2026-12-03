@@ -264,6 +264,30 @@ class EventKind(StrEnum):
     it is: the text has streamed, but a specification is judged only whole, and one that fails
     is never drawn."""
 
+    PRESENCE = "presence"
+    """One person's presence changed (§16.6): `user_id`, `state` (`online`, `away`, `busy` or
+    `offline`) and a `version` that only grows, so a client keeps the highest it has seen whatever
+    order changes arrive in. The person's own sessions are also sent their `mode`.
+
+    Published only on a viewer's presence inbox (`agent.presence`), to the person and to the
+    people they share a study group with, and never on any other stream."""
+
+    PRESENCE_SNAPSHOT = "presence_snapshot"
+    """Everyone a viewer may see, as last shown, and the viewer's own `mode` (§16.6): the first
+    event of a presence stream that is not resuming. It carries the inbox position it is current
+    as of, so a client that reconnects with it receives only what came after."""
+
+    PICTURE = "picture"
+    """A person's picture is no longer the one a viewer holds (§16.6): `user_id`, and `picture`,
+    the one now shown (`{"id"}`) or null for initials. Sent on the presence stream of the person
+    and of everyone who shares a study group with them, when an operator removes it; a client drops
+    what it kept of the old one and reads the person again."""
+
+    PRESENCE_REFRESH = "presence_refresh"
+    """Internal to a viewer's presence inbox, never sent to a client (§16.6): who the viewer may
+    see has changed, so each of their streams answers it with a fresh `presence_snapshot`, carrying
+    this marker's position."""
+
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 

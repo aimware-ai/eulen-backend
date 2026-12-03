@@ -40,7 +40,14 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import Major, University, User, UserIdentity
+from eulen.accounts.models import (
+    Major,
+    PictureModeration,
+    ProfilePicture,
+    University,
+    User,
+    UserIdentity,
+)
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.agent.models import (
     CouncilSession,
@@ -157,6 +164,8 @@ MAPPED_MODELS = (
     OverageBalance,
     OveragePurchase,
     PendingMemoryEvent,
+    ProfilePicture,
+    PictureModeration,
     Recap,
     ReferenceImportRecord,
     ReferenceManagerConnection,

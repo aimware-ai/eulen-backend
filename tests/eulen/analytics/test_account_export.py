@@ -84,6 +84,10 @@ EXPECTED_TABLES = {
     # The account itself: who it is, how it signs in, and what it is on.
     "users",
     "user_identities",
+    # §16.6: the pictures it holds, and in the manifest each stored size of them, and what
+    # operators did to them.
+    "profile_pictures",
+    "picture_moderations",
     "subscriptions",
     "entitlement_snapshots",
     "institution_seats",
@@ -470,6 +474,7 @@ async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
         "attachments",
         "library_uploads",
         "exports",
+        "profile_pictures",
     }
     assert "tables" in archive.manifest
 

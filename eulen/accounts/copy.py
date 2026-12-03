@@ -734,6 +734,49 @@ Says what happened and the one remedy the student controls, and nothing about pl
 allowance is the same on every tier, so there is nothing to buy. The number is in `details`
 for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
 
+PICTURE_REJECTED: Final = LocalisedText(
+    en="I can't use that file as a picture. Choose a photo or a screenshot instead.",
+    ar="لا أستطيع استخدام هذا الملف صورةً. اختر صورة فوتوغرافية أو لقطة شاشة بدلًا منه.",
+)
+"""A profile picture upload that is not an image Eulen takes (§16.6): not a JPEG, PNG or WebP, or
+one whose bytes do not decode. Names what works in words a student uses rather than format names,
+which would put Latin script in the Arabic sentence; the formats themselves are published by
+`GET /v1/capabilities/pictures` and shown by the client beside the control. It does not say which
+check failed, for `ATTACHMENT_REJECTED`'s reason."""
+
+PICTURE_TOO_LARGE: Final = LocalisedText(
+    en="That picture is larger than I can take. Choose a smaller one.",
+    ar="هذه الصورة أكبر مما أستطيع استقباله. اختر صورة أصغر.",
+)
+"""A profile picture over the byte limit or the pixel limit (§16.6). One sentence for both: the
+remedy is the same smaller picture. The byte limit is in `details` and published by
+`GET /v1/capabilities/pictures`, for `ATTACHMENT_TOO_LARGE`'s reason."""
+
+PICTURE_TOO_SMALL: Final = LocalisedText(
+    en="That picture is too small to show clearly. Choose a larger one.",
+    ar="هذه الصورة أصغر من أن تظهر بوضوح. اختر صورة أكبر.",
+)
+"""A profile picture shorter than the smallest side Eulen takes (§16.6); the side is in
+`details`."""
+
+PICTURE_SUSPENDED: Final = LocalisedText(
+    en=(
+        "Changing your picture is turned off for this account. "
+        "Reach out to support if that's not what you expected."
+    ),
+    ar="تغيير الصورة متوقف لهذا الحساب. تواصل مع الدعم إن لم يكن هذا ما توقعته.",
+)
+"""An operator has suspended this account's pictures (§16.6). Says plainly what is off and where
+to turn, as `ACCOUNT_RESTRICTED` does, without naming the report or the evidence behind it: those
+are the operator's, and the account's export carries the record."""
+
+PICTURES_UNAVAILABLE: Final = LocalisedText(
+    en="I can't save pictures right now. Try again in a little while.",
+    ar="لا أستطيع حفظ الصور الآن. حاول مرة أخرى بعد قليل.",
+)
+"""Picture storage is not reachable or not set up (§16.6). Nothing was changed, and trying again
+is the honest remedy."""
+
 MEMORY_FULL: Final = LocalisedText(
     en=(
         "I'm holding as much as I can about you. Delete something you no longer need and "

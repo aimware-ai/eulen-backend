@@ -1392,6 +1392,9 @@ ignore_imports = [
     "eulen.accounts.** -> eulen.data.locks",
     "eulen.chat.** -> eulen.data.locks",
     "eulen.workspace.** -> eulen.data.locks",
+    # §16.6: profile pictures, stored by the kernel and served and fetched by `agent`.
+    "eulen.accounts.** -> eulen.data.objects",
+    "eulen.agent.** -> eulen.data.objects",
     "eulen.analytics.** -> eulen.data.objects",
     "eulen.chat.** -> eulen.data.objects",
     "eulen.knowledge.** -> eulen.data.objects",
@@ -1463,6 +1466,7 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.security.ratelimit",
     "eulen.knowledge.** -> eulen.security.ratelimit",
     "eulen.workspace.** -> eulen.security.secretbox",
+    "eulen.agent.** -> eulen.security.signed_requests",
     "eulen.analytics.** -> eulen.security.signed_requests",
     "eulen.billing.** -> eulen.security.signed_requests",
     "eulen.retention.** -> eulen.security.signed_requests",
@@ -1589,6 +1593,10 @@ ignore_imports = [
     "eulen.services.** -> eulen.accounts.models",
     "eulen.workspace.** -> eulen.accounts.models",
     "eulen.billing.** -> eulen.accounts.movements",
+    # §16.6: the kernel stores and reads pictures; `agent` decides who may see whose and fetches a
+    # provider's picture through the SSRF guard, and the account export lists their objects.
+    "eulen.agent.** -> eulen.accounts.pictures",
+    "eulen.analytics.** -> eulen.accounts.pictures",
     "eulen.agent.** -> eulen.accounts.pricing.bounds",
     "eulen.chat.** -> eulen.accounts.pricing.bounds",
     "eulen.inference.** -> eulen.accounts.pricing.bounds",
@@ -1608,6 +1616,10 @@ ignore_imports = [
     "eulen.inference.** -> eulen.accounts.reasoning",
     "eulen.knowledge.** -> eulen.accounts.reference",
     "eulen.memory.** -> eulen.accounts.reference",
+    # §16.6: a person's picture, in the one shape the account and a member list both return.
+    "eulen.agent.** -> eulen.accounts.schemas",
+    # §16.6: presence's departure has the kernel's departure type.
+    "eulen.agent.** -> eulen.accounts.service",
     "eulen.chat.** -> eulen.accounts.service",
     "eulen.chat.** -> eulen.accounts.storage",
     "eulen.workspace.** -> eulen.accounts.storage",

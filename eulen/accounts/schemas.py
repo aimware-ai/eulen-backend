@@ -28,7 +28,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from eulen.accounts.models import Language, Role
+from eulen.accounts.models import Language, PictureSource, PresenceMode, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
 
 FreeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -67,6 +67,55 @@ class ReferenceEntityResponse(BaseModel):
     disclosed: a student is not told their university was unrecognised."""
 
 
+class PictureResponse(BaseModel):
+    """A person's profile picture, as every response that shows a person carries it (§16.6).
+
+    The bytes are served by `GET /v1/pictures/{id}?size=96|192|384`, with the same bearer token,
+    to the picture's owner and to the people who share a study group with them. The id names those
+    pixels for good — a replaced picture has a new id — so a client may cache what it fetched
+    under an id for as long as it keeps it, and needs nothing else to know when to fetch again.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+
+
+class OwnPictureResponse(PictureResponse):
+    """The account's own picture, with where it came from: what the student's settings need to say
+    what removing it will do — removing an upload shows the provider's picture where there is one,
+    removing the provider's shows initials."""
+
+    source: PictureSource
+
+
+class MyPictureResponse(BaseModel):
+    """`PUT` and `DELETE /v1/me/picture`: the picture the account shows now, or null where it shows
+    initials."""
+
+    model_config = ConfigDict(frozen=True)
+
+    picture: OwnPictureResponse | None
+
+
+class PictureCapabilities(BaseModel):
+    """`GET /v1/capabilities/pictures` (§16.6): what a picture upload may be, published so a client
+    checks a file before sending it and never compiles in a limit of its own."""
+
+    model_config = ConfigDict(frozen=True)
+
+    accepted_types: tuple[str, ...]
+    """The media types a picture may be: JPEG, PNG and WebP. Never SVG."""
+
+    max_bytes: int
+    min_side: int
+    """The shortest side, in pixels, a picture may have."""
+
+    sizes: tuple[int, ...]
+    """The square sizes, in pixels, `GET /v1/pictures/{id}` serves: the smallest one at least as
+    large as the avatar's drawn size in device pixels is the one to ask for."""
+
+
 class MeResponse(BaseModel):
     """`GET /v1/me`, and the body every profile or preference edit returns."""
 
@@ -80,6 +129,19 @@ class MeResponse(BaseModel):
 
     role: Role | None
     display_name: str | None
+    picture: OwnPictureResponse | None
+    """The picture the account shows (§16.6): the student's upload, else their identity
+    provider's, else null — and the client draws initials from `display_name`."""
+
+    picture_suspended: bool
+    """Whether an operator has suspended this account's ability to set a picture (§16.6): while
+    true, `PUT /v1/me/picture` is refused with `picture_suspended`, so a client says so in place
+    of offering an upload that cannot succeed. Removing the picture is still allowed."""
+
+    presence_mode: PresenceMode
+    """How the student's presence is shown to the people they share a study group with (§16.6),
+    as they last set it with `PUT /v1/me/presence`."""
+
     residence: str | None
     university: ReferenceEntityResponse | None
     major: ReferenceEntityResponse | None

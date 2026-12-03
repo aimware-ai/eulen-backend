@@ -1,9 +1,9 @@
-"""Redis: the connection, the five key-prefix roles, and the TTL rule (§4.4).
+"""Redis: the connection, the six key-prefix roles, and the TTL rule (§4.4).
 
-§4.4 gives one Redis instance five distinct jobs. They are listed there as a description
+§4.4 gives one Redis instance six distinct jobs. They are listed there as a description
 of what Redis is for; here they are a closed enum, and every key this backend writes is
 built through `namespaced_key`, so the roles are a partition of the keyspace rather than
-a convention five different phases each half-remember.
+a convention six different phases each half-remember.
 
 **Two rules from §4.4 are enforced rather than documented.**
 
@@ -82,7 +82,7 @@ def _is_encrypted_in_transit(url: str) -> bool:
 
 
 class KeyRole(StrEnum):
-    """§4.4's five roles, one key prefix each.
+    """§4.4's six roles, one key prefix each.
 
     The values are short because they are on the wire in front of every key, on every
     call. The names are not.
@@ -106,6 +106,12 @@ class KeyRole(StrEnum):
 
     CACHE = "cache"
     """Routing-classifier results, entitlement snapshots, capability states (§4.4)."""
+
+    PRESENCE = "presence"
+    """Who is connected and how recently they were active, what each person's presence was last
+    shown as, and each viewer's stream of changes to it (§16.6). Every key expires; presence is
+    a fact about the last minute, and a flushed Redis shows everyone offline until their open
+    sessions next renew, which is within a lease (`agent.presence`)."""
 
 
 class RedisNotConfiguredError(RuntimeError):

@@ -58,6 +58,11 @@ from eulen.accounts.copy import (
     NOT_FOUND,
     NOT_GROUP_OWNER,
     OVERAGE_UNAVAILABLE,
+    PICTURE_REJECTED,
+    PICTURE_SUSPENDED,
+    PICTURE_TOO_LARGE,
+    PICTURE_TOO_SMALL,
+    PICTURES_UNAVAILABLE,
     PROVIDER_UNAVAILABLE,
     QUEUE_FULL,
     READ_ONLY,
@@ -310,6 +315,24 @@ class ErrorCode(StrEnum):
     founder, 2026-08-21]**, so this never means "you have uploaded too much" and never becomes
     an upgrade prompt. Caps are published by `GET /v1/capabilities/attachments`, so a client
     that read it cannot produce this."""
+
+    PICTURE_REJECTED = "picture_rejected"
+    """§16.6's upload refusal: the bytes are not a JPEG, PNG or WebP image that decodes. One code
+    for every reason, for `attachment_rejected`'s: the remedy is the same different file."""
+
+    PICTURE_TOO_LARGE = "picture_too_large"
+    """§16.6: the picture has more bytes than `max_bytes` in `details`, or more pixels than Eulen
+    decodes. Never an upgrade prompt: the limit is the same for everyone."""
+
+    PICTURE_TOO_SMALL = "picture_too_small"
+    """§16.6: the picture's shorter side is under `min_side` in `details`."""
+
+    PICTURES_UNAVAILABLE = "pictures_unavailable"
+    """§16.6: picture storage is not reachable or not configured. Retryable; nothing changed."""
+
+    PICTURE_SUSPENDED = "picture_suspended"
+    """§16.6: an operator has suspended this account's ability to set a picture. Not retryable;
+    nothing changed."""
 
     MEMORY_FULL = "memory_full"
     """A fact the student wrote, refused at the per-user memory ceiling (§11.5, §32.77).
@@ -900,6 +923,60 @@ def attachment_too_large(max_bytes: int) -> ApiError:
         status.HTTP_413_CONTENT_TOO_LARGE,
         copy=ATTACHMENT_TOO_LARGE,
         details={"max_bytes": max_bytes},
+    )
+
+
+def picture_rejected() -> ApiError:
+    """§16.6's refusal of bytes that are not a picture Eulen takes. `415`: the body *is* the file
+    here, unlike an attachment's declaration, and its media type is what is refused."""
+    return ApiError(
+        ErrorCode.PICTURE_REJECTED,
+        status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        copy=PICTURE_REJECTED,
+    )
+
+
+def picture_too_large(max_bytes: int) -> ApiError:
+    """§16.6's byte or pixel limit, with the byte limit in `details`. `413`, as
+    `attachment_too_large`. Nothing was stored."""
+    return ApiError(
+        ErrorCode.PICTURE_TOO_LARGE,
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        copy=PICTURE_TOO_LARGE,
+        details={"max_bytes": max_bytes},
+    )
+
+
+def picture_too_small(min_side: int) -> ApiError:
+    """§16.6's smallest side, in `details`. `422`: a well-formed picture the content of which
+    cannot be used."""
+    return ApiError(
+        ErrorCode.PICTURE_TOO_SMALL,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        copy=PICTURE_TOO_SMALL,
+        details={"min_side": min_side},
+    )
+
+
+def picture_suspended() -> ApiError:
+    """§16.6: the account may not set a picture while an operator's suspension stands. `403`:
+    the request was understood and is refused for this account, and trying again changes
+    nothing."""
+    return ApiError(
+        ErrorCode.PICTURE_SUSPENDED,
+        status.HTTP_403_FORBIDDEN,
+        copy=PICTURE_SUSPENDED,
+    )
+
+
+def pictures_unavailable() -> ApiError:
+    """§16.6: picture storage is not configured or did not answer. `503`, retryable, as
+    `provider_unavailable`; nothing was changed."""
+    return ApiError(
+        ErrorCode.PICTURES_UNAVAILABLE,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        copy=PICTURES_UNAVAILABLE,
+        details={"retryable": True},
     )
 
 

@@ -49,7 +49,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
-from eulen.accounts import errors
+from eulen.accounts import errors, pictures
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import TierEntitlements, entitlements_for, is_dormant
 from eulen.accounts.identity import (
@@ -62,6 +62,7 @@ from eulen.accounts.service import create_account, find_by_identity, record_bloc
 from eulen.accounts.subscriptions import PlanSource, Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.security.abuse import (
     AbuseSignal,
     CorrelationThresholds,
@@ -89,6 +90,10 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions/{institution_id}/renew",
         "/internal/v1/admin/announcements",
         "/internal/v1/admin/announcements/{announcement_id}/withdraw",
+        "/internal/v1/admin/accounts/{user_id}/picture",
+        "/internal/v1/admin/accounts/{user_id}/picture/remove",
+        "/internal/v1/admin/accounts/{user_id}/picture/suspend",
+        "/internal/v1/admin/accounts/{user_id}/picture/restore",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
         "/internal/v1/exports/accounts/{export_id}",
@@ -116,8 +121,9 @@ verified before the body is parsed. With no signing secret configured it is refu
 (`503`) — absent means unavailable, never open (§32.44).
 
 The `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
-sales-assisted provisioning reaches this backend through, and the one operators publish and
-withdraw announcements through (D28, `eulen.retention.admin`). They take no bearer token
+sales-assisted provisioning reaches this backend through, the one operators publish and
+withdraw announcements through (D28, `eulen.retention.admin`), and the one they moderate
+profile pictures through (§16.6, `eulen.agent.admin`). They take no bearer token
 because their caller is an operator's tooling rather than a student, they sit outside
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
@@ -273,6 +279,10 @@ class AccountsRuntime:
     without reaching for a process-global settings object — which is what lets a test
     build an application against different windows and have the endpoint agree."""
 
+    storage: ObjectStorage | None = None
+    """Object storage, for the account's own profile picture (§16.6), or `None` in an application
+    assembled without it — where the picture routes answer `pictures_unavailable`."""
+
     plans: PlanSource | None = None
     """Where §19.3's priced plans come from, or `None` where none can be priced.
 
@@ -362,6 +372,7 @@ async def _provision(
                 fingerprint=fingerprint,
                 now=now,
                 signed_up_in=identity.signed_up_in,
+                name=identity.name,
             )
             # Detached deliberately: the object outlives the session that made it, and a
             # detached instance cannot later emit a query against a connection that has
@@ -462,6 +473,11 @@ async def require_principal(
         user = await _provision(request, runtime, identity, now)
     else:
         user = await _reconcile(runtime, user, identity)
+    if identity.picture_url is not None and user.deleted_at is None:
+        # §16.6: the provider's picture is fetched the first time each address is seen — at the
+        # account's first request, and after a sign-in that brings a new one. Nothing happens on
+        # this request in the ordinary case, and the fetch itself never runs on it.
+        user = await pictures.offer_provider_picture(runtime.database, user, identity.picture_url)
 
     # Stashed before any further refusal, so an error raised from here on is rendered in
     # the student's own language rather than falling back to `Accept-Language` (§22.1).

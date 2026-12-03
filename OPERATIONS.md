@@ -764,6 +764,65 @@ POST /internal/v1/admin/announcements/{id}/withdraw             # {"operator", "
 - A student's dismissals are in their account export (`announcement_dismissals`) and are deleted
   when they delete their account.
 
+### Profile pictures and presence (§16.6)
+
+A student's picture and presence are shown only to the people who share a live study group with
+them. What an operator may need to know:
+
+- **Settings** (all optional, defaults shown): `PICTURE_MAX_BYTES=10000000`,
+  `PICTURE_UPLOAD_RATE_LIMIT_PER_HOUR=30`, `PRESENCE_AWAY_AFTER_SECONDS=600`,
+  `PROVIDER_PICTURE_FETCH_TIMEOUT_SECONDS=10`, and `PROVIDER_PICTURE_HOSTS` — the image hosts an
+  identity provider's picture may be fetched from (`["googleusercontent.com", "fbcdn.net",
+  "fbsbx.com", "twimg.com"]`, each admitting its subdomains). If a provider moves its pictures to a
+  new host, new sign-ins' pictures are refused and logged as `A provider's picture could not be
+  used`; add the host here rather than loosening anything else.
+- **The provider's picture is fetched by the `post_turn` worker** (`ingest_provider_picture`). With
+  that worker down, a new student keeps their initials until it is back; the job is retried while
+  the failure may pass (`Retry` after 60 s).
+- **Storage:** pictures live under `pic/<picture id>/<96|192|384>` in the bucket, one row per
+  picture in `profile_pictures`. An object whose row is gone is unreferenced and safe to delete. A
+  deleted account's pictures are deleted with it.
+- **Memory:** each API process decodes one picture at a time; a decode holds up to about 240 MB
+  (a WebP at the 16-megapixel limit), far less for a photograph. A second upload waits for the
+  first, so a burst of uploads is slower, never larger.
+- **Presence lives in Redis** under `eulen:presence:` (leases, activity, the last shown state, the
+  mode mirror, the `due` set and one `inbox:<user>` stream per viewer); every key expires. A Redis
+  flush shows everyone offline until their open sessions renew (within 45 s) and can never show a
+  student who chose to appear offline: a renewing session refills the mode from
+  `users.presence_mode`, the record of each student's choice. Joining or leaving a study group, and
+  a plan change, refresh the affected students' open streams (`presence_refresh`).
+- **"I appear offline but I'm here":** check the student's mode (`users.presence_mode`), that their
+  client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
+  `Presence sweep failed` warning means Redis is unreachable).
+
+### Removing a reported picture, and suspending an account's pictures
+
+A reported profile picture is taken down on the same signed administrative surface
+(`ADMIN_API_SECRET`). Every change names the operator and the evidence, and is recorded in
+`picture_moderations`:
+
+```
+GET  /internal/v1/admin/accounts/{user_id}/picture              # what it holds, its suspension, every act
+POST /internal/v1/admin/accounts/{user_id}/picture/remove       # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/picture/suspend      # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/picture/restore      # {"operator", "evidence"}
+```
+
+1. **Remove** takes away both the upload and the identity provider's picture and deletes their
+   objects under `pic/`. The account shows initials straight away: everyone who may see it is told
+   on their open stream, and the removed picture's address answers `not_found` from then on, to
+   copies a browser kept as well (it revalidates every time). The same provider picture is not
+   fetched again at the next sign-in.
+2. **Suspend** as well if the student should not simply upload another. Uploads are then refused
+   with "Changing your picture is turned off for this account" in their language, and no picture
+   is taken from their provider. A suspension removes nothing by itself, so remove first. The
+   student can still remove their own picture.
+3. **Restore** lifts the suspension and nothing else.
+
+Each act is idempotent: repeated, it answers `"changed": false` and records nothing, so if you
+cannot tell whether a request landed, send it again. An unknown or deleted account is `404`. The
+record and the suspension are in the student's account export, and are deleted with the account.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
