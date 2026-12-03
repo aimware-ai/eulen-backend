@@ -7,6 +7,9 @@ fields, and this module holds the rest: that the pair is actually two different 
 that the Arabic is Arabic, and that the voice rules of `EULEN_VOICE.md` §4.4 and §5 hold
 across the whole set rather than in the one string somebody remembered to review.
 
+The notification emails' words (`eulen.services.copy`) are held to the same checks, discovered
+the same way, so an email string is reviewed by the same mechanical rules as an error message.
+
 `CountedText`, the count-bearing sibling defined beside it, is held to the same standard —
 every authored form is checked, and its category selection is `babel`'s CLDR rules rather
 than this project's (the type's docstring records why). The type's only instances today
@@ -22,8 +25,9 @@ placeholder that shipped.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from decimal import Decimal
-from typing import Final, cast
+from typing import Final
 
 import pytest
 from babel import Locale
@@ -37,35 +41,48 @@ from eulen.accounts.copy import (
     CountedText,
     LocalisedText,
     context_changed,
+    count_text,
     language_from_accept,
     price_text,
 )
+from eulen.accounts.email_layout import PRODUCT_NAME
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
-from eulen.services import copy as retention_copy
-from eulen.services.models import NotificationCategory
+from eulen.services import copy as notification_copy
+
+
+def _notification_strings() -> dict[str, LocalisedText]:
+    """Every `LocalisedText` the notification emails author, whether it stands alone or is filed
+    in a mapping by pool or by category (`USAGE_APPROACHING`, `FOOTERS`)."""
+    found: dict[str, LocalisedText] = {}
+    for name, value in vars(notification_copy).items():
+        if isinstance(value, LocalisedText):
+            found[f"services.copy.{name}"] = value
+        elif isinstance(value, Mapping):
+            for key, entry in value.items():
+                for index, text in enumerate(entry if isinstance(entry, tuple) else (entry,)):
+                    if isinstance(text, LocalisedText):
+                        found[f"services.copy.{name}[{key}][{index}]"] = text
+    return found
+
 
 AUTHORED: Final[dict[str, LocalisedText]] = {
-    name: value for name, value in vars(copy_module).items() if isinstance(value, LocalisedText)
+    **{
+        name: value for name, value in vars(copy_module).items() if isinstance(value, LocalisedText)
+    },
+    **_notification_strings(),
 }
-"""Every authored string in the module, discovered rather than listed.
+"""Every authored string in the two modules, discovered rather than listed.
 
 A hand-kept list would be the thing that goes stale the first time a string is added, and
 the point of these checks is that they cover the *set*.
 """
 
 COUNTED: Final[dict[str, CountedText]] = {
-    "STREAK_MILESTONE": retention_copy.STREAK_MILESTONE,
-    "STREAK_MILESTONE subject": cast(
-        CountedText, retention_copy._SUBJECTS[NotificationCategory.STREAK_MILESTONE]
-    ),
+    name: value for name, value in vars(notification_copy).items() if isinstance(value, CountedText)
 }
-"""Every authored instance of the count-bearing type, wherever its string is filed.
-
-`CountedText` is defined here, and its instances are the two streak strings §17.2 writes —
-the body constant and the subject inside `_SUBJECTS`, which is where every subject lives,
-which is why this mapping names both halves rather than discovering them from
-`vars(copy_module)` alone. The rung-by-rung agreement checks, which need the milestone
-ladder, live beside the copy that uses it, in `tests/eulen/retention/`.
+"""Every authored instance of the count-bearing type: §17.2's streak heading and sentence. The
+rung-by-rung agreement checks, which need the milestone ladder, live beside the copy that uses
+it, in `tests/eulen/services/test_notification_email.py`.
 """
 
 _ARABIC = re.compile(r"[؀-ۿ]")
@@ -83,6 +100,8 @@ def test_the_set_is_not_empty() -> None:
     """A guard on every parametrised check below, each of which passes vacuously against
     an empty mapping."""
     assert len(AUTHORED) >= 5
+    assert len(_notification_strings()) >= 20
+    assert len(COUNTED) == 2
 
 
 @pytest.mark.parametrize("name", sorted(AUTHORED), ids=sorted(AUTHORED))
@@ -107,8 +126,10 @@ def test_the_arabic_is_arabic(name: str) -> None:
 def test_the_arabic_carries_no_stray_english(name: str) -> None:
     """Beyond the `{placeholder}` names, which are substituted before a student sees
     them. §22.1: no surface is "good enough" in Arabic if it would not be acceptable in
-    English, and a half-translated sentence is the clearest form of that failure."""
-    stripped = re.sub(r"\{[a-z_]+\}", "", AUTHORED[name].ar)
+    English, and a half-translated sentence is the clearest form of that failure. The product
+    name is the one Latin word Arabic copy carries: "Eulen" stays in Latin script in both
+    languages (`AuthEmail.md` §2)."""
+    stripped = re.sub(r"\{[a-z_]+\}", "", AUTHORED[name].ar).replace(PRODUCT_NAME, "")
 
     assert not _LATIN.search(stripped)
 
@@ -281,6 +302,28 @@ def test_the_form_a_count_selects_is_the_one_babel_files_it_under(count: int) ->
 
 
 _ARABIC_INDIC: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 11, 100, 101, 200])
+def test_select_returns_the_unformatted_form_format_fills(count: int) -> None:
+    """`select` is `format` without the substitution, for the email layout, which inserts and
+    escapes its own values."""
+    text = CountedText(en=_labelled("en"), ar=_labelled("ar"))
+
+    for language in Language:
+        category = Locale(language.value).plural_form(count)
+        assert text.select(language, count) == f"{language.value}-{category}-{{n}}"
+
+
+@pytest.mark.parametrize(
+    ("count", "english", "arabic"),
+    [(3, "3", "٣"), (14, "14", "١٤"), (365, "365", "٣٦٥"), (1000, "1,000", "١٬٠٠٠")],
+)
+def test_a_count_is_written_in_its_languages_digits_and_grouping(
+    count: int, english: str, arabic: str
+) -> None:
+    assert count_text(count, Language.EN) == english
+    assert count_text(count, Language.AR) == arabic
 
 
 @pytest.mark.parametrize(

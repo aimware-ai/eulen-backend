@@ -59,6 +59,7 @@ from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import CATALOGUED_CHAT_MODEL
+from tests.eulen.services.written import written
 
 
 class _Connection:
@@ -443,6 +444,7 @@ class RecordingNotifier:
         category: NotificationCategory,
         payload: dict[str, Any],
     ) -> Notification:
+        written(category, payload)
         row = Notification(user_id=user_id, category=category, payload=payload)
         session.add(row)
         await session.flush()

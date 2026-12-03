@@ -69,16 +69,18 @@ from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.data.scheduling import DueWork
 from eulen.security.jobs import CONTEXT_DATABASE
-from eulen.services.mail import NullMailer
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
+from tests.eulen.services.written import CLIENT_ORIGIN, WritingMailer
 
 PLUS_MONTH = "price_plus_month_test"
 CUSTOMER = "cus_seat_holder_test"
 CARD = "pm_card_test"
 FALLBACK = "sub_fallback_test"
 INSTITUTION = "University of Jordan"
+
+pytestmark = pytest.mark.usefixtures("emails_are_written")
 
 
 def plus_monthly(price_id: str, amount: Decimal) -> PriceRef:
@@ -188,11 +190,14 @@ def lifecycle(
     database: Database, gateway: ScriptedGateway, redis: RedisConnection, *, enabled: bool
 ) -> SeatLifecycle:
     """The sweep as the worker assembles it: the real notifier, over the real Redis stream,
-    with no mail provider — so a notice is a durable row and an event, and nothing else."""
+    and a mail provider that accepts everything — so a notice is a durable row, an event and
+    an email written from the sweep's own payload (`emails_are_written`)."""
     return SeatLifecycle(
         database=database,
         gateway=gateway,
-        notifier=Notifier(database, NotificationStream(redis), NullMailer()),
+        notifier=Notifier(
+            database, NotificationStream(redis), WritingMailer(), client_origin=CLIENT_ORIGIN
+        ),
         fallback_enabled=enabled,
     )
 

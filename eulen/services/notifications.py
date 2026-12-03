@@ -54,7 +54,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.models import User
+from eulen.accounts.email_layout import APP_ICON, DesignedMessage, render
+from eulen.accounts.models import Language, User
 from eulen.data.engine import Database
 from eulen.services import copy
 from eulen.services.mail import Mailer
@@ -260,11 +261,17 @@ class Notifier:
     """
 
     def __init__(
-        self, database: Database, publisher: NotificationPublisher, mailer: Mailer
+        self,
+        database: Database,
+        publisher: NotificationPublisher,
+        mailer: Mailer,
+        *,
+        client_origin: str | None,
     ) -> None:
         self._database = database
         self._publisher = publisher
         self._mailer = mailer
+        self._client_origin = client_origin
 
     async def raise_for(
         self,
@@ -356,17 +363,47 @@ class Notifier:
             await self._publish(row.user_id, row)
 
         if wants_email and self._mailer.is_configured:
-            sent = await self._mailer.send(
-                to=address,
-                subject=copy.subject(row.category, language, **row.payload),
-                body=copy.body(row.category, language, **row.payload),
-            )
+            try:
+                message = self._message(row, language=language, address=address)
+            except (KeyError, TypeError, ValueError):
+                # A payload this row's category cannot be written from. The row is committed and
+                # the stream has had it, so the email is the one thing lost; raising here would
+                # fail a sender's job — or the rest of its sweep — after its durable half
+                # succeeded. An error, not a warning: it is a defect in a sender, and it reaches
+                # Sentry. No payload value is logged.
+                logger.error(
+                    "Notification email could not be written; the durable row stands",
+                    exc_info=True,
+                    extra={"notification_category": row.category.value},
+                )
+                return
+            sent = await self._mailer.send(message)
             if sent:
                 async with self._database.session() as session:
                     stored = await session.get(Notification, row.id)
                     if stored is not None:
                         stored.emailed_at = at
                         await session.flush()
+
+    def _message(self, row: Notification, *, language: Language, address: str) -> DesignedMessage:
+        """The row's email in Eulen's one design (founder decision D22), in the student's language.
+
+        **Keyed by the row**, so the mail provider sends one notification once however many
+        deliveries reach it — a rate-limited send re-asked, or a delivery repeated before
+        `emailed_at` was written.
+        """
+        rendered = render(
+            copy.email(row.category, language, row.payload, client_origin=self._client_origin),
+            language,
+        )
+        return DesignedMessage(
+            to=address,
+            subject=rendered.subject,
+            html=rendered.html,
+            text=rendered.text,
+            inline_images=(APP_ICON,),
+            idempotency_key=f"eulen-notification/{row.id}",
+        )
 
     async def _publish(self, user_id: uuid.UUID, row: Notification) -> None:
         """Put the notification on §7.5's stream. Never fails the caller.
@@ -391,16 +428,21 @@ class Notifier:
 
 
 def build_notifier(
-    database: Database, publisher: NotificationPublisher, mailer: Mailer
+    database: Database,
+    publisher: NotificationPublisher,
+    mailer: Mailer,
+    *,
+    client_origin: str | None,
 ) -> Notifier:
     """§17.4's two-channel deliverer.
 
     A function rather than a direct construction at each call site, because the `api`
     process, the worker and the scheduler all need one and all three must hand it the same
-    three collaborators — a notification that reached the stream from one process and the
-    mailer from another would be two half-deliveries.
+    collaborators — a notification that reached the stream from one process and the mailer
+    from another would be two half-deliveries. `client_origin` is the configured client's
+    origin, where every notification email's button leads (`copy.email`).
     """
-    return Notifier(database, publisher, mailer)
+    return Notifier(database, publisher, mailer, client_origin=client_origin)
 
 
 __all__ = [

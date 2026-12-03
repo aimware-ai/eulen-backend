@@ -1508,6 +1508,10 @@ ignore_imports = [
     "eulen.memory.** -> eulen.accounts.dependencies",
     "eulen.retention.** -> eulen.accounts.dependencies",
     "eulen.workspace.** -> eulen.accounts.dependencies",
+    # Eulen's one email design (founder decisions D20 and D22): the layout, the message a mailer
+    # sends and the inline app icon, declared by the kernel for its account emails and used by
+    # the tier's notification emails and mailer, so the two families render as one design.
+    "eulen.services.** -> eulen.accounts.email_layout",
     "eulen.agent.** -> eulen.accounts.entitlements",
     "eulen.analytics.** -> eulen.accounts.entitlements",
     "eulen.chat.** -> eulen.accounts.entitlements",
@@ -1562,6 +1566,8 @@ ignore_imports = [
     "eulen.inference.** -> eulen.accounts.metering",
     "eulen.knowledge.** -> eulen.accounts.metering",
     "eulen.memory.** -> eulen.accounts.metering",
+    # The usage-window email names the pool a warning is about (`services.copy`, §18.2).
+    "eulen.services.** -> eulen.accounts.metering",
     "eulen.workspace.** -> eulen.accounts.metering",
     "eulen.agent.** -> eulen.accounts.models",
     "eulen.analytics.** -> eulen.accounts.models",

@@ -43,12 +43,14 @@ from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
 from eulen.retention.streak import MILESTONES, local_day, resolve_zone
-from eulen.services.mail import NullMailer
 from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.services.notifications import Notifier
 from tests.conftest import until_waiting_on_a_lock
+from tests.eulen.services.written import CLIENT_ORIGIN, WritingMailer, written
 
 AMMAN = "Asia/Amman"
+
+pytestmark = pytest.mark.usefixtures("emails_are_written")
 
 
 class RecordingNotifier:
@@ -73,6 +75,7 @@ class RecordingNotifier:
         at: datetime,
         occurrence: str | None = None,
     ) -> Notification | None:
+        written(category, payload)
         self.raised.append((user_id, category, payload))
         self.occurrences.append(occurrence)
         return Notification(user_id=user_id, category=category, payload=payload)
@@ -86,6 +89,7 @@ class RecordingNotifier:
         payload: dict[str, Any],
         occurrence: str | None = None,
     ) -> Notification | None:
+        written(category, payload)
         self.raised.append((user_id, category, payload))
         self.occurrences.append(occurrence)
         return Notification(user_id=user_id, category=category, payload=payload)
@@ -106,7 +110,7 @@ class NullStream:
 
 def real_notifier(database: Database) -> Notifier:
     """The production `Notifier`, so the database's own uniqueness is what is exercised."""
-    return Notifier(database, NullStream(), NullMailer())
+    return Notifier(database, NullStream(), WritingMailer(), client_origin=CLIENT_ORIGIN)
 
 
 class RefusingInference:

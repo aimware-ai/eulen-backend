@@ -8,7 +8,7 @@ founder did not sign off. Arabic is compared after NFC normalisation, which fixe
 of a letter's combining marks without changing a single visible character — the approval
 was of the text as read, and two orderings of the same shadda and fatha are that same text.
 
-What `body` renders is asserted beside the constants, because the email is the one place
+What the email says is asserted beside the constants, because the email is the one place
 the server itself turns the notice's facts into a sentence: the institution, the date in
 the student's own language, and the price.
 """
@@ -21,12 +21,7 @@ import pytest
 
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
 from eulen.accounts.models import Language
-from eulen.services.copy import (
-    BILLING_UPDATE,
-    SEAT_ENDING_CHARGE,
-    SEAT_ENDING_PAUSE,
-    body,
-)
+from eulen.services.copy import SEAT_ENDING_CHARGE, SEAT_ENDING_PAUSE, email
 from eulen.services.models import NotificationCategory
 
 APPROVED_CONSENT_EN = (
@@ -58,6 +53,13 @@ APPROVED_PAUSE_AR = (
 
 def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
+
+
+def _body(language: Language, **payload: object) -> str:
+    """The notice's sentence as the email says it, its values as written (the email's own
+    isolation of the institution's name is `test_notification_email.py`'s)."""
+    notice = email(NotificationCategory.BILLING, language, payload, client_origin=None)
+    return notice.paragraphs[0].plain()
 
 
 # ------------------------------------------------------------- approved wording ---
@@ -100,7 +102,7 @@ NOTICE = {
         (
             Language.AR,
             "ينتهي اشتراكك عبر University of Jordan في ١ سبتمبر ٢٠٢٧. إن لم يُجدَّد، سأخصم "
-            "‏١٠٫٠٠\xa0US$ شهريًا من بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما "
+            "‏١٠٫٠٠\xa0US$\u200e شهريًا من بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما "
             "هي.",
         ),
     ],
@@ -111,15 +113,9 @@ def test_the_charge_notice_names_the_institution_the_date_and_the_price(
     """The variant for a holder whose consented card will carry the plan on: the date in the
     student's own language — Arabic month names and Arabic-Indic digits, as Eulen's Arabic
     interface writes them (founder decision, 2026-11-21) — and the price the sweep read from
-    Stripe, in CLDR's Arabic currency form."""
-    rendered = body(
-        NotificationCategory.BILLING,
-        language,
-        **NOTICE,
-        charge=True,
-        amount="10.00",
-        currency="USD",
-    )
+    Stripe, in CLDR's Arabic currency form — followed in Arabic by a left-to-right mark, so the
+    `$` stays with its letters before the Arabic word after it (`services/copy.py`)."""
+    rendered = _body(language, **NOTICE, charge=True, amount="10.00", currency="USD")
 
     assert _nfc(rendered) == _nfc(expected)
 
@@ -144,16 +140,7 @@ def test_the_charge_notice_names_the_institution_the_date_and_the_price(
 def test_the_pause_notice_names_no_price(language: Language, expected: str) -> None:
     """Every other holder is told of §19.5's pause, ahead of it, with the real alternative and
     no amount — nothing will be charged, so no figure appears."""
-    rendered = body(NotificationCategory.BILLING, language, **NOTICE, charge=False)
+    rendered = _body(language, **NOTICE, charge=False)
 
     assert _nfc(rendered) == _nfc(expected)
     assert "$" not in rendered
-
-
-@pytest.mark.parametrize("language", [Language.EN, Language.AR])
-def test_a_billing_notification_without_a_seat_end_is_the_generic_update(
-    language: Language,
-) -> None:
-    """The category's other use stays what it was: a notification that carries no seat's end
-    says only that something changed, and nothing about an amount."""
-    assert body(NotificationCategory.BILLING, language) == BILLING_UPDATE.resolve(language)

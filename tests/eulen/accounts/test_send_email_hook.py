@@ -48,11 +48,11 @@ from config import Environment, LogLevel, load_settings
 from config.base import AppSettings
 from eulen.accounts import send_email_hook
 from eulen.accounts.account_email import (
-    APP_ICON,
     MessageKind,
     choose_language,
     sign_up_language,
 )
+from eulen.accounts.email_layout import APP_ICON
 from eulen.accounts.identity import LAUNCH_PROVIDER
 from eulen.accounts.models import Language
 from eulen.accounts.send_email_hook import (

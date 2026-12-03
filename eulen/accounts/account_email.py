@@ -7,17 +7,11 @@ receives from Eulen, so they carry the identity and the student's language from 
 The design is the frontend's `docs/design/components/AuthEmail.md`; this module is its
 implementation, and the hook that receives the provider's request is `send_email_hook.py`.
 
-**Designed HTML and a plain-text part with the same words.** Notification email stays plain
-text by §22.1's decision; D20 makes these account messages the exception, because they are the
-product's first impression and the founders asked for them to look like Eulen. The cost §22.1
-named — an Arabic template that needs `dir="rtl"` and an English one that does not, of which
-one gets tested — is paid here deliberately: one renderer serves both languages, the direction,
-alignment and type sizes are data per language (`_TYPE`), and the tests render every message in
-both.
-
-**Nothing remote.** No web font, no remote image, no tracking pixel: the app icon travels inside
-the message as an inline attachment (`APP_ICON`), and the mail provider's click tracking is
-switched off for the sending domain (`OPERATIONS.md`), because a rewritten link would carry the
+**The layout is Eulen's one email design** (`email_layout.py`), shared with every notification
+email (founder decision D22): this module supplies the words, the language and the link, and the
+layout renders them as designed HTML beside a plain-text part with the same words. Nothing remote
+travels with either: the app icon is an inline attachment, and the mail provider's click tracking
+is switched off for the sending domain (`OPERATIONS.md`), because a rewritten link would carry the
 one-time value through a third party.
 
 **The only values inserted are the link, the new address and the code**, each escaped for
@@ -32,52 +26,31 @@ implement it without the kernel importing upward (D3(a)).
 
 from __future__ import annotations
 
-import html
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
-from importlib import resources
 from typing import Final, Protocol
 from urllib.parse import urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.copy import LocalisedText
+from eulen.accounts.email_layout import (
+    Action,
+    DesignedMessage,
+    Email,
+    Isolated,
+    Rendered,
+    Sentence,
+    Value,
+)
+from eulen.accounts.email_layout import render as render_email
 from eulen.accounts.identity import LAUNCH_PROVIDER, SIGN_UP_LOCALE_KEY, sign_up_language
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 from eulen.accounts.service import find_by_identity
 
 # ------------------------------------------------------------------------- the mail port ---
-
-
-@dataclass(frozen=True, slots=True)
-class InlineImage:
-    """An image carried inside the message and referenced from its HTML as `cid:<content_id>`."""
-
-    content_id: str
-    filename: str
-    content_type: str
-    data: bytes = field(repr=False)
-
-
-@dataclass(frozen=True, slots=True)
-class DesignedMessage:
-    """One rendered account email, ready for a mailer.
-
-    Its address, its parts and its idempotency key are kept out of `repr`: the parts carry a
-    one-time link or code, and a message that reached a log line or an exception's text by
-    accident would put it there (`FRONTEND_TECH_STACK.md` §8.2).
-    """
-
-    to: str = field(repr=False)
-    subject: str
-    html: str = field(repr=False)
-    text: str = field(repr=False)
-    inline_images: tuple[InlineImage, ...]
-    idempotency_key: str = field(repr=False)
-    """The same for every attempt at one message, so a provider that already accepted it does
-    not send it twice when the identity provider retries a request whose answer it lost."""
 
 
 class Delivery(StrEnum):
@@ -143,18 +116,8 @@ class Words:
     footer: LocalisedText
 
 
-PRODUCT_NAME: Final = "Eulen"
-"""Latin in both languages, and isolated wherever it appears so it keeps its own direction
-inside Arabic text (`AuthEmail.md` §2)."""
-
 NEW_EMAIL: Final = "{new_email}"
 """The one placeholder the words carry: the address a student is changing to."""
-
-FALLBACK_LINE: Final = LocalisedText(
-    en="If the button doesn't work, copy this link into your browser:",
-    ar="إذا لم يعمل الزر، انسخ هذا الرابط في متصفحك:",
-)
-"""Shown above the full link in every message that has a button (`AuthEmail.md` §4)."""
 
 WORDS: Final[Mapping[MessageKind, Words]] = {
     MessageKind.CONFIRM_SIGN_UP: Words(
@@ -326,116 +289,7 @@ async def resolve_language(
     return choose_language(saved, sign_up_language(user_metadata))
 
 
-# ---------------------------------------------------------------------------- the picture ---
-
-APP_ICON: Final = InlineImage(
-    content_id="eulen-app-icon",
-    filename="eulen-app-icon.png",
-    content_type="image/png",
-    data=resources.files("eulen.accounts").joinpath("assets", "eulen-app-icon-96.png").read_bytes(),
-)
-"""The app icon, an Ivory mascot on a Royal Blue tile, as a 96 × 96 PNG shown at 48 × 48
-(`AuthEmail.md` §3). Rasterized once from the frontend's `brand/eulen-app-icon.svg`;
-`assets/eulen-app-icon-96.provenance.md` records how, and a test holds the file to it."""
-
-ICON_DISPLAY_PIXELS: Final = 48
-
-
-# ----------------------------------------------------------------------------- the layout ---
-
-
-@dataclass(frozen=True, slots=True)
-class _Size:
-    """A font size and its line height, in px: email clients do not support `rem` reliably."""
-
-    font: int
-    line: int
-
-
-@dataclass(frozen=True, slots=True)
-class _Typography:
-    """Everything that differs between an English and an Arabic message (`AuthEmail.md` §2, §3).
-
-    Alignment is written per language rather than with logical properties, because email clients
-    do not support logical properties reliably.
-    """
-
-    lang: str
-    direction: str
-    align: str
-    fonts: str
-    heading: _Size
-    body: _Size
-    button: _Size
-    code: _Size
-    secondary: _Size
-
-
-_TYPE: Final[Mapping[Language, _Typography]] = {
-    Language.EN: _Typography(
-        lang="en",
-        direction="ltr",
-        align="left",
-        fonts="'Inter',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif",
-        heading=_Size(24, 32),
-        body=_Size(16, 26),
-        button=_Size(16, 20),
-        code=_Size(28, 36),
-        secondary=_Size(14, 22),
-    ),
-    Language.AR: _Typography(
-        lang="ar",
-        direction="rtl",
-        align="right",
-        fonts="'Rubik','Segoe UI',Tahoma,'Geeza Pro',Arial,sans-serif",
-        heading=_Size(26, 40),
-        body=_Size(17, 30),
-        # 24 px of line height rather than English's 20: Arabic needs more height than Latin at
-        # the same nominal size (`CLAUDE.md` §5), and the button stays at least 48 px tall
-        # either way (14 + 24 + 14 = 52).
-        button=_Size(17, 24),
-        code=_Size(28, 36),
-        secondary=_Size(15, 26),
-    ),
-}
-
-_PAGE: Final = "#FAF9F7"
-_TEXT: Final = "#1F1E1B"
-_SECONDARY: Final = "#5D5A56"
-_RULE: Final = "#DEDCD8"
-_DARK_PAGE: Final = "#171613"
-_DARK_TEXT: Final = "#FAF9F7"
-_DARK_SECONDARY: Final = "#BAB7B2"
-_DARK_RULE: Final = "#302F2C"
-"""`AuthEmail.md` §3's colors, which are `06-color.md`'s tokens. The button is the text color —
-dark on light, light on dark — and never Royal Blue, which appears only in the icon."""
-
-_DARK_STYLES: Final = (
-    ":root{color-scheme:light dark;supported-color-schemes:light dark;}"
-    "@media (prefers-color-scheme: dark){"
-    f".eulen-page{{background-color:{_DARK_PAGE} !important;}}"
-    f".eulen-text{{color:{_DARK_TEXT} !important;}}"
-    f".eulen-secondary,.eulen-secondary a{{color:{_DARK_SECONDARY} !important;}}"
-    f".eulen-rule{{border-top-color:{_DARK_RULE} !important;}}"
-    f".eulen-button{{background-color:{_DARK_TEXT} !important;}}"
-    f".eulen-button a{{color:{_DARK_PAGE} !important;}}"
-    "}"
-)
-"""The dark values, for the clients that honor `prefers-color-scheme`; the light ones are inline,
-so a client that reads no `<style>` still shows a complete, readable message."""
-
-LEFT_TO_RIGHT_ISOLATE: Final = "⁦"
-POP_DIRECTIONAL_ISOLATE: Final = "⁩"
-"""Unicode's isolates, the plain-text counterpart of `<bdi>` (`AuthEmail.md` §2)."""
-
-
-@dataclass(frozen=True, slots=True)
-class Rendered:
-    """One message in one language: its subject and its two parts."""
-
-    subject: str
-    html: str = field(repr=False)
-    text: str = field(repr=False)
+# ------------------------------------------------------------------------------ rendering ---
 
 
 def render(
@@ -457,203 +311,34 @@ def render(
         raise ValueError(f"{kind} takes a link or a code, never both and never neither")
     if (NEW_EMAIL in words.body.en) != (new_email is not None):
         raise ValueError(f"{kind} names the new address if and only if its words do")
-    return Rendered(
-        subject=words.subject.resolve(language),
-        html=_html(words, language, link=link, code=code, new_email=new_email),
-        text=_text(words, language, link=link, code=code, new_email=new_email),
+    values: dict[str, Value] = (
+        {} if new_email is None else {"new_email": Isolated(new_email, "ltr")}
     )
-
-
-def _isolated_html(authored: str, new_email: str | None) -> str:
-    """Authored words as HTML: escaped, with the product name and the address isolated."""
-    escaped = html.escape(authored, quote=True).replace(
-        PRODUCT_NAME, f'<bdi dir="ltr">{PRODUCT_NAME}</bdi>'
-    )
-    if new_email is None:
-        return escaped
-    return escaped.replace(NEW_EMAIL, f'<bdi dir="ltr">{html.escape(new_email, quote=True)}</bdi>')
-
-
-def _isolated_text(authored: str, new_email: str | None) -> str:
-    """Authored words as plain text, the product name and the address isolated."""
-    text = authored.replace(
-        PRODUCT_NAME, f"{LEFT_TO_RIGHT_ISOLATE}{PRODUCT_NAME}{POP_DIRECTIONAL_ISOLATE}"
-    )
-    if new_email is None:
-        return text
-    return text.replace(NEW_EMAIL, f"{LEFT_TO_RIGHT_ISOLATE}{new_email}{POP_DIRECTIONAL_ISOLATE}")
-
-
-def _text(
-    words: Words,
-    language: Language,
-    *,
-    link: str | None,
-    code: str | None,
-    new_email: str | None,
-) -> str:
-    """The plain-text part: the same words, the link or the code on a line of its own.
-
-    The link and the code stand alone on their lines, with no isolate around them, so a client
-    that turns addresses into links sees the whole address and nothing else; alone on a line,
-    each is laid out left to right by its own characters.
-    """
-    lines = [
-        _isolated_text(words.heading.resolve(language), None),
-        "",
-        _isolated_text(words.body.resolve(language), new_email),
-        "",
-    ]
-    if words.action is not None and link is not None:
-        lines += [f"{_isolated_text(words.action.resolve(language), None)}:", link]
-    elif code is not None:
-        lines.append(code)
-    lines += ["", _isolated_text(words.footer.resolve(language), None), ""]
-    return "\n".join(lines)
-
-
-def _html(
-    words: Words,
-    language: Language,
-    *,
-    link: str | None,
-    code: str | None,
-    new_email: str | None,
-) -> str:
-    """The designed part (`AuthEmail.md` §3): one column, no card, every table presentational.
-
-    The light colors are inline on every element that shows one, so a client that drops the
-    `<style>` block still renders the whole message; the dark values sit in that block for the
-    clients that honor `prefers-color-scheme`. Every layout table repeats `lang` and `dir`, which
-    some clients read from the table rather than from the document.
-    """
-    t = _TYPE[language]
-    scope = f'lang="{t.lang}" dir="{t.direction}"'
-    table = f'role="presentation" cellpadding="0" cellspacing="0" border="0" {scope}'
-    font = f"font-family:{t.fonts};"
-    subject = html.escape(words.subject.resolve(language), quote=True)
-    body = _isolated_html(words.body.resolve(language), new_email)
-
-    def text_block(size: _Size, css_class: str, color: str, content: str, extra: str = "") -> str:
-        return (
-            f'<p class="{css_class}" style="margin:0;{font}font-size:{size.font}px;'
-            f'line-height:{size.line}px;color:{color};text-align:{t.align};{extra}">'
-            f"{content}</p>"
-        )
-
-    def row(content: str, *, css_class: str = "", style: str = "padding:0 0 24px 0;") -> str:
-        class_attribute = f' class="{css_class}"' if css_class else ""
-        return (
-            f'<tr><td{class_attribute} align="{t.align}" style="{style}text-align:{t.align};">'
-            f"{content}</td></tr>"
-        )
-
-    icon = (
-        f'<img src="cid:{APP_ICON.content_id}" width="{ICON_DISPLAY_PIXELS}" '
-        f'height="{ICON_DISPLAY_PIXELS}" alt="{PRODUCT_NAME}" style="display:block;'
-        f"width:{ICON_DISPLAY_PIXELS}px;height:{ICON_DISPLAY_PIXELS}px;border:0;outline:none;"
-        'text-decoration:none;">'
-    )
-    heading = (
-        f'<h1 class="eulen-text" style="margin:0;{font}font-size:{t.heading.font}px;'
-        f'line-height:{t.heading.line}px;font-weight:600;color:{_TEXT};text-align:{t.align};">'
-        f"{_isolated_html(words.heading.resolve(language), None)}</h1>"
-    )
-    rows = [
-        row(icon),
-        row(heading),
-        row(text_block(t.body, "eulen-text", _TEXT, body)),
-    ]
-    if words.action is not None and link is not None:
-        href = html.escape(link, quote=True)
-        label = _isolated_html(words.action.resolve(language), None)
-        button = (
-            f"<table {table}><tr>"
-            f'<td class="eulen-button" align="center" valign="middle" height="48" '
-            f'bgcolor="{_TEXT}" style="border-radius:12px;background-color:{_TEXT};">'
-            f'<a href="{href}" style="display:inline-block;padding:14px 24px;{font}'
-            f"font-size:{t.button.font}px;line-height:{t.button.line}px;font-weight:600;"
-            f'color:{_PAGE};text-decoration:none;border-radius:12px;">{label}</a>'
-            "</td></tr></table>"
-        )
-        fallback = text_block(
-            t.secondary,
-            "eulen-secondary",
-            _SECONDARY,
-            _isolated_html(FALLBACK_LINE.resolve(language), None),
-        ) + (
-            f'<p class="eulen-secondary" dir="ltr" style="margin:0;{font}'
-            f"font-size:{t.secondary.font}px;line-height:{t.secondary.line}px;"
-            f'color:{_SECONDARY};text-align:{t.align};word-break:break-all;">'
-            f'<a href="{href}" dir="ltr" style="color:{_SECONDARY};text-decoration:underline;">'
-            f"{href}</a></p>"
-        )
-        rows += [row(button), row(fallback, css_class="eulen-secondary")]
-    elif code is not None:
-        rows.append(
-            row(
-                f'<p class="eulen-text" dir="ltr" style="margin:0;{font}font-size:{t.code.font}px;'
-                f"line-height:{t.code.line}px;font-weight:600;color:{_TEXT};"
-                f'text-align:{t.align};">{html.escape(code, quote=True)}</p>'
-            )
-        )
-    rows.append(
-        row(
-            text_block(
-                t.secondary,
-                "eulen-secondary",
-                _SECONDARY,
-                _isolated_html(words.footer.resolve(language), None),
+    return render_email(
+        Email(
+            subject=words.subject.resolve(language),
+            heading=Sentence(words.heading.resolve(language)),
+            paragraphs=(Sentence(words.body.resolve(language), values),),
+            action=(
+                Action(words.action.resolve(language), link)
+                if words.action is not None and link is not None
+                else None
             ),
-            css_class="eulen-rule",
-            style=f"padding:24px 0 0 0;border-top:1px solid {_RULE};",
-        )
-    )
-    preview = (
-        f'<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;'
-        f'font-size:1px;line-height:1px;color:{_PAGE};mso-hide:all;" {scope}>{body}</div>'
-    )
-    return (
-        "<!DOCTYPE html>"
-        f"<html {scope}><head>"
-        '<meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<meta name="color-scheme" content="light dark">'
-        '<meta name="supported-color-schemes" content="light dark">'
-        f"<title>{subject}</title>"
-        f"<style>{_DARK_STYLES}</style>"
-        "</head>"
-        f'<body class="eulen-page" style="margin:0;padding:0;background-color:{_PAGE};">'
-        f"{preview}"
-        f'<table {table} class="eulen-page" width="100%" bgcolor="{_PAGE}" '
-        f'style="background-color:{_PAGE};"><tr><td align="center" style="padding:32px 24px;">'
-        f'<!--[if mso]><table {table} width="560" align="center"><tr><td><![endif]-->'
-        f'<table {table} width="100%" style="max-width:560px;">'
-        f"{''.join(rows)}"
-        "</table>"
-        "<!--[if mso]></td></tr></table><![endif]-->"
-        "</td></tr></table>"
-        "</body></html>"
+            code=code,
+            footer=Sentence(words.footer.resolve(language)),
+        ),
+        language,
     )
 
 
 __all__ = [
-    "APP_ICON",
-    "FALLBACK_LINE",
-    "ICON_DISPLAY_PIXELS",
-    "LEFT_TO_RIGHT_ISOLATE",
     "NEW_EMAIL",
-    "POP_DIRECTIONAL_ISOLATE",
-    "PRODUCT_NAME",
     "SIGN_UP_LOCALE_KEY",
     "VERIFY_PATH",
     "WORDS",
     "AccountMailer",
     "Delivery",
-    "DesignedMessage",
-    "InlineImage",
     "MessageKind",
-    "Rendered",
     "VerificationType",
     "Words",
     "choose_language",
