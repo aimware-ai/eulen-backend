@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
@@ -60,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 
 class StoragePrefix(StrEnum):
-    """§4.3's four object classes, plus §25.4's, one key prefix each.
+    """§4.3's four object classes, plus §25.4's and §16.6's, one key prefix each.
 
     The trailing slash is part of the value. It is what makes a prefix a folder to every
     S3 console, every lifecycle rule and every `list_objects_v2` call, and leaving it to
@@ -96,6 +97,15 @@ class StoragePrefix(StrEnum):
     from sharing it: the source data is retained indefinitely and the extract is not.
     """
 
+    PICTURE = "pic/"
+    """Profile pictures, re-encoded into their fixed sizes (§16.6).
+
+    **Named by the picture, never by its content**: one picture belongs to one account, and two
+    students uploading the same photograph must not share an object that either could have
+    deleted under the other. No lifecycle rule: an object goes when its picture does — replaced,
+    removed, or its account deleted — and the code that ends the picture deletes it.
+    """
+
 
 RETENTION: Final[dict[StoragePrefix, timedelta | None]] = {
     StoragePrefix.ATTACHMENT: None,
@@ -103,6 +113,7 @@ RETENTION: Final[dict[StoragePrefix, timedelta | None]] = {
     StoragePrefix.EXPORT: timedelta(days=7),
     StoragePrefix.TEMPORARY: timedelta(days=1),
     StoragePrefix.ACCOUNT_EXPORT: timedelta(days=7),
+    StoragePrefix.PICTURE: None,
 }
 """What the bucket's lifecycle rules are configured to do, per prefix.
 
@@ -141,19 +152,32 @@ def content_addressed_key(prefix: StoragePrefix, digest: str) -> str:
     return f"{prefix.value}{digest}"
 
 
-def named_key(prefix: StoragePrefix, name: str) -> str:
+_VARIANT: Final = re.compile(r"[a-z0-9]{1,16}")
+"""What may follow a named object's identifier: a short lowercase token the code chose, such as
+a picture's pixel size. Never text a student chose."""
+
+
+def named_key(prefix: StoragePrefix, name: str, *, variant: str | None = None) -> str:
     """The storage key for an object named by an identifier rather than by its content.
 
     `name` must be a UUID the caller generated, and anything else is refused, so a key can
     never be built from text a student chose. **For an object that belongs to one request or
     one row**, where `content_addressed_key`'s sharing would be the defect: an object two
     students' requests both name is one either of them can overwrite or have deleted under them.
+
+    `variant` names one of several objects that belong to the same row — a profile picture's
+    sizes (§16.6) — as `<prefix><name>/<variant>`. It is refused unless it is a short lowercase
+    token, for the reason `name` must be an identifier.
     """
     try:
         uuid.UUID(name)
     except ValueError as error:
         raise ValueError(f"{name!r} is not an identifier.") from error
-    return f"{prefix.value}{name}"
+    if variant is None:
+        return f"{prefix.value}{name}"
+    if _VARIANT.fullmatch(variant) is None:
+        raise ValueError(f"{variant!r} is not a variant token.")
+    return f"{prefix.value}{name}/{variant}"
 
 
 class ObjectStorageNotConfiguredError(RuntimeError):
@@ -312,6 +336,7 @@ class ObjectStorage:
         data: bytes,
         *,
         content_type: str,
+        variant: str | None = None,
     ) -> str:
         """Store `data` under `prefix` + `name`, replacing whatever is there, and return the key.
 
@@ -324,9 +349,10 @@ class ObjectStorage:
         row, each export has its own object and its own lifetime.
 
         `name` is a UUID the caller generated; it is refused if it is anything else
-        (`named_key`), so a key can never be built from text a student chose.
+        (`named_key`), so a key can never be built from text a student chose. `variant` names one
+        of several objects belonging to that row (`named_key`).
         """
-        key = named_key(prefix, name)
+        key = named_key(prefix, name, variant=variant)
         await asyncio.to_thread(
             self.client.put_object,
             Bucket=self.bucket,

@@ -305,6 +305,9 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         # and where it stands (§18.6, §23.3).
         "balance_movement_kind",
         "balance_movement_state",
+        # 0065 — §16.6: how a student's presence is shown, and where a picture came from.
+        "presence_mode",
+        "picture_source",
     }
     assert after_types == set()
 
@@ -455,6 +458,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # 0064 — D28: the notices operators publish, and which account closed which.
         "announcements",
         "announcement_dismissals",
+        # 0065 — §16.6: the pictures an account holds, its upload and its provider's.
+        "profile_pictures",
     }
 
 

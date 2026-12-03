@@ -111,6 +111,9 @@ async def test_an_pro_student_creates_a_group_and_owns_it(
             "user_id": str(owner_id),
             "role": GroupRole.OWNER.value,
             "display_name": None,
+            # §16.6: no picture yet, and never connected.
+            "picture": None,
+            "presence": {"state": "offline", "version": 0},
         }
     ]
 
@@ -156,6 +159,8 @@ async def test_plus_and_pro_join_by_invite(
         "user_id": str(joiner_id),
         "role": GroupRole.READER.value,
         "display_name": None,
+        "picture": None,
+        "presence": {"state": "offline", "version": 0},
     }
     members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer(JOINER))
     assert {member["user_id"] for member in members.json()} >= {str(joiner_id)}

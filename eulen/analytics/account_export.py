@@ -87,6 +87,7 @@ from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
+from eulen.accounts import pictures
 from eulen.accounts.institutions import InstitutionSeat
 from eulen.accounts.metering import (
     CreditBucket,
@@ -95,7 +96,7 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import User, UserIdentity
+from eulen.accounts.models import ProfilePicture, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -479,6 +480,12 @@ def extracts(
     ordered = (
         ("users", select(User).where(User.id == subject_user_id)),
         ("user_identities", select(UserIdentity).where(UserIdentity.user_id == subject_user_id)),
+        # §16.6: the pictures the account holds — its upload, its provider's — whose objects the
+        # manifest lists under `profile_pictures`.
+        (
+            "profile_pictures",
+            select(ProfilePicture).where(ProfilePicture.user_id == subject_user_id),
+        ),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
         (
             "entitlement_snapshots",
@@ -645,9 +652,10 @@ async def _object_keys(
 ) -> dict[str, list[str]]:
     """The storage keys this account's record references (§25.4, §4.3).
 
-    Three classes, and all named rather than inlined: chat attachments and Library
-    uploads, which are the student's own files, and generated exports, which are regenerable
-    artifacts that may already have expired. Rendered page images are omitted deliberately —
+    Four classes, and all named rather than inlined: chat attachments and Library
+    uploads, which are the student's own files, generated exports, which are regenerable
+    artifacts that may already have expired, and the account's profile pictures at each of
+    their stored sizes (§16.6). Rendered page images are omitted deliberately —
     they belong to the corpus document rather than to the account, and a content-addressed
     page image is shared across every student whose upload produced the same bytes (§32.22).
     """
@@ -672,6 +680,8 @@ def storage_key_queries(
         ),
         contributed.take("library_uploads"),
         contributed.take("exports"),
+        # §16.6: every stored size of every picture the account holds.
+        ("profile_pictures", pictures.object_keys_query(subject_user_id)),
     )
     contributed.done()
     return ordered

@@ -161,6 +161,14 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # D28 — the announcements an account is shown, and its dismissal of one.
         "/v1/announcements",
         "/v1/announcements/{announcement_id}/dismissal",
+        # §16.6 — the people in a study group: their pictures, and their presence.
+        "/v1/capabilities/pictures",
+        "/v1/me/picture",
+        "/v1/pictures/{picture_id}",
+        "/v1/me/presence",
+        "/v1/presence",
+        "/v1/presence/stream",
+        "/v1/presence/activity",
     }
 
 

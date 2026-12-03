@@ -159,6 +159,7 @@ async def create_account(
     fingerprint: RequestFingerprint,
     now: datetime,
     signed_up_in: Language | None = None,
+    name: str | None = None,
 ) -> User:
     """Create the account, its identity, its device signal and its Track A event.
 
@@ -167,6 +168,12 @@ async def create_account(
     account's saved preference, so every string this backend emits — the account emails among
     them (§32.115) — keeps the language the student chose before they had an account. Absent, the
     column's default (`DEFAULT_LANGUAGE`) stands.
+
+    `name` is the person's name as their identity provider gives it (`identity.provider_name`).
+    When present it becomes the account's display name (§16.6): the name the people they share a
+    study group with see them by, and what their initials are drawn from where they have no
+    picture. The student changes or clears it like any other profile field; it is read only here,
+    so a later sign-in never overwrites what they chose.
 
     One transaction, for the reason the module docstring gives. The caller supplies the
     session and owns the commit, so a failure anywhere in here leaves no half-created
@@ -181,6 +188,8 @@ async def create_account(
     )
     if signed_up_in is not None:
         user.preferred_language = signed_up_in
+    if name is not None:
+        user.display_name = name
     session.add(user)
     await session.flush()
 

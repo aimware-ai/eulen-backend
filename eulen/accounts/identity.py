@@ -37,6 +37,7 @@ import httpx2
 import jwt
 
 from eulen.accounts.models import Language
+from eulen.accounts.reference import MAX_NAME_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +111,65 @@ def sign_up_language(user_metadata: Mapping[str, object] | None) -> Language | N
     return None
 
 
+PICTURE_KEYS: Final[tuple[str, ...]] = ("avatar_url", "picture")
+"""Where the identity provider names the account's picture in `user_metadata`, in order.
+
+GoTrue sets both from what the OAuth provider returns — Google's `picture`, Facebook's
+`picture.data.url`, X's `profile_image_url_https` (`internal/api/provider/google.go`,
+`facebook.go`, `twitter.go` at v2.197.0) — and merges them into `user_metadata` when it links the
+identity, which every access token carries (see `SIGN_UP_LOCALE_KEY`). Apple and Microsoft supply
+none. `avatar_url` first, because it is the one every provider sets; `picture` is the newer name for
+the same value."""
+
+NAME_KEYS: Final[tuple[str, ...]] = ("full_name", "name")
+"""Where the identity provider names the person in `user_metadata`, in order: GoTrue's
+`full_name` and `name`, both set from the OAuth provider's own name for the account."""
+
+MAX_PICTURE_ADDRESS_LENGTH: Final = 2048
+"""The longest picture address taken from a token. Longer than any provider's (Google's carry a
+size suffix, Facebook's a signature), and short enough that nothing unbounded is kept."""
+
+
+def provider_picture(user_metadata: Mapping[str, object] | None) -> str | None:
+    """The address of the account's picture at its identity provider, or `None`.
+
+    Only an absolute `https` address is taken; anything else is not a picture this backend will
+    fetch, and is ignored rather than guessed at. Whether the host may be fetched from at all is
+    decided where it is fetched (`agent.pictures`), against `provider_picture_hosts`.
+    """
+    if user_metadata is None:
+        return None
+    for key in PICTURE_KEYS:
+        value = user_metadata.get(key)
+        if (
+            isinstance(value, str)
+            and value.startswith("https://")
+            and len(value) <= MAX_PICTURE_ADDRESS_LENGTH
+        ):
+            return value
+    return None
+
+
+def provider_name(user_metadata: Mapping[str, object] | None) -> str | None:
+    """The person's name as their identity provider gives it, trimmed, or `None`.
+
+    Bounded like a name the student types (`MAX_NAME_LENGTH`): a longer one is not a name and is
+    ignored, and so is one with nothing printable in it."""
+    if user_metadata is None:
+        return None
+    for key in NAME_KEYS:
+        value = user_metadata.get(key)
+        if not isinstance(value, str):
+            continue
+        name = " ".join(value.split())
+        if name and len(name) <= MAX_NAME_LENGTH and name.isprintable():
+            return name
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedIdentity:
-    """What §5.2's interface returns: the five facts, and nothing else.
+    """What §5.2's interface returns: the five facts, the two §16.6 adds, and nothing else.
 
     Deliberately not the decoded token. A claim set is a provider-shaped object, and
     letting one past this boundary is how a provider's schema reaches the domain model —
@@ -127,10 +184,19 @@ class VerifiedIdentity:
     """The interface language the student signed up in (`sign_up_language`), or `None`. Read only
     when the account is created, to seed its saved preference."""
 
+    picture_url: str | None = None
+    """The address of the account's picture at its identity provider (`provider_picture`), or
+    `None`. Fetched, re-encoded and stored the first time each address is seen (§16.6); never
+    handed to a client, which is shown only pictures this backend serves."""
+
+    name: str | None = None
+    """The person's name as their identity provider gives it (`provider_name`), or `None`. Read
+    only when the account is created, to seed its display name (§16.6)."""
+
 
 @runtime_checkable
 class IdentityProvider(Protocol):
-    """§5.2's interface. Bearer token in, five facts out."""
+    """§5.2's interface. Bearer token in, its facts out."""
 
     async def verify(self, token: str) -> VerifiedIdentity:
         """Verify `token` and return the identity it asserts.
@@ -252,7 +318,7 @@ class OidcIdentityProvider:
         raise KeyError(kid)
 
     async def verify(self, token: str) -> VerifiedIdentity:
-        """Verify signature, expiry, audience and issuer, then return the five facts."""
+        """Verify signature, expiry, audience and issuer, then return its facts."""
         if not self.is_configured:
             raise IdentityProviderNotConfiguredError
 
@@ -301,7 +367,8 @@ class OidcIdentityProvider:
         if not isinstance(email, str):
             email = ""
 
-        metadata = claims.get("user_metadata")
+        claimed = claims.get("user_metadata")
+        metadata = claimed if isinstance(claimed, Mapping) else None
         return VerifiedIdentity(
             provider=self._provider,
             subject=subject,
@@ -310,5 +377,7 @@ class OidcIdentityProvider:
             # missing claim resolving to "verified" would open it for every provider
             # that does not publish the claim at all.
             email_verified=claims.get("email_verified") is True,
-            signed_up_in=sign_up_language(metadata if isinstance(metadata, Mapping) else None),
+            signed_up_in=sign_up_language(metadata),
+            picture_url=provider_picture(metadata),
+            name=provider_name(metadata),
         )

@@ -2219,6 +2219,45 @@ class AppSettings(BaseSettings):
     library_upload_rate_limit_per_hour: int = Field(default=120, gt=0)
     """Library uploads one account may open per hour (§16.1)."""
 
+    picture_upload_rate_limit_per_hour: int = Field(default=30, gt=0)
+    """Profile pictures one account may upload per hour (§16.6). Each one is decoded and
+    re-encoded in the API process, so it is CPU work a script could otherwise repeat as fast as
+    the per-minute limit allows. Thirty is a student trying picture after picture for an hour."""
+
+    # ---------------------------------------------- people: pictures and presence (§16.6) ---
+
+    picture_max_bytes: int = Field(default=10_000_000, gt=0, le=16 * 1024 * 1024)
+    """The largest profile picture upload accepted, in bytes (§16.6).
+
+    Ten megabytes holds a full-resolution photograph from any current phone camera, which is
+    what a student picks from their library. At most the transport's own body bound
+    (`security.body_limit.MAX_BODY_BYTES`), because a larger number could never be reached: the
+    transport would refuse first, with a plain `413` instead of the typed one."""
+
+    provider_picture_hosts: tuple[str, ...] = (
+        "googleusercontent.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "twimg.com",
+    )
+    """The hosts a picture the identity provider names may be fetched from (§16.6), each
+    admitting itself and its subdomains.
+
+    The providers the auth server offers that supply a picture at all: Google's profile photos
+    are served from `*.googleusercontent.com`, Facebook's from `*.fbcdn.net` and
+    `*.fbsbx.com`, and X's from `pbs.twimg.com`. Apple and Microsoft supply none. A picture
+    address is a URL a third party chose, so it is fetched only from these, over `https`, and
+    through the SSRF guard every outbound fetch uses (§21.4)."""
+
+    provider_picture_fetch_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    """How long one fetch of an identity provider's picture may take, every redirect included."""
+
+    presence_away_after_seconds: int = Field(default=600, ge=60, le=3600)
+    """How long a student may go without any activity in any of their sessions before their
+    presence turns from online to away (§16.6). Ten minutes: long enough that reading a long
+    answer without touching anything is not "away", short enough that a laptop left open over
+    lunch does not keep saying "online"."""
+
     @model_validator(mode="after")
     def _workload_limits_can_bind(self) -> AppSettings:
         """Refuse a workload limit the global limiter would always answer first (§6.4).
@@ -2238,6 +2277,7 @@ class AppSettings(BaseSettings):
             "diagram_render_rate_limit_per_hour",
             "reference_import_rate_limit_per_hour",
             "library_upload_rate_limit_per_hour",
+            "picture_upload_rate_limit_per_hour",
         ):
             limit = getattr(self, name)
             if limit > ceiling:

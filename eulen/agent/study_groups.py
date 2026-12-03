@@ -58,7 +58,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -685,6 +685,40 @@ async def members_of(
         .order_by(StudyGroupMember.created_at, StudyGroupMember.id)
     )
     return [(member, name) for member, name in found.all()]
+
+
+def _sharing_with(user_id: uuid.UUID) -> Select[tuple[uuid.UUID]]:
+    """Every account that shares a live group with `user_id`, `user_id` among them where it is in
+    one, excluding deleted accounts — who the people of §16.6 are for one student."""
+    theirs = (
+        select(StudyGroupMember.group_id)
+        .join(StudyGroup, StudyGroup.id == StudyGroupMember.group_id)
+        .where(StudyGroupMember.user_id == user_id, StudyGroup.deleted_at.is_(None))
+    )
+    return (
+        select(StudyGroupMember.user_id)
+        .join(User, User.id == StudyGroupMember.user_id)
+        .where(StudyGroupMember.group_id.in_(theirs), User.deleted_at.is_(None))
+        .distinct()
+    )
+
+
+async def co_members(session: AsyncSession, user_id: uuid.UUID) -> set[uuid.UUID]:
+    """The accounts that share at least one live study group with `user_id`, not counting it.
+
+    The people a student's picture and presence are shown to, and whose they are shown (§16.6):
+    one membership in common, in a group its owner has not deleted, is what makes two students
+    people to each other. A deleted account shares nothing with anyone (§4.6)."""
+    found = await session.execute(_sharing_with(user_id))
+    return {member for member in found.scalars().all() if member != user_id}
+
+
+async def shares_a_group(session: AsyncSession, viewer: uuid.UUID, subject: uuid.UUID) -> bool:
+    """Whether `viewer` and `subject` are both members of one live group (§16.6)."""
+    found = await session.execute(
+        _sharing_with(viewer).where(StudyGroupMember.user_id == subject).limit(1)
+    )
+    return found.scalar_one_or_none() is not None
 
 
 async def set_steering(

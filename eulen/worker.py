@@ -60,6 +60,7 @@ from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.jobs import CONTEXT_METERING
 from eulen.agent.account_rows import AgentAccountRows
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
+from eulen.agent.pictures import CONTEXT_PICTURES, ProviderPictures
 from eulen.agent.queries import AgentQueries
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
@@ -416,6 +417,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_CHAT,
         CONTEXT_INGESTION,
         CONTEXT_AGENT,
+        CONTEXT_PICTURES,
         CONTEXT_TASKS,
         CONTEXT_WORKSPACE_JOBS,
         CONTEXT_RETENTION,
@@ -831,6 +833,11 @@ async def on_startup(
         gateway=gateway,
         notifier=notifier,
         fallback_enabled=settings.institutional_card_fallback_enabled,
+    )
+    # §16.6: an identity provider's picture, fetched through the SSRF guard and re-encoded and
+    # stored exactly as an upload is.
+    ctx[CONTEXT_PICTURES] = ProviderPictures(
+        database=ctx[CONTEXT_DATABASE], storage=storage, settings=settings
     )
     ctx[CONTEXT_AGENT] = build_agent_runtime(
         settings,

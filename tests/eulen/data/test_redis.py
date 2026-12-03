@@ -26,14 +26,16 @@ from eulen.data.redis import (
 )
 
 
-def test_the_five_roles_of_section_4_4_are_five() -> None:
-    """§4.4 gives Redis five jobs. A sixth is an architecture change, not a convenience."""
+def test_the_six_roles_of_section_4_4_are_six() -> None:
+    """§4.4 gives Redis six jobs. A seventh is an architecture change, not a convenience — as
+    the sixth, presence (§16.6), was."""
     assert {role.name for role in KeyRole} == {
         "JOB_QUEUE",
         "CREDIT_BUCKET",
         "ADMISSION",
         "GENERATION_STREAM",
         "CACHE",
+        "PRESENCE",
     }
 
 

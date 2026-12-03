@@ -13,11 +13,12 @@ deliberation itself is what takes minutes and belongs on a worker (§24.1).
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -25,11 +26,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors
+from eulen.accounts import pictures as account_pictures
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.models import ProfilePicture
 from eulen.accounts.pricing.vendors import Vendor
+from eulen.accounts.schemas import PictureResponse
 from eulen.accounts.subscriptions import Subscription
-from eulen.agent import council, deep_research, runs, study_groups, tasks
+from eulen.agent import council, deep_research, presence, runs, study_groups, tasks
+from eulen.agent import pictures as group_pictures
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     CouncilSession,
@@ -58,6 +63,11 @@ from eulen.agent.schemas import (
     InviteResponse,
     MemberResponse,
     OpenInviteResponse,
+    OwnPresenceResponse,
+    PersonPresenceResponse,
+    PresenceModeRequest,
+    PresenceResponse,
+    PresenceSnapshotResponse,
     RedeemInviteRequest,
     ReportRequest,
     ReportResponse,
@@ -851,13 +861,33 @@ def _group_response(listing: study_groups.GroupListing) -> StudyGroupResponse:
     )
 
 
-def _member_response(member: StudyGroupMember, display_name: str | None) -> MemberResponse:
+def _member_response(
+    member: StudyGroupMember,
+    display_name: str | None,
+    picture: ProfilePicture | None,
+    shown: presence.Shown,
+) -> MemberResponse:
     return MemberResponse(
         group_id=member.group_id,
         user_id=member.user_id,
         role=member.role,
         display_name=display_name,
+        picture=PictureResponse(id=picture.id) if picture is not None else None,
+        presence=PresenceResponse(state=shown.state, version=shown.version),
     )
+
+
+async def _people(
+    runtime: AgentRuntime, session: AsyncSession, user_ids: list[uuid.UUID]
+) -> tuple[dict[uuid.UUID, ProfilePicture], dict[uuid.UUID, presence.Shown]]:
+    """The pictures and presence of `user_ids`, for a response that shows them (§16.6)."""
+    shown_pictures = await account_pictures.shown(session, user_ids)
+    shown_presence = await runtime.presence.shown(user_ids) if runtime.presence is not None else {}
+    return shown_pictures, shown_presence
+
+
+def _presence_of(shown: dict[uuid.UUID, presence.Shown], user_id: uuid.UUID) -> presence.Shown:
+    return shown.get(user_id, presence.Shown(presence.PresenceState.OFFLINE, 0))
 
 
 def _report_response(listing: study_groups.ReportListing) -> ReportResponse:
@@ -1064,7 +1094,13 @@ async def join_group(
             )
         except study_groups.InviteInvalidError as error:
             raise errors.not_found() from error
-        return _member_response(member, principal.user.display_name)
+        shown_pictures, shown_presence = await _people(runtime, session, [principal.user_id])
+        return _member_response(
+            member,
+            principal.user.display_name,
+            shown_pictures.get(principal.user_id),
+            _presence_of(shown_presence, principal.user_id),
+        )
 
 
 @router.get("/study-groups/{group_id}/members", summary="List a group's members")
@@ -1072,13 +1108,25 @@ async def list_members(
     request: Request, principal: PrincipalDep, group_id: uuid.UUID
 ) -> list[MemberResponse]:
     """Who is in the group, at which role, under which name — §16.5's "visible
-    permissions", and what a shared thread's authors are rendered by."""
+    permissions", and what a shared thread's authors are rendered by — with each member's picture
+    and presence (§16.6)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         _participating(principal)
         found = await study_groups.members_of(session, group.id)
-        return [_member_response(member, name) for member, name in found]
+        shown_pictures, shown_presence = await _people(
+            runtime, session, [member.user_id for member, _ in found]
+        )
+        return [
+            _member_response(
+                member,
+                name,
+                shown_pictures.get(member.user_id),
+                _presence_of(shown_presence, member.user_id),
+            )
+            for member, name in found
+        ]
 
 
 @router.delete(
@@ -1237,3 +1285,171 @@ async def dismiss_report(
 
 
 __all__ = ["router"]
+
+
+# ------------------------------------------------------------------ people (§16.6) ---
+
+
+@router.get(
+    "/pictures/{picture_id}",
+    summary="A profile picture",
+    response_class=Response,
+    responses={200: {"content": {account_pictures.MEDIA_TYPE: {}}}},
+)
+async def picture(
+    request: Request,
+    principal: PrincipalDep,
+    picture_id: uuid.UUID,
+    size: Annotated[int, Query()] = account_pictures.PICTURE_SIZES[0],
+) -> Response:
+    """One size of a profile picture, as WebP (§16.6): to its owner, and to the people who share a
+    live study group with them while the viewer's plan includes study groups (§16.5's live gate).
+
+    Fetched with the bearer token like every other read, so it reaches a page as a `blob:` the
+    client made — the client's content policy admits no other image source. Anyone the picture is
+    not for is answered `not_found`, exactly as for an id that names nothing. The id names these
+    pixels for good, so the answer may be kept for a year; `private`, because it is one person's.
+    """
+    if size not in account_pictures.PICTURE_SIZES:
+        raise errors.not_found()
+    runtime = runtime_of(request)
+    if runtime.storage is None or not runtime.storage.is_configured():
+        raise errors.pictures_unavailable()
+    participating = principal.entitlements.capabilities.study_group_membership
+    async with runtime.database.session() as session:
+        owner = await account_pictures.owner_of(session, picture_id)
+        if owner is None or not await group_pictures.may_see(
+            session, viewer=principal.user_id, owner=owner, participating=participating
+        ):
+            raise errors.not_found()
+    try:
+        data = await account_pictures.read(runtime.storage, picture_id, size)
+    except account_pictures.PictureStorageError as error:
+        logger.warning("A profile picture could not be read", exc_info=True)
+        raise errors.pictures_unavailable() from error
+    return Response(
+        content=data,
+        media_type=account_pictures.MEDIA_TYPE,
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+def _presence_service(runtime: AgentRuntime) -> presence.PresenceService:
+    if runtime.presence is None:  # pragma: no cover — every API process builds it
+        raise RuntimeError("The agent runtime carries no presence service.")
+    return runtime.presence
+
+
+def _snapshot_response(snapshot: dict[str, Any]) -> PresenceSnapshotResponse:
+    return PresenceSnapshotResponse(
+        mode=snapshot["mode"],
+        people=[PersonPresenceResponse(**person) for person in snapshot["people"]],
+        activity_interval_seconds=int(presence.ACTIVITY_EVERY.total_seconds()),
+    )
+
+
+@router.get("/presence", summary="The presence of everyone you study with")
+async def presence_snapshot(request: Request, principal: PrincipalDep) -> PresenceSnapshotResponse:
+    """Everyone the caller may see, as last shown, and the caller's own mode (§16.6): their own
+    presence, and while their plan includes study groups, that of everyone they share a live group
+    with. `GET /v1/presence/stream` begins with the same snapshot and then follows every change."""
+    service = _presence_service(runtime_of(request))
+    snapshot = await service.snapshot(
+        principal.user_id,
+        principal.user.presence_mode,
+        participating=principal.entitlements.capabilities.study_group_membership,
+    )
+    return _snapshot_response(snapshot)
+
+
+@router.get("/presence/stream", summary="Presence, live (SSE)")
+async def presence_stream(
+    request: Request,
+    principal: PrincipalDep,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """§16.6's presence channel: while it is open, the caller is present; and it carries every
+    change to the presence of everyone the caller may see.
+
+    **Resumable.** Without `Last-Event-ID`, or with one the server can no longer vouch for, the
+    first event is a `presence_snapshot` of everyone the caller may see; with one it can, the
+    stream begins with exactly what came after it. Either way every later change follows as a
+    `presence` event, each with a `version` that only grows. Quiet stretches carry a keep-alive
+    comment, every one of which also renews the caller's presence.
+
+    **Several tabs and devices are several connections**, each its own presence; the caller is
+    offline only when the last has been gone for the reconnect grace (`agent.presence`).
+    """
+    runtime = runtime_of(request)
+    service = _presence_service(runtime)
+    if runtime.hub is None:  # pragma: no cover — every API process has the hub
+        raise RuntimeError("The agent runtime carries no stream hub.")
+    hub = runtime.hub
+    viewer = principal.user_id
+    mode = principal.user.presence_mode
+    participating = principal.entitlements.capabilities.study_group_membership
+    connection = uuid.uuid4().hex
+
+    async def frames() -> AsyncIterator[str]:
+        # Joined inside the body, so the presence a session takes and the `leave` that ends it are
+        # in one `try`: a response that never starts streaming never takes a lease.
+        await service.join(viewer, connection, mode)
+        renewed = time.monotonic()
+        try:
+            after = last_event_id if await service.resumable(viewer, last_event_id) else None
+            if after is None:
+                after = await service.latest(viewer)
+                snapshot = await service.snapshot(viewer, mode, participating=participating)
+                yield presence.snapshot_event(
+                    _snapshot_response(snapshot).model_dump(mode="json"), after=after
+                ).sse()
+            events = hub.follow(presence.inbox_key(viewer), after=after)
+            try:
+                async for event in events:
+                    if time.monotonic() - renewed >= presence.RENEW_EVERY.total_seconds():
+                        await service.renew(viewer, connection, mode)
+                        renewed = time.monotonic()
+                    if event is None:
+                        yield KEEP_ALIVE
+                        continue
+                    # A viewer whose plan has paused study groups sees only themselves (§16.5).
+                    if not participating and event.data.get("user_id") != str(viewer):
+                        continue
+                    yield event.sse()
+            finally:
+                await events.aclose()
+        finally:
+            await service.leave(viewer, connection)
+
+    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+
+
+@router.post(
+    "/presence/activity",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Report that the student is active",
+)
+async def presence_activity(request: Request, principal: PrincipalDep) -> Response:
+    """§16.6: the student did something in one of their sessions — typed, pointed, scrolled, came
+    back to the page. Keeps them online rather than away. A client sends it at most once per
+    `activity_interval_seconds` while the student is active, and never on a timer alone: activity
+    is what the student does, not what the page does."""
+    await _presence_service(runtime_of(request)).touch(principal.user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/me/presence", summary="Choose how your presence is shown")
+async def set_presence_mode(
+    request: Request, principal: PrincipalDep, body: PresenceModeRequest
+) -> OwnPresenceResponse:
+    """§16.6: `automatic` (online or away, from what the student's sessions do), `busy` (busy
+    while connected) or `invisible` (offline to everyone). Stored on the account, so it holds on
+    every device and after every sign-in; every session of the student's is told at once, and the
+    people they study with see the result. Idempotent."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        merged = await session.merge(principal.user)
+        merged.presence_mode = body.mode
+        await session.flush()
+    shown = await _presence_service(runtime).set_mode(principal.user_id, body.mode)
+    return OwnPresenceResponse(mode=body.mode, state=shown.state, version=shown.version)

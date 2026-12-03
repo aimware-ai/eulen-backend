@@ -61,12 +61,13 @@ def _unique_bytes() -> bytes:
 # ------------------------------------------------------------------- pure functions ---
 
 
-def test_the_four_prefixes_of_section_4_3_are_four_plus_section_25_4s() -> None:
-    """§4.3's four, and the fifth §25.4 asks for by name.
+def test_the_four_prefixes_of_section_4_3_are_four_plus_section_25_4s_and_16_6s() -> None:
+    """§4.3's four, the fifth §25.4 asks for by name, and §16.6's profile pictures.
 
     The fifth is not a convenience: §25.4 requires the platform-side account archive to
     land "in its own storage prefix", separate from the `exp/` namespace the product's own
-    download path enumerates, and only its *lifecycle* is shared.
+    download path enumerates, and only its *lifecycle* is shared. The sixth holds pictures
+    named by their row rather than their content, which no other prefix does for user data.
     """
     assert {prefix.name for prefix in StoragePrefix} == {
         "ATTACHMENT",
@@ -74,6 +75,7 @@ def test_the_four_prefixes_of_section_4_3_are_four_plus_section_25_4s() -> None:
         "EXPORT",
         "TEMPORARY",
         "ACCOUNT_EXPORT",
+        "PICTURE",
     }
 
 
@@ -94,6 +96,8 @@ def test_every_prefix_declares_its_retention() -> None:
     assert set(RETENTION) == set(StoragePrefix)
     assert RETENTION[StoragePrefix.ATTACHMENT] is None
     assert RETENTION[StoragePrefix.PAGE_IMAGE] is None
+    # Deleted by the code that ends a picture, never by a lifecycle rule (§16.6).
+    assert RETENTION[StoragePrefix.PICTURE] is None
 
     export = RETENTION[StoragePrefix.EXPORT]
     temporary = RETENTION[StoragePrefix.TEMPORARY]

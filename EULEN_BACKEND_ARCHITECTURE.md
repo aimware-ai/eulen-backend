@@ -280,18 +280,20 @@ Object classes, each in its own key prefix with its own lifecycle:
 | `page/` | Rendered page images from the book library and PDF uploads, for citation highlighting (§10.12) | Retained with the document |
 | `exp/` | Generated exports (DOCX/PDF/XLSX/PPTX/CSV/BibTeX/RIS) | Deleted 7 days after generation; regenerable on demand |
 | `tmp/` | Ingestion intermediates | Deleted 24 hours after write |
+| `pic/` | Profile pictures, re-encoded into fixed sizes and named by their row, never content-addressed (§16.6) | Deleted with their picture — replaced, removed, or its account deleted; no lifecycle rule |
 
 Attachments are **content-addressed**: two students uploading the same PDF share one object, and a forked conversation shares its parent's objects rather than copying them. This closes the unpriced fork-storage consequence the research flagged (`EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.10). **[ARCHITECTURE — §32.22]**
 
 ### 4.4 Redis
 
-One Redis instance, encrypted in transit (Railway's private network, or TLS), serving five roles under separate key prefixes:
+One Redis instance, encrypted in transit (Railway's private network, or TLS), serving six roles under separate key prefixes:
 
 1. **ARQ job queues** (§24), including per-tier priority classes.
 2. **Credit token buckets** — the atomic check-and-deduct path (§18.4), implemented as a Lua script so read-then-write is never non-atomic.
 3. **Inference admission control** — the priority queue and concurrency semaphore (§20).
 4. **Generation streams** — a Redis Stream per `generation_id` holding emitted chunks, so a dropped SSE connection can reattach (§7.5). TTL one hour after completion.
 5. **Application cache** — routing-classifier results, entitlement snapshots, capability-state caches. Every cached value carries an explicit TTL; nothing is cached without one.
+6. **Presence** — each student's session leases and last activity, what their presence was last shown as, a mirror of their chosen mode, the set of deadlines at which a presence can change by itself, and one stream of changes per viewer (§16.6). Every key expires; a flush shows everyone offline until their sessions next renew, and can hide a student but never reveal one who chose to be hidden. **[ARCHITECTURE — §16.6, 2026-12-03]**
 
 **Redis is never the system of record.** Bucket balances mirror to `credit_buckets` on every settle, so a Redis flush degrades to a re-read from Postgres rather than granting unlimited usage; generation chunks are also persisted to `messages` on completion. **[DERIVED — §18.5's requirement that per-user worst-case cost stay closed-form]**
 
@@ -317,7 +319,7 @@ Three different deletion semantics coexist, and conflating them is a defect:
 | Delete an **account** | Soft — hidden immediately from the student's own view and from Eulen's future responses; underlying data stays on the indefinite-retention posture | **[DECIDED — `EULEN_UX_BLUEPRINT.md` §9.9; `AIMWARE_CONCEPT.md` §4.17]** |
 | Remove a **Library item** | Soft — `deleted_at` on the item and its document takes it out of the Library listing, retrieval, turn scoping and what a new citation may name; the stored file, page renders, chunks, vectors, OCR checkpoint, bibliographic record and every citation stay. An identical re-upload restores the same rows and ids, re-ingests nothing and charges nothing (§16.1) | **[DECIDED — founder 2026-10-16, under §4.17]** |
 
-**What an account's deletion does remove, deliberately.** The soft delete keeps the account's record, but two kinds of row go in its own transaction, each by a decision rather than by drift: the account's reference-manager connections, whose stored vendor credentials must stop existing with the account (`reference_manager/connections.departure`), and its **announcement dismissals** (`announcement_dismissals`), hard-deleted by the founders' instruction that they are deleted when the account is deleted (D28, 2026-12-03). The dismissals are a record of which notices the student closed, nothing the retention posture exists to keep; they remain in the account export while the account exists (§25.4). This is the one exception the announcements add to the account row of the table above.
+**What an account's deletion does remove, deliberately.** The soft delete keeps the account's record, but two kinds of row go in its own transaction, each by a decision rather than by drift: the account's reference-manager connections, whose stored vendor credentials must stop existing with the account (`reference_manager/connections.departure`), and its **announcement dismissals** (`announcement_dismissals`), hard-deleted by the founders' instruction that they are deleted when the account is deleted (D28, 2026-12-03). The dismissals are a record of which notices the student closed, nothing the retention posture exists to keep; they remain in the account export while the account exists (§25.4). This is the one exception the announcements add to the account row of the table above. **Profile pictures** are the other (§16.6): an account's pictures — the rows in its own transaction, the stored objects after it commits — are deleted with it, because a deleted account is hidden from every response, so its photograph would never be shown again and keeping it would keep a likeness of a person who asked to leave. They too remain in the account export while the account exists. Its presence ends at the same moment, and everyone who could see it is told it is offline.
 
 A **system-initiated** memory supersession sets `status='superseded'` rather than deleting (`EULEN_MEMORY_ARCHITECTURE.md` §2.3). That is not an exception to the hard-delete rule — it is a different operation with a different actor.
 
@@ -1851,6 +1853,45 @@ A shared thread is an **ordinary thread with more than one participant** — `th
 
 Routes: `GET /v1/study-groups` (the caller's groups, their role, the steering setting, and — for the owner — open reports), `GET /v1/study-groups/{id}/invites` and `DELETE /v1/study-groups/{id}/invites/{invite_id}` (the owner's open invites, never their tokens, and revoking one), `PATCH /v1/study-groups/{id}` (the owner's `members_may_steer_others`, §7.9), `DELETE /v1/study-groups/{id}`, `GET /v1/study-groups/{id}/threads` (cursor-paginated), `PUT`/`DELETE /v1/study-groups/{id}/threads/{thread_id}`, `POST`/`GET /v1/study-groups/{id}/reports`, `POST /v1/study-groups/{id}/reports/{report_id}/dismiss`, and `DELETE /v1/study-groups/{id}/members/{user_id}` for both removal and leaving. The thread and message routes of §26.2 serve every participant, not only a thread's creator.
 
+
+### 16.6 The people in a study group: pictures and presence
+
+A study group is people, and people are recognised by face and by whether they are around. Each member is shown with a picture — their own, else their identity provider's, else the initials of their name — and with a presence: online, away, busy or offline. **[ARCHITECTURE — founder instruction of 2026-12-03 to build pictures and backend-managed presence; the decisions below were taken under it and are recorded for the founders' review]**
+
+**Who sees what.** A student's picture and presence are shown to the people who share at least one live study group with them, and to themselves — the same people who see their name in a member list (§16.5) — and to nobody else: not institution administrators, not former members, not anyone with a picture's id. A viewer whose plan has paused study groups sees only themselves, under §16.5's live gate. A deleted account shares nothing with anyone (§4.6). Every other response names a person by id only, and a client shows that person by the member list, as it already does for their name.
+
+| Question | Answer | Rationale |
+|---|---|---|
+| Which picture is shown | The student's upload; else the picture their identity provider supplied; else none, and the client draws initials from `display_name` | The founders' instruction: the provider's picture by default, initials otherwise |
+| What an upload may be | JPEG, PNG or WebP, decided by its bytes; at most `picture_max_bytes` (10 MB) and 50 megapixels; at least 64 px on its shorter side. Never SVG, GIF, HEIC or anything else. Limits published by `GET /v1/capabilities/pictures` | A picture is untrusted input, and these three are the raster formats every supported browser can produce from a photograph; the decoder for each is mature and bounded |
+| What is stored | Only pixels Eulen wrote: decoded, oriented, converted to sRGB, center-cropped, and re-encoded as WebP at 96, 192 and 384 px. The original — its EXIF (camera, time, GPS), XMP, comments, any trailing payload — is never stored or served | Stripping by re-encoding is the only way to be sure nothing of the original survives; a polyglot has nothing left to say once only its pixels are kept. The three sizes cover every avatar the client draws at 1×–3× |
+| Where | Object storage under `pic/<picture id>/<size>` (§4.3), named by a `profile_pictures` row: at most one per account and source (upload, provider). A replacement is a new row and a new id; the old objects are deleted once it has committed | An id names the same pixels forever, so a client may cache them indefinitely and never needs to ask whether a picture changed |
+| How it is served | `GET /v1/pictures/{id}?size=…`, with the bearer token, as `image/webp`, `Cache-Control: private, max-age=31536000, immutable`; anyone it is not for gets `not_found`, exactly as an id naming nothing. The client turns the bytes into a `blob:` URL | The client's content policy admits images only from itself, `data:` and `blob:` (`eulen-frontend` `FRONTEND_TECH_STACK.md` §8.2); a presigned bucket URL would need the policy widened and would make a picture reachable by URL without the authorization check |
+| The provider's picture | Read from the verified token's `user_metadata` (`avatar_url`, then `picture`), `https` only. Fetched by a worker job when an account first presents an address — at its first request, and after a sign-in that brings a new one — never on the request itself. **Never handed to a client**. Fetched only from `provider_picture_hosts` (Google's, Facebook's and X's image hosts), through §21.4's SSRF guard with the resolved address pinned, every redirect re-admitted and re-pinned (at most three), no proxy, 5 MB, one time limit; then re-encoded exactly as an upload. A failure that may pass is retried; one that cannot is given up and logged | Hotlinking would tell a third party who looks at whom, and break the content policy. The address is a URL somebody else chose |
+| Removal | `DELETE /v1/me/picture` removes the picture shown: the upload, after which the provider's shows; or the provider's, which is then never fetched again for this account (`provider_picture_removed_at`) | A student who removed the provider's picture chose initials; the next sign-in is not a reason to undo that |
+| The name initials come from | `users.display_name`, which at sign-up takes the name the identity provider gives (`full_name`, `name`) when there is one; the student changes or clears it like any other profile field, and later sign-ins never overwrite it | Without a name there are no initials, only a person icon; the provider's name is what the student already uses |
+| Limits | Uploads: `picture_upload_rate_limit_per_hour` (30) per account, each decoded on a worker thread | Re-encoding is CPU work a script could otherwise repeat as fast as the per-minute limit allows |
+
+**Presence is computed by the server** (`agent.presence`). A *session* is a client holding `GET /v1/presence/stream` open; while it does it holds a 45-second lease it renews every 15 seconds. A session reports activity — the student typing, pointing, scrolling or returning to the page — with `POST /v1/presence/activity`, at most once a minute. The student chooses a *mode* with `PUT /v1/me/presence`, stored on the account (`users.presence_mode`):
+
+| Live sessions | Mode | Last activity | Shown as |
+|---|---|---|---|
+| none | any | any | offline |
+| one or more | invisible | any | offline |
+| one or more | busy | any | busy |
+| one or more | automatic | within `presence_away_after_seconds` (10 minutes) | online |
+| one or more | automatic | longer ago | away |
+
+- **Busy only while connected**: "here, but not to be interrupted" is untrue of someone who is not here.
+- **Invisible** is offered so that showing presence is the student's choice, not a condition of studying with others: presence reveals when someone is studying, which is personal. It is offline to everyone, and the student's own sessions are told their mode so their interface can say "you appear offline". **[Recorded for founder review: the mode exists and presence is on by default, shown only to group co-members.]**
+- **Several tabs and devices are several leases**; the student is offline when the last has gone. A closed session keeps the student present for a 20-second grace, so a reload, a dropped connection or a deploy reconnects without a flash of "offline"; a vanished one (a crashed browser, a closed laptop, a killed server) stops renewing and its lease runs out.
+- **One atomic step decides** (a Lua script on Redis's own clock): it applies the session's change, decides the state, records the next instant the state could change by itself, and compares with the state last shown. Only real changes are published, each with a **version** that only grows, so a client applying changes that raced across two servers keeps the newest. Time-driven changes are found by a sweep every API process runs every two seconds, each person claimed by exactly one process.
+- **Delivery**: a change is written to a Redis Stream per viewer — the person themselves and everyone who shares a live group with them — trimmed to about 500 entries and kept for an hour, and followed through §7.5's `StreamHub`. A client reconnects with `Last-Event-ID`: if the inbox still vouches for it, the client receives exactly what it missed; otherwise — trimmed, expired, flushed, malformed — the stream opens with a `presence_snapshot` of everyone the viewer may see, carrying the inbox position it is current as of. `GET /v1/presence` returns the same snapshot, and every member list carries each member's presence and version.
+- **Redis holds nothing durable here** (§4.4's sixth role). The mode's system of record is the column; Redis mirrors it for the step, and a missing mirror is read as invisible, never automatic. Leases, activity and the last shown state are facts about the last minute.
+- **Deletion**: the account's presence ends with it, and everyone who could see it is told it is offline (§4.6).
+
+**What is not built.** Group membership changing does not itself push presence: a new member's presence reaches the people already there with the member list they read, and every later change reaches them live. No picture-change event is pushed either; a client sees a new picture with its next member list. Neither is needed for correctness, since a picture id is immutable and every presence carries a version.
+
 ---
 
 ## 17. Dashboard, Streak, Recap & Notifications
@@ -2603,8 +2644,9 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 
 | Area | Routes |
 |---|---|
-| Session | `GET /v1/me`, `PATCH /v1/me/profile`, `PATCH /v1/me/preferences`, `DELETE /v1/me` (soft, §4.6) |
-| Capabilities | `GET /v1/capabilities` (entitlements, caps, limits), `GET /v1/capabilities/attachments` (§7.6) |
+| Session | `GET /v1/me`, `PATCH /v1/me/profile`, `PATCH /v1/me/preferences`, `DELETE /v1/me` (soft, §4.6); `PUT /v1/me/picture` (the body is the picture), `DELETE /v1/me/picture`, `PUT /v1/me/presence` (§16.6) |
+| Capabilities | `GET /v1/capabilities` (entitlements, caps, limits), `GET /v1/capabilities/attachments` (§7.6), `GET /v1/capabilities/pictures` (§16.6) |
+| People | `GET /v1/pictures/{id}?size=96\|192\|384` (WebP, bearer-authenticated, to its owner and the people who share a live group with them), `GET /v1/presence` (snapshot), `GET /v1/presence/stream` (SSE, `Last-Event-ID`), `POST /v1/presence/activity` (§16.6) |
 | Threads | `GET/POST /v1/threads`, `GET/PATCH/DELETE /v1/threads/{id}` |
 | Messages | `POST /v1/threads/{id}/messages` (SSE), `POST /v1/messages/{id}/regenerate`, `PATCH /v1/messages/{id}` (edit → fork), `DELETE /v1/messages/{id}` (soft) — each submission `mode: queue` (default) or `steer` (§7.9) |
 | Turn queue | `GET/PATCH/DELETE /v1/turn-requests/{id}` (read, reword or withdraw a waiting submission), `GET /v1/threads/{id}/activity` (SSE: what runs and what waits, §7.9) |
@@ -2923,6 +2965,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 103 | In-app reduce-motion preference | Stored per account as `users.reduce_motion`, **off by default**, where off means "follow the device"; set through `PATCH /v1/me/preferences` and returned on `GET /v1/me` on every plan, with no tier gate; the client reduces motion when it is on or the device asks, and the server never acts on it | DECIDED founder 2026-11-21 (D10) / ARCHITECTURE §26.2 |
 | 105 | Notification email unsubscribe | Every notification email carries `List-Unsubscribe` (https) and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, per category, and a footer link; a signed, single-purpose, year-long token turns that category's email off; `GET` never unsubscribes; account emails carry neither | DECIDED lead under founder delegation 2026-12-03 / ARCHITECTURE §32.117 |
 | 104 | Announcement dismissals | A student's dismissal of an announcement is stored per account (`announcement_dismissals`, keyed by account and the announcement's stable id), so it holds on every device and in every session, indefinitely; the backend decides what is shown and what is dismissed, and the client stores nothing. Writes are idempotent; the records are in the account export and are deleted with the account. Operators publish and withdraw announcements, in both languages, on the administrative surface | DECIDED founder 2026-12-03 (D28) / ARCHITECTURE §26.2 |
+| 105 | Profile pictures and presence | A student's picture — their upload, else the picture their identity provider supplied, else initials from their name — and their presence (online, away, busy, offline) are shown to the people who share a live study group with them, and to nobody else. Pictures are decoded and re-encoded into fixed WebP sizes, served through the API with the bearer token, and deleted with the account; the provider's picture is fetched by the backend through the SSRF guard, never linked. Presence is computed from session leases, activity and a mode the student chooses (automatic, busy, invisible) and delivered by a resumable per-viewer stream | ARCHITECTURE 2026-12-03 under the founders' instruction; the invisible mode and the visibility rule are recorded for founder review / §16.6 |
 
 ---
 

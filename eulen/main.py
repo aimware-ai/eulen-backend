@@ -50,6 +50,7 @@ from fastapi import FastAPI
 
 from config import get_settings
 from config.base import AppSettings, Environment
+from eulen.accounts import pictures as account_pictures
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
@@ -57,10 +58,13 @@ from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
+from eulen.accounts.pictures import register_provider_picture_ingest
 from eulen.accounts.send_email_hook import STATE_ATTRIBUTE as ACCOUNT_EMAIL_STATE_ATTRIBUTE
 from eulen.accounts.send_email_hook import AccountEmailHook
 from eulen.accounts.service import compose_departures, register_departure
+from eulen.agent import pictures as provider_pictures
 from eulen.agent import study_groups
+from eulen.agent.presence import PresenceService
 from eulen.agent.queries import AgentQueries
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
 from eulen.agent.runtime import build_agent_runtime
@@ -172,7 +176,7 @@ def _build_lifespan(
             app.state,
             STATE_ATTRIBUTE,
             build_accounts_runtime(
-                settings, database, redis, http, metering, StripeCatalogue(gateway)
+                settings, database, redis, http, metering, StripeCatalogue(gateway), storage
             ),
         )
 
@@ -254,6 +258,13 @@ def _build_lifespan(
             unsubscribe=UnsubscribeLinks.from_settings(settings),
         )
 
+        # §16.6: who is online, away, busy or offline. Built before the departure below, which
+        # tells everyone who could see a deleted account that it is gone — and reads who that is
+        # before the study-group departure after it takes the account out of its groups.
+        presence = PresenceService(
+            database, redis, away_after=timedelta(seconds=settings.presence_away_after_seconds)
+        )
+
         # §4.6 and §16.5: deleting an account leaves its study groups, and `accounts`
         # cannot import the package that owns them, so the departure is registered here,
         # where both exist. Registered with the process's own database and the chat layer's
@@ -263,8 +274,13 @@ def _build_lifespan(
         # their reference-manager connections go in the same transaction, and the vendor is
         # asked to end the grant after it commits (`reference_manager/connections.departure`).
         # And the announcements it closed are forgotten with it (D28, `announcements.departure`).
+        #
+        # §16.6: a deleted account's pictures go with it — the rows in the deletion's transaction,
+        # the objects after it — and its presence ends, told to everyone who could see it.
         register_departure(
             compose_departures(
+                presence.departure(),
+                account_pictures.departure(storage),
                 study_groups.departure(database, chat.activity),
                 reference_connections.departure(
                     build_secret_box(settings),
@@ -296,6 +312,8 @@ def _build_lifespan(
                 queue_of=queue_of,
                 hub=chat.hub,
                 max_tries=MAX_TRIES,
+                presence=presence,
+                storage=storage,
             ),
         )
 
@@ -376,6 +394,14 @@ def _build_lifespan(
             settings,
         )
 
+        # §16.6: a provider's picture is fetched by the worker, through the block that holds the
+        # SSRF guard; the kernel, which notices a new picture address on a verified token, asks
+        # through the port it declares. Without a queue there is nothing to ask, and the address is
+        # offered again on the next request.
+        if queue is not None:
+            register_provider_picture_ingest(provider_pictures.enqueuer(queue, queue_of))
+        presence.start()
+
         app.state.database = database
         app.state.redis = redis
         app.state.storage = storage
@@ -387,8 +413,10 @@ def _build_lifespan(
             # append to a stream over a client that is going away.
             register_streams(None)
             register_departure(None)
+            register_provider_picture_ingest(None)
             register_agent_reads(None)
             register_attachment_references(None)
+            await presence.close()
             await chat.hub.close()
             await workspace.pictures.close()
             if queue is not None:
@@ -430,6 +458,7 @@ def build_accounts_runtime(
     http: httpx2.AsyncClient,
     metering: CreditService,
     plans: StripeCatalogue | None = None,
+    storage: ObjectStorage | None = None,
 ) -> AccountsRuntime:
     """Assemble §5.3's authorization boundary from the settings surface.
 
@@ -462,6 +491,7 @@ def build_accounts_runtime(
         credits=metering,
         settings=settings,
         plans=plans,
+        storage=storage,
     )
 
 
