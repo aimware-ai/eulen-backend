@@ -153,6 +153,7 @@ async def test_the_page_is_in_the_students_saved_language(
     )
 
     assert '<html lang="ar" dir="rtl">' in page.text
+    assert page.headers["content-language"] == "ar"
     assert "<h1>إيقاف رسائل الملخّص الأسبوعي؟</h1>" in page.text
     assert "إيقاف الرسائل</button>" in page.text
 

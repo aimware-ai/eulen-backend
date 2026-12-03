@@ -397,8 +397,8 @@ def _unsubscribe_page(
     category: NotificationCategory | None = None,
 ) -> HTMLResponse:
     """The page, under its own content policy, never cached: its address carries a token, and
-    its answer is about one student."""
-    return HTMLResponse(
+    its answer is about one student. Its language is named, as every resolved text's is."""
+    response = HTMLResponse(
         notifier_service.unsubscribe_page(
             page,
             language,
@@ -412,6 +412,8 @@ def _unsubscribe_page(
             "Cache-Control": "no-store",
         },
     )
+    content_language.mark(response.headers, [language])
+    return response
 
 
 async def _unsubscribe_request(
