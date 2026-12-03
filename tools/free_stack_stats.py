@@ -34,10 +34,11 @@ Nothing here reads a clock or the environment.
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -127,15 +128,53 @@ def paired_bootstrap_many(
     n = lengths.pop()
     if n == 0:
         raise ValueError("a paired comparison needs at least one pair")
-    rng = random.Random(seed)
     names = list(columns)
     means: dict[str, list[float]] = {name: [] for name in names}
-    for _ in range(resamples):
-        drawn = [rng.randrange(n) for _ in range(n)]
+    for drawn in _resamples(seed, n, resamples):
         for name in names:
             values = columns[name]
             means[name].append(statistics.fmean([values[i] for i in drawn]))
     return {name: _summarise(columns[name], sorted(means[name])) for name in names}
+
+
+@functools.lru_cache(maxsize=16)
+def _resamples(seed: int, n: int, resamples: int) -> tuple[tuple[int, ...], ...]:
+    """The indices every resample of `n` values draws, for `seed`: drawn once, reused.
+
+    Every bootstrap here starts a fresh `random.Random(seed)` and draws `n` indices per resample,
+    so two bootstraps over the same number of queries draw exactly the same indices — a decision
+    runs sixty-six of them over a handful of sizes (`decide.build`), and drew 66 million numbers to
+    say the same thing again and again. Cached by `(seed, n, resamples)`, which is everything the
+    draws depend on; a tuple, so no caller can change what the next one is given.
+    """
+    draw = _draws(random.Random(seed), n)
+    return tuple(tuple(draw() for _ in range(n)) for _ in range(resamples))
+
+
+def _draws(rng: random.Random, n: int) -> Callable[[], int]:
+    """`rng.randrange(n)`, drawing exactly the numbers it draws, in the same order, faster.
+
+    `randrange(n)` for a positive `n` is `_randbelow(n)`, which takes `n.bit_length()` random bits
+    and rejects a value of `n` or more (CPython's `random.py`, `_randbelow_with_getrandbits`). Here
+    that loop is written once with the bit length and the bound method hoisted, so a resample of
+    thousands of queries pays for the draws and not for `randrange`'s argument checks each time —
+    which were most of `paired_bootstrap_many`'s cost (measured: 66 million calls, about 110 s of a
+    300 s `decide.build`, before `_resamples` drew each size once). The stream is the same, so
+    every committed interval is reproduced;
+    `test_a_draw_is_randrange_s_draw` holds that against `randrange` itself.
+    """
+    if n <= 0:
+        raise ValueError("a draw needs at least one value to draw from")
+    getrandbits = rng.getrandbits
+    bits = n.bit_length()
+
+    def draw() -> int:
+        value = getrandbits(bits)
+        while value >= n:
+            value = getrandbits(bits)
+        return value
+
+    return draw
 
 
 def paired_bootstrap(
@@ -194,10 +233,9 @@ def mean_interval(
     """A mean with its percentile bootstrap interval: `(mean, low, high)`."""
     if not values:
         raise ValueError("an interval needs at least one value")
-    rng = random.Random(seed)
-    n = len(values)
     means = sorted(
-        statistics.fmean([values[rng.randrange(n)] for _ in range(n)]) for _ in range(resamples)
+        statistics.fmean([values[i] for i in drawn])
+        for drawn in _resamples(seed, len(values), resamples)
     )
     return (
         statistics.fmean(values),
