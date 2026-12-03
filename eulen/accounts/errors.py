@@ -59,6 +59,7 @@ from eulen.accounts.copy import (
     NOT_GROUP_OWNER,
     OVERAGE_UNAVAILABLE,
     PICTURE_REJECTED,
+    PICTURE_SUSPENDED,
     PICTURE_TOO_LARGE,
     PICTURE_TOO_SMALL,
     PICTURES_UNAVAILABLE,
@@ -328,6 +329,10 @@ class ErrorCode(StrEnum):
 
     PICTURES_UNAVAILABLE = "pictures_unavailable"
     """§16.6: picture storage is not reachable or not configured. Retryable; nothing changed."""
+
+    PICTURE_SUSPENDED = "picture_suspended"
+    """§16.6: an operator has suspended this account's ability to set a picture. Not retryable;
+    nothing changed."""
 
     MEMORY_FULL = "memory_full"
     """A fact the student wrote, refused at the per-user memory ceiling (§11.5, §32.77).
@@ -950,6 +955,17 @@ def picture_too_small(min_side: int) -> ApiError:
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         copy=PICTURE_TOO_SMALL,
         details={"min_side": min_side},
+    )
+
+
+def picture_suspended() -> ApiError:
+    """§16.6: the account may not set a picture while an operator's suspension stands. `403`:
+    the request was understood and is refused for this account, and trying again changes
+    nothing."""
+    return ApiError(
+        ErrorCode.PICTURE_SUSPENDED,
+        status.HTTP_403_FORBIDDEN,
+        copy=PICTURE_SUSPENDED,
     )
 
 

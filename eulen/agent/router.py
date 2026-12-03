@@ -1319,8 +1319,14 @@ async def picture(
 
     Fetched with the bearer token like every other read, so it reaches a page as a `blob:` the
     client made — the client's content policy admits no other image source. Anyone the picture is
-    not for is answered `not_found`, exactly as for an id that names nothing. The id names these
-    pixels for good, so the answer may be kept for a year; `private`, because it is one person's.
+    not for is answered `not_found`, exactly as for an id that names nothing.
+
+    **Kept, but asked about every time** (`private, no-cache` with an `ETag`): the id names these
+    pixels for good, so a copy is never stale, but a picture can stop being this viewer's to see —
+    removed by its owner or an operator, or the viewer no longer sharing a group — and a copy
+    served without asking would go on showing it. A revalidation costs the authorization check
+    and answers `304` with no body; once the picture is gone, or not this viewer's, it is
+    `not_found` like any other request.
     """
     if size not in account_pictures.PICTURE_SIZES:
         raise errors.not_found()
@@ -1334,6 +1340,10 @@ async def picture(
             session, viewer=principal.user_id, owner=owner, participating=participating
         ):
             raise errors.not_found()
+    tag = f'"{picture_id}-{size}"'
+    cache_headers = {"Cache-Control": "private, no-cache", "ETag": tag}
+    if tag in _entity_tags(request.headers.get("If-None-Match")):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
     try:
         data = await account_pictures.read(runtime.storage, picture_id, size)
     except account_pictures.PictureStorageError as error:
@@ -1342,8 +1352,16 @@ async def picture(
     return Response(
         content=data,
         media_type=account_pictures.MEDIA_TYPE,
-        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        headers=cache_headers,
     )
+
+
+def _entity_tags(header: str | None) -> set[str]:
+    """The tags an `If-None-Match` names (RFC 9110 §13.1.2), weak ones compared as strong: a
+    picture's tag names its exact bytes, so either form means the client holds them."""
+    if header is None:
+        return set()
+    return {tag.strip().removeprefix("W/") for tag in header.split(",") if tag.strip()}
 
 
 async def _member_ids(session: AsyncSession, group_id: uuid.UUID) -> list[uuid.UUID]:

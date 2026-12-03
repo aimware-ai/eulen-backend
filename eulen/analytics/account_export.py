@@ -96,7 +96,7 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import ProfilePicture, User, UserIdentity
+from eulen.accounts.models import PictureModeration, ProfilePicture, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -485,6 +485,12 @@ def extracts(
         (
             "profile_pictures",
             select(ProfilePicture).where(ProfilePicture.user_id == subject_user_id),
+        ),
+        # §16.6: what operators did to those pictures, and on what evidence — the account's own
+        # record, as `users.picture_suspended_at` is its current suspension.
+        (
+            "picture_moderations",
+            select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
         ),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
         (

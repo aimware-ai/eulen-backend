@@ -592,6 +592,30 @@ class PresenceService:
         except Exception:
             logger.warning("Presence viewers could not be told to refresh", exc_info=True)
 
+    async def picture_changed(self, user_id: uuid.UUID, picture: uuid.UUID | None) -> None:
+        """Tell `user_id` and everyone who may see them that the picture they show is now
+        `picture` (null: initials), so no open stream goes on showing the one before it
+        (`EventKind.PICTURE`).
+
+        Best effort, logged: a viewer who misses it no longer receives the old picture's bytes
+        anyway — the picture route answers `not_found` once it is gone, and a client asks it
+        again before showing what it kept (`Cache-Control: no-cache`)."""
+        event = Event(
+            kind=EventKind.PICTURE,
+            data={
+                "user_id": str(user_id),
+                "picture": None if picture is None else {"id": str(picture)},
+            },
+        )
+        try:
+            async with self._database.session() as session:
+                audience = await study_groups.co_members(session, user_id)
+            await self._publish(
+                [(viewer, event) for viewer in sorted({user_id, *audience}, key=str)]
+            )
+        except Exception:
+            logger.warning("A picture change could not be told to its viewers", exc_info=True)
+
     async def note_participating(self, viewer: uuid.UUID, participating: bool) -> bool:
         """Record whether `viewer`'s plan includes study groups, and return whether that differs
         from what was last recorded — or nothing was. Where it differs from a recorded value, every

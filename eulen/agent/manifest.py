@@ -13,6 +13,7 @@ from typing import Final
 
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
+from eulen.agent.admin import router as admin_router
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.pictures import ingest_provider_picture
 from eulen.agent.recovery import ensure_agent_schedules, sweep_agent_runs
@@ -24,6 +25,8 @@ from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 MANIFEST: Final = BlockManifest(
     name="agent",
     routes=(router,),
+    # §16.6's picture moderation on the machine-only administrative surface.
+    internal_routes=(admin_router,),
     jobs=(
         QueuedJob(run_deep_research, JobQueue.LONG_RUNNING_AGENT),
         QueuedJob(run_council, JobQueue.LONG_RUNNING_AGENT),

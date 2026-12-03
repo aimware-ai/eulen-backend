@@ -90,6 +90,10 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions/{institution_id}/renew",
         "/internal/v1/admin/announcements",
         "/internal/v1/admin/announcements/{announcement_id}/withdraw",
+        "/internal/v1/admin/accounts/{user_id}/picture",
+        "/internal/v1/admin/accounts/{user_id}/picture/remove",
+        "/internal/v1/admin/accounts/{user_id}/picture/suspend",
+        "/internal/v1/admin/accounts/{user_id}/picture/restore",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
         "/internal/v1/exports/accounts/{export_id}",
@@ -117,8 +121,9 @@ verified before the body is parsed. With no signing secret configured it is refu
 (`503`) — absent means unavailable, never open (§32.44).
 
 The `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
-sales-assisted provisioning reaches this backend through, and the one operators publish and
-withdraw announcements through (D28, `eulen.retention.admin`). They take no bearer token
+sales-assisted provisioning reaches this backend through, the one operators publish and
+withdraw announcements through (D28, `eulen.retention.admin`), and the one they moderate
+profile pictures through (§16.6, `eulen.agent.admin`). They take no bearer token
 because their caller is an operator's tooling rather than a student, they sit outside
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).

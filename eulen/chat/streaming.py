@@ -277,6 +277,12 @@ class EventKind(StrEnum):
     event of a presence stream that is not resuming. It carries the inbox position it is current
     as of, so a client that reconnects with it receives only what came after."""
 
+    PICTURE = "picture"
+    """A person's picture is no longer the one a viewer holds (§16.6): `user_id`, and `picture`,
+    the one now shown (`{"id"}`) or null for initials. Sent on the presence stream of the person
+    and of everyone who shares a study group with them, when an operator removes it; a client drops
+    what it kept of the old one and reads the person again."""
+
     PRESENCE_REFRESH = "presence_refresh"
     """Internal to a viewer's presence inbox, never sent to a client (§16.6): who the viewer may
     see has changed, so each of their streams answers it with a fresh `presence_snapshot`, carrying

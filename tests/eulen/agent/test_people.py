@@ -181,7 +181,9 @@ async def test_an_upload_is_served_in_three_sizes_and_shown_on_the_account(
         )
         assert served.status_code == status.HTTP_200_OK
         assert served.headers["content-type"] == "image/webp"
-        assert served.headers["cache-control"] == "private, max-age=31536000, immutable"
+        # Kept, but asked about every time: a picture can stop being this viewer's to see.
+        assert served.headers["cache-control"] == "private, no-cache"
+        assert served.headers["etag"] == f'"{picture["id"]}-{size}"'
         assert served.headers["x-content-type-options"] == "nosniff"
         assert Image.open(io.BytesIO(served.content)).size == (size, size)
     odd = await api.get(

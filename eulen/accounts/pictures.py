@@ -54,6 +54,7 @@ import logging
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
@@ -63,7 +64,13 @@ from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 from sqlalchemy import Select, Text, delete, literal, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.models import PictureSource, ProfilePicture, User
+from eulen.accounts.models import (
+    PictureModeration,
+    PictureModerationAction,
+    PictureSource,
+    ProfilePicture,
+    User,
+)
 from eulen.accounts.service import AccountDeparture, Aftermath
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, named_key
@@ -357,6 +364,11 @@ class ProviderPictureSupersededError(RuntimeError):
     student removed the provider's picture. Nothing is stored."""
 
 
+class PictureSuspendedError(RuntimeError):
+    """An operator has suspended this account's ability to set a picture (`set_suspension`).
+    Nothing is stored."""
+
+
 class PictureOwnerGoneError(RuntimeError):
     """The account was deleted while its picture was on its way. Nothing is stored: the account's
     departure has already removed its pictures, and nothing would ever remove this one."""
@@ -420,7 +432,8 @@ async def store(
     provider picture, `provider_digest` is the address it was fetched from: if the account has
     since been offered another, or the student removed the provider's picture, nothing is stored
     and `ProviderPictureSupersededError` is raised. If the account was deleted meanwhile, nothing is
-    stored and `PictureOwnerGoneError` is raised.
+    stored and `PictureOwnerGoneError` is raised; if an operator has suspended its pictures,
+    `PictureSuspendedError`.
     """
     picture_id = uuid.uuid4()
     await _store_objects(storage, picture_id, renditions)
@@ -431,6 +444,10 @@ async def store(
             # Deletion takes this same lock, so after it the departure has run or will see this row.
             if user.deleted_at is not None:
                 raise PictureOwnerGoneError
+            # A suspension takes this lock too: a picture already on its way when it lands is
+            # refused here, not stored after it.
+            if user.picture_suspended_at is not None:
+                raise PictureSuspendedError
             if source is PictureSource.PROVIDER and (
                 user.provider_picture_removed_at is not None
                 or user.provider_picture_digest != provider_digest
@@ -527,7 +544,11 @@ async def offer_provider_picture(database: Database, user: User, address: str) -
     reason for a student's request to wait.
     """
     digest = provider_address_digest(address)
-    if user.provider_picture_removed_at is not None or user.provider_picture_digest == digest:
+    if (
+        user.provider_picture_removed_at is not None
+        or user.picture_suspended_at is not None
+        or user.provider_picture_digest == digest
+    ):
         return user
     if _ingest is None:
         return user
@@ -538,6 +559,7 @@ async def offer_provider_picture(database: Database, user: User, address: str) -
                 User.id == user.id,
                 User.deleted_at.is_(None),
                 User.provider_picture_removed_at.is_(None),
+                User.picture_suspended_at.is_(None),
                 User.provider_picture_digest.is_distinct_from(digest),
             )
             .values(provider_picture_digest=digest)
@@ -562,6 +584,173 @@ async def offer_provider_picture(database: Database, user: User, address: str) -
     return user
 
 
+# ----------------------------------------------------------------------- moderation ---
+
+
+class PictureAccountNotFoundError(LookupError):
+    """No live account has this id: none was ever created, or it was deleted."""
+
+
+@dataclass(frozen=True, slots=True)
+class Moderated:
+    """What an operator's act did. `changed` is false for an act that found nothing to do, which
+    records nothing (the first act's record stands)."""
+
+    changed: bool
+    removed: tuple[uuid.UUID, ...]
+    """The ids of the pictures removed, each now answered `not_found`."""
+
+    suspended_at: datetime | None
+    """The account's suspension as it now stands."""
+
+
+async def _live_locked_user(session: AsyncSession, user_id: uuid.UUID) -> User:
+    found = await session.execute(
+        select(User).where(User.id == user_id, User.deleted_at.is_(None)).with_for_update()
+    )
+    user = found.scalar_one_or_none()
+    if user is None:
+        raise PictureAccountNotFoundError(str(user_id))
+    return user
+
+
+def _record(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    action: PictureModerationAction,
+    operator: str,
+    evidence: str,
+) -> None:
+    session.add(
+        PictureModeration(
+            user_id=user_id, action=action, operator=operator.strip(), evidence=evidence.strip()
+        )
+    )
+
+
+def _attributed(operator: str, evidence: str) -> None:
+    if not operator.strip() or not evidence.strip():
+        raise ValueError("an operator act names the operator and the evidence they relied on")
+
+
+async def remove_by_operator(
+    database: Database,
+    storage: ObjectStorage,
+    *,
+    user_id: uuid.UUID,
+    operator: str,
+    evidence: str,
+) -> Moderated:
+    """Remove every picture an account holds — its upload and its provider's — so it shows
+    initials, and record who did it and why.
+
+    Under the account's row lock, like every picture write: an upload or a provider picture
+    landing at the same moment is applied before or after, never half. The provider's address is
+    kept, so that same picture is not fetched again at the next sign-in; a new address the provider
+    offers later is fetched unless the account is suspended (`set_suspension`). Removing from an
+    account with no picture changes and records nothing. Objects are deleted once the removal has
+    committed."""
+    _attributed(operator, evidence)
+    async with database.session() as session:
+        user = await _live_locked_user(session, user_id)
+        found = await session.execute(
+            delete(ProfilePicture)
+            .where(ProfilePicture.user_id == user_id)
+            .returning(ProfilePicture.id)
+        )
+        removed = tuple(found.scalars().all())
+        if removed:
+            _record(session, user_id, PictureModerationAction.REMOVED, operator, evidence)
+        suspended_at = user.picture_suspended_at
+    await _delete_objects(storage, list(removed))
+    if removed:
+        logger.info(
+            "An operator removed an account's pictures",
+            extra={
+                "user_id": str(user_id),
+                "operator": operator.strip(),
+                "picture_count": len(removed),
+            },
+        )
+    return Moderated(changed=bool(removed), removed=removed, suspended_at=suspended_at)
+
+
+async def set_suspension(
+    database: Database,
+    *,
+    user_id: uuid.UUID,
+    suspended: bool,
+    operator: str,
+    evidence: str,
+    at: datetime,
+) -> Moderated:
+    """Suspend, or restore, an account's ability to set a picture, and record who did it and why.
+
+    Suspending refuses uploads (`picture_suspended`) and stops the provider's picture from being
+    fetched or stored; it does not itself remove the picture shown, which `remove_by_operator`
+    does. Restoring lifts only the suspension. Repeating either changes and records nothing."""
+    _attributed(operator, evidence)
+    async with database.session() as session:
+        user = await _live_locked_user(session, user_id)
+        changed = (user.picture_suspended_at is None) == suspended
+        if changed:
+            user.picture_suspended_at = at if suspended else None
+            _record(
+                session,
+                user_id,
+                PictureModerationAction.SUSPENDED
+                if suspended
+                else PictureModerationAction.RESTORED,
+                operator,
+                evidence,
+            )
+        suspended_at = user.picture_suspended_at
+    if changed:
+        logger.info(
+            "An operator changed whether an account may set a picture",
+            extra={
+                "user_id": str(user_id),
+                "operator": operator.strip(),
+                "picture_suspended": suspended,
+            },
+        )
+    return Moderated(changed=changed, removed=(), suspended_at=suspended_at)
+
+
+@dataclass(frozen=True, slots=True)
+class ModerationState:
+    """An account's pictures as an operator reads them: what is held, whether it is suspended,
+    and every act on them, newest first."""
+
+    pictures: tuple[ProfilePicture, ...]
+    suspended_at: datetime | None
+    history: tuple[PictureModeration, ...]
+
+
+async def moderation_state(database: Database, user_id: uuid.UUID) -> ModerationState:
+    """What `ModerationState` describes, for a live account; `PictureAccountNotFoundError`
+    otherwise."""
+    async with database.session() as session:
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is not None:
+            raise PictureAccountNotFoundError(str(user_id))
+        held = await session.execute(
+            select(ProfilePicture).where(ProfilePicture.user_id == user_id)
+        )
+        acts = await session.execute(
+            select(PictureModeration)
+            .where(PictureModeration.user_id == user_id)
+            .order_by(PictureModeration.created_at.desc(), PictureModeration.id)
+        )
+        state = ModerationState(
+            pictures=tuple(held.scalars().all()),
+            suspended_at=user.picture_suspended_at,
+            history=tuple(acts.scalars().all()),
+        )
+        session.expunge_all()
+    return state
+
+
 # ----------------------------------------------------------------- account deletion ---
 
 
@@ -570,7 +759,8 @@ def departure(storage: ObjectStorage) -> AccountDeparture:
 
     A deleted account is hidden from every response, so its pictures would never be shown again;
     keeping them would keep a photograph of a person who asked to leave. The rows go in the
-    deletion's own transaction, and the objects after it commits.
+    deletion's own transaction, and the objects after it commits; so do the operators' record of
+    what they did to them (`picture_moderations`) and any suspension.
     """
 
     async def leave(session: AsyncSession, user_id: uuid.UUID, at: datetime) -> Aftermath:
@@ -581,6 +771,11 @@ def departure(storage: ObjectStorage) -> AccountDeparture:
             .returning(ProfilePicture.id)
         )
         gone = list(found.scalars().all())
+        # The operators' record and any suspension go with the pictures they were about.
+        await session.execute(delete(PictureModeration).where(PictureModeration.user_id == user_id))
+        await session.execute(
+            update(User).where(User.id == user_id).values(picture_suspended_at=None)
+        )
 
         async def aftermath() -> None:
             if storage.is_configured():

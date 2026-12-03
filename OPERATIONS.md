@@ -795,6 +795,34 @@ them. What an operator may need to know:
   client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
   `Presence sweep failed` warning means Redis is unreachable).
 
+### Removing a reported picture, and suspending an account's pictures
+
+A reported profile picture is taken down on the same signed administrative surface
+(`ADMIN_API_SECRET`). Every change names the operator and the evidence, and is recorded in
+`picture_moderations`:
+
+```
+GET  /internal/v1/admin/accounts/{user_id}/picture              # what it holds, its suspension, every act
+POST /internal/v1/admin/accounts/{user_id}/picture/remove       # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/picture/suspend      # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/picture/restore      # {"operator", "evidence"}
+```
+
+1. **Remove** takes away both the upload and the identity provider's picture and deletes their
+   objects under `pic/`. The account shows initials straight away: everyone who may see it is told
+   on their open stream, and the removed picture's address answers `not_found` from then on, to
+   copies a browser kept as well (it revalidates every time). The same provider picture is not
+   fetched again at the next sign-in.
+2. **Suspend** as well if the student should not simply upload another. Uploads are then refused
+   with "Changing your picture is turned off for this account" in their language, and no picture
+   is taken from their provider. A suspension removes nothing by itself, so remove first. The
+   student can still remove their own picture.
+3. **Restore** lifts the suspension and nothing else.
+
+Each act is idempotent: repeated, it answers `"changed": false` and records nothing, so if you
+cannot tell whether a request landed, send it again. An unknown or deleted account is `404`. The
+record and the suspension are in the student's account export, and are deleted with the account.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,

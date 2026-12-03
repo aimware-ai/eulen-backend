@@ -107,6 +107,20 @@ class PictureSource(StrEnum):
     """The picture their identity provider supplied at sign-in, fetched and re-encoded here."""
 
 
+class PictureModerationAction(StrEnum):
+    """What an operator did to an account's picture (§16.6's moderation)."""
+
+    REMOVED = "removed"
+    """Every picture the account held was removed; it shows initials."""
+
+    SUSPENDED = "suspended"
+    """The account may no longer set a picture: uploads are refused, the provider's is not
+    fetched."""
+
+    RESTORED = "restored"
+    """A suspension was lifted."""
+
+
 class ReferenceEntityMixin:
     """The shared shape of §4.2's normalised reference entities.
 
@@ -389,6 +403,14 @@ class User(Base):
     removed it chose initials, and the next sign-in is not a reason to undo that. Uploading a
     picture of their own is unaffected."""
 
+    picture_suspended_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an operator suspended this account's ability to set a picture, or null (§16.6).
+
+    While set, an upload is refused with `picture_suspended` and the identity provider's picture
+    is neither fetched nor stored; lifting it changes nothing else, so a student who had no
+    picture still has none until they choose one. Who suspended it, when and on what evidence is
+    in `picture_moderations`. Cleared when the account is deleted."""
+
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
     """§4.6's account soft delete.
 
@@ -467,3 +489,32 @@ class ProfilePicture(Base, UserScopedMixin):
     source: Mapped[PictureSource] = mapped_column(
         native_enum(PictureSource, "picture_source"), nullable=False
     )
+
+
+class PictureModeration(Base, UserScopedMixin):
+    """One operator's act on an account's picture (§16.6): a removal, a suspension, a restoration.
+
+    Written by the administrative surface only (`agent.admin`), with the operator who acted and
+    the evidence they relied on, as every operator change is. One record per change, never
+    updated; an act that changes nothing (a removal with no picture, a second suspension) records
+    nothing. In the account's export, and deleted with the account.
+    """
+
+    __tablename__ = "picture_moderations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_picture_moderations_user_id_users"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    action: Mapped[PictureModerationAction] = mapped_column(
+        native_enum(PictureModerationAction, "picture_moderation_action"), nullable=False
+    )
+
+    operator: Mapped[str] = mapped_column(Text(), nullable=False)
+    """Who acted, as the operator's tooling names them."""
+
+    evidence: Mapped[str] = mapped_column(Text(), nullable=False)
+    """What the operator relied on: the report, ticket or decision the act answers."""

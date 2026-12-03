@@ -118,6 +118,7 @@ async def _me(
         role=user.role if isinstance(user.role, Role) else None,
         display_name=user.display_name,
         picture=_own(picture),
+        picture_suspended=user.picture_suspended_at is not None,
         presence_mode=user.presence_mode,
         residence=user.residence,
         university=(
@@ -344,6 +345,10 @@ async def upload_picture(request: Request, principal: PrincipalDep) -> MyPicture
     same picture sent again leaves the same picture shown, under a new id.
     """
     runtime = runtime_of(request)
+    # Refused before the body is read or decoded; `store` refuses again under the account's lock,
+    # for a suspension that lands while this upload is being decoded.
+    if principal.user.picture_suspended_at is not None:
+        raise errors.picture_suspended()
     storage = runtime.storage
     if storage is None or not storage.is_configured():
         raise errors.pictures_unavailable()
@@ -373,6 +378,8 @@ async def upload_picture(request: Request, principal: PrincipalDep) -> MyPicture
         raise errors.pictures_unavailable() from error
     except pictures.PictureOwnerGoneError as error:
         raise errors.account_deleted() from error
+    except pictures.PictureSuspendedError as error:
+        raise errors.picture_suspended() from error
     return MyPictureResponse(picture=_own(picture))
 
 

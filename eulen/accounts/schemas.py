@@ -133,6 +133,11 @@ class MeResponse(BaseModel):
     """The picture the account shows (§16.6): the student's upload, else their identity
     provider's, else null — and the client draws initials from `display_name`."""
 
+    picture_suspended: bool
+    """Whether an operator has suspended this account's ability to set a picture (§16.6): while
+    true, `PUT /v1/me/picture` is refused with `picture_suspended`, so a client says so in place
+    of offering an upload that cannot succeed. Removing the picture is still allowed."""
+
     presence_mode: PresenceMode
     """How the student's presence is shown to the people they share a study group with (§16.6),
     as they last set it with `PUT /v1/me/presence`."""

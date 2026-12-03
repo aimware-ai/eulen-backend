@@ -250,6 +250,7 @@ class ProviderPictures:
                 user is None
                 or user.deleted_at is not None
                 or user.provider_picture_removed_at is not None
+                or user.picture_suspended_at is not None
                 or user.provider_picture_digest != digest
             ):
                 return None
@@ -279,7 +280,11 @@ class ProviderPictures:
                 extra={"picture_refusal": str(error)},
             )
             return None
-        except (pictures.ProviderPictureSupersededError, pictures.PictureOwnerGoneError):
+        except (
+            pictures.ProviderPictureSupersededError,
+            pictures.PictureOwnerGoneError,
+            pictures.PictureSuspendedError,
+        ):
             return None
         except pictures.PictureStorageError as error:
             raise PictureFetchFailedError("storage") from error

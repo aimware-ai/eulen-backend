@@ -37,6 +37,7 @@ from eulen.accounts.dependencies import (
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
+from eulen.agent.admin import require_signed_request as require_signed_picture_act
 from eulen.analytics.router import require_operator, require_track_a
 from eulen.billing.admin import require_signed_request
 from eulen.main import create_app
@@ -57,7 +58,13 @@ INTERNAL_PREFIX = "/internal/"
 """The machine-facing surface: operator tooling and Track A, never a student (§5.3, §23.4)."""
 
 INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
-    {require_signed_request, require_signed_announcement, require_track_a, require_operator}
+    {
+        require_signed_request,
+        require_signed_announcement,
+        require_signed_picture_act,
+        require_track_a,
+        require_operator,
+    }
 )
 """Every authenticator the internal surface uses, each over its own secret.
 

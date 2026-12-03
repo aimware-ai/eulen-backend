@@ -759,6 +759,17 @@ PICTURE_TOO_SMALL: Final = LocalisedText(
 """A profile picture shorter than the smallest side Eulen takes (§16.6); the side is in
 `details`."""
 
+PICTURE_SUSPENDED: Final = LocalisedText(
+    en=(
+        "Changing your picture is turned off for this account. "
+        "Reach out to support if that's not what you expected."
+    ),
+    ar="تغيير الصورة متوقف لهذا الحساب. تواصل مع الدعم إن لم يكن هذا ما توقعته.",
+)
+"""An operator has suspended this account's pictures (§16.6). Says plainly what is off and where
+to turn, as `ACCOUNT_RESTRICTED` does, without naming the report or the evidence behind it: those
+are the operator's, and the account's export carries the record."""
+
 PICTURES_UNAVAILABLE: Final = LocalisedText(
     en="I can't save pictures right now. Try again in a little while.",
     ar="لا أستطيع حفظ الصور الآن. حاول مرة أخرى بعد قليل.",
