@@ -14,6 +14,7 @@ Three properties, and each is the one that would be wrong if this were boilerpla
 
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.responses import PlainTextResponse
@@ -30,9 +31,10 @@ from eulen.security.headers import (
     SecurityHeadersMiddleware,
     cors_middleware,
 )
+from tests.conftest import REPOSITORY_ROOT
 
 
-def bare(*, origins: tuple[str, ...] = ()) -> TestClient:
+def bare(*, origins: tuple[str, ...] = (), origin_regex: str | None = None) -> TestClient:
     """A minimal application carrying only this module's middleware.
 
     Built rather than reusing the product application, so what is asserted is the
@@ -46,7 +48,7 @@ def bare(*, origins: tuple[str, ...] = ()) -> TestClient:
         return PlainTextResponse("ok")
 
     app.add_middleware(SecurityHeadersMiddleware, documentation_paths=DOCUMENTATION_PATHS)
-    cors_middleware(app, origins)
+    cors_middleware(app, origins, origin_regex=origin_regex)
     return TestClient(app)
 
 
@@ -250,3 +252,135 @@ def test_a_configured_deployment_registers_the_middleware() -> None:
         )
 
     assert response.headers["access-control-allow-origin"] == "https://eulen.ai"
+
+
+# ------------------------------------------------- pull-request preview origins ---
+
+STAGING_ORIGINS: tuple[str, ...] = ("https://eulen.ai", "https://staging.eulen.ai")
+"""Staging's `CORS_ALLOWED_ORIGINS`, as `OPERATIONS.md` §1 records it."""
+
+STAGING_ORIGIN_PATTERN = r"^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$"
+"""Staging's `CORS_ALLOWED_ORIGIN_REGEX`, as `OPERATIONS.md` §1 records it: the `web` service of
+the `eulen-frontend` repository's pull-request environments, which the platform names
+`<repository>-pr-<number>` and serves at `<service>-<environment>.up.railway.app`."""
+
+PREVIEW_ORIGIN = "https://web-eulen-frontend-pr-24.up.railway.app"
+
+LOOKALIKE_ORIGINS: tuple[str, ...] = (
+    # Somebody else's hostname on the same platform domain.
+    "https://evil-eulen.up.railway.app",
+    "https://web-eulen-frontend.up.railway.app",
+    # The platform domain as a prefix of a domain somebody else registers.
+    "https://web-eulen-frontend-pr-24.up.railway.app.evil.com",
+    "https://web-eulen-frontend-pr-24.up.railway.appevil.com",
+    # A subdomain above the preview's own hostname.
+    "https://x.web-eulen-frontend-pr-24.up.railway.app",
+    # An unescaped dot would admit any character here.
+    "https://web-eulen-frontend-pr-24Xup.railway.app",
+    "https://web-eulen-frontend-pr-24.upXrailway.app",
+    # Another service in the same preview, or another repository's previews.
+    "https://api-eulen-frontend-pr-24.up.railway.app",
+    "https://web-eulen-backend-pr-24.up.railway.app",
+    # Not a pull-request number.
+    "https://web-eulen-frontend-pr-0.up.railway.app",
+    "https://web-eulen-frontend-pr-024.up.railway.app",
+    "https://web-eulen-frontend-pr-12345.up.railway.app",
+    "https://web-eulen-frontend-pr-24-a1b2.up.railway.app",
+    "https://web-eulen-frontend-pr-.up.railway.app",
+    # The right host, but not the origin a browser sends for it.
+    "http://web-eulen-frontend-pr-24.up.railway.app",
+    "https://web-eulen-frontend-pr-24.up.railway.app:8443",
+    "https://web-eulen-frontend-pr-24.up.railway.app/",
+    "https://web-eulen-frontend-pr-24.up.railway.app\n",
+    "null",
+)
+
+
+def preflight(client: TestClient, origin: str) -> tuple[int, str | None]:
+    """The status and `Access-Control-Allow-Origin` a browser's preflight from `origin` gets."""
+    response = client.options(
+        "/thing",
+        headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+    )
+    return response.status_code, response.headers.get("access-control-allow-origin")
+
+
+def test_the_staging_pattern_admits_a_preview_and_nothing_that_merely_resembles_one() -> None:
+    """The pattern is exact even though CORS does not guard student data here (bearer tokens,
+    no credentials): a lookalike hostname is one somebody else can register."""
+    client = bare(origins=STAGING_ORIGINS, origin_regex=STAGING_ORIGIN_PATTERN)
+
+    for number in ("1", "24", "9999"):
+        origin = f"https://web-eulen-frontend-pr-{number}.up.railway.app"
+        assert preflight(client, origin) == (200, origin)
+    for origin in LOOKALIKE_ORIGINS:
+        assert preflight(client, origin) == (400, None), origin
+
+
+def test_the_staging_pattern_satisfies_the_settings_it_is_loaded_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read from the environment exactly as staging sets it: a raw string, not JSON."""
+    monkeypatch.setenv("CORS_ALLOWED_ORIGIN_REGEX", STAGING_ORIGIN_PATTERN)
+
+    settings = load_settings(Environment.LOCAL)
+
+    assert settings.cors_allowed_origin_regex == STAGING_ORIGIN_PATTERN
+
+
+def test_the_exact_origins_still_apply_beside_the_pattern() -> None:
+    """The pattern is added to the list, never in place of it."""
+    client = bare(origins=STAGING_ORIGINS, origin_regex=STAGING_ORIGIN_PATTERN)
+
+    for origin in STAGING_ORIGINS:
+        assert preflight(client, origin) == (200, origin)
+    simple = client.get("/thing", headers={"Origin": PREVIEW_ORIGIN})
+    assert simple.headers["access-control-allow-origin"] == PREVIEW_ORIGIN
+
+
+def test_production_admits_its_origin_and_no_preview() -> None:
+    """Production sets `CORS_ALLOWED_ORIGINS=["https://eulen.ai"]` and no pattern."""
+    client = bare(origins=("https://eulen.ai",))
+
+    assert preflight(client, "https://eulen.ai") == (200, "https://eulen.ai")
+    assert preflight(client, "https://staging.eulen.ai") == (400, None)
+    assert preflight(client, PREVIEW_ORIGIN) == (400, None)
+
+
+def test_a_pattern_alone_is_enough_to_register_the_middleware() -> None:
+    assert preflight(bare(origin_regex=STAGING_ORIGIN_PATTERN), PREVIEW_ORIGIN) == (
+        200,
+        PREVIEW_ORIGIN,
+    )
+
+
+def test_no_profile_sets_a_pattern_by_default() -> None:
+    """Production's pattern stays unset unless an environment sets one; only staging does."""
+    for environment in (Environment.LOCAL, Environment.TEST):
+        assert load_settings(environment).cors_allowed_origin_regex is None
+    assert AppSettings.model_fields["cors_allowed_origin_regex"].default is None
+
+
+def test_a_configured_pattern_reaches_the_application() -> None:
+    """The wiring, end to end, through `create_app`."""
+    settings = load_settings(Environment.LOCAL).model_copy(
+        update={"cors_allowed_origin_regex": STAGING_ORIGIN_PATTERN}
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.options(
+            "/health",
+            headers={"Origin": PREVIEW_ORIGIN, "Access-Control-Request-Method": "GET"},
+        )
+
+    assert response.headers["access-control-allow-origin"] == PREVIEW_ORIGIN
+
+
+def test_the_runbook_records_the_values_these_tests_prove() -> None:
+    """An operator copies these from `OPERATIONS.md`, so the runbook carries exactly the values
+    tested here, and production is recorded with no pattern."""
+    runbook = (REPOSITORY_ROOT / "OPERATIONS.md").read_text(encoding="utf-8")
+
+    assert f"`{STAGING_ORIGIN_PATTERN}`" in runbook
+    assert '`["https://eulen.ai", "https://staging.eulen.ai"]`' in runbook
+    assert '`["https://eulen.ai"]`' in runbook

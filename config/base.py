@@ -162,6 +162,15 @@ def _is_origin(value: str) -> bool:
     )
 
 
+_UNRELATED_ORIGINS: Final[tuple[str, ...]] = (
+    "null",
+    "http://example.com",
+    "https://example.com",
+    "https://example.com.example.net",
+)
+"""Origins no `cors_allowed_origin_regex` may match. See `_cors_origin_pattern_is_narrow`."""
+
+
 _DEFAULT_TRUSTED_PROXY_NETWORKS: tuple[IPvAnyNetwork, ...] = (
     ip_network("127.0.0.0/8"),
     ip_network("::1/128"),
@@ -2350,6 +2359,22 @@ class AppSettings(BaseSettings):
     """Client origins permitted by CORS. Explicitly configured, never left permissive
     (§21.7). Supplied as a JSON array, e.g. `["https://eulen.ai"]`."""
 
+    cors_allowed_origin_regex: str | None = None
+    """A pattern for client origins that cannot be listed ahead of time: the hostnames the
+    platform generates for a pull request's preview of the web client (§21.7).
+
+    **Unset everywhere except the staging environment.** Production lists its origins in
+    `cors_allowed_origins` and sets no pattern; staging and production both run the
+    `production` profile, so this is an environment's value, not a profile's rule, and
+    `OPERATIONS.md` §1 records what each environment sets. Unset means unset: a blank value is
+    refused like any other (§32.66).
+
+    Matched against the whole `Origin` header (Starlette's `allow_origin_regex` uses
+    `fullmatch`), alongside the exact list rather than instead of it. Written exact anyway:
+    escaped dots, a fixed suffix, and a character class rather than `.*` where the hostname
+    varies, so that no domain somebody else registers can satisfy it. A pattern that does
+    not compile, or that matches an unrelated origin, stops the boot."""
+
     trusted_proxy_networks: tuple[IPvAnyNetwork, ...] = _DEFAULT_TRUSTED_PROXY_NETWORKS
     """Networks whose `X-Forwarded-For` entries this service believes (§21.7, §6.4).
 
@@ -2373,6 +2398,33 @@ class AppSettings(BaseSettings):
     request's own peer address is the client, and the header is ignored entirely.
 
     Supplied as a JSON array, e.g. `["10.0.0.0/8", "2001:db8::/32"]`."""
+
+    @model_validator(mode="after")
+    def _cors_origin_pattern_is_narrow(self) -> AppSettings:
+        """Refuse an origin pattern that cannot compile or that admits an unrelated origin.
+
+        A pattern that does not compile would otherwise fail when the middleware is built,
+        after the settings were accepted; naming the variable here is the clearer failure.
+        The unrelated origins are the shapes a mistaken pattern lets through — `.*`,
+        `https://.*`, `https://[^/]+`, or one missing its fixed suffix — and the opaque
+        `null` origin a sandboxed page sends. They do not prove a pattern exact, which only
+        its own tests can; they refuse the permissive shape outright, as
+        `_trusted_proxies_do_not_trust_every_address` refuses `0.0.0.0/0`.
+        """
+        if self.cors_allowed_origin_regex is None:
+            return self
+        try:
+            pattern = re.compile(self.cors_allowed_origin_regex)
+        except re.error as exc:
+            raise ValueError(
+                f"CORS_ALLOWED_ORIGIN_REGEX is not a valid regular expression: {exc}"
+            ) from exc
+        if admitted := [origin for origin in _UNRELATED_ORIGINS if pattern.fullmatch(origin)]:
+            raise ValueError(
+                f"CORS_ALLOWED_ORIGIN_REGEX admits {', '.join(admitted)}; it must match only "
+                "the hostnames it was written for"
+            )
+        return self
 
     @model_validator(mode="after")
     def _trusted_proxies_do_not_trust_every_address(self) -> AppSettings:

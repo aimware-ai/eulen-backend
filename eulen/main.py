@@ -492,7 +492,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         SecurityHeadersMiddleware,
         documentation_paths=DOCUMENTATION_PATHS if documented else frozenset(),
     )
-    cors_middleware(app, resolved.cors_allowed_origins)
+    cors_middleware(
+        app,
+        resolved.cors_allowed_origins,
+        origin_regex=resolved.cors_allowed_origin_regex,
+    )
     app.add_exception_handler(ApiError, handle_api_error)
     # Every enabled block's routers, the kernel's first (`eulen/registry.py`): the published ones,
     # then the machine-only ones outside `/v1` and the schema, authenticated by signed request
