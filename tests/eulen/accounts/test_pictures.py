@@ -259,3 +259,26 @@ def test_the_provider_name_is_trimmed_and_bounded() -> None:
     assert provider_name({"full_name": "x" * 201}) is None
     assert provider_name({"full_name": "Lina\u0000Farah"}) is None
     assert provider_name(None) is None
+
+
+def test_a_lossless_picture_is_held_to_its_own_lower_pixel_limit() -> None:
+    """A PNG or WebP is decoded whole, so it may declare fewer pixels than a JPEG, which is decoded
+    at a reduced scale; the header alone decides, before anything is decoded."""
+    side = int(pictures.MAX_LOSSLESS_PICTURE_PIXELS**0.5) + 1
+
+    assert _rejection(_png_declaring(side, side)) is PictureRejection.TOO_LARGE
+    assert side * side < pictures.MAX_PICTURE_PIXELS
+
+
+def test_orientation_and_colour_survive_the_shrink_after_decoding() -> None:
+    """A picture large enough to be shrunk straight after decoding is still turned upright by its
+    EXIF orientation: the shrunk copy keeps what the later steps read."""
+    source = Image.new("RGB", (3200, 1600), (10, 10, 10))
+    source.paste((250, 250, 250), (0, 0, 1600, 1600))  # the left half is light
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90° clockwise to display.
+
+    upright = _opened(render(_encoded(source, "PNG", exif=exif.tobytes()))[96]).convert("L")
+
+    assert upright.getpixel((48, 4)) > 200  # type: ignore[operator]
+    assert upright.getpixel((48, 92)) < 60  # type: ignore[operator]

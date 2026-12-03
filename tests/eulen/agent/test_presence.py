@@ -32,13 +32,14 @@ import httpx2
 import pytest
 from fastapi import FastAPI, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import update
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
 from eulen.accounts.dependencies import AccountsRuntime, require_principal
-from eulen.accounts.models import PresenceMode
+from eulen.accounts.models import PresenceMode, User
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import presence
-from eulen.agent.presence import PresenceService, PresenceState, inbox_key
+from eulen.agent.presence import Change, PresenceService, PresenceState, Shown, inbox_key
 from eulen.agent.router import presence_stream
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE
 from eulen.agent.runtime import AgentRuntime
@@ -88,8 +89,19 @@ async def _inbox(app: FastAPI, viewer: uuid.UUID) -> list[dict[str, Any]]:
 
 async def _states(app: FastAPI, viewer: uuid.UUID, subject: uuid.UUID) -> list[str]:
     return [
-        event["state"] for event in await _inbox(app, viewer) if event["user_id"] == str(subject)
+        event["state"]
+        for event in await _inbox(app, viewer)
+        if event.get("user_id") == str(subject)
     ]
+
+
+async def _choose(
+    app: FastAPI, service: PresenceService, user_id: uuid.UUID, mode: PresenceMode
+) -> None:
+    """What `PUT /v1/me/presence` does: store the mode, then mirror what is stored."""
+    async with _agent(app).database.session() as session:
+        await session.execute(update(User).where(User.id == user_id).values(presence_mode=mode))
+    await service.set_mode(user_id)
 
 
 async def _settled(service: PresenceService, wait: timedelta) -> None:
@@ -138,12 +150,12 @@ async def test_active_is_online_then_away_and_activity_brings_it_back(
     joined = (await quick.shown([owner]))[owner]
     await quick.touch(owner)
     await _settled(quick, AWAY_AFTER)
-    await quick.renew(owner, "tab", PresenceMode.AUTOMATIC)
+    assert await quick.renew(owner, "tab")
     await quick.touch(owner)
 
     assert joined.state is PresenceState.AWAY  # connected, but no activity reported yet
     assert await _states(api_app, member, owner) == ["away", "online", "away", "online"]
-    versions = [event["version"] for event in await _inbox(api_app, member)]
+    versions = [event["version"] for event in await _inbox(api_app, member) if "version" in event]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
 
 
@@ -157,8 +169,8 @@ async def test_busy_shows_only_while_connected_and_invisible_never_shows(
     owner, member, _ = await _pair(api, identity, subscribe, "b-owner", "b-member")
 
     await quick.join(owner, "tab", PresenceMode.BUSY)
-    await quick.set_mode(owner, PresenceMode.INVISIBLE)
-    await quick.set_mode(owner, PresenceMode.BUSY)
+    await _choose(api_app, quick, owner, PresenceMode.INVISIBLE)
+    await _choose(api_app, quick, owner, PresenceMode.BUSY)
     await quick.leave(owner, "tab")
     await _settled(quick, GRACE)
 
@@ -177,7 +189,7 @@ async def test_an_invisible_student_connecting_and_leaving_shows_nothing(
     quick: PresenceService,
 ) -> None:
     owner, member, _ = await _pair(api, identity, subscribe, "i-owner", "i-member")
-    await quick.set_mode(owner, PresenceMode.INVISIBLE)
+    await _choose(api_app, quick, owner, PresenceMode.INVISIBLE)
     baseline = await _states(api_app, member, owner)
 
     await quick.join(owner, "tab", PresenceMode.INVISIBLE)
@@ -286,6 +298,119 @@ async def test_a_change_for_an_account_this_database_does_not_hold_is_put_back(
     assert await _inbox(api_app, unknown) == []
 
 
+# ----------------------------------------------------------------- the mode mirror ---
+
+
+async def test_a_session_that_read_its_mode_before_a_new_choice_never_reveals_it(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    quick: PresenceService,
+) -> None:
+    """A stream authenticated as `automatic` whose join lands after the student chose invisible
+    elsewhere does not overwrite the choice."""
+    owner, member, _ = await _pair(api, identity, subscribe, "j-owner", "j-member")
+    await _choose(api_app, quick, owner, PresenceMode.INVISIBLE)
+
+    await quick.join(owner, "late-tab", PresenceMode.AUTOMATIC)
+    await quick.touch(owner)
+
+    assert (await quick.shown([owner]))[owner].state is PresenceState.OFFLINE
+    assert "online" not in await _states(api_app, member, owner)
+
+
+async def test_a_lost_mirror_is_refilled_from_the_row_and_never_from_the_session(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    quick: PresenceService,
+) -> None:
+    owner, _, _ = await _pair(api, identity, subscribe, "r-owner", "r-member")
+    await quick.join(owner, "tab", PresenceMode.BUSY)
+    assert await quick.renew(owner, "tab")
+    await _redis(api_app).client.delete(namespaced_key(KeyRole.PRESENCE, "mode", str(owner)))
+
+    assert not await quick.renew(owner, "tab")
+    assert (await quick.shown([owner]))[owner].state is PresenceState.OFFLINE
+    await quick.fill_mode(owner, PresenceMode.BUSY)
+    assert (await quick.shown([owner]))[owner].state is PresenceState.BUSY
+    # A mirror that is there is never filled over.
+    await quick.fill_mode(owner, PresenceMode.INVISIBLE)
+    assert (await quick.shown([owner]))[owner].state is PresenceState.BUSY
+
+
+async def test_the_mirror_follows_what_was_committed_not_what_was_asked(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    quick: PresenceService,
+) -> None:
+    """Two choices committed in one order and mirrored in the other: whichever mirrors last reads
+    the row, so Redis ends where the database did."""
+    owner, _, _ = await _pair(api, identity, subscribe, "c-owner", "c-member")
+    await quick.join(owner, "tab", PresenceMode.AUTOMATIC)
+    async with _agent(api_app).database.session() as session:
+        await session.execute(
+            update(User).where(User.id == owner).values(presence_mode=PresenceMode.INVISIBLE)
+        )
+
+    mode, shown = await quick.set_mode(
+        owner
+    )  # the request that asked for automatic, mirroring last
+
+    assert mode is PresenceMode.INVISIBLE
+    assert shown.state is PresenceState.OFFLINE
+
+
+# ---------------------------------------------------------------- failing to publish ---
+
+
+async def test_a_change_that_could_not_be_published_is_published_by_the_sweep(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, member, _ = await _pair(api, identity, subscribe, "u-owner", "u-member")
+    # The deployment's own lease, so only the retry — not a lease running out — is due.
+    service = PresenceService(
+        _agent(api_app).database,
+        _redis(api_app),
+        away_after=AWAY_AFTER,
+        due_key=namespaced_key(KeyRole.PRESENCE, "test-due", uuid.uuid4().hex),
+    )
+    publish = service._publish
+
+    async def unreachable(*_: object) -> None:
+        raise ConnectionError("Redis did not answer the publish")
+
+    monkeypatch.setattr(service, "_publish", unreachable)
+    await service.join(owner, "tab", PresenceMode.BUSY)
+    assert await _states(api_app, member, owner) == []
+    monkeypatch.setattr(service, "_publish", publish)
+
+    await _settled(service, timedelta(milliseconds=presence.RETRY_UNPUBLISHED_MS + 100))
+
+    assert await _states(api_app, member, owner) == ["busy"]
+    await service.leave(owner, "tab")
+
+
+async def test_putting_back_a_failed_change_never_overwrites_a_newer_one(
+    api_app: FastAPI, quick: PresenceService
+) -> None:
+    person = uuid.uuid4()
+    shown_key = namespaced_key(KeyRole.PRESENCE, "shown", str(person))
+    await _redis(api_app).client.set(shown_key, "offline:20")
+
+    await quick._unpublished(Change(person, True, Shown(PresenceState.BUSY, 10)))
+
+    assert await _redis(api_app).client.get(shown_key) == "offline:20"
+
+
 # ------------------------------------------------------------------------ resuming ---
 
 
@@ -297,7 +422,7 @@ async def test_an_id_is_resumable_only_while_the_inbox_vouches_for_it(
 ) -> None:
     viewer = await signed_in_fresh(api, identity, "resumer")
     await quick.join(viewer, "tab", PresenceMode.BUSY)
-    await quick.set_mode(viewer, PresenceMode.AUTOMATIC)
+    await _choose(api_app, quick, viewer, PresenceMode.AUTOMATIC)
     entries = await _redis(api_app).client.xrange(inbox_key(viewer))
     first, last = str(entries[0][0]), str(entries[-1][0])
 
@@ -479,3 +604,94 @@ async def test_deleting_an_account_tells_the_people_who_could_see_it(
     assert await _redis(api_app).client.exists(inbox_key(member)) == 0
     accounts = getattr(api_app.state, ACCOUNTS_STATE)
     assert isinstance(accounts, AccountsRuntime)
+
+
+# ------------------------------------------------------------- who a viewer may see ---
+
+
+async def _next_snapshot(stream: Stream) -> tuple[str | None, set[str]]:
+    while True:
+        kind, event_id, data = await stream.next()
+        if kind == "presence_snapshot":
+            return event_id, {person["user_id"] for person in data["people"]}
+
+
+async def test_joining_and_leaving_a_group_refreshes_the_streams_of_everyone_in_it(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+) -> None:
+    owner = await signed_in_fresh(api, identity, "g-owner")
+    await subscribe(owner, Tier.MAX)
+    created = await api.post(
+        "/v1/study-groups", json={"name": "Chemistry"}, headers=bearer("g-owner")
+    )
+    group_id = str(created.json()["id"])
+    member = await signed_in_fresh(api, identity, "g-member")
+    await subscribe(member, Tier.PLUS)
+
+    async with Stream(api_app, "g-owner") as stream:
+        _, alone = await _next_snapshot(stream)
+        invite = await api.post(
+            f"/v1/study-groups/{group_id}/invites",
+            json={"role": "reader"},
+            headers=bearer("g-owner"),
+        )
+        joined = await api.post(
+            "/v1/study-groups/join",
+            json={"token": invite.json()["token"]},
+            headers=bearer("g-member"),
+        )
+        assert joined.status_code == status.HTTP_200_OK, joined.text
+        marker_id, together = await _next_snapshot(stream)
+        left = await api.delete(
+            f"/v1/study-groups/{group_id}/members/{member}", headers=bearer("g-member")
+        )
+        assert left.status_code == status.HTTP_204_NO_CONTENT, left.text
+        _, apart = await _next_snapshot(stream)
+
+    assert alone == {str(owner)}
+    assert together == {str(owner), str(member)}
+    assert apart == {str(owner)}
+    # The refreshed snapshot carries the marker's position: a reconnect resumes after it.
+    assert marker_id is not None
+
+
+async def test_a_plan_change_is_noted_once_and_refreshes_the_viewers_streams(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    quick: PresenceService,
+) -> None:
+    viewer = await signed_in_fresh(api, identity, "noted")
+
+    assert await quick.note_participating(viewer, True)  # nothing recorded yet
+    assert not await quick.note_participating(viewer, True)
+    assert await quick.note_participating(viewer, False)
+
+    entries = await _redis(api_app).client.xrange(inbox_key(viewer))
+    kinds = [json.loads(fields[FIELD])["kind"] for _, fields in entries]
+    assert kinds == ["presence_refresh"]
+
+
+async def test_an_open_stream_follows_its_viewers_plan(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream outlives the request that opened it: a plan that pauses study groups while it is
+    open is read again, and the viewer is shown only themselves from then on."""
+    monkeypatch.setattr(presence, "AUDIENCE_RECHECK", timedelta(0))
+    owner, member, _ = await _pair(api, identity, subscribe, "h-owner", "h-member")
+
+    async with Stream(api_app, "h-member") as stream:
+        _, before = await _next_snapshot(stream)
+        await subscribe(member, Tier.IDLE)
+        await api.put("/v1/me/presence", json={"mode": "busy"}, headers=bearer("h-owner"))
+        _, after = await _next_snapshot(stream)
+
+    assert before == {str(owner), str(member)}
+    assert after == {str(member)}

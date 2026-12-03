@@ -47,7 +47,10 @@ people who may see it (`study_groups.co_members`) — as one Redis Stream per vi
 whatever the number of their groups, and reconnects with the id of the last event they saw: if the
 inbox still holds everything after it, they receive what they missed; if not — trimmed, expired,
 flushed, or never seen — they receive a full **snapshot** first, then what follows. Either way they
-end up with the current state of everyone they may see, which is all presence is.
+end up with the current state of everyone they may see, which is all presence is. When who a
+viewer may see changes — a group gains or loses a member, their plan starts or stops including
+study groups — a `presence_refresh` marker in their inbox makes each of their streams send a fresh
+snapshot, and a stream resuming from before the marker replays it.
 
 **Redis is not the system of record for anything durable here.** The mode is a column
 (`User.presence_mode`) with a mirror in Redis for the script; a missing mirror is read as invisible,
@@ -71,6 +74,7 @@ from enum import StrEnum
 from typing import Any, Final
 
 from redis.commands.core import AsyncScript
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import PresenceMode, User
@@ -120,6 +124,10 @@ ACTIVITY_EVERY: Final = timedelta(seconds=60)
 client paces itself, and far below the away threshold so one missed report changes nothing."""
 
 
+AUDIENCE_RECHECK: Final = timedelta(seconds=60)
+"""How often an open stream reads again whether its viewer's plan includes study groups, and
+whether the account is still there. A plan changes rarely; a stream can stay open for days."""
+
 UNPUBLISHED: Final = "!"
 """Marks a last shown state that was decided but could not be published (`_unpublished`)."""
 
@@ -151,6 +159,9 @@ class Change:
     user_id: uuid.UUID
     changed: bool
     shown: Shown
+    mode_known: bool = True
+    """Whether the mode mirror was there when the step decided. `False` only after Redis lost it;
+    the person then reads as offline until a session refills it (`FILL`)."""
 
 
 def _key(*parts: str) -> str:
@@ -177,6 +188,10 @@ def _shown_key(user_id: uuid.UUID) -> str:
     return _key("shown", str(user_id))
 
 
+def _participating_key(viewer: uuid.UUID) -> str:
+    return _key("participating", str(viewer))
+
+
 def inbox_key(viewer: uuid.UUID) -> str:
     """The Redis Stream a viewer's presence changes are written to — what their stream follows."""
     return _key("inbox", str(viewer))
@@ -189,12 +204,20 @@ class Operation(StrEnum):
     """Nothing: decide from what is there (a passed deadline)."""
 
     JOIN = "join"
-    """A session connected: write the mode mirror, take a lease."""
+    """A session connected: take a lease, and fill the mode mirror if it is missing. Never
+    overwrite it: the mode the session read when it authenticated may already be older than one
+    chosen since, and only `MODE` (`set_mode`), which reads the stored mode under the account's
+    row lock, writes over the mirror."""
 
     RENEW = "renew"
-    """A connected session renews its lease, and the mode mirror's life with it. The mode it
-    carries is written only where the mirror is missing: it is what the session knew when it
-    connected, and a mode chosen since on another device is newer."""
+    """A connected session renews its lease, and the mode mirror's life with it. It never writes
+    the mode: where the mirror is missing (a flushed or evicted Redis) the step says so, and the
+    session fills it from the database (`FILL`) rather than from what it knew when it
+    connected."""
+
+    FILL = "fill"
+    """Fill a missing mode mirror with the mode just read from the database. A mirror that exists
+    is newer, or as new, and is left alone."""
 
     LEAVE = "leave"
     """A session closed: its lease shortens to the reconnect grace."""
@@ -221,11 +244,12 @@ local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 
 if op == 'join' then
   redis.call('ZADD', lease, now + lease_ms, connection)
-  redis.call('SET', mode, new_mode, 'PX', ttl_ms)
+  redis.call('SET', mode, new_mode, 'NX', 'PX', ttl_ms)
 elseif op == 'renew' then
   redis.call('ZADD', lease, now + lease_ms, connection)
-  redis.call('SET', mode, new_mode, 'NX', 'PX', ttl_ms)
   redis.call('PEXPIRE', mode, ttl_ms)
+elseif op == 'fill' then
+  redis.call('SET', mode, new_mode, 'NX', 'PX', ttl_ms)
 elseif op == 'leave' then
   if redis.call('ZSCORE', lease, connection) then
     redis.call('ZADD', lease, 'LT', now + grace_ms, connection)
@@ -243,6 +267,7 @@ redis.call('ZREMRANGEBYSCORE', lease, '-inf', now)
 redis.call('PEXPIRE', lease, ttl_ms)
 local last = redis.call('ZRANGE', lease, -1, -1, 'WITHSCORES')
 local current = redis.call('GET', mode)
+local mode_known = current and 1 or 0
 local seen = tonumber(redis.call('GET', active) or '0')
 
 local state = 'offline'
@@ -276,11 +301,11 @@ if record then
 end
 if previous_state == state then
   redis.call('PEXPIRE', shown, ttl_ms)
-  return {0, state, previous_version}
+  return {0, state, previous_version, mode_known}
 end
 local version = math.max(previous_version + 1, now)
 redis.call('SET', shown, state .. ':' .. version, 'PX', ttl_ms)
-return {1, state, version}
+return {1, state, version, mode_known}
 """
 """Every presence change, in one atomic step. See the module docstring.
 
@@ -288,6 +313,21 @@ Lua rather than a transaction because the decision reads what it is about to wri
 compares with is the state the same step records, so two steps racing on one person are applied one
 after the other, each seeing the other's result. Its clock is Redis's own (`TIME`), so leases and
 versions written by different API processes are measured on one clock."""
+
+_MARK_UNPUBLISHED: Final = """
+local shown, due = KEYS[1], KEYS[2]
+local decided, marked, ttl_ms, user, retry_ms = ARGV[1], ARGV[2], tonumber(ARGV[3]), ARGV[4],
+  tonumber(ARGV[5])
+if redis.call('GET', shown) == decided then
+  redis.call('SET', shown, marked, 'PX', ttl_ms)
+end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+redis.call('ZADD', due, now + retry_ms, user)
+return 1
+"""
+"""`_unpublished`, atomically: the record is marked only if it is still the change that failed to
+be published, so a slow failure never overwrites a newer, already published decision."""
 
 _EVENT_ID: Final = re.compile(r"\d{1,20}-\d{1,20}")
 
@@ -348,6 +388,7 @@ class PresenceService:
         self._grace = grace
         self._due = due_key
         self._script: AsyncScript | None = None
+        self._mark: AsyncScript | None = None
         self._sweeper: asyncio.Task[None] | None = None
 
     def _step(self) -> AsyncScript:
@@ -356,6 +397,11 @@ class PresenceService:
         if self._script is None:
             self._script = self._redis.client.register_script(_STEP)
         return self._script
+
+    def _mark_script(self) -> AsyncScript:
+        if self._mark is None:
+            self._mark = self._redis.client.register_script(_MARK_UNPUBLISHED)
+        return self._mark
 
     # ----------------------------------------------------------------- the step ---
 
@@ -367,7 +413,7 @@ class PresenceService:
         connection: str = "",
         mode: PresenceMode | None = None,
     ) -> Change:
-        changed, state, version = await self._step()(
+        changed, state, version, mode_known = await self._step()(
             keys=[
                 _lease_key(user_id),
                 _active_key(user_id),
@@ -390,6 +436,7 @@ class PresenceService:
             user_id=user_id,
             changed=bool(int(changed)),
             shown=Shown(PresenceState(str(state)), int(version)),
+            mode_known=bool(int(mode_known)),
         )
 
     async def _settle(
@@ -425,8 +472,21 @@ class PresenceService:
         others = (audience or set()) - {change.user_id} if change.changed else set()
         own = presence_event(change.user_id, change.shown, mode=mode)
         shared = presence_event(change.user_id, change.shown, mode=None)
+        try:
+            await self._publish([(change.user_id, own), *((viewer, shared) for viewer in others)])
+        except Exception:
+            # The step has already recorded the new state, so the next one would find nothing to
+            # publish: the change is put back, to be decided and published again shortly.
+            logger.warning(
+                "A presence change could not be published; it will be retried", exc_info=True
+            )
+            if change.changed:
+                await self._unpublished(change)
+
+    async def _publish(self, deliveries: Sequence[tuple[uuid.UUID, Event]]) -> None:
+        """Append each event to its viewer's inbox, in one round trip."""
         pipeline = self._redis.client.pipeline(transaction=False)
-        for viewer, event in [(change.user_id, own), *((viewer, shared) for viewer in others)]:
+        for viewer, event in deliveries:
             key = inbox_key(viewer)
             payload = json.dumps({"kind": event.kind.value, "data": dict(event.data)})
             pipeline.xadd(key, {FIELD: payload}, maxlen=INBOX_LENGTH, approximate=True)
@@ -438,29 +498,45 @@ class PresenceService:
 
         The record keeps its state and version behind a `!`, which no state equals, so the next
         step finds a change and publishes it with a version above this one; a reader meanwhile
-        sees the state it holds (`_parse_shown`)."""
-        await self._redis.client.set(
-            _shown_key(change.user_id),
-            f"{UNPUBLISHED}{change.shown.state.value}:{change.shown.version}",
-            px=int(STATE_TTL.total_seconds() * 1000),
-        )
-        clock = await self._redis.client.time()
-        retry_at = int(clock[0]) * 1000 + int(clock[1]) // 1000 + RETRY_UNPUBLISHED_MS
-        await self._redis.client.zadd(self._due, {str(change.user_id): retry_at})
+        sees the state it holds (`_parse_shown`). Only the record of this very decision is marked:
+        one a later step has replaced is newer, and is left as it is.
+
+        Best effort: if Redis cannot take even this, the person's next change, or their next
+        deadline, decides and publishes again."""
+        decided = f"{change.shown.state.value}:{change.shown.version}"
+        try:
+            await self._mark_script()(
+                keys=[_shown_key(change.user_id), self._due],
+                args=[
+                    decided,
+                    f"{UNPUBLISHED}{decided}",
+                    int(STATE_TTL.total_seconds() * 1000),
+                    str(change.user_id),
+                    RETRY_UNPUBLISHED_MS,
+                ],
+            )
+        except Exception:
+            logger.warning("A presence change could not be put back for retry", exc_info=True)
 
     # ------------------------------------------------------------ what sessions do ---
 
     async def join(self, user_id: uuid.UUID, connection: str, mode: PresenceMode) -> None:
-        """A session of `user_id` connected."""
+        """A session of `user_id` connected. `mode` is the stored mode as the request read it: it
+        fills the mirror only where the mirror is missing (`Operation.JOIN`)."""
         await self._settle(
             await self._run(user_id, Operation.JOIN, connection=connection, mode=mode)
         )
 
-    async def renew(self, user_id: uuid.UUID, connection: str, mode: PresenceMode) -> None:
-        """A connected session renews its lease (every `RENEW_EVERY`)."""
-        await self._settle(
-            await self._run(user_id, Operation.RENEW, connection=connection, mode=mode)
-        )
+    async def renew(self, user_id: uuid.UUID, connection: str) -> bool:
+        """A connected session renews its lease (every `RENEW_EVERY`). Returns whether the mode
+        mirror was there; where it was not, the caller reads the stored mode and `fill_mode`s it."""
+        change = await self._run(user_id, Operation.RENEW, connection=connection)
+        await self._settle(change)
+        return change.mode_known
+
+    async def fill_mode(self, user_id: uuid.UUID, mode: PresenceMode) -> None:
+        """Refill a missing mode mirror with `mode`, just read from the database."""
+        await self._settle(await self._run(user_id, Operation.FILL, mode=mode))
 
     async def leave(self, user_id: uuid.UUID, connection: str) -> None:
         """A session closed: the student stays present for `RECONNECT_GRACE`, then is not, unless
@@ -471,12 +547,66 @@ class PresenceService:
         """The student was active."""
         await self._settle(await self._run(user_id, Operation.TOUCH))
 
-    async def set_mode(self, user_id: uuid.UUID, mode: PresenceMode) -> Shown:
-        """The student chose `mode` (already stored on their row). Every session of theirs is told,
-        and everyone else sees the result if it changed what they see."""
-        change = await self._run(user_id, Operation.MODE, mode=mode)
+    async def set_mode(self, user_id: uuid.UUID) -> tuple[PresenceMode, Shown]:
+        """Mirror the mode stored on the student's row, which a request has just committed, and
+        return it with what it shows. Every session of theirs is told, and everyone else sees the
+        result if it changed what they see.
+
+        **The mirror is written under the account's row lock, from the row as committed**, never
+        from the mode a request asked for: two choices committed in one order and mirrored in the
+        other would otherwise leave Redis holding the older one — someone who chose to be hidden,
+        shown. Whichever request mirrors last reads the newest committed mode. A deleted account's
+        mirror stays invisible."""
+        async with self._database.session() as session:
+            found = await session.execute(
+                select(User.presence_mode, User.deleted_at)
+                .where(User.id == user_id)
+                .with_for_update()
+            )
+            row = found.one_or_none()
+            mode = (
+                PresenceMode.INVISIBLE
+                if row is None or row.deleted_at is not None
+                else PresenceMode(row.presence_mode)
+            )
+            change = await self._run(user_id, Operation.MODE, mode=mode)
         await self._settle(change, mode=mode)
-        return change.shown
+        return mode, change.shown
+
+    # ---------------------------------------------------------- who a viewer may see ---
+
+    async def refresh(self, viewers: Sequence[uuid.UUID]) -> None:
+        """Tell each of `viewers` that who they may see has changed — a study group gained or lost
+        a member, or their plan now includes study groups or no longer does. Each stream of theirs
+        answers with a fresh snapshot (`EventKind.PRESENCE_REFRESH`), and a stream that resumes
+        from before it replays it, so a tab that was away when it happened catches up too.
+
+        Best effort, logged: a viewer who misses it sees the newcomer at their next change or on
+        their next fresh stream, which is how presence stood before it."""
+        ordered = list(dict.fromkeys(viewers))
+        if not ordered:
+            return
+        marker = Event(kind=EventKind.PRESENCE_REFRESH, data={})
+        try:
+            await self._publish([(viewer, marker) for viewer in ordered])
+        except Exception:
+            logger.warning("Presence viewers could not be told to refresh", exc_info=True)
+
+    async def note_participating(self, viewer: uuid.UUID, participating: bool) -> bool:
+        """Record whether `viewer`'s plan includes study groups, and return whether that differs
+        from what was last recorded — or nothing was. Where it differs from a recorded value, every
+        stream of theirs is told to `refresh`: what each one shows was decided under the other."""
+        value = "1" if participating else "0"
+        previous = await self._redis.client.set(
+            _participating_key(viewer),
+            value,
+            px=int(INBOX_TTL.total_seconds() * 1000),
+            get=True,
+        )
+        recorded = None if previous is None else str(previous)
+        if recorded is not None and recorded != value:
+            await self.refresh([viewer])
+        return recorded != value
 
     # -------------------------------------------------------------- what viewers read ---
 
@@ -554,7 +684,14 @@ class PresenceService:
             if not await client.zrem(self._due, raw):
                 continue
             claimed += 1
-            await self._settle(await self._run(uuid.UUID(str(raw)), Operation.COMPUTE))
+            try:
+                await self._settle(await self._run(uuid.UUID(str(raw)), Operation.COMPUTE))
+            except Exception:
+                # Claimed but not decided: put the person back, so the claim is not what loses
+                # their change, then let the sweep's own retry take over.
+                with contextlib.suppress(Exception):
+                    await client.zadd(self._due, {raw: now + RETRY_UNPUBLISHED_MS})
+                raise
         return claimed
 
     async def _sweep_forever(self) -> None:

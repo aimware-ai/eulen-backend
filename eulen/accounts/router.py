@@ -371,6 +371,8 @@ async def upload_picture(request: Request, principal: PrincipalDep) -> MyPicture
     except pictures.PictureStorageError as error:
         logger.warning("A profile picture could not be stored", exc_info=True)
         raise errors.pictures_unavailable() from error
+    except pictures.PictureOwnerGoneError as error:
+        raise errors.account_deleted() from error
     return MyPictureResponse(picture=_own(picture))
 
 

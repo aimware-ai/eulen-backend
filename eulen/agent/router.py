@@ -12,6 +12,7 @@ deliberation itself is what takes minutes and belongs on a worker (§24.1).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -22,17 +23,18 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors
 from eulen.accounts import pictures as account_pictures
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
-from eulen.accounts.models import ProfilePicture
+from eulen.accounts.models import PresenceMode, ProfilePicture, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.schemas import PictureResponse
 from eulen.accounts.subscriptions import Subscription
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import council, deep_research, presence, runs, study_groups, tasks
 from eulen.agent import pictures as group_pictures
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
@@ -93,6 +95,7 @@ from eulen.chat.streaming import (
     SSE_MEDIA_TYPE,
     TERMINAL,
     Event,
+    EventKind,
     GenerationStream,
     done,
     error,
@@ -994,6 +997,7 @@ async def delete_group(
             or await study_groups.membership(session, group.id, principal.user_id) is None
         ):
             raise errors.not_found()
+        members = await _member_ids(session, group.id)
         try:
             affected = await study_groups.delete_group(
                 session, group, requesting_user_id=principal.user_id
@@ -1001,6 +1005,7 @@ async def delete_group(
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
     await _publish_turns(runtime, affected)
+    await _presence_service(runtime).refresh(members)
 
 
 @router.post("/study-groups/{group_id}/invites", summary="Create an invite")
@@ -1094,13 +1099,17 @@ async def join_group(
             )
         except study_groups.InviteInvalidError as error:
             raise errors.not_found() from error
+        members = await _member_ids(session, member.group_id)
         shown_pictures, shown_presence = await _people(runtime, session, [principal.user_id])
-        return _member_response(
+        response = _member_response(
             member,
             principal.user.display_name,
             shown_pictures.get(principal.user_id),
             _presence_of(shown_presence, principal.user_id),
         )
+    # The newcomer and everyone already there may now see each other.
+    await _presence_service(runtime).refresh(members)
+    return response
 
 
 @router.get("/study-groups/{group_id}/members", summary="List a group's members")
@@ -1142,6 +1151,7 @@ async def remove_member(
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
+        members = await _member_ids(session, group.id)
         try:
             affected = await study_groups.remove_member(
                 session, group, requesting_user_id=principal.user_id, target_user_id=user_id
@@ -1150,6 +1160,8 @@ async def remove_member(
             raise errors.not_group_owner() from error
         except study_groups.GroupConflictError as error:
             raise errors.invalid_scope(str(error)) from error
+    # The one who left and those who stayed may no longer see each other.
+    await _presence_service(runtime).refresh(members)
     await _publish_turns(runtime, affected)
 
 
@@ -1334,6 +1346,11 @@ async def picture(
     )
 
 
+async def _member_ids(session: AsyncSession, group_id: uuid.UUID) -> list[uuid.UUID]:
+    """Everyone in the group now: whose presence streams a membership change must refresh."""
+    return [member.user_id for member, _ in await study_groups.members_of(session, group_id)]
+
+
 def _presence_service(runtime: AgentRuntime) -> presence.PresenceService:
     if runtime.presence is None:  # pragma: no cover — every API process builds it
         raise RuntimeError("The agent runtime carries no presence service.")
@@ -1390,27 +1407,79 @@ async def presence_stream(
     participating = principal.entitlements.capabilities.study_group_membership
     connection = uuid.uuid4().hex
 
+    async def standing() -> tuple[PresenceMode, bool] | None:
+        """The viewer's stored mode, and whether their plan includes study groups, as of now; or
+        `None` once the account is gone. Read again while the stream is open, so a plan that
+        changes, or a mode chosen elsewhere, reaches a stream that outlives its request."""
+        async with runtime.database.session() as session:
+            found = await session.execute(
+                select(User.presence_mode, User.deleted_at).where(User.id == viewer)
+            )
+            row = found.one_or_none()
+            if row is None or row.deleted_at is not None:
+                return None
+            subscription = await resolve_subscription(session, viewer)
+        return (
+            PresenceMode(row.presence_mode),
+            entitlements_for(subscription).study_group_membership,
+        )
+
+    async def snapshot(after: str | None) -> str:
+        taken = await service.snapshot(viewer, mode, participating=participating)
+        return presence.snapshot_event(
+            _snapshot_response(taken).model_dump(mode="json"), after=after
+        ).sse()
+
     async def frames() -> AsyncIterator[str]:
+        nonlocal mode, participating
         # Joined inside the body, so the presence a session takes and the `leave` that ends it are
         # in one `try`: a response that never starts streaming never takes a lease.
         await service.join(viewer, connection, mode)
-        renewed = time.monotonic()
+        renewed = checked = time.monotonic()
         try:
-            after = last_event_id if await service.resumable(viewer, last_event_id) else None
+            # A plan that changed since this viewer's streams last looked decides what they may
+            # see differently: such a stream starts from a snapshot, never from a resume.
+            changed = await service.note_participating(viewer, participating)
+            resumable = not changed and await service.resumable(viewer, last_event_id)
+            after = last_event_id if resumable else None
             if after is None:
                 after = await service.latest(viewer)
-                snapshot = await service.snapshot(viewer, mode, participating=participating)
-                yield presence.snapshot_event(
-                    _snapshot_response(snapshot).model_dump(mode="json"), after=after
-                ).sse()
+                yield await snapshot(after)
             events = hub.follow(presence.inbox_key(viewer), after=after)
             try:
                 async for event in events:
-                    if time.monotonic() - renewed >= presence.RENEW_EVERY.total_seconds():
-                        await service.renew(viewer, connection, mode)
-                        renewed = time.monotonic()
+                    now = time.monotonic()
+                    if now - renewed >= presence.RENEW_EVERY.total_seconds():
+                        renewed = now
+                        if not await service.renew(viewer, connection):
+                            # Redis lost the mode mirror: refilled from the row, never from what
+                            # this stream knew when it opened.
+                            current = await standing()
+                            await service.fill_mode(
+                                viewer, PresenceMode.INVISIBLE if current is None else current[0]
+                            )
+                    if now - checked >= presence.AUDIENCE_RECHECK.total_seconds():
+                        checked = now
+                        current = await standing()
+                        if current is None:
+                            return
+                        mode, now_participating = current
+                        if now_participating != participating:
+                            participating = now_participating
+                            await service.note_participating(viewer, participating)
+                            yield await snapshot(None)
                     if event is None:
                         yield KEEP_ALIVE
+                        continue
+                    if event.kind is EventKind.PRESENCE_REFRESH:
+                        # Who this viewer may see has changed: a fresh picture, current as of
+                        # the marker, so a reconnect after it resumes from here.
+                        current = await standing()
+                        if current is None:
+                            return
+                        mode, participating = current
+                        checked = now
+                        yield await snapshot(event.id)
                         continue
                     # A viewer whose plan has paused study groups sees only themselves (§16.5).
                     if not participating and event.data.get("user_id") != str(viewer):
@@ -1419,7 +1488,9 @@ async def presence_stream(
             finally:
                 await events.aclose()
         finally:
-            await service.leave(viewer, connection)
+            # Shielded: a client that disconnects cancels this body, and the leave must still
+            # run, or the session holds the student present for its whole lease, not the grace.
+            await asyncio.shield(service.leave(viewer, connection))
 
     return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
 
@@ -1448,8 +1519,10 @@ async def set_presence_mode(
     people they study with see the result. Idempotent."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        merged = await session.merge(principal.user)
-        merged.presence_mode = body.mode
-        await session.flush()
-    shown = await _presence_service(runtime).set_mode(principal.user_id, body.mode)
-    return OwnPresenceResponse(mode=body.mode, state=shown.state, version=shown.version)
+        # Only this column: the row this request read when it authenticated may be older than
+        # changes other requests have committed since.
+        await session.execute(
+            update(User).where(User.id == principal.user_id).values(presence_mode=body.mode)
+        )
+    mode, shown = await _presence_service(runtime).set_mode(principal.user_id)
+    return OwnPresenceResponse(mode=mode, state=shown.state, version=shown.version)

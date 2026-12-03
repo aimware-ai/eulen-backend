@@ -782,10 +782,15 @@ them. What an operator may need to know:
 - **Storage:** pictures live under `pic/<picture id>/<96|192|384>` in the bucket, one row per
   picture in `profile_pictures`. An object whose row is gone is unreferenced and safe to delete. A
   deleted account's pictures are deleted with it.
+- **Memory:** each API process decodes one picture at a time; a decode holds up to about 240 MB
+  (a WebP at the 16-megapixel limit), far less for a photograph. A second upload waits for the
+  first, so a burst of uploads is slower, never larger.
 - **Presence lives in Redis** under `eulen:presence:` (leases, activity, the last shown state, the
   mode mirror, the `due` set and one `inbox:<user>` stream per viewer); every key expires. A Redis
   flush shows everyone offline until their open sessions renew (within 45 s) and can never show a
-  student who chose to appear offline. `users.presence_mode` is the record of each student's choice.
+  student who chose to appear offline: a renewing session refills the mode from
+  `users.presence_mode`, the record of each student's choice. Joining or leaving a study group, and
+  a plan change, refresh the affected students' open streams (`presence_refresh`).
 - **"I appear offline but I'm here":** check the student's mode (`users.presence_mode`), that their
   client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
   `Presence sweep failed` warning means Redis is unreachable).

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import io
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 
 import httpx2
@@ -403,6 +403,13 @@ class Offers:
         self.calls.append((user_id, address))
 
 
+@pytest.fixture(autouse=True)
+def _no_ingest_left_registered() -> Iterator[None]:
+    """The port is process-wide: whatever a test registers is gone before the next one."""
+    yield
+    account_pictures.register_provider_picture_ingest(None)
+
+
 @pytest.fixture
 def offers(api_app: FastAPI) -> Offers:
     recorded = Offers()
@@ -714,3 +721,117 @@ async def test_deleting_the_account_deletes_its_pictures_and_nobody_elses(
         remaining = (await session.execute(select(ProfilePicture.user_id))).scalars().all()
         assert set(remaining) == {staying}
         assert (await session.get(User, leaving)) is not None
+
+
+# ------------------------------------------------------------------ racing the account ---
+
+
+async def test_the_address_is_recorded_before_the_fetch_is_arranged(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    memory_bucket: MemoryBucket,
+) -> None:
+    """A worker that picks the fetch up at once finds the address it was arranged for, so the
+    picture is stored rather than skipped as superseded — and skipped for good."""
+    database = _database(api_app)
+    seen: list[str | None] = []
+
+    async def arrange(user_id: uuid.UUID, address: str) -> None:
+        async with database.session() as session:
+            user = await session.get(User, user_id)
+            assert user is not None
+            seen.append(user.provider_picture_digest)
+
+    account_pictures.register_provider_picture_ingest(arrange)
+    identity.issue("eager", subject=f"google-{uuid.uuid4().hex}", picture_url=GOOGLE)
+
+    await api.get("/v1/me", headers=bearer("eager"))
+
+    assert seen == [account_pictures.provider_address_digest(GOOGLE)]
+
+
+async def test_a_fetch_that_could_not_be_arranged_is_arranged_again_next_time(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    memory_bucket: MemoryBucket,
+) -> None:
+    calls: list[str] = []
+
+    async def unavailable(user_id: uuid.UUID, address: str) -> None:
+        del user_id
+        calls.append(address)
+        if len(calls) == 1:
+            raise ConnectionError("the queue did not answer")
+
+    account_pictures.register_provider_picture_ingest(unavailable)
+    identity.issue("retried", subject=f"google-{uuid.uuid4().hex}", picture_url=GOOGLE)
+
+    first = await api.get("/v1/me", headers=bearer("retried"))
+    user_id = uuid.UUID(first.json()["id"])
+    async with _database(api_app).session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None and user.provider_picture_digest is None
+    await api.get("/v1/me", headers=bearer("retried"))
+
+    assert calls == [GOOGLE, GOOGLE]
+
+
+async def test_an_offer_never_writes_back_what_another_request_changed(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    offers: Offers,
+) -> None:
+    """The account a request read before another one removed the provider's picture is stale; the
+    offer it makes writes no column of it, and arranges nothing."""
+    user_id = await signed_in_fresh(api, identity, "stale-offer")
+    database = _database(api_app)
+    async with database.session() as session:
+        stale = await session.get(User, user_id)
+        assert stale is not None
+        session.expunge(stale)
+    async with database.session() as session:
+        current = await session.get(User, user_id)
+        assert current is not None
+        current.provider_picture_removed_at = current.created_at
+        current.display_name = "Chosen since"
+
+    await account_pictures.offer_provider_picture(database, stale, GOOGLE)
+
+    async with database.session() as session:
+        after = await session.get(User, user_id)
+        assert after is not None
+        assert after.provider_picture_removed_at is not None
+        assert after.display_name == "Chosen since"
+        assert after.provider_picture_digest is None
+    assert offers.calls == []
+
+
+async def test_a_picture_arriving_after_the_account_was_deleted_is_not_kept(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    memory_bucket: MemoryBucket,
+) -> None:
+    user_id = await signed_in_fresh(api, identity, "deleted-mid-upload")
+    assert (await api.delete("/v1/me", headers=bearer("deleted-mid-upload"))).status_code == (
+        status.HTTP_204_NO_CONTENT
+    )
+
+    with pytest.raises(account_pictures.PictureOwnerGoneError):
+        await account_pictures.store(
+            _database(api_app),
+            api_app.state.storage,
+            user_id=user_id,
+            source=PictureSource.UPLOAD,
+            renditions=account_pictures.render(_picture()),
+        )
+
+    assert memory_bucket.objects == {}
+    async with _database(api_app).session() as session:
+        rows = await session.execute(
+            select(ProfilePicture).where(ProfilePicture.user_id == user_id)
+        )
+        assert rows.scalars().all() == []

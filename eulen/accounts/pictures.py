@@ -16,10 +16,12 @@ fixed sizes, encoded as WebP. What reaches storage is therefore only pixels this
 - **A polyglot has nothing left to say.** A file that is also an HTML page or a script is
   harmless once only its decoded pixels are kept; the bytes served are this module's own WebP,
   sent as `image/webp` with `nosniff` and a `default-src 'none'` policy (`security.headers`).
-- **Bounded before it is decoded.** The size in bytes is capped by the route
-  (`picture_max_bytes`), and the size in pixels is read from the header and refused above
-  `MAX_PICTURE_PIXELS` before a single pixel is decoded — the decompression bomb is the file whose
-  header admits to what it is.
+- **Bounded before it is decoded, and small straight after.** The size in bytes is capped by the
+  route (`picture_max_bytes`); the size in pixels is read from the header and refused above
+  `MAX_PICTURE_PIXELS` (a JPEG, decoded at a reduced scale) or `MAX_LOSSLESS_PICTURE_PIXELS` (a PNG
+  or WebP, decoded whole) before a single pixel is decoded — the decompression bomb is the file
+  whose header admits to what it is; the decoded image is shrunk at once, so one full-size copy is
+  the most ever held; and a process decodes at most `CONCURRENT_RENDERS` pictures at a time.
 
 **Fixed sizes: 96, 192 and 384 pixels square**, center-cropped. They cover every avatar size the
 client draws (24 to 96 CSS pixels) at one, two and three device pixels per CSS pixel, so a client
@@ -57,7 +59,7 @@ from typing import Any, Final
 
 from botocore.exceptions import BotoCoreError, ClientError
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
-from sqlalchemy import Select, Text, delete, literal, select, union_all
+from sqlalchemy import Select, Text, delete, literal, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import PictureSource, ProfilePicture, User
@@ -85,12 +87,27 @@ MIN_PICTURE_SIDE: Final = 64
 (96 px) would be an enlargement too soft to recognise anyone by."""
 
 MAX_PICTURE_PIXELS: Final = 50_000_000
-"""The most pixels a picture's header may declare before it is refused undecoded.
+"""The most pixels a JPEG's header may declare before it is refused undecoded.
 
 Above every current phone's full-resolution photograph (48 megapixels is the largest common
 sensor mode), and far below what would let one upload hold the process's memory: a decoded image
 costs three or four bytes a pixel, so this bounds one decode near 200 MB, and a JPEG is decoded
 at a reduced scale well under that (`render`)."""
+
+MAX_LOSSLESS_PICTURE_PIXELS: Final = 16_000_000
+"""The most pixels a PNG or WebP header may declare before it is refused undecoded.
+
+Lower than a JPEG's because neither can be decoded at a reduced scale: the whole image is decoded,
+and Pillow's WebP decoder holds it twice. Measured at the limit: about 70 MB for an RGB PNG, 125 MB
+for one with transparency and 240 MB for a WebP (and 770 MB for a 50-megapixel PNG of one colour,
+160 KB on the wire, before this limit and the shrinking in `render`). Sixteen megapixels is still
+several times a phone's screenshot and above any picture a student would save from the web."""
+
+CONCURRENT_RENDERS: Final = 1
+"""How many pictures one process decodes at once (`render_async`). Each decode holds up to the
+memory measured above, so this, not the number of requests in flight, is what bounds a process's
+picture memory; another upload waits its turn — a second or two — which costs a student a moment
+rather than costing the process every stream it serves."""
 
 QUALITY: Final = 85
 """WebP quality for every size. Indistinguishable from the source at these sizes, and a 384-pixel
@@ -160,7 +177,8 @@ def render(data: bytes) -> dict[int, bytes]:
     try:
         with Image.open(io.BytesIO(data), formats=ACCEPTED_FORMATS) as image:
             width, height = image.size
-            if width * height > MAX_PICTURE_PIXELS:
+            limit = MAX_PICTURE_PIXELS if image.format == "JPEG" else MAX_LOSSLESS_PICTURE_PIXELS
+            if width * height > limit:
                 raise PictureRejectedError(
                     PictureRejection.TOO_LARGE, f"{width}x{height} is more pixels than allowed"
                 )
@@ -175,7 +193,15 @@ def render(data: bytes) -> dict[int, bytes]:
             image.draft("RGB", (largest, largest))
             # The first frame of an animated picture is the picture.
             image.load()
-            oriented = ImageOps.exif_transpose(image)
+            # Shrunk straight after decoding, by a whole factor that still leaves at least twice
+            # the largest stored size, so every later step (orientation, colour, crop) works on a
+            # small copy and only one full-size image is ever held. The copy keeps the EXIF
+            # orientation and the colour profile the later steps read.
+            factor = min(image.size) // largest
+            small = image.reduce(factor) if factor >= 2 else image
+            if small is not image:
+                small.info = dict(image.info)
+            oriented = ImageOps.exif_transpose(small)
             mode = "RGBA" if _has_alpha(oriented) else "RGB"
             colour = _to_srgb(oriented, mode)
     except PictureRejectedError:
@@ -202,9 +228,14 @@ def render(data: bytes) -> dict[int, bytes]:
     return renditions
 
 
+_rendering = asyncio.Semaphore(CONCURRENT_RENDERS)
+
+
 async def render_async(data: bytes) -> dict[int, bytes]:
-    """`render`, on a worker thread, so a large photograph does not stall the event loop."""
-    return await asyncio.to_thread(render, data)
+    """`render`, on a worker thread, so a large photograph does not stall the event loop, and at
+    most `CONCURRENT_RENDERS` at once in this process."""
+    async with _rendering:
+        return await asyncio.to_thread(render, data)
 
 
 def object_key(picture_id: uuid.UUID, size: int) -> str:
@@ -305,6 +336,11 @@ class ProviderPictureSupersededError(RuntimeError):
     student removed the provider's picture. Nothing is stored."""
 
 
+class PictureOwnerGoneError(RuntimeError):
+    """The account was deleted while its picture was on its way. Nothing is stored: the account's
+    departure has already removed its pictures, and nothing would ever remove this one."""
+
+
 async def _locked_user(session: AsyncSession, user_id: uuid.UUID) -> User:
     """The account row, locked for this transaction: two uploads, an upload and a removal, or an
     upload and a provider picture landing at once are applied one after the other."""
@@ -362,7 +398,8 @@ async def store(
     lock, and the replaced picture's objects are deleted only once that has committed. For a
     provider picture, `provider_digest` is the address it was fetched from: if the account has
     since been offered another, or the student removed the provider's picture, nothing is stored
-    and `ProviderPictureSupersededError` is raised.
+    and `ProviderPictureSupersededError` is raised. If the account was deleted meanwhile, nothing is
+    stored and `PictureOwnerGoneError` is raised.
     """
     picture_id = uuid.uuid4()
     await _store_objects(storage, picture_id, renditions)
@@ -370,6 +407,9 @@ async def store(
     try:
         async with database.session() as session:
             user = await _locked_user(session, user_id)
+            # Deletion takes this same lock, so after it the departure has run or will see this row.
+            if user.deleted_at is not None:
+                raise PictureOwnerGoneError
             if source is PictureSource.PROVIDER and (
                 user.provider_picture_removed_at is not None
                 or user.provider_picture_digest != provider_digest
@@ -456,28 +496,49 @@ async def offer_provider_picture(database: Database, user: User, address: str) -
 
     Called with every verified identity that names a picture (`accounts.dependencies`), so it does
     nothing at all in the ordinary case: the address is the one already taken, or the student
-    removed the provider's picture. Otherwise the fetch is arranged **first** and the address
-    recorded **second**, so a fetch that could not be arranged is tried again on the next request
-    rather than forgotten; two requests racing here arrange it twice, which the fetch's own
-    deduplication by account and address absorbs. The picture itself arrives later, never on this
-    request: a third party's server is no reason for a student's request to wait.
+    removed the provider's picture. Otherwise the address is recorded **first** and the fetch
+    arranged **second**, so the fetch always finds the address it was arranged for; a fetch that
+    could not be arranged puts the previous address back (unless another request has recorded a
+    newer one since), so it is tried again on the next request rather than forgotten. Two requests
+    racing here arrange it twice, which the fetch's own deduplication by account and address
+    absorbs. Only the two picture columns are written, never the rest of a row this request read
+    earlier. The picture itself arrives later, never on this request: a third party's server is no
+    reason for a student's request to wait.
     """
     digest = provider_address_digest(address)
     if user.provider_picture_removed_at is not None or user.provider_picture_digest == digest:
         return user
     if _ingest is None:
         return user
+    async with database.session() as session:
+        found = await session.execute(
+            update(User)
+            .where(
+                User.id == user.id,
+                User.deleted_at.is_(None),
+                User.provider_picture_removed_at.is_(None),
+                User.provider_picture_digest.is_distinct_from(digest),
+            )
+            .values(provider_picture_digest=digest)
+            .returning(User.provider_picture_digest)
+        )
+        recorded = found.first() is not None
+    if not recorded:
+        return user
+    previous = user.provider_picture_digest
     try:
         await _ingest(user.id, address)
     except Exception:
         logger.warning("The provider's picture could not be queued for fetching", exc_info=True)
+        async with database.session() as session:
+            await session.execute(
+                update(User)
+                .where(User.id == user.id, User.provider_picture_digest == digest)
+                .values(provider_picture_digest=previous)
+            )
         return user
-    async with database.session() as session:
-        merged = await session.merge(user)
-        merged.provider_picture_digest = digest
-        await session.flush()
-        session.expunge(merged)
-        return merged
+    user.provider_picture_digest = digest
+    return user
 
 
 # ----------------------------------------------------------------- account deletion ---

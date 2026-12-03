@@ -277,6 +277,11 @@ class EventKind(StrEnum):
     event of a presence stream that is not resuming. It carries the inbox position it is current
     as of, so a client that reconnects with it receives only what came after."""
 
+    PRESENCE_REFRESH = "presence_refresh"
+    """Internal to a viewer's presence inbox, never sent to a client (§16.6): who the viewer may
+    see has changed, so each of their streams answers it with a fresh `presence_snapshot`, carrying
+    this marker's position."""
+
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 

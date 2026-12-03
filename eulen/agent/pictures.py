@@ -279,7 +279,7 @@ class ProviderPictures:
                 extra={"picture_refusal": str(error)},
             )
             return None
-        except pictures.ProviderPictureSupersededError:
+        except (pictures.ProviderPictureSupersededError, pictures.PictureOwnerGoneError):
             return None
         except pictures.PictureStorageError as error:
             raise PictureFetchFailedError("storage") from error
