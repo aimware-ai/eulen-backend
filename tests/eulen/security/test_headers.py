@@ -158,10 +158,12 @@ def test_a_configured_origin_is_allowed_and_others_are_not() -> None:
     assert "access-control-allow-origin" not in refused.headers
 
 
-def test_a_browser_may_read_the_correlation_id_and_retry_after() -> None:
+def test_a_browser_may_read_the_correlation_id_retry_after_and_content_language() -> None:
     """A cross-origin response shows a script only the headers it exposes. The correlation id is
-    the reference a failure state quotes (§26.3), and `Retry-After` is when a rate-limited client
-    may come back (`errors.rate_limited`); without either exposed, the browser hides it."""
+    the reference a failure state quotes (§26.3), `Retry-After` is when a rate-limited client
+    may come back (`errors.rate_limited`), and `Content-Language` is the language of the text a
+    response resolved (`accounts.content_language`); without the first two exposed, the browser
+    hides them, and the third is listed so the policy names every header a client reads."""
     response = bare(origins=("https://eulen.ai",)).get(
         "/thing", headers={"Origin": "https://eulen.ai"}
     )
@@ -170,7 +172,7 @@ def test_a_browser_may_read_the_correlation_id_and_retry_after() -> None:
         name.strip().lower()
         for name in response.headers["access-control-expose-headers"].split(",")
     }
-    assert exposed == {"x-correlation-id", "retry-after"}
+    assert exposed == {"x-correlation-id", "retry-after", "content-language"}
 
 
 def test_credentials_are_never_allowed() -> None:

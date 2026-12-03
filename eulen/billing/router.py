@@ -45,7 +45,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import content_language, errors
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
 from eulen.accounts.dependencies import Principal, PrincipalDep, runtime_of
@@ -561,11 +561,15 @@ async def _fallback_terms(request: Request, principal: Principal) -> tuple[HeldS
 
 
 @router.get("/v1/billing/seat-fallback", summary="Whether your own card can keep your seat's plan")
-async def read_seat_fallback(request: Request, principal: PrincipalDep) -> SeatFallbackResponse:
+async def read_seat_fallback(
+    request: Request, response: Response, principal: PrincipalDep
+) -> SeatFallbackResponse:
     """§19.6's standing fallback, as this student would be offered it (§32.101).
 
     Returns the wording itself, in the student's language and with the price in it, so the
-    words a student agrees to are the words the server stores a version of.
+    words a student agrees to are the words the server stores a version of. That wording and
+    the price are the body's only text resolved into a language, so `Content-Language` names
+    the account's language when they are present, and nothing when the fallback is not offered.
     """
     terms = await _fallback_terms(request, principal)
     if terms is None:
@@ -576,6 +580,7 @@ async def read_seat_fallback(request: Request, principal: PrincipalDep) -> SeatF
     async with runtime_of(request).database.session() as session:
         consent = await live_consent(session, principal.user_id)
     shown = display_price(price, principal.user.preferred_language)
+    content_language.mark(response.headers, [principal.user.preferred_language])
     return SeatFallbackResponse(
         available=True,
         consented=consent is not None and covers(consent, held.institution.tier, price),

@@ -181,8 +181,11 @@ def cors_middleware(app: FastAPI, origins: Sequence[str], *, origin_regex: str |
         # the id itself travels in the event stream — so what is exposed is the correlation id
         # an operator quotes in a support conversation, and `Retry-After`, which a `429` sends
         # to say when to come back (`errors.rate_limited`): unexposed, a browser client cannot
-        # read it and falls back to guessing.
-        expose_headers=["X-Correlation-ID", "Retry-After"],
+        # read it and falls back to guessing. `Content-Language` names the language of the text a
+        # response resolved (`accounts.content_language`); the Fetch standard already lists it as
+        # a CORS-safelisted response header, and it is named here so the policy states every
+        # header a client relies on rather than leaving one to the standard's list.
+        expose_headers=["X-Correlation-ID", "Retry-After", "Content-Language"],
         max_age=600,
     )
 

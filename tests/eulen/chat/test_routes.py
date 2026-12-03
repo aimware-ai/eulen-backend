@@ -821,6 +821,33 @@ async def test_a_fact_written_for_the_students_university_is_set_aside_when_they
     assert (await _panel(api))["The library closes at ten"]["applies_now"] is True
 
 
+async def test_the_panel_names_the_language_of_the_names_it_holds_and_nothing_else(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """A fact's words are the student's as written; the only text the panel resolves into a
+    language is the name of what a fact depends on (`Content-Language`). An uncurated name has no
+    Arabic form, so even an Arabic reader is given, and told, English."""
+    plain = await api.post(
+        "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
+    )
+    assert "content-language" not in plain.headers
+    listed = await api.get("/v1/memories", headers=bearer(TOKEN))
+    assert "content-language" not in listed.headers
+
+    await _profile(api, university="JUST")
+    tied = await api.post(
+        "/v1/memories",
+        json={"content": "The library closes at ten", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+    assert tied.headers["content-language"] == "en"
+
+    await api.patch("/v1/me/preferences", json={"preferred_language": "ar"}, headers=bearer(TOKEN))
+    listed = await api.get("/v1/memories", headers=bearer(TOKEN))
+    assert {row["university"] for row in listed.json()["memories"]} == {None, "JUST"}
+    assert listed.headers["content-language"] == "en"
+
+
 async def test_a_fact_that_depends_on_nothing_applies_wherever_the_student_is(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:

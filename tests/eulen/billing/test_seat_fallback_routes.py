@@ -533,6 +533,8 @@ async def test_nothing_is_offered_while_the_fallback_is_switched_off(
         "wording_version": None,
         "price": None,
     }
+    # No wording, no price: nothing in the body is in a language.
+    assert "content-language" not in response.headers
 
 
 async def test_nothing_is_offered_to_a_student_who_is_not_on_a_seat(
@@ -578,6 +580,7 @@ async def test_the_offer_carries_the_exact_wording_and_price(
         "wording_version": SEAT_FALLBACK_CONSENT_VERSION,
         "price": "$10.00",
     }
+    assert before.headers["content-language"] == "en"
     assert after.json()["consented"] is True
 
 

@@ -27,7 +27,7 @@ from zoneinfo import available_timezones
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from eulen.accounts import errors
+from eulen.accounts import content_language, errors
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.entitlements import permits_reasoning
@@ -84,18 +84,23 @@ def _require_level(levels: ReasoningLevels, field: str, level: str) -> None:
         )
 
 
-async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResponse:
-    """Render one account in its own language.
+async def _me(
+    database: Database, user: User, levels: ReasoningLevels
+) -> tuple[MeResponse, frozenset[Language]]:
+    """Render one account in its own language, and say which languages that took.
 
     The reference names are read here rather than carried on the user object, because
     what a student sees for their university depends on the language they chose — the
-    row is one thing, its presentation is two (§22.1).
+    row is one thing, its presentation is two (§22.1). They are the only text in the body
+    resolved into a language, so the languages returned are theirs (`Content-Language`,
+    `content_language`): none when the account names neither.
     """
     async with database.session() as session:
         university, major = await load_reference_names(
             session, user, arabic=user.preferred_language is Language.AR
         )
 
+    languages = frozenset(name.language for name in (university, major) if name is not None)
     return MeResponse(
         id=user.id,
         email=user.email,
@@ -117,7 +122,7 @@ async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResp
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
         created_at=user.created_at,
-    )
+    ), languages
 
 
 def _edit_from(patch: ProfilePatch) -> ProfileEdit:
@@ -139,7 +144,7 @@ def _edit_from(patch: ProfilePatch) -> ProfileEdit:
 
 
 @router.get("/me", summary="The signed-in account")
-async def read_me(request: Request, principal: PrincipalDep) -> MeResponse:
+async def read_me(request: Request, response: Response, principal: PrincipalDep) -> MeResponse:
     """Return the student's own account.
 
     Which fields are null *is* §5.4's onboarding surface: the client's contextual nudge
@@ -147,12 +152,14 @@ async def read_me(request: Request, principal: PrincipalDep) -> MeResponse:
     no such concept (§32.24).
     """
     runtime = runtime_of(request)
-    return await _me(runtime.database, principal.user, reasoning_levels(runtime.settings))
+    me, languages = await _me(runtime.database, principal.user, reasoning_levels(runtime.settings))
+    content_language.mark(response.headers, languages)
+    return me
 
 
 @router.patch("/me/profile", summary="Update the optional profile")
 async def update_profile(
-    request: Request, principal: PrincipalDep, patch: ProfilePatch
+    request: Request, response: Response, principal: PrincipalDep, patch: ProfilePatch
 ) -> ProfileResponse:
     """§5.4's one profile edit — every field independently optional.
 
@@ -176,12 +183,14 @@ async def update_profile(
     if signal is not None:
         signals = (SignalResponse(name=CONTEXT_CHANGED_SIGNAL, message=signal),)
     levels = reasoning_levels(runtime_of(request).settings)
-    return ProfileResponse(me=await _me(database, merged, levels), signals=signals)
+    me, languages = await _me(database, merged, levels)
+    content_language.mark(response.headers, languages | update.context_signal_languages)
+    return ProfileResponse(me=me, signals=signals)
 
 
 @router.patch("/me/preferences", summary="Update preferences")
 async def update_preferences(
-    request: Request, principal: PrincipalDep, patch: PreferencesPatch
+    request: Request, response: Response, principal: PrincipalDep, patch: PreferencesPatch
 ) -> MeResponse:
     """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, Council's own
     dial (§13.4), §10.9's web-search toggle, whether the client plays interface sounds (D4), and
@@ -247,7 +256,9 @@ async def update_preferences(
         )
         session.expunge(merged)
 
-    return await _me(database, merged, levels)
+    me, languages = await _me(database, merged, levels)
+    content_language.mark(response.headers, languages)
+    return me
 
 
 @router.delete(

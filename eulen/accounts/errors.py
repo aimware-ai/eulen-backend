@@ -31,6 +31,7 @@ from fastapi import Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, JsonValue
 
+from eulen.accounts import content_language
 from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
@@ -441,6 +442,11 @@ async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
     Language resolution has two sources and prefers the account's own: the dependency
     stashes `users.preferred_language` the moment the user is resolved, and
     `Accept-Language` covers everything before that point.
+
+    **The response names the language it used** (`Content-Language`) whenever it carries a
+    message, because the two sources can disagree with the client's interface: an Arabic
+    account on an English device reads its refusals in Arabic. A refusal with no message
+    (`copy` is `None`) carries no text in any language and names none.
     """
     if not isinstance(exc, ApiError):  # pragma: no cover — registered for ApiError only
         raise exc
@@ -453,11 +459,14 @@ async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
         "Request refused",
         extra={"error_code": exc.code.value, "http_status": exc.status_code},
     )
-    return JSONResponse(
+    response = JSONResponse(
         status_code=exc.status_code,
         content=exc.render(language).model_dump(mode="json"),
         headers=exc.headers,
     )
+    if exc.copy is not None:
+        content_language.mark(response.headers, [language])
+    return response
 
 
 UNAUTHENTICATED_HEADERS: Final[dict[str, str]] = {"WWW-Authenticate": "Bearer"}

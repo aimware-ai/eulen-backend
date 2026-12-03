@@ -35,7 +35,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Final, NamedTuple
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,7 +50,7 @@ from eulen.accounts.models import (
     User,
     UserIdentity,
 )
-from eulen.accounts.reference import ReferenceResolver, display_name
+from eulen.accounts.reference import ReferenceResolver, display_language, display_name
 from eulen.security.abuse import (
     DISPOSABLE_DOMAIN,
     AbuseSignal,
@@ -115,6 +115,10 @@ class ProfileUpdate:
     user: User
     context_signal: str | None
     """§5.6's acknowledgement, or `None` when neither university nor major moved."""
+
+    context_signal_languages: frozenset[Language] = frozenset()
+    """The languages `context_signal` is written in: the account's, for its fixed wording, and
+    each name it carries (`reference.display_language`). Empty when there is no signal."""
 
 
 async def classify_email(session: AsyncSession, address: str) -> EmailDomainClassification:
@@ -273,6 +277,7 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     arabic = user.preferred_language is Language.AR
     changed_university: str | None = None
     changed_major: str | None = None
+    named: set[Language] = set()
     held_university, held_major = user.university_id, user.major_id
 
     if edit.role is not UNSET:
@@ -288,6 +293,7 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
             if not await resolver.same(University, held_university, resolved):
                 user.university_id = resolved.id
                 changed_university = display_name(resolved, arabic)
+                named.add(display_language(resolved, arabic))
         else:
             user.university_id = None
 
@@ -297,6 +303,7 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
             if not await resolver.same(Major, held_major, resolved_major):
                 user.major_id = resolved_major.id
                 changed_major = display_name(resolved_major, arabic)
+                named.add(display_language(resolved_major, arabic))
         else:
             user.major_id = None
 
@@ -315,10 +322,14 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
                 "major_changed": user.major_id != held_major,
             },
         )
+    signal = context_changed(
+        user.preferred_language, university=changed_university, major=changed_major
+    )
     return ProfileUpdate(
         user=user,
-        context_signal=context_changed(
-            user.preferred_language, university=changed_university, major=changed_major
+        context_signal=signal,
+        context_signal_languages=(
+            frozenset({user.preferred_language, *named}) if signal is not None else frozenset()
         ),
     )
 
@@ -447,24 +458,37 @@ async def soft_delete(session: AsyncSession, user: User, now: datetime) -> After
     return aftermath
 
 
+class ReferenceName(NamedTuple):
+    """A university or major as a reader sees it: its id, its name, and the language that name
+    is in (`reference.display_language`: English where an Arabic name is missing)."""
+
+    id: uuid.UUID
+    name: str
+    language: Language
+
+
 async def load_reference_names(
     session: AsyncSession, user: User, arabic: bool
-) -> tuple[tuple[uuid.UUID, str] | None, tuple[uuid.UUID, str] | None]:
-    """The student's university and major as `(id, name)`, in their language.
+) -> tuple[ReferenceName | None, ReferenceName | None]:
+    """The student's university and major, named in their language where a name exists in it.
 
     Loaded on demand rather than through ORM relationships. A relationship would emit
     these reads on attribute access from anywhere in the codebase, including inside a
     serializer — which is how a per-request query becomes a per-row one.
     """
-    university: tuple[uuid.UUID, str] | None = None
-    major: tuple[uuid.UUID, str] | None = None
+    university: ReferenceName | None = None
+    major: ReferenceName | None = None
 
     if user.university_id is not None:
         row = await session.get(University, user.university_id)
         if row is not None:
-            university = (row.id, display_name(row, arabic))
+            university = ReferenceName(
+                row.id, display_name(row, arabic), display_language(row, arabic)
+            )
     if user.major_id is not None:
         major_row = await session.get(Major, user.major_id)
         if major_row is not None:
-            major = (major_row.id, display_name(major_row, arabic))
+            major = ReferenceName(
+                major_row.id, display_name(major_row, arabic), display_language(major_row, arabic)
+            )
     return university, major
