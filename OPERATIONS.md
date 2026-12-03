@@ -686,7 +686,7 @@ Every operation is a signed request to `/internal/v1/admin` (`ADMIN_API_SECRET`)
 `"<t>.<METHOD> <path>[?<raw query>]." + raw body` — the method and the exact target are signed
 as well as the body, so a signature is good for one request only and cannot be replayed
 against another institution (founder, 2026-10-22; `eulen/security/signed_requests.py`). The
-account export and the skill-review surface sign the same way. Every change names the
+account export and the announcement operations sign the same way. Every change names the
 operator and the evidence they relied on, and is recorded in the institution's history
 (`institution_events`); a GET signs its method, path and query over empty bytes. Institutional money
 may arrive by invoice, transfer or cash, so **nothing lapses or renews on its own** — Stripe's
@@ -731,6 +731,38 @@ fallback set to end at its period end). It needs no webhook event beyond those a
 id for each tier (`STRIPE_PRICE_PLUS_MONTH`, `STRIPE_PRICE_PRO_MONTH`,
 `STRIPE_PRICE_MAX_MONTH`); a tier with no monthly
 price always pauses.
+
+### Announcements: publishing and withdrawing one
+
+An announcement is a short notice every account sees — a tip, or a change worth knowing — until the
+student closes it; it shows in the app's announcement card (`eulen-frontend`
+`docs/design/components/Announcement.md`). Closing it is stored per account, so it stays closed on
+every device and in every session (D28). Publishing is a signed request to the same administrative
+surface as above (`ADMIN_API_SECRET`), and every change names the operator and the evidence:
+
+```
+POST /internal/v1/admin/announcements                           # publish; 201 with its id
+  {"title_en", "title_ar", "body_en"?, "body_ar"?, "operator", "evidence"}
+GET  /internal/v1/admin/announcements                           # every one, newest first, withdrawn included
+POST /internal/v1/admin/announcements/{id}/withdraw             # {"operator", "evidence"}
+```
+
+- **Both languages, always.** The title is required in English and Arabic (at most 120
+  characters each); the description is optional, at most 300, and in both or neither. The Arabic
+  must be Arabic, different from the English, and neither may use an exclamation mark
+  (`EULEN_VOICE.md` §4.4); a `422` says which. Write the copy to `EULEN_VOICE.md`: no internal
+  disclosure, no demographic address, Arabic-Indic digits in the Arabic.
+- **Publishing is not idempotent**: each request is a new notice. If you cannot tell whether one
+  landed, list before sending it again.
+- **There is no edit.** A notice's words never change under its id, so a student who closed it is
+  never shown different words in its place. To correct one, withdraw it and publish the new
+  words: the new notice is shown to everyone, including those who closed the old one.
+- **Withdrawing** stops it showing at once, for everyone. It cannot be undone; publish again
+  instead. Repeating a withdrawal changes and records nothing (`"changed": false`).
+- **Every published, unwithdrawn notice shows to every account**, newest first. Keep the live set
+  short: the app shows one at a time.
+- A student's dismissals are in their account export (`announcement_dismissals`) and are deleted
+  when they delete their account.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 

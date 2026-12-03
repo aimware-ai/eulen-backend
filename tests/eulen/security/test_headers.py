@@ -177,9 +177,9 @@ def test_credentials_are_never_allowed() -> None:
 
 def test_the_allowed_methods_are_the_ones_the_api_actually_offers() -> None:
     """A method list naming more than §26's surface offers would be a claim rather than a
-    policy — `PUT` is absent because no route accepts one."""
-    assert "PUT" not in ALLOWED_METHODS
-    assert set(ALLOWED_METHODS) == {"GET", "POST", "PATCH", "DELETE", "OPTIONS"}
+    policy. `HEAD` is absent because no route answers one; that every method a `/v1` route
+    accepts is here is asserted against the mounted routes (`test_authorization.py`)."""
+    assert set(ALLOWED_METHODS) == {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 
 def test_the_allowed_request_headers_are_named_rather_than_wildcarded() -> None:

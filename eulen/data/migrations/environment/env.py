@@ -81,6 +81,7 @@ from eulen.knowledge.models import (
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
+from eulen.retention.models import Announcement, AnnouncementDismissal
 from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
 from eulen.services.models import (
@@ -106,6 +107,8 @@ from eulen.workspace.models import (
 
 MAPPED_MODELS = (
     AccountExport,
+    Announcement,
+    AnnouncementDismissal,
     Attachment,
     BalanceMovement,
     CallExposure,

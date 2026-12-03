@@ -1372,6 +1372,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.data.base",
     "eulen.knowledge.** -> eulen.data.base",
     "eulen.memory.** -> eulen.data.base",
+    "eulen.retention.** -> eulen.data.base",
     "eulen.security.** -> eulen.data.base",
     "eulen.services.** -> eulen.data.base",
     "eulen.workspace.** -> eulen.data.base",
@@ -1464,6 +1465,7 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.security.secretbox",
     "eulen.analytics.** -> eulen.security.signed_requests",
     "eulen.billing.** -> eulen.security.signed_requests",
+    "eulen.retention.** -> eulen.security.signed_requests",
     "eulen.accounts.** -> eulen.security.turnstile",
 ]
 

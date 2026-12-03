@@ -2621,9 +2621,10 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Dashboard | `GET /v1/dashboard` (404-equivalent for Idle, §17.1) |
 | Usage & billing | `GET /v1/usage`, `POST /v1/billing/checkout`, `POST /v1/billing/portal`, `POST /v1/billing/overage`, `POST /v1/billing/redeem-key`, `GET/POST/DELETE /v1/billing/seat-fallback` (§19.6's personal-card fallback: its terms and wording, the student's consent, and its withdrawal — §32.101) |
 | Notifications | `GET /v1/notifications`, `PATCH /v1/notifications/{id}`, `GET /v1/events` (SSE) |
+| Announcements | `GET /v1/announcements` (published, not withdrawn and not dismissed by this account, in its language), `PUT /v1/announcements/{id}/dismissal` (idempotent; one row per account and announcement; `not_found` for an unknown id) (D28) |
 | Institutional admin | `GET /v1/institution/seats`, `GET /v1/institution/usage` (single admin account, §19.6) |
 | Webhooks (inbound) | `POST /webhooks/stripe` |
-| Internal | `GET /internal/v1/events` (§23.4); institutions: `POST /internal/v1/admin/institutions`, `GET …/institutions/quote`, `GET …/institutions/{id}`, `POST …/institutions/{id}/lapse`, `POST …/institutions/{id}/renew` (§19.6, §32.101) |
+| Internal | `GET /internal/v1/events` (§23.4); institutions: `POST /internal/v1/admin/institutions`, `GET …/institutions/quote`, `GET …/institutions/{id}`, `POST …/institutions/{id}/lapse`, `POST …/institutions/{id}/renew` (§19.6, §32.101); announcements: `POST /internal/v1/admin/announcements`, `GET …/announcements`, `POST …/announcements/{id}/withdraw` (D28) |
 
 ### 26.3 Cross-cutting rules
 
@@ -2916,6 +2917,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 101 | Account email go-live | Committed sequence: backend first with its four settings, verified ready; then the identity service's hook variables; then the obsolete `GOTRUE_SMTP_*` removed. Real delivery is enabled only after three mandatory acceptance tests pass (rendering in Gmail, Outlook and Apple Mail; real delivery through Resend; link tracking off, links not rewritten, one-time tokens not exposed) — not run yet | DECIDED founder 2026-11-28 (D24) / ARCHITECTURE §32.115, OPERATIONS |
 | 102 | Interface sound preference | Stored per account as `users.sounds_enabled`, **on by default**; set through `PATCH /v1/me/preferences` and returned on `GET /v1/me` on every plan, with no tier gate; the client applies it and the server never plays sound | DECIDED founder 2026-11-21 (D4) / ARCHITECTURE §26.2 |
 | 103 | In-app reduce-motion preference | Stored per account as `users.reduce_motion`, **off by default**, where off means "follow the device"; set through `PATCH /v1/me/preferences` and returned on `GET /v1/me` on every plan, with no tier gate; the client reduces motion when it is on or the device asks, and the server never acts on it | DECIDED founder 2026-11-21 (D10) / ARCHITECTURE §26.2 |
+| 104 | Announcement dismissals | A student's dismissal of an announcement is stored per account (`announcement_dismissals`, keyed by account and the announcement's stable id), so it holds on every device and in every session, indefinitely; the backend decides what is shown and what is dismissed, and the client stores nothing. Writes are idempotent; the records are in the account export and are deleted with the account. Operators publish and withdraw announcements, in both languages, on the administrative surface | DECIDED founder 2026-12-03 (D28) / ARCHITECTURE §26.2 |
 
 ---
 

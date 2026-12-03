@@ -71,10 +71,12 @@ DOCUMENTATION_PATHS: Final[frozenset[str]] = frozenset({"/docs", "/openapi.json"
 """The two paths the strict CSP is not applied to, where the application serves them. See the
 module docstring."""
 
-ALLOWED_METHODS: Final[tuple[str, ...]] = ("GET", "POST", "PATCH", "DELETE", "OPTIONS")
-"""The methods §26's surface actually uses. `PUT` is absent because no route accepts one,
-and a method list that named more than the API offers would be a claim rather than a
-policy."""
+ALLOWED_METHODS: Final[tuple[str, ...]] = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+"""The methods §26's surface actually uses, and no more: a method list that named more than the
+API offers would be a claim rather than a policy. A method missing from it is a route a browser
+cannot call at all — its preflight is refused before the request leaves the page — which is what
+`PUT` was for sharing a thread with a study group and for dismissing an announcement until both
+were checked against the mounted routes (`tests/eulen/accounts/test_authorization.py`)."""
 
 ALLOWED_HEADERS: Final[tuple[str, ...]] = (
     "Authorization",
