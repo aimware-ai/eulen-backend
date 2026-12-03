@@ -72,7 +72,7 @@ from eulen.security.jobs import CONTEXT_DATABASE
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
-from tests.eulen.services.written import CLIENT_ORIGIN, WritingMailer
+from tests.eulen.services.written import CLIENT_ORIGIN, UNSUBSCRIBE, WritingMailer
 
 PLUS_MONTH = "price_plus_month_test"
 CUSTOMER = "cus_seat_holder_test"
@@ -196,7 +196,11 @@ def lifecycle(
         database=database,
         gateway=gateway,
         notifier=Notifier(
-            database, NotificationStream(redis), WritingMailer(), client_origin=CLIENT_ORIGIN
+            database,
+            NotificationStream(redis),
+            WritingMailer(),
+            client_origin=CLIENT_ORIGIN,
+            unsubscribe=UNSUBSCRIBE,
         ),
         fallback_enabled=enabled,
     )

@@ -116,6 +116,33 @@ class ProductionSettings(AppSettings):
         return self
 
     @model_validator(mode="after")
+    def _notification_email_can_be_unsubscribed_from(self) -> Self:
+        """A production process that can send email can sign the unsubscribe link every
+        notification email carries (§32.117, RFC 8058).
+
+        Not narrowed to required, because a process with no mail provider sends nothing and
+        needs neither; but a process that sends notification email without them would send
+        mail with no one-click unsubscribe — which the large mailbox providers treat as a
+        sender defect — or an `api` that could not honour the links already sent. So the
+        combination is refused at boot.
+        """
+        if self.email_api_key is None:
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("NOTIFICATION_UNSUBSCRIBE_SECRETS", self.notification_unsubscribe_secrets),
+                ("API_ORIGIN", self.api_origin),
+            )
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} is required beside EMAIL_API_KEY (§32.117)")
+        if self.api_origin is not None and not self.api_origin.startswith("https://"):
+            raise ValueError("API_ORIGIN must use https in production")
+        return self
+
+    @model_validator(mode="after")
     def _a_gateway_serves_the_retrieval_stages(self) -> Self:
         """A production deployment on the model gateway must name the reranker and page embedder.
 

@@ -67,6 +67,14 @@ HSTS_VALUE: Final = "max-age=31536000; includeSubDomains"
 """One year, including subdomains. §21.7 requires TLS everywhere; this is the part a
 browser can enforce on the deployment's behalf."""
 
+SELF_POLICED_PATHS: Final[frozenset[str]] = frozenset({"/v1/notifications/unsubscribe"})
+"""Paths whose route answers with an HTML page under a content policy of its own, which is kept
+in place of `SECURITY_HEADERS`' rather than intersected with it — two policies would both be
+enforced, and `default-src 'none'` would leave the page unstyled. Only for these paths, and only
+when the route did set one: a response from them without a policy still gets the strict one.
+The one entry is the notification unsubscribe page (§32.117), whose policy names its stylesheet
+by hash and lets its form post to this origin and nothing else."""
+
 DOCUMENTATION_PATHS: Final[frozenset[str]] = frozenset({"/docs", "/openapi.json"})
 """The two paths the strict CSP is not applied to, where the application serves them. See the
 module docstring."""
@@ -141,8 +149,13 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                own_policy = path in SELF_POLICED_PATHS and any(
+                    header.lower() == b"content-security-policy" for header, _value in headers
+                )
                 for name, value in SECURITY_HEADERS.items():
-                    if name == "Content-Security-Policy" and path in self.documentation_paths:
+                    if name == "Content-Security-Policy" and (
+                        path in self.documentation_paths or own_policy
+                    ):
                         continue
                     headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
                 if secure:
@@ -197,6 +210,7 @@ __all__ = [
     "HSTS_HEADER",
     "HSTS_VALUE",
     "SECURITY_HEADERS",
+    "SELF_POLICED_PATHS",
     "SecurityHeadersMiddleware",
     "cors_middleware",
 ]

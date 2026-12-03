@@ -63,7 +63,7 @@ from eulen.observability.health import Dependency, DependencyRegistry
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from eulen.worker import ACCOUNT_ROWS
-from tests.eulen.services.written import CLIENT_ORIGIN, WritingMailer, written
+from tests.eulen.services.written import CLIENT_ORIGIN, UNSUBSCRIBE, WritingMailer, written
 
 TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
 WEBHOOK = "https://track-a.example/webhooks/eulen/"
@@ -874,7 +874,13 @@ def notifying(database: Database, settings: Any) -> analytics_jobs.AnalyticsJobs
     `notifications` under its real uniqueness constraint rather than an entry in a list."""
     return replace(
         collaborators(database, settings),
-        notifier=Notifier(database, _Unstreamed(), WritingMailer(), client_origin=CLIENT_ORIGIN),
+        notifier=Notifier(
+            database,
+            _Unstreamed(),
+            WritingMailer(),
+            client_origin=CLIENT_ORIGIN,
+            unsubscribe=UNSUBSCRIBE,
+        ),
     )
 
 

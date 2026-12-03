@@ -864,6 +864,7 @@ presented — those rows say so.
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Create the new key in Resend, set it, redeploy `api` and the workers, then delete the old key | Notification email is skipped; **the durable row still exists** (§17.4). **Account emails fail closed**: while `api` holds a key Resend refuses, every sign-up confirmation and password reset fails and the student is asked to retry (§32.115) — so the old key is deleted only after the new one is live |
 | `ACCOUNT_EMAIL_HOOK_SECRETS` (`api`) and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (`auth`) | `api`; the identity service | **One value in two services, rotated so neither ever lacks the other's.** Generate the new secret: `python -c "import base64,secrets;print('v1,whsec_'+base64.b64encode(secrets.token_bytes(32)).decode())"`. 1) Set `api`'s to `<old>\|<new>` and redeploy `api`: it accepts either. 2) Set `auth`'s to `<new>` and redeploy `auth`: it signs with the new one. 3) Set `api`'s to `<new>` and redeploy `api`. Never the other order: an identity service signing with a secret `api` does not hold is a `401` on every account email | Between a wrong step and its correction every sign-up confirmation and password reset fails (GoTrue logs `Hook requires authorization token`); nothing is sent with a wrong signature and nothing is lost but the requests in the gap, which students retry |
+| `NOTIFICATION_UNSUBSCRIBE_SECRETS` | `api`, workers | Generate a new key; set `<new>\|<old>` everywhere and redeploy `api` and the workers (links already sent keep working); after a year and a day (the links' lifetime), set `<new>` alone | While a process lacks the key that signed a link, that link answers "doesn't work anymore" and the student uses the settings; nothing else is affected. Leaked, it can only switch emails off, so rotate it then |
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
@@ -1476,6 +1477,18 @@ one notification once however often its delivery is re-asked within 24 hours.
 *Rendering in real clients* has not been checked yet: render one notification email of each
 language in Gmail, Outlook and Apple Mail alongside the account emails' check 2, before real
 delivery is enabled.
+
+*One-click unsubscribe (§32.117).* Every notification email carries `List-Unsubscribe:
+<https://<API_ORIGIN>/v1/notifications/unsubscribe?token=…>` and `List-Unsubscribe-Post:
+List-Unsubscribe=One-Click`; account emails carry neither. Set on `api` **and** every worker:
+`NOTIFICATION_UNSUBSCRIBE_SECRETS` (generate with
+`python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"`)
+and `API_ORIGIN` (the API's public `https` origin, no path). A production process with
+`EMAIL_API_KEY` **refuses to start** without both. Check once, with a real message: in Gmail the
+"Unsubscribe" control appears beside the sender, using it turns that category's email switch off
+for the account (`GET /v1/notifications/preferences`), and opening the footer link alone changes
+nothing. A log line `Notification email category turned off from an unsubscribe link` names the
+category for each one-click.
 
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.

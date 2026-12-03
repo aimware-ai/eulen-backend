@@ -46,7 +46,7 @@ from eulen.retention.streak import MILESTONES, local_day, resolve_zone
 from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.services.notifications import Notifier
 from tests.conftest import until_waiting_on_a_lock
-from tests.eulen.services.written import CLIENT_ORIGIN, WritingMailer, written
+from tests.eulen.services.written import CLIENT_ORIGIN, UNSUBSCRIBE, WritingMailer, written
 
 AMMAN = "Asia/Amman"
 
@@ -110,7 +110,13 @@ class NullStream:
 
 def real_notifier(database: Database) -> Notifier:
     """The production `Notifier`, so the database's own uniqueness is what is exercised."""
-    return Notifier(database, NullStream(), WritingMailer(), client_origin=CLIENT_ORIGIN)
+    return Notifier(
+        database,
+        NullStream(),
+        WritingMailer(),
+        client_origin=CLIENT_ORIGIN,
+        unsubscribe=UNSUBSCRIBE,
+    )
 
 
 class RefusingInference:
