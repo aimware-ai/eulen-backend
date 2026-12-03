@@ -419,72 +419,172 @@ def _billing(language: Language, values: Mapping[str, object]) -> _Content:
 
 # ------------------------------------------------------------------------- the footers ---
 
+CATEGORY_NAMES: Final[Mapping[NotificationCategory, LocalisedText]] = {
+    NotificationCategory.STREAK_MILESTONE: LocalisedText(
+        en="Streak milestones", ar="محطات أيام الدراسة المتتالية"
+    ),
+    NotificationCategory.AGENT_TASK_RESULT: LocalisedText(en="Task results", ar="نتائج المهام"),
+    NotificationCategory.COUNCIL_READY: LocalisedText(en="Council sessions", ar="جلسات المجلس"),
+    NotificationCategory.WEEKLY_RECAP: LocalisedText(en="Weekly recap", ar="الملخّص الأسبوعي"),
+    NotificationCategory.USAGE_WINDOW: LocalisedText(en="Usage window", ar="حصة الاستخدام"),
+    NotificationCategory.BILLING: LocalisedText(en="Billing", ar="الفوترة"),
+}
+"""What each `notification_preferences` category is called wherever a student meets it by name:
+an email's footer, the unsubscribe page, and the notification settings screen, which must use
+these same words (`AuthEmail.md` §7.2) so a footer points at a switch the student can find.
+
+One name per member of `NotificationCategory`, read from the category itself rather than from
+what an email in it happens to say: "Task results" covers the results, the runs that could not
+finish and the pauses, because they are one switch (`_task`)."""
+
 FOOTERS: Final[Mapping[NotificationCategory, LocalisedText]] = {
     NotificationCategory.STREAK_MILESTONE: LocalisedText(
         en=(
-            "You're getting this email because streak emails are on. You can turn them off in "
-            "Eulen's notification settings."
+            "You're getting this email because email for Streak milestones is on in Eulen's "
+            "notification settings."
         ),
         ar=(
-            "وصلتك هذه الرسالة لأن رسائل أيام الدراسة المتتالية مفعّلة. يمكنك إيقافها من "
-            "إعدادات الإشعارات في Eulen."
+            "وصلتك هذه الرسالة لأن رسائل محطات أيام الدراسة المتتالية مفعّلة في إعدادات "
+            "الإشعارات في Eulen."
         ),
     ),
     NotificationCategory.AGENT_TASK_RESULT: LocalisedText(
         en=(
-            "You're getting this email because emails about your tasks are on. You can turn "
-            "them off in Eulen's notification settings."
+            "You're getting this email because email for Task results is on in Eulen's "
+            "notification settings."
         ),
-        ar=(
-            "وصلتك هذه الرسالة لأن رسائل مهامك مفعّلة. يمكنك إيقافها من إعدادات الإشعارات في Eulen."
-        ),
+        ar="وصلتك هذه الرسالة لأن رسائل نتائج المهام مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
     NotificationCategory.COUNCIL_READY: LocalisedText(
         en=(
-            "You're getting this email because emails about Council sessions are on. You can "
-            "turn them off in Eulen's notification settings."
+            "You're getting this email because email for Council sessions is on in Eulen's "
+            "notification settings."
         ),
-        ar=(
-            "وصلتك هذه الرسالة لأن رسائل جلسات المجلس مفعّلة. يمكنك إيقافها من إعدادات "
-            "الإشعارات في Eulen."
-        ),
+        ar="وصلتك هذه الرسالة لأن رسائل جلسات المجلس مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
     NotificationCategory.WEEKLY_RECAP: LocalisedText(
         en=(
-            "You're getting this email because weekly recap emails are on. You can turn them "
-            "off in Eulen's notification settings."
+            "You're getting this email because email for Weekly recap is on in Eulen's "
+            "notification settings."
         ),
-        ar=(
-            "وصلتك هذه الرسالة لأن رسائل الملخّص الأسبوعي مفعّلة. يمكنك إيقافها من إعدادات "
-            "الإشعارات في Eulen."
-        ),
+        ar="وصلتك هذه الرسالة لأن رسائل الملخّص الأسبوعي مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
     NotificationCategory.USAGE_WINDOW: LocalisedText(
         en=(
-            "You're getting this email because emails about your usage are on. You can turn "
-            "them off in Eulen's notification settings."
+            "You're getting this email because email for Usage window is on in Eulen's "
+            "notification settings."
         ),
-        ar=(
-            "وصلتك هذه الرسالة لأن رسائل الاستخدام مفعّلة. يمكنك إيقافها من إعدادات "
-            "الإشعارات في Eulen."
-        ),
+        ar="وصلتك هذه الرسالة لأن رسائل حصة الاستخدام مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
     NotificationCategory.BILLING: LocalisedText(
         en=(
-            "You're getting this email because billing emails are on. You can turn them off "
-            "in Eulen's notification settings."
+            "You're getting this email because email for Billing is on in Eulen's "
+            "notification settings."
         ),
-        ar=(
-            "وصلتك هذه الرسالة لأن رسائل الفوترة مفعّلة. يمكنك إيقافها من إعدادات الإشعارات "
-            "في Eulen."
-        ),
+        ar="وصلتك هذه الرسالة لأن رسائل الفوترة مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
 }
-"""Why each email arrived, and how to stop it (`AuthEmail.md` §3, item 6).
+"""Why each email arrived, and where its switch is (`AuthEmail.md` §3, item 6, §7.2).
 
-Every category is the student's own switch on the email channel (§17.4), so the footer names the
-category and where the switch is — one whole sentence per category, never a category name dropped
-into a shared frame."""
+Each names its category by `CATEGORY_NAMES`' word for it — the settings screen's label — in one
+whole authored sentence per category, never a name dropped into a shared frame. Beneath it, every
+email with an unsubscribe link carries `TURN_OFF_THESE_EMAILS` (§32.117)."""
+
+TURN_OFF_THESE_EMAILS: Final = LocalisedText(en="Turn off these emails", ar="إيقاف هذه الرسائل")
+"""The footer's direct link to the unsubscribe page for this email's category (§32.117). It opens
+a page that asks; nothing is turned off by following it, so a mail scanner that prefetches every
+link turns nothing off."""
+
+
+# --------------------------------------------------------- the unsubscribe page (§32.117) ---
+
+
+@dataclass(frozen=True, slots=True)
+class UnsubscribePageWords:
+    """One state of the unsubscribe page, in one language."""
+
+    title: str
+    heading: Sentence
+    paragraphs: tuple[Sentence, ...]
+
+
+UNSUBSCRIBE_CONFIRM_HEADING: Final = LocalisedText(
+    en="Turn off emails for {category}?", ar="إيقاف رسائل {category}؟"
+)
+UNSUBSCRIBE_CONFIRM_BODY: Final = LocalisedText(
+    en=(
+        "You'll stop getting emails for {category}. Notifications inside Eulen don't change, "
+        "and you can turn these emails back on in Eulen's notification settings."
+    ),
+    ar=(
+        "لن تصلك بعد الآن رسائل {category}. لن تتغيّر الإشعارات داخل Eulen، ويمكنك إعادة "
+        "تفعيل هذه الرسائل من إعدادات الإشعارات في Eulen."
+    ),
+)
+UNSUBSCRIBE_CONFIRM_BUTTON: Final = LocalisedText(en="Turn off emails", ar="إيقاف الرسائل")
+"""The page a footer link opens: it names what would stop and what would not, and asks. One
+primary action; nothing happens until it is pressed."""
+
+UNSUBSCRIBE_DONE_HEADING: Final = LocalisedText(
+    en="Emails for {category} are off", ar="أُوقفت رسائل {category}"
+)
+UNSUBSCRIBE_DONE_BODY: Final = LocalisedText(
+    en="You won't get these emails anymore. You can turn them back on in Eulen's notification "
+    "settings.",
+    ar="لن تصلك هذه الرسائل بعد الآن. يمكنك إعادة تفعيلها من إعدادات الإشعارات في Eulen.",
+)
+"""After the switch is off — from the page's button or a mail provider's one-click request. The
+same answer for a second press: the switch is off either way."""
+
+UNSUBSCRIBE_INVALID_HEADING: Final = LocalisedText(
+    en="This link doesn't work anymore", ar="لم يعد هذا الرابط يعمل"
+)
+UNSUBSCRIBE_INVALID_BODY: Final = LocalisedText(
+    en="You can turn off any of Eulen's emails in its notification settings.",
+    ar="يمكنك إيقاف أي من رسائل Eulen من إعدادات الإشعارات.",
+)
+"""A link that was altered, or is older than a year (`UNSUBSCRIBE_TOKEN_LIFETIME`). It does not
+say which: neither is the reader's doing, and the way forward is the same."""
+
+UNSUBSCRIBE_BUSY_HEADING: Final = LocalisedText(en="Too many tries", ar="محاولات كثيرة")
+UNSUBSCRIBE_BUSY_BODY: Final = LocalisedText(
+    en="Please try again in a minute.", ar="يُرجى المحاولة مرة أخرى بعد دقيقة."
+)
+"""The per-address limit on this public page, reached."""
+
+
+def _page(
+    heading: LocalisedText,
+    body: LocalisedText,
+    language: Language,
+    category: NotificationCategory | None,
+) -> UnsubscribePageWords:
+    name = {} if category is None else {"category": CATEGORY_NAMES[category].resolve(language)}
+
+    def written(text: LocalisedText) -> Sentence:
+        authored = text.resolve(language)
+        return Sentence(
+            authored, {key: value for key, value in name.items() if f"{{{key}}}" in authored}
+        )
+
+    title = written(heading)
+    return UnsubscribePageWords(title=title.plain(), heading=title, paragraphs=(written(body),))
+
+
+def unsubscribe_confirm(category: NotificationCategory, language: Language) -> UnsubscribePageWords:
+    return _page(UNSUBSCRIBE_CONFIRM_HEADING, UNSUBSCRIBE_CONFIRM_BODY, language, category)
+
+
+def unsubscribe_done(category: NotificationCategory, language: Language) -> UnsubscribePageWords:
+    return _page(UNSUBSCRIBE_DONE_HEADING, UNSUBSCRIBE_DONE_BODY, language, category)
+
+
+def unsubscribe_invalid(language: Language) -> UnsubscribePageWords:
+    return _page(UNSUBSCRIBE_INVALID_HEADING, UNSUBSCRIBE_INVALID_BODY, language, None)
+
+
+def unsubscribe_busy(language: Language) -> UnsubscribePageWords:
+    return _page(UNSUBSCRIBE_BUSY_HEADING, UNSUBSCRIBE_BUSY_BODY, language, None)
 
 
 _WRITERS: Final[Mapping[NotificationCategory, _Writer]] = {
@@ -508,10 +608,12 @@ def email(
     payload: Mapping[str, object],
     *,
     client_origin: str | None,
+    unsubscribe_link: str | None = None,
 ) -> Email:
     """The email for one recorded notification, in the student's language.
 
-    Built from the notification's own facts and the configured client origin. There is no template
+    Built from the notification's own facts, the configured client origin and — where the
+    deployment can sign one — this email's unsubscribe link (§32.117). There is no template
     a caller can extend at runtime and no way to assemble one from parts: a string that can be
     built by a caller is a string nobody reviewed (`accounts/copy.py` records the same rule).
     """
@@ -526,6 +628,11 @@ def email(
             if client_origin is not None
             else None
         ),
+        footer_link=(
+            Action(TURN_OFF_THESE_EMAILS.resolve(language), unsubscribe_link)
+            if unsubscribe_link is not None
+            else None
+        ),
     )
 
 
@@ -537,6 +644,7 @@ __all__ = [
     "AGENT_TASK_PAUSED_SUBJECT",
     "AGENT_TASK_RESULT",
     "AGENT_TASK_RESULT_SUBJECT",
+    "CATEGORY_NAMES",
     "CLIENT_HOME_PATH",
     "COUNCIL_READY",
     "COUNCIL_READY_SUBJECT",
@@ -548,9 +656,15 @@ __all__ = [
     "SEAT_ENDING_SUBJECT",
     "STREAK_HEADING",
     "STREAK_MILESTONE",
+    "TURN_OFF_THESE_EMAILS",
     "USAGE_APPROACHING",
     "USAGE_REFILLED",
     "WEEKLY_RECAP",
     "WEEKLY_RECAP_SUBJECT",
+    "UnsubscribePageWords",
     "email",
+    "unsubscribe_busy",
+    "unsubscribe_confirm",
+    "unsubscribe_done",
+    "unsubscribe_invalid",
 ]

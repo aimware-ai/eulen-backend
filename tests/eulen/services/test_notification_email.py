@@ -648,3 +648,64 @@ def test_a_line_break_a_person_typed_cannot_reach_the_subject_header() -> None:
     ).subject
 
     assert subject == "Your seat through Some Bcc: x@y.z College ends on 10 December 2026"
+
+
+# --------------------------------------------------------- the unsubscribe link (§32.117) ---
+
+UNSUBSCRIBE_LINK: Final = "https://api.eulen.test/v1/notifications/unsubscribe?token=a.b.c&x=<y>"
+
+
+@every_email
+@both_languages
+def test_the_footer_carries_a_direct_link_to_turn_these_emails_off(
+    name: str, language: Language
+) -> None:
+    """Beneath the footer's settings pointer, in its quieter style: one link to the page that
+    turns this category's email off, escaped like every other value, in both parts."""
+    category, payload = VARIANTS[name]
+    email = copy.email(
+        category, language, payload, client_origin=ORIGIN, unsubscribe_link=UNSUBSCRIBE_LINK
+    )
+    rendered = render(email, language)
+
+    escaped = UNSUBSCRIBE_LINK.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    label = copy.TURN_OFF_THESE_EMAILS.resolve(language)
+    assert f'<a href="{escaped}" style="color:#5D5A56;text-decoration:underline;">{label}</a>' in (
+        rendered.html
+    )
+    assert rendered.html.index(escaped) > rendered.html.index("eulen-rule"), "beneath the rule"
+    lines = rendered.text.splitlines()
+    assert lines.index(UNSUBSCRIBE_LINK) == lines.index(f"{label}:") + 1
+    assert lines.index(f"{label}:") > lines.index(email.footer.as_text())
+
+
+@pytest.mark.parametrize("category", list(NotificationCategory))
+@both_languages
+def test_every_footer_names_its_category_as_the_settings_screen_does(
+    category: NotificationCategory, language: Language
+) -> None:
+    """`AuthEmail.md` §7.2: the footer's name for the category is `CATEGORY_NAMES`', which the
+    settings screen uses too, so the footer points at a switch the student can find."""
+    assert copy.CATEGORY_NAMES[category].resolve(language) in copy.FOOTERS[category].resolve(
+        language
+    )
+    assert set(copy.CATEGORY_NAMES) == set(NotificationCategory)
+
+
+def test_an_email_with_no_unsubscribe_link_has_no_footer_link() -> None:
+    rendered = _rendered("council", Language.EN)
+
+    assert copy.TURN_OFF_THESE_EMAILS.en not in rendered.html + rendered.text
+
+
+@both_languages
+def test_the_button_keeps_an_edge_where_a_client_repaints_its_background(
+    language: Language,
+) -> None:
+    """Forced colors (Windows high contrast) drop the button's background; a border in the
+    text color stays, so the button is still a button. Invisible otherwise: it is the
+    background's own color, in light and in dark."""
+    markup = _rendered("council", language).html
+
+    assert "text-decoration:none;border-radius:12px;border:1px solid #1F1E1B;" in markup
+    assert ".eulen-button a{color:#171613 !important;border-color:#FAF9F7 !important;}" in markup

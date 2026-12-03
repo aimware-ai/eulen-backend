@@ -42,19 +42,33 @@ the second channel is made of, and no block owns them either.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any, Final, Protocol
+from urllib.parse import urlencode
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.email_layout import APP_ICON, DesignedMessage, render
+from config.base import AppSettings
+from eulen.accounts.email_layout import (
+    APP_ICON,
+    PAGE_CONTENT_SECURITY_POLICY,
+    Action,
+    DesignedMessage,
+    PageForm,
+    render,
+    render_page,
+)
 from eulen.accounts.models import Language, User
 from eulen.data.engine import Database
 from eulen.services import copy
@@ -225,6 +239,206 @@ async def mark_read(
     return row
 
 
+# ------------------------------------------------------------ one-click unsubscribe ---
+
+UNSUBSCRIBE_PATH: Final = "/v1/notifications/unsubscribe"
+"""Where a notification email's unsubscribe link points, on this API's public origin (§32.117).
+
+One URL for both of its readers. A mail provider's one-click `POST` (RFC 8058) turns the
+category off; a student's browser `GET` only shows what the link would do and asks — a mail
+scanner that prefetches every link in a message must never unsubscribe anybody."""
+
+UNSUBSCRIBE_TOKEN_LIFETIME: Final = timedelta(days=366)
+"""How long an unsubscribe link keeps working.
+
+**A year and a day, because the link must outlive the email's usefulness, not the session's.**
+A student who finds a months-old email and wants these emails gone should be able to say so
+from that email, and RFC 8058 links are expected to keep working; a link that never expired
+would leave every email ever sent a standing switch. The action is the safest one there is —
+it can only turn one category's email *off*, for the account it was issued to, and it is
+idempotent — so a year bounds an old token's reach without stranding a real reader: every newer
+email carries a fresh link, and the settings always work."""
+
+UNSUBSCRIBE_TOKEN_MAX_LENGTH: Final = 160
+"""Longer than any token this signer issues (32 + a category + 7 + 43 + three dots), so anything
+longer is refused before it is split or hashed."""
+
+_CLOCK_SKEW: Final = timedelta(days=1)
+"""How far ahead of the verifier's date an issued day may be: a worker that signs just after
+midnight, by a clock a little ahead of the `api`'s, issues tomorrow's day for a moment."""
+
+_UNSUBSCRIBE_CONTEXT: Final = b"eulen-notification-unsubscribe/v1\x00"
+"""Domain separation for the HMAC: a signature made for this purpose is never one for another."""
+
+
+@dataclass(frozen=True, slots=True)
+class Unsubscription:
+    """What a verified unsubscribe token says: this account, this category's email."""
+
+    user_id: uuid.UUID
+    category: NotificationCategory
+
+
+class UnsubscribeTokens:
+    """Signs and verifies §32.117's single-purpose unsubscribe tokens.
+
+    A token is `<user id hex>.<category>.<issued day>.<signature>`: HMAC-SHA256 over the first
+    three under the configured key, base64url without padding. It carries no secret and no
+    address — the account id is an opaque identifier — and it grants exactly one thing,
+    switching one category's email off for that account. Keys rotate as two `|`-separated
+    entries: the first signs, either verifies (`OPERATIONS.md` §6).
+    """
+
+    def __init__(self, keys: Sequence[bytes]) -> None:
+        if not keys:
+            raise ValueError("an unsubscribe signer needs at least one key")
+        self._keys = tuple(keys)
+
+    @classmethod
+    def from_settings(cls, settings: AppSettings) -> UnsubscribeTokens | None:
+        """The deployment's signer, or `None` where no key is configured."""
+        configured = settings.notification_unsubscribe_secrets
+        if configured is None:
+            return None
+        return cls([base64.b64decode(entry) for entry in configured.split("|")])
+
+    def issue(self, user_id: uuid.UUID, category: NotificationCategory, *, today: date) -> str:
+        payload = f"{user_id.hex}.{category.value}.{today.toordinal()}"
+        return f"{payload}.{self._sign(self._keys[0], payload)}"
+
+    def verify(self, token: str, *, today: date) -> Unsubscription | None:
+        """The token's account and category, or `None` for anything not issued here and
+        current: a malformed token, an unknown category, a future or expired day, a signature
+        no key makes. Never raises on the token's content."""
+        parts = token.split(".")
+        if len(parts) != 4 or not token.isascii():
+            # `compare_digest` refuses non-ASCII text, and nothing this signer issues has any.
+            return None
+        user_hex, category_value, day, signature = parts
+        payload = f"{user_hex}.{category_value}.{day}"
+        if not any(
+            hmac.compare_digest(self._sign(key, payload).encode(), signature.encode())
+            for key in self._keys
+        ):
+            return None
+        try:
+            user_id = uuid.UUID(hex=user_hex)
+            category = NotificationCategory(category_value)
+            issued = date.fromordinal(int(day))
+        except ValueError:
+            return None
+        if issued > today + _CLOCK_SKEW or today - issued > UNSUBSCRIBE_TOKEN_LIFETIME:
+            return None
+        return Unsubscription(user_id=user_id, category=category)
+
+    @staticmethod
+    def _sign(key: bytes, payload: str) -> str:
+        digest = hmac.new(key, _UNSUBSCRIBE_CONTEXT + payload.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+@dataclass(frozen=True, slots=True)
+class UnsubscribeLinks:
+    """How a notification email names its unsubscribe link: this API's origin and the signer."""
+
+    api_origin: str
+    tokens: UnsubscribeTokens
+
+    @classmethod
+    def from_settings(cls, settings: AppSettings) -> UnsubscribeLinks | None:
+        """Both halves, or `None` where either is missing — a development deployment; a
+        production one that sends email refuses to start without them."""
+        tokens = UnsubscribeTokens.from_settings(settings)
+        if tokens is None or settings.api_origin is None:
+            return None
+        return cls(api_origin=settings.api_origin, tokens=tokens)
+
+    def link(self, user_id: uuid.UUID, category: NotificationCategory, *, today: date) -> str:
+        token = self.tokens.issue(user_id, category, today=today)
+        return f"{self.api_origin}{UNSUBSCRIBE_PATH}?{urlencode({'token': token})}"
+
+
+UNSUBSCRIBE_PAGE_POLICY: Final = PAGE_CONTENT_SECURITY_POLICY
+"""The content policy the unsubscribe page is served under, in place of the API's own."""
+
+ONE_CLICK_FIELD: Final = "List-Unsubscribe"
+ONE_CLICK_VALUE: Final = "One-Click"
+"""RFC 8058's body, `List-Unsubscribe=One-Click`: what a mail provider posts, and what the page's
+own button posts. A `POST` without it is not an unsubscribe request."""
+
+
+class UnsubscribePage(StrEnum):
+    """The four things the unsubscribe page can say (`copy.unsubscribe_*`)."""
+
+    CONFIRM = "confirm"
+    DONE = "done"
+    INVALID = "invalid"
+    BUSY = "busy"
+
+
+def unsubscribe_page(
+    page: UnsubscribePage,
+    language: Language,
+    *,
+    token: str | None = None,
+    category: NotificationCategory | None = None,
+    client_origin: str | None,
+) -> str:
+    """The unsubscribe page in `language` (§32.117): the confirmation carries the form that
+    posts RFC 8058's body back to this page's own address, and every state links to the client
+    where one is configured."""
+    match page:
+        case UnsubscribePage.CONFIRM if category is not None and token is not None:
+            words = copy.unsubscribe_confirm(category, language)
+            form: PageForm | None = PageForm(
+                action=f"{UNSUBSCRIBE_PATH}?{urlencode({'token': token})}",
+                field=ONE_CLICK_FIELD,
+                value=ONE_CLICK_VALUE,
+                label=copy.UNSUBSCRIBE_CONFIRM_BUTTON.resolve(language),
+            )
+        case UnsubscribePage.DONE if category is not None:
+            words, form = copy.unsubscribe_done(category, language), None
+        case UnsubscribePage.INVALID:
+            words, form = copy.unsubscribe_invalid(language), None
+        case UnsubscribePage.BUSY:
+            words, form = copy.unsubscribe_busy(language), None
+        case _:
+            raise ValueError(f"the {page} page needs its category and token")
+    return render_page(
+        language,
+        title=words.title,
+        heading=words.heading,
+        paragraphs=words.paragraphs,
+        form=form,
+        link=(
+            Action(copy.OPEN_EULEN.resolve(language), f"{client_origin}{copy.CLIENT_HOME_PATH}")
+            if client_origin is not None
+            else None
+        ),
+    )
+
+
+async def unsubscribe(
+    session: AsyncSession, unsubscription: Unsubscription
+) -> NotificationCategory | None:
+    """Turn the token's category off on the email channel. Does not commit. Idempotent.
+
+    `None` where the account is gone or deleted: nothing is sent to it anyway, and there is
+    no preference to record — the answer to its link is still that these emails are off.
+    """
+    user = await session.get(User, unsubscription.user_id)
+    if user is None or user.deleted_at is not None:
+        return None
+    await set_preference(
+        session,
+        unsubscription.user_id,
+        category=unsubscription.category,
+        channel=NotificationChannel.EMAIL,
+        enabled=False,
+    )
+    return unsubscription.category
+
+
 class NotificationPublisher(Protocol):
     """§7.5's in-app channel, as this tier is allowed to see it (D3(a)).
 
@@ -267,11 +481,13 @@ class Notifier:
         mailer: Mailer,
         *,
         client_origin: str | None,
+        unsubscribe: UnsubscribeLinks | None,
     ) -> None:
         self._database = database
         self._publisher = publisher
         self._mailer = mailer
         self._client_origin = client_origin
+        self._unsubscribe = unsubscribe
 
     async def raise_for(
         self,
@@ -392,8 +608,19 @@ class Notifier:
         deliveries reach it — a rate-limited send re-asked, or a delivery repeated before
         `emailed_at` was written.
         """
+        link = (
+            self._unsubscribe.link(row.user_id, row.category, today=datetime.now(UTC).date())
+            if self._unsubscribe is not None
+            else None
+        )
         rendered = render(
-            copy.email(row.category, language, row.payload, client_origin=self._client_origin),
+            copy.email(
+                row.category,
+                language,
+                row.payload,
+                client_origin=self._client_origin,
+                unsubscribe_link=link,
+            ),
             language,
         )
         return DesignedMessage(
@@ -403,6 +630,17 @@ class Notifier:
             text=rendered.text,
             inline_images=(APP_ICON,),
             idempotency_key=f"eulen-notification/{row.id}",
+            headers=(
+                {
+                    # RFC 2369 names the link; RFC 8058 says a `POST` of exactly this body to
+                    # it unsubscribes without a page. Notification emails only: an account
+                    # email is a requested, required message and carries neither.
+                    "List-Unsubscribe": f"<{link}>",
+                    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                }
+                if link is not None
+                else {}
+            ),
         )
 
     async def _publish(self, user_id: uuid.UUID, row: Notification) -> None:
@@ -433,6 +671,7 @@ def build_notifier(
     mailer: Mailer,
     *,
     client_origin: str | None,
+    unsubscribe: UnsubscribeLinks | None,
 ) -> Notifier:
     """§17.4's two-channel deliverer.
 
@@ -442,16 +681,30 @@ def build_notifier(
     from another would be two half-deliveries. `client_origin` is the configured client's
     origin, where every notification email's button leads (`copy.email`).
     """
-    return Notifier(database, publisher, mailer, client_origin=client_origin)
+    return Notifier(
+        database, publisher, mailer, client_origin=client_origin, unsubscribe=unsubscribe
+    )
 
 
 __all__ = [
+    "ONE_CLICK_FIELD",
+    "ONE_CLICK_VALUE",
+    "UNSUBSCRIBE_PAGE_POLICY",
+    "UNSUBSCRIBE_PATH",
+    "UNSUBSCRIBE_TOKEN_LIFETIME",
+    "UNSUBSCRIBE_TOKEN_MAX_LENGTH",
     "ChannelPreference",
     "NotificationPublisher",
     "Notifier",
+    "UnsubscribeLinks",
+    "UnsubscribePage",
+    "UnsubscribeTokens",
+    "Unsubscription",
     "build_notifier",
     "listing",
     "mark_read",
     "preferences",
     "set_preference",
+    "unsubscribe",
+    "unsubscribe_page",
 ]

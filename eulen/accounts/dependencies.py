@@ -94,6 +94,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/exports/accounts/{export_id}",
         "/v1/reference-managers/zotero/callback",
         "/v1/reference-managers/mendeley/callback",
+        "/v1/notifications/unsubscribe",
         "/docs",
         "/openapi.json",
     }

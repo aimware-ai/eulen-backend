@@ -1297,6 +1297,8 @@ jobs:
           export EMAIL_API_URL="https://mail.test"
           export EMAIL_API_KEY="re_test_dummy"
           export EMAIL_FROM_ADDRESS="Eulen <no-reply@eulen.test>"
+          export NOTIFICATION_UNSUBSCRIBE_SECRETS="$(openssl rand -base64 32)"
+          export API_ORIGIN="https://api.eulen.test"
 
           "$RUNNER_TEMP/image/bin/uvicorn" eulen.main:create_app --factory \
             --host 127.0.0.1 --port 8011 > "$RUNNER_TEMP/api.log" 2>&1 &

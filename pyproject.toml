@@ -1466,6 +1466,8 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.security.signed_requests",
     "eulen.billing.** -> eulen.security.signed_requests",
     "eulen.retention.** -> eulen.security.signed_requests",
+    # §32.117's unsubscribe page is limited per client address, resolved as §19.6's redeem is.
+    "eulen.retention.** -> eulen.security.abuse",
     "eulen.accounts.** -> eulen.security.turnstile",
 ]
 
@@ -1498,6 +1500,8 @@ ignore_imports = [
     "eulen.retention.** -> eulen.accounts.content_language",
     "eulen.billing.** -> eulen.accounts.copy",
     "eulen.services.** -> eulen.accounts.copy",
+    # §32.117's unsubscribe page answers a reader with no account in their browser's language.
+    "eulen.retention.** -> eulen.accounts.copy",
     "eulen.workspace.** -> eulen.accounts.copy",
     "eulen.agent.** -> eulen.accounts.credits",
     "eulen.analytics.** -> eulen.accounts.credits",

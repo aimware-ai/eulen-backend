@@ -137,14 +137,27 @@ class RecordingMailer:
         return self._sends
 
 
+UNSUBSCRIBE_KEY: Final = bytes(range(32))
+UNSUBSCRIBE: Final = notifications.UnsubscribeLinks(
+    api_origin="https://api.eulen.test",
+    tokens=notifications.UnsubscribeTokens([UNSUBSCRIBE_KEY]),
+)
+
+
 def notifier(
-    database: object, stream: object, mailer: object, *, client_origin: str | None = CLIENT_ORIGIN
+    database: object,
+    stream: object,
+    mailer: object,
+    *,
+    client_origin: str | None = CLIENT_ORIGIN,
+    unsubscribe: notifications.UnsubscribeLinks | None = UNSUBSCRIBE,
 ) -> notifications.Notifier:
     return notifications.Notifier(
         database,  # type: ignore[arg-type]
         stream,  # type: ignore[arg-type]
         mailer,  # type: ignore[arg-type]
         client_origin=client_origin,
+        unsubscribe=unsubscribe,
     )
 
 
@@ -933,9 +946,16 @@ async def test_the_email_is_the_rows_designed_message_in_the_students_language(
 
     assert row is not None
     [message] = mailer.sent
+    link = UNSUBSCRIBE.link(
+        user.id, NotificationCategory.USAGE_WINDOW, today=datetime.now(UTC).date()
+    )
     expected = render(
         copy.email(
-            NotificationCategory.USAGE_WINDOW, language, USAGE_LOW, client_origin=CLIENT_ORIGIN
+            NotificationCategory.USAGE_WINDOW,
+            language,
+            USAGE_LOW,
+            client_origin=CLIENT_ORIGIN,
+            unsubscribe_link=link,
         ),
         language,
     )
@@ -950,6 +970,29 @@ async def test_the_email_is_the_rows_designed_message_in_the_students_language(
     assert message.idempotency_key == f"eulen-notification/{row.id}"
     assert f'href="{CLIENT_ORIGIN}/"' in message.html
     assert f"{CLIENT_ORIGIN}/" in message.text.splitlines()
+    assert message.headers == {
+        "List-Unsubscribe": f"<{link}>",
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }
+    assert link in message.text.splitlines()
+
+
+async def test_without_unsubscribe_links_the_email_carries_no_unsubscribe_header(
+    database: object, session: AsyncSession
+) -> None:
+    """A development deployment has no key to sign with; it sends the email without the
+    headers rather than with a link nothing would honour."""
+    user = await account(session)
+    await session.commit()
+    mailer = RecordingMailer()
+
+    await notifier(database, RecordingStream(), mailer, unsubscribe=None).raise_for(
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload=RECAP, at=datetime.now(UTC)
+    )
+
+    [message] = mailer.sent
+    assert message.headers == {}
+    assert "unsubscribe" not in message.html
 
 
 async def test_without_a_client_origin_the_email_has_the_same_words_and_no_button(
@@ -961,7 +1004,9 @@ async def test_without_a_client_origin_the_email_has_the_same_words_and_no_butto
     await session.commit()
     mailer = RecordingMailer()
 
-    await notifier(database, RecordingStream(), mailer, client_origin=None).raise_for(
+    await notifier(
+        database, RecordingStream(), mailer, client_origin=None, unsubscribe=None
+    ).raise_for(
         user.id, category=NotificationCategory.WEEKLY_RECAP, payload=RECAP, at=datetime.now(UTC)
     )
 
@@ -1011,6 +1056,10 @@ async def test_a_row_reaches_the_provider_as_one_designed_message_and_is_marked_
     assert f'href="{CLIENT_ORIGIN}/"' in body["html"]
     assert "إعدادات الإشعارات" in body["text"]
     assert [attachment["content_id"] for attachment in body["attachments"]] == [APP_ICON.content_id]
+    assert body["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+    assert body["headers"]["List-Unsubscribe"].startswith(
+        "<https://api.eulen.test/v1/notifications/unsubscribe?token="
+    )
     stored = await session.get(Notification, row.id, populate_existing=True)
     assert stored is not None and stored.emailed_at == at
 

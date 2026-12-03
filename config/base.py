@@ -120,6 +120,9 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
         return super().__call__()
 
 
+UNSUBSCRIBE_SECRET_MINIMUM_BYTES: Final = 32
+"""A notification unsubscribe key's least length: an HMAC-SHA256 key of the hash's own size."""
+
 HOOK_SECRET_PREFIX: Final = "v1,whsec_"
 """How a Standard Webhooks symmetric secret is written for the identity provider (§32.115)."""
 
@@ -142,7 +145,13 @@ def _is_base64(text: str) -> bool:
 
 
 def _is_origin(value: str) -> bool:
-    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else."""
+    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else.
+
+    Visible ASCII only, checked first: `urlsplit` strips tabs, line breaks and leading spaces
+    before it parses, so without this an origin carrying a line break would pass and then reach
+    a header built from it (§32.117's `List-Unsubscribe`)."""
+    if not value or not all("!" <= character <= "~" for character in value):
+        return False
     try:
         parts = urlsplit(value)
         # `port` raises for a port outside 0-65535, which is why it is read inside the `try`.
@@ -421,6 +430,22 @@ class AppSettings(BaseSettings):
     `redirect_to` is a caller's value, and a link built from it would let a caller choose
     where a student's one-time value is sent. It equals the identity provider's
     `GOTRUE_SITE_URL`. Production refuses anything but `https`."""
+
+    notification_unsubscribe_secrets: str | None = None
+    """The key every notification email's one-click unsubscribe link is signed with (§32.117),
+    as standard base64 of at least 32 random bytes, and two such entries separated by `|` while
+    one replaces the other: the first signs, every entry verifies (`OPERATIONS.md` §6).
+
+    Its only use is that link, which turns off one email category for one student, so it is a
+    key of its own rather than any other secret this backend holds: a leaked unsubscribe key
+    can switch emails off and do nothing else. A production process that can send email refuses
+    to start without it (`config/production.py`)."""
+
+    api_origin: str | None = None
+    """This API's public origin — `https://<host>`, no path, no trailing slash — which a mail
+    provider posts a one-click unsubscribe to and a student's browser opens the unsubscribe page
+    at (§32.117). Configuration, never a request's `Host`. A production process that can send
+    email refuses to start without it, and refuses anything but `https`."""
 
     # ------------------------------------------------------ inference (§9.1) — P5 ---
 
@@ -2245,6 +2270,28 @@ class AppSettings(BaseSettings):
         if self.client_origin is not None and not _is_origin(self.client_origin):
             raise ValueError(
                 "CLIENT_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
+                "no path, query, fragment, credentials or trailing slash"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _unsubscribe_settings_are_well_formed(self) -> AppSettings:
+        """Refuse an unsubscribe key too short to be a key, or an API origin that is not one
+        (§32.117). Neither error repeats the value: one of them is a secret."""
+        if self.notification_unsubscribe_secrets is not None:
+            for entry in self.notification_unsubscribe_secrets.split("|"):
+                if (
+                    not _is_base64(entry)
+                    or len(base64.b64decode(entry)) < UNSUBSCRIBE_SECRET_MINIMUM_BYTES
+                ):
+                    raise ValueError(
+                        "NOTIFICATION_UNSUBSCRIBE_SECRETS must be standard base64 of at least "
+                        f"{UNSUBSCRIBE_SECRET_MINIMUM_BYTES} bytes, two separated by `|` while "
+                        "one replaces the other"
+                    )
+        if self.api_origin is not None and not _is_origin(self.api_origin):
+            raise ValueError(
+                "API_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
                 "no path, query, fragment, credentials or trailing slash"
             )
         return self

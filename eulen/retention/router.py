@@ -22,19 +22,28 @@ there would fail after the client had already been told it succeeded.
 
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from email.parser import BytesParser
+from email.policy import HTTP
+from typing import Final
+from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
 from eulen.accounts import content_language, errors
+from eulen.accounts.copy import language_from_accept
 from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.entitlements import DashboardAccess
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, User
 from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
 from eulen.retention.runtime import runtime_of
+from eulen.security.abuse import attributable_address
 from eulen.services import notifications as notifier_service
 from eulen.services.models import (
     Notification,
@@ -42,6 +51,8 @@ from eulen.services.models import (
     NotificationChannel,
     Recap,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["retention"])
 
@@ -325,6 +336,212 @@ async def update_preference(
         PreferenceResponse(category=row.category, in_app=row.in_app, email=row.email)
         for row in stored
     ]
+
+
+# ---------------------------------------------------- one-click unsubscribe (§32.117) ---
+
+UNSUBSCRIBE_LIMIT_PER_MINUTE: Final = 30
+UNSUBSCRIBE_WINDOW: Final = timedelta(minutes=1)
+"""Links that do not verify one address may present in a minute, both methods counted.
+
+**Only failures are counted.** A mail provider's one-click requests and a link scanner's
+prefetches come from a few shared addresses on behalf of every one of their users — after a
+weekly recap, many genuine unsubscribes a minute from one address — so a limit on every request
+would refuse the very client RFC 8058 is for. A valid token costs one HMAC and turns one switch
+off, idempotently, so it needs no allowance; what a limit is for is probing, which is all
+failures. Thirty a minute is far above a person mistyping a link and far below what probing a
+256-bit signature would need. An address the proxy chain cannot attribute is not limited, as
+§19.6's redeem limit is not, and that is logged as the deployment defect it is."""
+
+
+async def _one_click_requested(request: Request) -> bool:
+    """Whether the body is RFC 8058's `List-Unsubscribe=One-Click`, as
+    `application/x-www-form-urlencoded` or `multipart/form-data` (the two the RFC allows).
+
+    Read with the standard library: the body is capped small at the transport
+    (`security.body_limit`), and a multipart form is a MIME message, which `email` parses."""
+    body = await request.body()
+    content_type = request.headers.get("content-type", "")
+    media = content_type.split(";")[0].strip().lower()
+    if media == "application/x-www-form-urlencoded":
+        fields = parse_qsl(body.decode("utf-8", errors="replace"), keep_blank_values=True)
+        return (notifier_service.ONE_CLICK_FIELD, notifier_service.ONE_CLICK_VALUE) in fields
+    if media == "multipart/form-data":
+        message = BytesParser(policy=HTTP).parsebytes(
+            f"Content-Type: {content_type}\r\n\r\n".encode("latin-1", errors="replace") + body
+        )
+        if not message.is_multipart():
+            return False
+        for part in message.iter_parts():
+            if (
+                part.get_param("name", header="content-disposition")
+                == notifier_service.ONE_CLICK_FIELD
+            ):
+                content = part.get_payload(decode=True)
+                if (
+                    isinstance(content, bytes)
+                    and content.strip() == notifier_service.ONE_CLICK_VALUE.encode()
+                ):
+                    return True
+        return False
+    return False
+
+
+def _unsubscribe_page(
+    request: Request,
+    page: notifier_service.UnsubscribePage,
+    language: Language,
+    *,
+    status_code: int,
+    token: str | None = None,
+    category: NotificationCategory | None = None,
+) -> HTMLResponse:
+    """The page, under its own content policy, never cached: its address carries a token, and
+    its answer is about one student. Its language is named, as every resolved text's is."""
+    response = HTMLResponse(
+        notifier_service.unsubscribe_page(
+            page,
+            language,
+            token=token,
+            category=category,
+            client_origin=accounts_runtime_of(request).settings.client_origin,
+        ),
+        status_code=status_code,
+        headers={
+            "Content-Security-Policy": notifier_service.UNSUBSCRIBE_PAGE_POLICY,
+            "Cache-Control": "no-store",
+        },
+    )
+    content_language.mark(response.headers, [language])
+    return response
+
+
+async def _unsubscribe_request(
+    request: Request, token: str
+) -> tuple[Language, notifier_service.Unsubscription | None] | HTMLResponse:
+    """What every unsubscribe request does first: verify the token, and count a failure
+    against its address.
+
+    Returns the reader's language and what the token grants — `None` for a token that does not
+    verify — or the refusal page when the address has presented too many that do not."""
+    accounts = accounts_runtime_of(request)
+    fallback = language_from_accept(request.headers.get("accept-language"))
+    tokens = notifier_service.UnsubscribeTokens.from_settings(accounts.settings)
+    if tokens is None:
+        # Links are signed by whichever process sends the email; an `api` without the key
+        # refuses every one of them, and nothing else would say so.
+        logger.error("An unsubscribe link arrived and no NOTIFICATION_UNSUBSCRIBE_SECRETS is set")
+    granted = (
+        tokens.verify(token, today=datetime.now(UTC).date())
+        if tokens is not None and len(token) <= notifier_service.UNSUBSCRIBE_TOKEN_MAX_LENGTH
+        else None
+    )
+    if granted is None:
+        address = attributable_address(
+            dict(request.headers),
+            request.client.host if request.client else None,
+            trusted_networks=accounts.settings.trusted_proxy_networks,
+        )
+        if address is None:
+            logger.error(
+                "No client address could be attributed; unsubscribe failures are not limited"
+            )
+        else:
+            decision = await accounts.limiter.check(
+                "unsubscribe",
+                "address",
+                address,
+                limit=UNSUBSCRIBE_LIMIT_PER_MINUTE,
+                window=UNSUBSCRIBE_WINDOW,
+                label="notification_unsubscribe_address",
+            )
+            if not decision.allowed:
+                response = _unsubscribe_page(
+                    request, notifier_service.UnsubscribePage.BUSY, fallback, status_code=429
+                )
+                response.headers["Retry-After"] = str(max(1, round(decision.retry_after_seconds)))
+                return response
+        return fallback, None
+    async with accounts.database.session() as session:
+        user = await session.get(User, granted.user_id)
+        language = user.preferred_language if user is not None else fallback
+    return language, granted
+
+
+@router.get(
+    "/notifications/unsubscribe",
+    summary="The page an email's unsubscribe link opens",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def unsubscribe_page(request: Request, token: str = Query(default="")) -> HTMLResponse:
+    """§32.117's landing page: what the link would turn off, and a button to do it.
+
+    **A `GET` changes nothing.** Mail scanners and link previews open every link in a message,
+    so the page only asks; the button posts RFC 8058's body back to the same address, which is
+    the one request that turns the category off."""
+    checked = await _unsubscribe_request(request, token)
+    if isinstance(checked, HTMLResponse):
+        return checked
+    language, granted = checked
+    if granted is None:
+        return _unsubscribe_page(
+            request, notifier_service.UnsubscribePage.INVALID, language, status_code=400
+        )
+    return _unsubscribe_page(
+        request,
+        notifier_service.UnsubscribePage.CONFIRM,
+        language,
+        status_code=200,
+        token=token,
+        category=granted.category,
+    )
+
+
+@router.post(
+    "/notifications/unsubscribe",
+    summary="Turn one category of email off, from its unsubscribe link",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def unsubscribe_one_click(request: Request, token: str = Query(default="")) -> HTMLResponse:
+    """RFC 8058's one-click unsubscribe, and the landing page's button (§32.117).
+
+    **The token is the whole credential**, so there is no session to ride and nothing for a
+    cross-site request to borrow: a forged `POST` needs the token, and whoever has the token
+    can already do exactly this. **A replay changes nothing**: the switch is already off, and
+    the answer is the same. A body other than `List-Unsubscribe=One-Click` is refused with the
+    page that asks, so nothing but that request turns email off."""
+    checked = await _unsubscribe_request(request, token)
+    if isinstance(checked, HTMLResponse):
+        return checked
+    language, granted = checked
+    if granted is None:
+        return _unsubscribe_page(
+            request, notifier_service.UnsubscribePage.INVALID, language, status_code=400
+        )
+    if not await _one_click_requested(request):
+        return _unsubscribe_page(
+            request,
+            notifier_service.UnsubscribePage.CONFIRM,
+            language,
+            status_code=400,
+            token=token,
+            category=granted.category,
+        )
+    async with accounts_runtime_of(request).database.session() as session:
+        await notifier_service.unsubscribe(session, granted)
+    logger.info(
+        "Notification email category turned off from an unsubscribe link",
+        extra={"notification_category": granted.category.value, "user_id": str(granted.user_id)},
+    )
+    return _unsubscribe_page(
+        request,
+        notifier_service.UnsubscribePage.DONE,
+        language,
+        status_code=200,
+        category=granted.category,
+    )
 
 
 # The parameterised route is declared **after** `/notifications/preferences`, and that

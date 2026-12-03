@@ -88,7 +88,14 @@ rather than buffered — the identity provider then fails that sign-up, which is
 a record nobody's interface writes.
 """
 
+UNSUBSCRIBE_BODY_BYTES: Final = 4 * 1024
+"""The cap for a notification email's one-click unsubscribe (§32.117), whose body is read before
+anything but its token is known: RFC 8058's `List-Unsubscribe=One-Click`, twenty-six bytes, or the
+same field as a small multipart form. Four kibibytes holds either with room for a provider's
+boundary and headers."""
+
 TIGHT_LIMITS: Final = (
+    ("/v1/notifications/unsubscribe", UNSUBSCRIBE_BODY_BYTES),
     ("/webhooks/stripe", WEBHOOK_BODY_BYTES),
     ("/webhooks/account-email", ACCOUNT_EMAIL_BODY_BYTES),
     ("/internal/", INTERNAL_BODY_BYTES),
@@ -133,6 +140,7 @@ __all__ = [
     "INTERNAL_BODY_BYTES",
     "MAX_BODY_BYTES",
     "TIGHT_LIMITS",
+    "UNSUBSCRIBE_BODY_BYTES",
     "WEBHOOK_BODY_BYTES",
     "BodyLimitMiddleware",
 ]

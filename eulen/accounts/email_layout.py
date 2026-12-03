@@ -30,6 +30,8 @@ reverse.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import re
 import string
@@ -71,6 +73,10 @@ class DesignedMessage:
     idempotency_key: str = field(repr=False)
     """The same for every attempt at one message, so a provider that already accepted it does
     not send it twice when the same message is asked for again."""
+
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
+    """Extra message headers. A notification email's `List-Unsubscribe` pair (§32.117); none
+    on an account email, which is a requested, required message."""
 
 
 # ------------------------------------------------------------------------------ the words ---
@@ -221,6 +227,10 @@ class Email:
     code: str | None = None
     """A code the reader types, set large, in the digits it was issued in."""
 
+    footer_link: Action | None = None
+    """A link beneath the footer, in its quieter style: a notification email's "turn these off"
+    (§32.117). Never the message's one action, which is `action`."""
+
     def __post_init__(self) -> None:
         if not self.paragraphs:
             raise ValueError("an email has at least one paragraph")
@@ -330,7 +340,7 @@ _DARK_STYLES: Final = (
     f".eulen-secondary,.eulen-secondary a{{color:{_DARK_SECONDARY} !important;}}"
     f".eulen-rule{{border-top-color:{_DARK_RULE} !important;}}"
     f".eulen-button{{background-color:{_DARK_TEXT} !important;}}"
-    f".eulen-button a{{color:{_DARK_PAGE} !important;}}"
+    f".eulen-button a{{color:{_DARK_PAGE} !important;border-color:{_DARK_TEXT} !important;}}"
     "}"
 )
 """The dark values, for the clients that honor `prefers-color-scheme`; the light ones are inline,
@@ -362,7 +372,10 @@ def _text(email: Email, language: Language) -> str:
         lines.append(email.code)
     else:
         lines.pop()
-    lines += ["", email.footer.as_text(), ""]
+    lines += ["", email.footer.as_text()]
+    if email.footer_link is not None:
+        lines += [f"{Sentence(email.footer_link.label).as_text()}:", email.footer_link.link]
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -420,7 +433,11 @@ def _html(email: Email, language: Language) -> str:
             f'bgcolor="{_TEXT}" style="border-radius:12px;background-color:{_TEXT};">'
             f'<a href="{href}" style="display:inline-block;padding:14px 24px;{font}'
             f"font-size:{t.button.font}px;line-height:{t.button.line}px;font-weight:600;"
-            f'color:{_PAGE};text-decoration:none;border-radius:12px;">{label}</a>'
+            f"color:{_PAGE};text-decoration:none;border-radius:12px;"
+            # The text color's own border: invisible against the button, and what keeps the
+            # button a button where a client repaints backgrounds away (forced colors, Windows
+            # high contrast), which draws borders in the text color it chooses.
+            f'border:1px solid {_TEXT};">{label}</a>'
             "</td></tr></table>"
         )
         fallback = text_block(
@@ -444,9 +461,19 @@ def _html(email: Email, language: Language) -> str:
                 f'text-align:{t.align};">{html.escape(email.code, quote=True)}</p>'
             )
         )
+    footer = text_block(t.secondary, "eulen-secondary", _SECONDARY, email.footer.as_html())
+    if email.footer_link is not None:
+        footer += (
+            f'<p class="eulen-secondary" style="margin:8px 0 0 0;{font}'
+            f"font-size:{t.secondary.font}px;line-height:{t.secondary.line}px;"
+            f'color:{_SECONDARY};text-align:{t.align};">'
+            f'<a href="{html.escape(email.footer_link.link, quote=True)}" '
+            f'style="color:{_SECONDARY};text-decoration:underline;">'
+            f"{Sentence(email.footer_link.label).as_html()}</a></p>"
+        )
     rows.append(
         row(
-            text_block(t.secondary, "eulen-secondary", _SECONDARY, email.footer.as_html()),
+            footer,
             css_class="eulen-rule",
             style=f"padding:24px 0 0 0;border-top:1px solid {_RULE};",
         )
@@ -479,12 +506,123 @@ def _html(email: Email, language: Language) -> str:
     )
 
 
+# ------------------------------------------------------------------------------ the page ---
+#
+# One web page shares this design: the unsubscribe page a notification email's footer links to
+# (§32.117). It is a page, not an email, so it is written as one — semantic elements, `rem` so
+# the reader's text size applies, a real `<form>` and `<button>` — in the same colors, faces
+# and proportions, with its styles in one `<style>` block whose hash is the page's whole style
+# policy (`PAGE_CONTENT_SECURITY_POLICY`): no inline style attribute, no script, no remote load.
+
+
+def _page_style() -> str:
+    en, ar = _TYPE[Language.EN], _TYPE[Language.AR]
+    return (
+        ":root{color-scheme:light dark;}"
+        f"body{{margin:0;background:{_PAGE};color:{_TEXT};font-family:{en.fonts};}}"
+        f":lang(ar) body,body:lang(ar){{font-family:{ar.fonts};}}"
+        "main{max-width:35rem;margin:0 auto;padding:2rem 1.5rem;}"
+        "img{display:block;width:3rem;height:3rem;}"
+        "h1{margin:1.5rem 0;font-size:1.5rem;line-height:2rem;font-weight:600;}"
+        "p{margin:0 0 1.5rem 0;font-size:1rem;line-height:1.625rem;}"
+        ":lang(ar) h1{font-size:1.625rem;line-height:2.5rem;}"
+        ":lang(ar) p{font-size:1.0625rem;line-height:1.875rem;}"
+        "form{margin:0 0 1.5rem 0;}"
+        f"button{{min-height:3rem;min-width:2.75rem;padding:0.875rem 1.5rem;border:1px solid "
+        f"{_TEXT};border-radius:0.75rem;background:{_TEXT};color:{_PAGE};font:inherit;"
+        "font-size:1rem;line-height:1.25rem;font-weight:600;cursor:pointer;}"
+        ":lang(ar) button{font-size:1.0625rem;line-height:1.5rem;}"
+        f"a{{color:{_SECONDARY};}}"
+        f".secondary{{color:{_SECONDARY};font-size:0.875rem;line-height:1.375rem;}}"
+        ":lang(ar) .secondary{font-size:0.9375rem;line-height:1.625rem;}"
+        ".secondary a{display:inline-block;min-height:2.75rem;line-height:2.75rem;}"
+        "button:focus-visible,a:focus-visible{outline:2px solid currentColor;outline-offset:3px;}"
+        "@media (prefers-color-scheme: dark){"
+        f"body{{background:{_DARK_PAGE};color:{_DARK_TEXT};}}"
+        f"button{{background:{_DARK_TEXT};color:{_DARK_PAGE};border-color:{_DARK_TEXT};}}"
+        f"a,.secondary{{color:{_DARK_SECONDARY};}}"
+        "}"
+        "@media (forced-colors: active){button{border-color:ButtonText;}}"
+    )
+
+
+PAGE_STYLE: Final = _page_style()
+"""The page's one stylesheet. Light values in the rules, dark under `prefers-color-scheme`, a
+visible border on the button in forced colors (the system repaints its background), focus
+shown by an outline in the text's own color, and every target at least 44 px tall."""
+
+_PAGE_STYLE_HASH: Final = base64.b64encode(hashlib.sha256(PAGE_STYLE.encode()).digest()).decode()
+
+PAGE_CONTENT_SECURITY_POLICY: Final = (
+    "default-src 'none'; "
+    f"style-src 'sha256-{_PAGE_STYLE_HASH}'; "
+    "img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
+"""The page's own policy, in place of the API's `default-src 'none'`: its stylesheet by hash, its
+icon as a `data:` image, and a form that may post only to this origin. Nothing else loads."""
+
+
+@dataclass(frozen=True, slots=True)
+class PageForm:
+    """A form that posts one hidden field to `action` — a relative URL on this origin."""
+
+    action: str
+    field: str
+    value: str
+    label: str
+
+
+def render_page(
+    language: Language,
+    *,
+    title: str,
+    heading: Sentence,
+    paragraphs: tuple[Sentence, ...],
+    form: PageForm | None = None,
+    link: Action | None = None,
+) -> str:
+    """One page in Eulen's email design, in `language` and its direction."""
+    t = _TYPE[language]
+    icon = base64.b64encode(APP_ICON.data).decode("ascii")
+    parts = [
+        "<!DOCTYPE html>",
+        f'<html lang="{t.lang}" dir="{t.direction}"><head>',
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta name="color-scheme" content="light dark">',
+        '<meta name="robots" content="noindex">',
+        f"<title>{html.escape(title, quote=True)}</title>",
+        f"<style>{PAGE_STYLE}</style>",
+        "</head><body><main>",
+        f'<img src="data:{APP_ICON.content_type};base64,{icon}" width="48" height="48" '
+        f'alt="{PRODUCT_NAME}">',
+        f"<h1>{heading.as_html()}</h1>",
+        *(f"<p>{paragraph.as_html()}</p>" for paragraph in paragraphs),
+    ]
+    if form is not None:
+        parts.append(
+            f'<form method="post" action="{html.escape(form.action, quote=True)}">'
+            f'<input type="hidden" name="{html.escape(form.field, quote=True)}" '
+            f'value="{html.escape(form.value, quote=True)}">'
+            f'<button type="submit">{Sentence(form.label).as_html()}</button></form>'
+        )
+    if link is not None:
+        parts.append(
+            f'<p class="secondary"><a href="{html.escape(link.link, quote=True)}">'
+            f"{Sentence(link.label).as_html()}</a></p>"
+        )
+    parts.append("</main></body></html>")
+    return "".join(parts)
+
+
 __all__ = [
     "APP_ICON",
     "FALLBACK_LINE",
     "FIRST_STRONG_ISOLATE",
     "ICON_DISPLAY_PIXELS",
     "LEFT_TO_RIGHT_ISOLATE",
+    "PAGE_CONTENT_SECURITY_POLICY",
+    "PAGE_STYLE",
     "POP_DIRECTIONAL_ISOLATE",
     "PRODUCT_NAME",
     "Action",
@@ -492,8 +630,10 @@ __all__ = [
     "Email",
     "InlineImage",
     "Isolated",
+    "PageForm",
     "Rendered",
     "Sentence",
     "Value",
     "render",
+    "render_page",
 ]

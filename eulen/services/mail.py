@@ -224,8 +224,9 @@ class ResendMailer:
 
     def _payload(self, message: DesignedMessage) -> dict[str, object]:
         """One message as Resend's send request: `multipart/alternative`, with every inline image
-        as an attachment its HTML references by `content_id`."""
-        return {
+        as an attachment its HTML references by `content_id`, and the message's own headers —
+        a notification's `List-Unsubscribe` pair — where it has any (Resend's `headers`)."""
+        payload: dict[str, object] = {
             "from": self._from_address,
             "to": [message.to],
             "subject": message.subject,
@@ -241,6 +242,9 @@ class ResendMailer:
                 for image in message.inline_images
             ],
         }
+        if message.headers:
+            payload["headers"] = dict(message.headers)
+        return payload
 
     def _headers(self, message: DesignedMessage) -> dict[str, str]:
         return {

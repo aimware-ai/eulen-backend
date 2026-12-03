@@ -105,7 +105,7 @@ from eulen.security.headers import (
 )
 from eulen.services.diagrams import PictureRenderer
 from eulen.services.mail import build_mailer
-from eulen.services.notifications import build_notifier
+from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
 from eulen.workspace.reference_export import StoredReferences
 from eulen.workspace.reference_manager import connections as reference_connections
@@ -247,7 +247,11 @@ def _build_lifespan(
         # tasks raise two of its six categories (§17.4) and both need durable rows rather
         # than stream events a closed laptop deletes.
         notifier = build_notifier(
-            database, NotificationStream(redis), mailer, client_origin=settings.client_origin
+            database,
+            NotificationStream(redis),
+            mailer,
+            client_origin=settings.client_origin,
+            unsubscribe=UnsubscribeLinks.from_settings(settings),
         )
 
         # §4.6 and §16.5: deleting an account leaves its study groups, and `accounts`

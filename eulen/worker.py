@@ -146,7 +146,7 @@ from eulen.security.jobs import (
 )
 from eulen.services.diagrams import MermaidRenderer
 from eulen.services.mail import build_mailer
-from eulen.services.notifications import build_notifier
+from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.workspace.account_rows import WorkspaceAccountRows
 from eulen.workspace.card_generation import TaskCards
 from eulen.workspace.indexing import LibraryIndexer
@@ -822,6 +822,7 @@ async def on_startup(
         agent_notifications,
         mailer,
         client_origin=settings.client_origin,
+        unsubscribe=UnsubscribeLinks.from_settings(settings),
     )
     # §32.101's seat sweep: the seven-day notice goes out through the same deliverer, and the
     # fallback charge through the same gateway the webhook path records it with.
