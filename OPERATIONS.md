@@ -48,8 +48,9 @@ when the project is provisioned, and replace this paragraph with it.
 **The web client runs in EU West (Amsterdam, `europe-west4-drams3a`)**, a founder decision
 recorded in `eulen-frontend`'s `FRONTEND_TECH_STACK.md` §8.3. Every signed-in request goes from
 the student's browser to this backend, and the client's files are only the first load, so a
-backend in another region adds its distance to every request; choosing a region other than EU
-West at provisioning is a founder decision.
+backend in another region adds its distance to every request. **Provision the backend in EU West
+as well** (decided 2026-12-03 by the lead, under the founder's instruction); only a proposal for a
+different region goes to the founders.
 
 **Railway offers no region in the Middle East.** Its four deploy regions
 (`docs.railway.com/deployments/regions`, read 2026-12-03) are US West (California, `us-west2`),
@@ -134,15 +135,20 @@ origin and the `/**` form, as the template does (`vendors/supabase_auth/config/a
 A redirect to `GOTRUE_SITE_URL`'s own scheme, host and port is allowed before the list is read,
 so the staging pair keeps the template's form rather than adding anything.
 
-**What remains open in staging.** A `*.up.railway.app` hostname belongs to whichever Railway
-project claims it first, so while no preview holds `web-eulen-frontend-pr-<n>`, another Railway
-user can create it. For CORS that matters little: the API takes bearer tokens and no cookies, so a
-page at that hostname gains nothing a page anywhere else lacks. For the identity service it
-matters: a sign-in link whose `redirect_to` names such a hostname delivers that sign-in's result
-to it. Production allows none of these hostnames, and staging's identity service and database are
-staging's own, so the exposure is staging accounts only. Whether staging accepts this, with its
-accounts kept to the team's test accounts, or the previews get a custom domain instead, is a
-founder decision, open since 2026-12-03; until it is made, staging holds test accounts only.
+**The accepted risk in staging, and the rule that bounds it.** A `*.up.railway.app` hostname
+belongs to whichever Railway project claims it first, so while no preview holds
+`web-eulen-frontend-pr-<n>`, another Railway user can create it. For CORS that matters little: the
+API takes bearer tokens and no cookies, so a page at that hostname gains nothing a page anywhere
+else lacks. For the identity service it matters: a sign-in link whose `redirect_to` names such a
+hostname delivers that sign-in's result to it. Production allows none of these hostnames, and
+staging's identity service and database are staging's own, so the exposure is staging accounts
+only.
+
+**Decided 2026-12-03 by the lead, under the founder's instruction to add the preview pattern to
+staging's allow list: the preview entries are accepted, and staging holds only the team's test
+accounts — never real student data and never real credentials.** This is binding on every
+operator. It is revisited if staging ever holds real users, or if the previews move to custom
+domains under `eulen.ai`.
 
 ### The diagram browser
 
