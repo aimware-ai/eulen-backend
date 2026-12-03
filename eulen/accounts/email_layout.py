@@ -31,6 +31,7 @@ reverse.
 from __future__ import annotations
 
 import html
+import re
 import string
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -129,9 +130,11 @@ class Sentence:
 
     def plain(self) -> str:
         """The sentence with its values as they are and no isolates — for a subject line, which
-        the mail client shows as a header rather than as text in a direction."""
+        the mail client shows as a header rather than as text in a direction. A line break or
+        tab a person typed into a value becomes one space, so it cannot reach the header; a
+        no-break space a formatter wrote stays."""
         return "".join(
-            literal + (_raw(self.values[name]) if name else "")
+            literal + (_LINE_BREAKS.sub(" ", _raw(self.values[name])) if name else "")
             for literal, name, _spec, _conversion in _parse(self.authored)
         )
 
@@ -148,6 +151,10 @@ class Sentence:
             _isolated_product_text(literal) + (_value_text(self.values[name]) if name else "")
             for literal, name, _spec, _conversion in _parse(self.authored)
         )
+
+
+_LINE_BREAKS: Final = re.compile(r"[\r\n\t\v\f\x85\u2028\u2029]+")
+"""What may not travel into a header: every line and paragraph separator, and tabs."""
 
 
 def _parse(authored: str) -> list[tuple[str, str | None, str | None, str | None]]:

@@ -1013,3 +1013,32 @@ async def test_a_row_reaches_the_provider_as_one_designed_message_and_is_marked_
     assert [attachment["content_id"] for attachment in body["attachments"]] == [APP_ICON.content_id]
     stored = await session.get(Notification, row.id, populate_existing=True)
     assert stored is not None and stored.emailed_at == at
+
+
+async def test_a_payload_its_email_cannot_be_written_from_costs_the_email_and_not_the_caller(
+    database: object, session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The row is committed and streamed before the email is written, so a payload a sender
+    got wrong loses the email and nothing else: the sender's job is not failed after its durable
+    half succeeded, nothing is sent, `emailed_at` stays empty, and the failure is an error that
+    names the category and no payload value."""
+    user = await account(session)
+    await session.commit()
+    stream, mailer = RecordingStream(), RecordingMailer()
+
+    row = await notifier(database, stream, mailer).raise_for(
+        user.id,
+        category=NotificationCategory.USAGE_WINDOW,
+        payload={"reset": False, "secret-ish": "do-not-log"},
+        at=datetime.now(UTC),
+    )
+
+    assert row is not None
+    assert len(stream.published) == 1
+    assert mailer.sent == []
+    stored = await session.get(Notification, row.id, populate_existing=True)
+    assert stored is not None and stored.emailed_at is None
+    [record] = [r for r in caplog.records if r.getMessage().startswith("Notification email")]
+    assert record.levelname == "ERROR"
+    assert record.notification_category == "usage_window"  # type: ignore[attr-defined]
+    assert "do-not-log" not in record.getMessage()

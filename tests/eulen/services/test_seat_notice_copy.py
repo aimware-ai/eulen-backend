@@ -102,7 +102,7 @@ NOTICE = {
         (
             Language.AR,
             "ينتهي اشتراكك عبر University of Jordan في ١ سبتمبر ٢٠٢٧. إن لم يُجدَّد، سأخصم "
-            "‏١٠٫٠٠\xa0US$ شهريًا من بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما "
+            "‏١٠٫٠٠\xa0US$\u200e شهريًا من بطاقتك المحفوظة ابتداءً من ذلك اليوم، لتبقى خطتك كما "
             "هي.",
         ),
     ],
@@ -113,7 +113,8 @@ def test_the_charge_notice_names_the_institution_the_date_and_the_price(
     """The variant for a holder whose consented card will carry the plan on: the date in the
     student's own language — Arabic month names and Arabic-Indic digits, as Eulen's Arabic
     interface writes them (founder decision, 2026-11-21) — and the price the sweep read from
-    Stripe, in CLDR's Arabic currency form."""
+    Stripe, in CLDR's Arabic currency form — followed in Arabic by a left-to-right mark, so the
+    `$` stays with its letters before the Arabic word after it (`services/copy.py`)."""
     rendered = _body(language, **NOTICE, charge=True, amount="10.00", currency="USD")
 
     assert _nfc(rendered) == _nfc(expected)

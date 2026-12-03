@@ -60,13 +60,15 @@ from eulen.data.objects import ObjectStorage, ObjectStorageNotConfiguredError
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWork
 from eulen.observability.health import Dependency, DependencyRegistry
-from eulen.services.mail import NullMailer
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from eulen.worker import ACCOUNT_ROWS
+from tests.eulen.services.written import CLIENT_ORIGIN, WritingMailer, written
 
 TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
 WEBHOOK = "https://track-a.example/webhooks/eulen/"
+
+pytestmark = pytest.mark.usefixtures("emails_are_written")
 
 
 def accepting() -> httpx2.AsyncClient:
@@ -780,6 +782,7 @@ class RecordingNotifier:
         at: datetime,
         occurrence: str | None = None,
     ) -> None:
+        written(category, payload)
         self.raised.append((user_id, category, payload))
         return None
 
@@ -871,7 +874,7 @@ def notifying(database: Database, settings: Any) -> analytics_jobs.AnalyticsJobs
     `notifications` under its real uniqueness constraint rather than an entry in a list."""
     return replace(
         collaborators(database, settings),
-        notifier=Notifier(database, _Unstreamed(), NullMailer(), client_origin=None),
+        notifier=Notifier(database, _Unstreamed(), WritingMailer(), client_origin=CLIENT_ORIGIN),
     )
 
 

@@ -363,7 +363,21 @@ class Notifier:
             await self._publish(row.user_id, row)
 
         if wants_email and self._mailer.is_configured:
-            sent = await self._mailer.send(self._message(row, language=language, address=address))
+            try:
+                message = self._message(row, language=language, address=address)
+            except (KeyError, TypeError, ValueError):
+                # A payload this row's category cannot be written from. The row is committed and
+                # the stream has had it, so the email is the one thing lost; raising here would
+                # fail a sender's job — or the rest of its sweep — after its durable half
+                # succeeded. An error, not a warning: it is a defect in a sender, and it reaches
+                # Sentry. No payload value is logged.
+                logger.error(
+                    "Notification email could not be written; the durable row stands",
+                    exc_info=True,
+                    extra={"notification_category": row.category.value},
+                )
+                return
+            sent = await self._mailer.send(message)
             if sent:
                 async with self._database.session() as session:
                     stored = await session.get(Notification, row.id)

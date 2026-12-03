@@ -22,7 +22,9 @@ earlier run -- would fail on history rather than on behaviour.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import os
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -69,7 +71,8 @@ from eulen.billing.service import (
 )
 from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.engine import Database
-from eulen.data.redis import Cache, RedisConnection
+from eulen.data.redis import Cache, KeyRole, RedisConnection, namespaced_key
+from eulen.security.ratelimit import SEGMENT as RATE_LIMIT_SEGMENT
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import contract
 from tests.eulen.billing.test_stripe_gateway import stripe_price
@@ -241,15 +244,26 @@ def _code(response: httpx2.Response) -> str:
     return code
 
 
-_RUN = uuid.uuid4().int
-_RUN_OCTET = (_RUN >> 8) % 256
-"""A /16 inside the benchmarking range, unique to this run.
+def _run_octet() -> int:
+    run = os.environ.get("PYTEST_XDIST_TESTRUNUID")
+    if run is None:
+        return uuid.uuid4().int % 256
+    worker = int(os.environ["PYTEST_XDIST_WORKER"].removeprefix("gw"))
+    return (int(hashlib.sha256(run.encode()).hexdigest(), 16) + worker) % 256
+
+
+_RUN_OCTET = _run_octet()
+"""A /24 inside the benchmarking range, this run's and this worker's own.
 
 §19.6's limiter is keyed on the address over a **one-hour** window, and a developer's
 Redis is shared with Track A's backend and is never flushed (`tests/conftest.py`). A
 fixed address would therefore make a second run inside the hour fail on a window the
 first run filled -- a suite that passes once and then reports a limiter defect that is
-not there. Per test *and* per run, so neither siblings nor history collide.
+not there. Per test *and* per worker, so siblings do not collide: under `pytest-xdist` every
+worker imports this module itself, so the octet is derived from the run's shared id plus the
+worker's index rather than drawn per import, where two workers could draw the same one.
+History is cleared rather than dodged (`_no_inherited_address_windows`): 256 octets drawn
+afresh on every run collide within the hour after a few runs, which is how this was found.
 
 **`198.18.0.0/15` specifically**, which RFC 2544 reserves for benchmarking: it is
 unroutable, so a synthetic address here cannot be mistaken for a real one, and it is
@@ -257,6 +271,22 @@ outside `trusted_proxy_networks`' defaults, which is what makes it a *client*. A
 address would be read as one of the proxies in the chain and skipped, and the limiter
 would then be keyed on the proxy the test client presents.
 """
+
+
+@pytest.fixture(autouse=True)
+async def _no_inherited_address_windows(api_settings: AppSettings) -> None:
+    """Drop every redeem-address window under this worker's octet before each test, so no test
+    starts on a window an earlier run filled. Only this worker presents these addresses in this
+    run, and its tests run one at a time, so nothing in flight is cleared."""
+    connection = RedisConnection(api_settings)
+    try:
+        pattern = namespaced_key(
+            KeyRole.CACHE, RATE_LIMIT_SEGMENT, "redeem", "address", f"198.18.{_RUN_OCTET}.*"
+        )
+        async for key in connection.client.scan_iter(match=pattern):
+            await connection.client.delete(key)
+    finally:
+        await connection.close()
 
 
 def _from(host: int, token: str = TOKEN) -> dict[str, str]:

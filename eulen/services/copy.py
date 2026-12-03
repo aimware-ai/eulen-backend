@@ -57,6 +57,8 @@ from eulen.accounts.metering import Pool
 from eulen.accounts.models import Language
 from eulen.services.models import NotificationCategory
 
+LEFT_TO_RIGHT_MARK: Final = chr(0x200E)
+
 CLIENT_HOME_PATH: Final = "/"
 """Where every notification email's button leads: the client itself. The client's own routes
 decide what a signed-in student sees first, and a deep link into a route the client does not
@@ -399,12 +401,13 @@ def _billing(language: Language, values: Mapping[str, object]) -> _Content:
     ends_on = _date_text(date.fromisoformat(str(values["seat_ends_on"])), language)
     institution = Isolated(str(values["institution"]), "auto")
     if values.get("charge"):
-        # Isolated left to right: CLDR's Arabic form ends in the Latin `US$`, and inside an
-        # Arabic sentence the `$` — a neutral between the Latin `S` and the Arabic word after
-        # it — would otherwise take the sentence's direction and be drawn as `$US`.
-        price = Isolated(
-            price_text(Decimal(str(values["amount"])), str(values["currency"]), language), "ltr"
-        )
+        price = price_text(Decimal(str(values["amount"])), str(values["currency"]), language)
+        if language is Language.AR:
+            # CLDR's Arabic form ends in the Latin `US$`. Followed by an Arabic word, its `$` —
+            # a neutral between the Latin `S` and that word — takes the sentence's direction and
+            # is drawn as `$US`. A left-to-right mark after it keeps the symbol with its letters
+            # and leaves the number where CLDR puts it, read first.
+            price += LEFT_TO_RIGHT_MARK
         body = Sentence(
             SEAT_ENDING_CHARGE.resolve(language),
             {"institution": institution, "date": ends_on, "price": price},

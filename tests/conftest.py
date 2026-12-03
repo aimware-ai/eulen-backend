@@ -673,3 +673,19 @@ async def subscribe(api_app: FastAPI) -> Callable[..., Awaitable[Subscription]]:
             return subscription
 
     return apply
+
+
+@pytest.fixture
+def emails_are_written(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """Fail a test in which the deliverer could not write a notification's email.
+
+    `Notifier.deliver` logs that and keeps the row rather than failing its sender
+    (`eulen/services/notifications.py`); a sender's own tests are where the drift is a defect.
+    Used with `tests/eulen/services/written.py`'s `WritingMailer`."""
+    yield
+    unwritten = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("Notification email could not be written")
+    ]
+    assert not unwritten, [record.exc_text for record in unwritten]

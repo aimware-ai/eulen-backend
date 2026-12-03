@@ -469,15 +469,18 @@ def test_a_price_is_written_for_the_readers_locale() -> None:
     assert "١٬٢٣٤٫٥٠" in arabic and "US$" in arabic
 
 
-def test_the_arabic_price_is_isolated_left_to_right_so_its_dollar_sign_stays_put() -> None:
+def test_the_arabic_price_keeps_its_dollar_sign_with_its_letters_and_its_number_first() -> None:
     """CLDR's Arabic form ends in the Latin `US$`. Followed by an Arabic word inside an Arabic
     sentence, the `$` sits between a Latin letter and an Arabic one, takes the paragraph's
-    direction, and is drawn before the letters — `$US` — unless the price is its own
-    left-to-right run (seen in a browser before this isolate, and gone after it)."""
-    rendered = _rendered("seat-ends-charge", Language.AR)
-
-    assert '<bdi dir="ltr">\u200f١٬٢٣٤٫٥٠\xa0US$</bdi> شهريًا' in rendered.html
-    assert f"{LEFT_TO_RIGHT_ISOLATE}\u200f١٬٢٣٤٫٥٠\xa0US${POP_DIRECTIONAL_ISOLATE}" in rendered.text
+    direction, and is drawn before the letters — `$US` (seen in a browser). A left-to-right mark
+    after it keeps it with its letters, and the number stays in the sentence's own flow, read
+    first, as CLDR orders it."""
+    for part in (
+        _rendered("seat-ends-charge", Language.AR).html,
+        _rendered("seat-ends-charge", Language.AR).text,
+    ):
+        assert "\u200f١٬٢٣٤٫٥٠\xa0US$\u200e شهريًا" in part
+    assert "\u200e" not in _rendered("seat-ends-charge", Language.EN).text
 
 
 # ------------------------------------------------------------- the streak's count (§17.2) ---
@@ -631,3 +634,17 @@ def test_a_usage_payload_without_a_known_pool_is_a_loud_failure(
 ) -> None:
     with pytest.raises((KeyError, ValueError)):
         copy.email(NotificationCategory.USAGE_WINDOW, Language.EN, payload, client_origin=ORIGIN)
+
+
+def test_a_line_break_a_person_typed_cannot_reach_the_subject_header() -> None:
+    payload = {
+        "seat_ends_on": "2026-12-10",
+        "institution": "Some\r\nBcc: x@y.z College",
+        "charge": False,
+    }
+
+    subject = copy.email(
+        NotificationCategory.BILLING, Language.EN, payload, client_origin=ORIGIN
+    ).subject
+
+    assert subject == "Your seat through Some Bcc: x@y.z College ends on 10 December 2026"
