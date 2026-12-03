@@ -851,18 +851,20 @@ async def test_a_soft_deleted_account_is_exported_and_flagged(session: AsyncSess
 
 async def test_the_account_row_carries_the_students_preferences(session: AsyncSession) -> None:
     """The `users` row is built from the mapper's columns, so a stored preference is in the
-    archive as the student set it — `sounds_enabled` (D4) among them, beside
-    `web_search_enabled` — with no per-table field list to fall behind."""
+    archive as the student set it — `sounds_enabled` (D4) and `reduce_motion` (D10) among
+    them, beside `web_search_enabled` — with no per-table field list to fall behind."""
     user_id = await seed(session)
     user = await session.get(User, user_id)
     assert user is not None
     user.sounds_enabled = False
+    user.reduce_motion = True
     await session.flush()
 
     archive = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
 
     account = rows(entries(archive.as_zip())["users.jsonl"])[0]
     assert account["sounds_enabled"] is False
+    assert account["reduce_motion"] is True
     assert account["web_search_enabled"] is False
 
 

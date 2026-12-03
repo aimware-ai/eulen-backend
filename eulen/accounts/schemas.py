@@ -103,6 +103,16 @@ class MeResponse(BaseModel):
     request, and so the choice follows the student to every browser they sign in from.
     """
 
+    reduce_motion: bool
+    """Whether the student turned on Eulen's own "Reduce motion", as they last set it —
+    `false` until they turn it on (founder decision D10).
+
+    `false` means "follow the device", not "full motion": the client reduces motion when this
+    is on or the device asks for it. The server stores it and never acts on it. Returned beside
+    the other preferences so the switch renders in its real position without a second request,
+    and so the choice follows the student to every browser they sign in from.
+    """
+
     reasoning_default: str
     """§9.5's reasoning level, as the student last set it — or the served model's default
     where they never chose one, or chose one the served model no longer accepts.
@@ -204,7 +214,8 @@ class PreferencesPatch(BaseModel):
     `council_reasoning_default` is the dial a Council session is sized and run at
     (`agent.council.start`), so it ships now that Council does, under the Chat dial's gate and
     Council's own entitlement. `sounds_enabled` has no gate: whether the client plays interface
-    sounds is a presentation preference on every plan (founder decision D4).
+    sounds is a presentation preference on every plan (founder decision D4), and neither has
+    `reduce_motion`, the client's own "Reduce motion" setting (founder decision D10).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -234,6 +245,14 @@ class PreferencesPatch(BaseModel):
 
     No gate: it is a presentation preference on every plan, applied by the client and never
     by the server.
+    """
+
+    reduce_motion: bool | None = Field(default=None)
+    """Whether the client reduces motion even when the device does not ask it to (founder
+    decision D10).
+
+    No gate, for the reason `sounds_enabled` has none. `false` returns the client to following
+    the device; it never forces full motion on a device that asks for less.
     """
 
     timezone: str | None = Field(default=None, max_length=64)
