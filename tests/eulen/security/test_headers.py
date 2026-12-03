@@ -158,6 +158,21 @@ def test_a_configured_origin_is_allowed_and_others_are_not() -> None:
     assert "access-control-allow-origin" not in refused.headers
 
 
+def test_a_browser_may_read_the_correlation_id_and_retry_after() -> None:
+    """A cross-origin response shows a script only the headers it exposes. The correlation id is
+    the reference a failure state quotes (§26.3), and `Retry-After` is when a rate-limited client
+    may come back (`errors.rate_limited`); without either exposed, the browser hides it."""
+    response = bare(origins=("https://eulen.ai",)).get(
+        "/thing", headers={"Origin": "https://eulen.ai"}
+    )
+
+    exposed = {
+        name.strip().lower()
+        for name in response.headers["access-control-expose-headers"].split(",")
+    }
+    assert exposed == {"x-correlation-id", "retry-after"}
+
+
 def test_credentials_are_never_allowed() -> None:
     """Eulen authenticates with an `Authorization` header, never a cookie (§5.3).
 

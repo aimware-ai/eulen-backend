@@ -178,9 +178,11 @@ def cors_middleware(app: FastAPI, origins: Sequence[str], *, origin_regex: str |
         allow_methods=list(ALLOWED_METHODS),
         allow_headers=list(ALLOWED_HEADERS),
         # `Last-Event-ID` is a *request* header a browser sends on an SSE reconnect, but
-        # the id itself travels in the event stream — so nothing needs exposing beyond the
-        # correlation id an operator quotes in a support conversation.
-        expose_headers=["X-Correlation-ID"],
+        # the id itself travels in the event stream — so what is exposed is the correlation id
+        # an operator quotes in a support conversation, and `Retry-After`, which a `429` sends
+        # to say when to come back (`errors.rate_limited`): unexposed, a browser client cannot
+        # read it and falls back to guessing.
+        expose_headers=["X-Correlation-ID", "Retry-After"],
         max_age=600,
     )
 
