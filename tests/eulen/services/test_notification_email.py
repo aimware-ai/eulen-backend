@@ -465,7 +465,7 @@ def test_a_price_is_written_for_the_readers_locale() -> None:
     english = _plain(_rendered("seat-ends-charge", Language.EN).text)
     arabic = _plain(_rendered("seat-ends-charge", Language.AR).text)
 
-    assert "$1234.50 a month" in english
+    assert "$1,234.50 a month" in english
     assert "١٬٢٣٤٫٥٠" in arabic and "US$" in arabic
 
 

@@ -346,17 +346,20 @@ def test_arabic_writes_a_count_in_arabic_indic_digits(count: int, expected: str)
     ("amount", "currency", "language", "expected"),
     [
         ("10.00", "USD", Language.EN, "$10.00"),
-        ("10.00", "USD", Language.AR, "‏١٠٫٠٠\xa0US$"),
-        ("1200.50", "USD", Language.AR, "‏١٬٢٠٠٫٥٠\xa0US$"),
+        ("1200.50", "USD", Language.EN, "$1,200.50"),
+        ("1200.50", "EUR", Language.EN, "1,200.50 EUR"),
+        ("10.00", "USD", Language.AR, "\u200f١٠٫٠٠\xa0US$\u200e"),
+        ("1200.50", "USD", Language.AR, "\u200f١٬٢٠٠٫٥٠\xa0US$\u200e"),
     ],
 )
 def test_a_price_is_written_the_way_its_language_writes_one(
     amount: str, currency: str, language: Language, expected: str
 ) -> None:
-    """English keeps the `$10.00` every surface already shows. Arabic takes CLDR's own
-    currency form for `ar` — the right-to-left mark, the Arabic decimal and grouping
-    separators — in Arabic-Indic digits, so the price in a consent or a notice is written
-    the way the rest of the Arabic interface writes numbers."""
+    """English is CLDR's `en` form, thousands grouped; another currency is named by its code.
+    Arabic takes CLDR's own currency form for `ar` — the right-to-left mark, the Arabic decimal
+    and grouping separators — in Arabic-Indic digits, so the price in a consent or a notice is
+    written the way the rest of the Arabic interface writes numbers, followed by a left-to-right
+    mark so the `US$` it ends in is not drawn as `$US` before the Arabic word after it."""
     assert price_text(Decimal(amount), currency, language) == expected
 
 
