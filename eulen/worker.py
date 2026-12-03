@@ -132,6 +132,7 @@ from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.observability import configure_observability
 from eulen.observability.health import DependencyRegistry
 from eulen.registry import MANIFESTS
+from eulen.retention.account_rows import RetentionAccountRows
 from eulen.retention.jobs import (
     CONTEXT_RETENTION,
     RetentionJobs,
@@ -164,13 +165,14 @@ ACCOUNT_ROWS: Final[tuple[AccountRows, ...]] = (
     AgentAccountRows(),
     WorkspaceAccountRows(),
     BillingAccountRows(),
+    RetentionAccountRows(),
 )
 """The blocks' shares of §25.4's account export (D6(a)), handed to `AnalyticsJobs`.
 
-`analytics` sits beside `agent`, `workspace` and `billing` and may not read their tables, so each
-contributes its own; the export places them, in its own order, and refuses a set that leaves a
-table it carries without a contributor. Composed here because the worker is where the export
-runs."""
+`analytics` sits beside `agent`, `workspace`, `billing` and `retention` and may not read their
+tables, so each contributes its own; the export places them, in its own order, and refuses a set
+that leaves a table it carries without a contributor. Composed here because the worker is where the
+export runs."""
 
 MAX_TRIES: Final = 5
 """Attempts before a job is abandoned.

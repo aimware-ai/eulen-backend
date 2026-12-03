@@ -452,6 +452,9 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "balance_movements",
         # §32.108: what a student's calls in flight can cost, for the length of the call.
         "call_exposures",
+        # 0064 — D28: the notices operators publish, and which account closed which.
+        "announcements",
+        "announcement_dismissals",
     }
 
 

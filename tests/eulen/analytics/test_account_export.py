@@ -60,6 +60,7 @@ from eulen.memory.models import (
     UserMemory,
 )
 from eulen.observability.redaction import REDACTED
+from eulen.retention import announcements
 from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import ACCOUNT_ROWS
 from eulen.workspace.models import (
@@ -130,6 +131,7 @@ EXPECTED_TABLES = {
     "ledger_lines",
     "notifications",
     "notification_preferences",
+    "announcement_dismissals",
     "daily_activity",
     "recaps",
     # What it did with other people.
@@ -556,8 +558,9 @@ def test_the_archive_names_every_table_the_schema_has() -> None:
 
 
 def test_every_contributed_table_is_the_contributing_blocks_own() -> None:
-    """D6(a): `agent`, `workspace` and `billing` hand in their own rows, so a block contributes
-    only tables its own models map — never one it would have had to reach sideways for."""
+    """D6(a): `agent`, `workspace`, `billing` and `retention` hand in their own rows, so a block
+    contributes only tables its own models map — never one it would have had to reach sideways
+    for."""
     owner = {
         mapper.class_.__tablename__: mapper.class_.__module__.split(".")[1]
         for mapper in Base.registry.mappers
@@ -1055,3 +1058,35 @@ async def test_workspace_records_are_included_and_a_connections_tokens_are_redac
     (card,) = rows(files["cards.jsonl"])
     assert card["prompt"] == "What is mitosis?"
     assert "library_uploads" in json.loads(files["manifest.json"])["object_storage_keys"]
+
+
+async def test_the_announcements_the_subject_closed_are_exported_and_nobody_elses(
+    session: AsyncSession,
+) -> None:
+    """D28: an account's dismissals are its record; another account's are not, and the notices
+    themselves are platform content the archive names as out of scope."""
+    subject = await seed(session)
+    other = User(email="other@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    notice = await announcements.publish(
+        session,
+        title=announcements.Wording(
+            en="Sources now open in place", ar="المصادر تفتح الآن في مكانها"
+        ),
+        body=None,
+        operator="ops",
+        evidence="release note",
+    )
+    await announcements.dismiss(session, subject, notice.id)
+    await announcements.dismiss(session, other.id, notice.id)
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject, ACCOUNT_ROWS)).as_zip())
+
+    exported = rows(files["announcement_dismissals.jsonl"])
+    assert [(row["user_id"], row["announcement_id"]) for row in exported] == [
+        (str(subject), str(notice.id))
+    ]
+    assert "announcements.jsonl" not in files
+    assert "announcements" in account_export.OUT_OF_SCOPE

@@ -1,4 +1,5 @@
-"""§26.2's Dashboard and Notifications routes (§17.1, §17.4, §26.3).
+"""§26.2's Dashboard and Notifications routes (§17.1, §17.4, §26.3), and the announcements an
+account is shown and closes (D28, `eulen.retention.announcements`).
 
 **`GET /v1/dashboard` answers a 404-equivalent for Idle**, exactly as §26.2 says and for
 §17.1's reason: there is nothing genuine to put on an Idle dashboard, and an empty payload
@@ -30,6 +31,8 @@ from pydantic import BaseModel, ConfigDict
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.accounts.entitlements import DashboardAccess
+from eulen.accounts.models import Language
+from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
 from eulen.retention.runtime import runtime_of
 from eulen.services import notifications as notifier_service
@@ -342,6 +345,87 @@ async def read_notification(
         if row is None:
             raise errors.not_found()
         response = _notification(row)
+    return response
+
+
+# ------------------------------------------------------------------- announcements ---
+
+
+class AnnouncementResponse(BaseModel):
+    """One open announcement, in the account's language (D28, §22.1)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    """The stable identifier a dismissal names (`PUT /v1/announcements/{id}/dismissal`)."""
+
+    language: Language
+    """The language `title` and `body` are in: the account's own (`users.preferred_language`),
+    which may differ from the interface's, so a client can mark the text's language."""
+
+    title: str
+    body: str | None
+    published_at: datetime
+
+
+class DismissalResponse(BaseModel):
+    """The account's dismissal of one announcement, as stored."""
+
+    model_config = ConfigDict(frozen=True)
+
+    announcement_id: uuid.UUID
+    dismissed_at: datetime
+    """When the account first closed it. A repeated close returns the same instant."""
+
+
+@router.get("/announcements", summary="Open announcements")
+async def list_announcements(
+    request: Request, principal: PrincipalDep
+) -> list[AnnouncementResponse]:
+    """The announcements this account is shown, newest first: published, not withdrawn, and
+    not dismissed by this account on any device (D28).
+
+    The whole answer to "what should be on screen": a client draws exactly this list and keeps
+    no record of its own, so a notice closed elsewhere is never drawn here, not even while
+    loading. Empty is `[]`.
+    """
+    language = principal.user.preferred_language
+    async with runtime_of(request).database.session() as session:
+        rows = await announcements.open_for(session, principal.user_id)
+        responses = [
+            AnnouncementResponse(
+                id=row.id,
+                language=language,
+                title=announcements.title_in(row, language),
+                body=announcements.body_in(row, language),
+                published_at=row.created_at,
+            )
+            for row in rows
+        ]
+    return responses
+
+
+@router.put(
+    "/announcements/{announcement_id}/dismissal",
+    summary="Dismiss an announcement",
+)
+async def dismiss_announcement(
+    request: Request, principal: PrincipalDep, announcement_id: uuid.UUID
+) -> DismissalResponse:
+    """Close an announcement for this account, on every device and for good (D28).
+
+    Idempotent, as `PUT` is: closing it again, from any device, or twice at once, leaves one
+    dismissal and answers `200` with the first close's instant. A withdrawn announcement can
+    still be dismissed. An id that names no announcement is `not_found`, which a client must not
+    retry.
+    """
+    async with runtime_of(request).database.session() as session:
+        row = await announcements.dismiss(session, principal.user_id, announcement_id)
+        if row is None:
+            raise errors.not_found()
+        response = DismissalResponse(
+            announcement_id=row.announcement_id, dismissed_at=row.created_at
+        )
     return response
 
 

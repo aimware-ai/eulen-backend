@@ -93,6 +93,7 @@ from eulen.memory.runtime import STATE_ATTRIBUTE as MEMORY_STATE_ATTRIBUTE
 from eulen.memory.runtime import MemoryRuntime
 from eulen.observability import CorrelationIdMiddleware, configure_observability
 from eulen.registry import MANIFESTS
+from eulen.retention import announcements
 from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
@@ -255,6 +256,7 @@ def _build_lifespan(
         # A student who deletes their account has not left their Zotero key with us either:
         # their reference-manager connections go in the same transaction, and the vendor is
         # asked to end the grant after it commits (`reference_manager/connections.departure`).
+        # And the announcements it closed are forgotten with it (D28, `announcements.departure`).
         register_departure(
             compose_departures(
                 study_groups.departure(database, chat.activity),
@@ -266,6 +268,7 @@ def _build_lifespan(
                         zotero_client_secret=settings.zotero_client_secret,
                     ),
                 ),
+                announcements.departure,
             )
         )
 

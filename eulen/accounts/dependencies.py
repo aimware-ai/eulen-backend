@@ -87,6 +87,8 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions/{institution_id}",
         "/internal/v1/admin/institutions/{institution_id}/lapse",
         "/internal/v1/admin/institutions/{institution_id}/renew",
+        "/internal/v1/admin/announcements",
+        "/internal/v1/admin/announcements/{announcement_id}/withdraw",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
         "/internal/v1/exports/accounts/{export_id}",
@@ -112,8 +114,9 @@ it, not a client, and it authenticates by a Standard Webhooks signature over the
 verified before the body is parsed. With no signing secret configured it is refused outright
 (`503`) — absent means unavailable, never open (§32.44).
 
-The two `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
-sales-assisted provisioning reaches this backend through. They take no bearer token
+The `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
+sales-assisted provisioning reaches this backend through, and the one operators publish and
+withdraw announcements through (D28, `eulen.retention.admin`). They take no bearer token
 because their caller is an operator's tooling rather than a student, they sit outside
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
