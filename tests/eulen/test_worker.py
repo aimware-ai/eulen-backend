@@ -41,6 +41,7 @@ from eulen import worker as worker_module
 from eulen.accounts.credits import admitted_work_ceiling
 from eulen.accounts.jobs import sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
+from eulen.agent.pictures import ingest_provider_picture
 from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
@@ -284,6 +285,8 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
         generate_title,
         embed_memory,
         record_activity,
+        # §16.6: an identity provider's picture, fetched after the request that noticed it.
+        ingest_provider_picture,
     }
 
 
@@ -1105,6 +1108,7 @@ def test_every_dispatch_in_the_application_names_its_queue() -> None:
 
 DISPATCHING_MODULES: frozenset[str] = frozenset(
     {
+        "eulen/agent/pictures.py",
         "eulen/agent/runs.py",
         "eulen/analytics/router.py",
         "eulen/billing/router.py",

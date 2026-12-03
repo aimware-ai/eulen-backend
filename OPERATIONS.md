@@ -764,6 +764,32 @@ POST /internal/v1/admin/announcements/{id}/withdraw             # {"operator", "
 - A student's dismissals are in their account export (`announcement_dismissals`) and are deleted
   when they delete their account.
 
+### Profile pictures and presence (§16.6)
+
+A student's picture and presence are shown only to the people who share a live study group with
+them. What an operator may need to know:
+
+- **Settings** (all optional, defaults shown): `PICTURE_MAX_BYTES=10000000`,
+  `PICTURE_UPLOAD_RATE_LIMIT_PER_HOUR=30`, `PRESENCE_AWAY_AFTER_SECONDS=600`,
+  `PROVIDER_PICTURE_FETCH_TIMEOUT_SECONDS=10`, and `PROVIDER_PICTURE_HOSTS` — the image hosts an
+  identity provider's picture may be fetched from (`["googleusercontent.com", "fbcdn.net",
+  "fbsbx.com", "twimg.com"]`, each admitting its subdomains). If a provider moves its pictures to a
+  new host, new sign-ins' pictures are refused and logged as `A provider's picture could not be
+  used`; add the host here rather than loosening anything else.
+- **The provider's picture is fetched by the `post_turn` worker** (`ingest_provider_picture`). With
+  that worker down, a new student keeps their initials until it is back; the job is retried while
+  the failure may pass (`Retry` after 60 s).
+- **Storage:** pictures live under `pic/<picture id>/<96|192|384>` in the bucket, one row per
+  picture in `profile_pictures`. An object whose row is gone is unreferenced and safe to delete. A
+  deleted account's pictures are deleted with it.
+- **Presence lives in Redis** under `eulen:presence:` (leases, activity, the last shown state, the
+  mode mirror, the `due` set and one `inbox:<user>` stream per viewer); every key expires. A Redis
+  flush shows everyone offline until their open sessions renew (within 45 s) and can never show a
+  student who chose to appear offline. `users.presence_mode` is the record of each student's choice.
+- **"I appear offline but I'm here":** check the student's mode (`users.presence_mode`), that their
+  client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
+  `Presence sweep failed` warning means Redis is unreachable).
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
