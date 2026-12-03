@@ -160,21 +160,34 @@ def count_text(value: int, language: Language) -> str:
     return format_decimal(value, locale="en")
 
 
+LEFT_TO_RIGHT_MARK: Final = "\u200e"
+
+
 def price_text(amount: Decimal, currency: str, language: Language) -> str:
     """A price as the consent wording and the seat notice show it, in `language`.
 
-    English is `$10.00` — dollars by symbol, any other currency by code, since a symbol for a
-    currency Eulen does not sell in would be a guess. Arabic is CLDR's own currency form for
-    `ar` (the right-to-left mark, the Arabic decimal separator, the symbol after the number)
-    in Arabic-Indic digits.
+    English is CLDR's own form for `en`, grouping included — `$1,234.50` — for dollars, and for
+    any other currency the same grouped number followed by its code, since a symbol for a
+    currency Eulen does not sell in would be a guess.
+
+    Arabic is CLDR's own currency form for `ar` (the right-to-left mark, the Arabic grouping and
+    decimal separators, the symbol after the number) in Arabic-Indic digits, **followed by a
+    left-to-right mark**. The form ends in the Latin `US$`, and every Arabic sentence that
+    names a price goes on after it in Arabic; the `$` — a neutral between the Latin `S` and the
+    Arabic word after it — would otherwise take the sentence's direction and be drawn before
+    the letters, as `$US` (seen in a browser, 2026-12-03). The mark keeps the symbol with its
+    letters and leaves the number first, where CLDR puts it.
     """
     if language is Language.AR:
-        return in_arabic_digits(
-            format_currency(amount, currency, locale="ar", numbering_system="arab")
+        return (
+            in_arabic_digits(
+                format_currency(amount, currency, locale="ar", numbering_system="arab")
+            )
+            + LEFT_TO_RIGHT_MARK
         )
     if currency == "USD":
-        return f"${amount}"
-    return f"{amount} {currency}"
+        return format_currency(amount, currency, locale="en")
+    return format_currency(amount, currency, format="#,##0.00 ¤¤", locale="en")
 
 
 def language_from_accept(header: str | None) -> Language:
@@ -780,7 +793,7 @@ student already covered by a seat that is still paid for is subscribed, and the 
 hold is left unredeemed for someone it would cover.
 """
 
-SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-11-21"
+SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-12-03"
 """The version of `SEAT_FALLBACK_CONSENT` a student agrees to, stored on their consent row.
 
 **The approved template is never edited; a change to what a student reads moves this version
@@ -792,6 +805,10 @@ The versions, and what each showed:
 - `2026-10-22` — the template below, with `{price}` written `$10.00` in both languages.
 - `2026-11-21` — the same template; the Arabic `{price}` is `price_text`'s Arabic form, in
   Arabic-Indic digits (founder decision, 2026-11-21). The English is unchanged.
+- `2026-12-03` — the same template and the same words; only how `{price}` is written moved
+  (lead decision under the founder's delegation, 2026-12-03). English groups thousands
+  (`$1,234.50`; `$10.00` is unchanged), and Arabic follows the price with a left-to-right mark,
+  so its `US$` is no longer drawn as `$US` before the Arabic word after it.
 
 A consent row of either version names the same tier and price (`billing.seats.covers`), so
 a version change alone asks nobody to agree again.

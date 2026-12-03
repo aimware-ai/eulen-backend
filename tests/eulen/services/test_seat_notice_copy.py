@@ -69,8 +69,10 @@ def test_the_consent_is_the_wording_the_founder_approved() -> None:
     """§19.6's consent, in the words approved on 2026-10-22 and under the version a consent
     row stores — a new wording is a new version, never an edit to this one. 2026-11-21 is
     the same template with its Arabic price written in Arabic-Indic digits (founder decision,
-    2026-11-21), so what an Arabic reader agrees to reads differently and is versioned anew."""
-    assert SEAT_FALLBACK_CONSENT_VERSION == "2026-11-21"
+    2026-11-21), and 2026-12-03 the same words with English prices grouped and the Arabic price
+    followed by a left-to-right mark (lead decision, 2026-12-03): what a reader agrees to reads
+    differently, so it is versioned anew."""
+    assert SEAT_FALLBACK_CONSENT_VERSION == "2026-12-03"
     assert SEAT_FALLBACK_CONSENT.en == APPROVED_CONSENT_EN
     assert _nfc(SEAT_FALLBACK_CONSENT.ar) == _nfc(APPROVED_CONSENT_AR)
 
