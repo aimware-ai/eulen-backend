@@ -745,6 +745,9 @@ class PresenceService:
                 change = await self._run(user_id, Operation.GONE)
                 await self._settle(change, audience=audience)
                 await self._redis.client.delete(inbox_key(user_id))
+                # The account's groups may have closed with it: people who shared only those no
+                # longer see each other, and their streams are told so.
+                await self.refresh(sorted(audience - {user_id}, key=str))
 
             return aftermath
 

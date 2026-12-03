@@ -52,6 +52,7 @@ import hashlib
 import io
 import logging
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -161,6 +162,10 @@ def _to_srgb(image: Image.Image, mode: str) -> Image.Image:
     return image.convert(mode)
 
 
+_REDUCIBLE_MODES: Final = frozenset({"L", "LA", "RGB", "RGBA", "CMYK", "I", "F"})
+"""The modes Pillow's `Image.reduce` accepts."""
+
+
 def _has_alpha(image: Image.Image) -> bool:
     return image.mode in ("RGBA", "LA", "PA") or (
         image.mode == "P" and "transparency" in image.info
@@ -198,8 +203,17 @@ def render(data: bytes) -> dict[int, bytes]:
             # small copy and only one full-size image is ever held. The copy keeps the EXIF
             # orientation and the colour profile the later steps read.
             factor = min(image.size) // largest
-            small = image.reduce(factor) if factor >= 2 else image
-            if small is not image:
+            small: Image.Image = image
+            if factor >= 2:
+                # `reduce` takes only full-colour and greyscale modes: a palette, 1-bit or 16-bit
+                # picture (a screenshot, an exported graphic) is made full-colour first, keeping
+                # its transparency.
+                whole = (
+                    image
+                    if image.mode in _REDUCIBLE_MODES
+                    else image.convert("RGBA" if _has_alpha(image) else "RGB")
+                )
+                small = whole.reduce(factor)
                 small.info = dict(image.info)
             oriented = ImageOps.exif_transpose(small)
             mode = "RGBA" if _has_alpha(oriented) else "RGB"
@@ -228,13 +242,20 @@ def render(data: bytes) -> dict[int, bytes]:
     return renditions
 
 
-_rendering = asyncio.Semaphore(CONCURRENT_RENDERS)
+_rendering: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+"""One semaphore per event loop: a semaphore belongs to the loop it first waited on."""
 
 
 async def render_async(data: bytes) -> dict[int, bytes]:
     """`render`, on a worker thread, so a large photograph does not stall the event loop, and at
     most `CONCURRENT_RENDERS` at once in this process."""
-    async with _rendering:
+    loop = asyncio.get_running_loop()
+    rendering = _rendering.get(loop)
+    if rendering is None:
+        rendering = _rendering[loop] = asyncio.Semaphore(CONCURRENT_RENDERS)
+    async with rendering:
         return await asyncio.to_thread(render, data)
 
 

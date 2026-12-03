@@ -282,3 +282,25 @@ def test_orientation_and_colour_survive_the_shrink_after_decoding() -> None:
 
     assert upright.getpixel((48, 4)) > 200  # type: ignore[operator]
     assert upright.getpixel((48, 92)) < 60  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    ("mode", "options", "stored_mode"),
+    [
+        ("P", {}, "RGB"),
+        ("P", {"transparency": 0}, "RGBA"),
+        ("1", {}, "RGB"),
+        ("I;16", {}, "RGB"),
+    ],
+)
+def test_a_large_palette_or_deep_png_is_taken_like_any_other(
+    mode: str, options: dict[str, object], stored_mode: str
+) -> None:
+    """Screenshots and exported graphics are often palette or 16-bit PNGs; one large enough to be
+    shrunk straight after decoding is made full-colour first, keeping its transparency."""
+    side = pictures.PICTURE_SIZES[-1] * 4  # past where a decoded picture is shrunk
+
+    renditions = render(_encoded(Image.new(mode, (side, side)), "PNG", **options))
+
+    assert set(renditions) == set(pictures.PICTURE_SIZES)
+    assert _opened(renditions[96]).mode == stored_mode

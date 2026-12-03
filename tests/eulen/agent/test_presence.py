@@ -601,6 +601,9 @@ async def test_deleting_an_account_tells_the_people_who_could_see_it(
 
     assert deleted.status_code == status.HTTP_204_NO_CONTENT
     assert (await _states(api_app, owner, member))[-1] == "offline"
+    # Whoever could see the account is told who they may see has changed: its groups may be gone.
+    entries = await _redis(api_app).client.xrange(inbox_key(owner))
+    assert json.loads(entries[-1][1][FIELD])["kind"] == "presence_refresh"
     assert await _redis(api_app).client.exists(inbox_key(member)) == 0
     accounts = getattr(api_app.state, ACCOUNTS_STATE)
     assert isinstance(accounts, AccountsRuntime)
