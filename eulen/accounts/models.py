@@ -16,8 +16,9 @@ equipped to make it. Phase 3 created identity, the email gate, the optional prof
 `web_search_enabled` alongside §10.9's toggleable web-search rung and the separate quota
 that meters it. Phase 10 adds `council_reasoning_default` alongside §13.4's own dial and
 `timezone` alongside §14.2's scheduler. `sounds_enabled` follows the founders' decision D4
-that interface sound is on by default and stored per account. Adding each later is an
-ordinary additive migration under expand-migrate-contract (§30.4).
+that interface sound is on by default and stored per account, and `reduce_motion` follows
+D10 that the client's own "Reduce motion" setting is off by default and stored per account.
+Adding each later is an ordinary additive migration under expand-migrate-contract (§30.4).
 
 **Enumerated columns are native Postgres enums with explicit names.** Standard
 PostgreSQL, so §32.67 is unaffected, and a named type is one Alembic can create and drop
@@ -315,6 +316,22 @@ class User(Base):
     column exists. Not null, for the reason `web_search_enabled` is not: a client either plays
     its sounds or does not, and there is no third state for a null to mean. No tier gate: it
     changes nothing about what a plan includes.
+    """
+
+    reduce_motion: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """Whether the student asked Eulen itself to reduce motion (founder decision D10).
+
+    **A presentation preference the server stores and never acts on**, exactly as
+    `sounds_enabled` is: the client switches its animations to their reduced forms when this is
+    on *or* the device asks for reduced motion. It can only add reduction, so `false` means
+    "follow the device", never "force full motion". Kept on the account so the choice follows
+    the student to every browser they sign in from.
+
+    **Off by default, the founders' decision**, so an existing row reads `false` the moment the
+    column exists. Not null: the setting is either on or following the device, and there is no
+    third state for a null to mean. No tier gate: it changes nothing about what a plan includes.
     """
 
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
