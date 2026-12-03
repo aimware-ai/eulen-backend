@@ -153,19 +153,24 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def cors_middleware(app: FastAPI, origins: Sequence[str]) -> None:
+def cors_middleware(app: FastAPI, origins: Sequence[str], *, origin_regex: str | None) -> None:
     """Register §21.7's CORS policy, or none at all where no origin is configured.
 
     **No origins means the middleware is not added**, rather than added with an empty list.
     The two behave identically for a browser, and not adding it is the honest statement:
     this deployment permits no cross-origin browser client, and there is no middleware
     sitting in the stack implying otherwise.
+
+    `origin_regex` admits origins that cannot be listed ahead of time — a pull request's
+    preview of the web client — alongside the exact list, and is passed to Starlette only
+    when set (`cors_allowed_origin_regex`). Either one alone is enough to add the middleware.
     """
-    if not origins:
+    if not origins and origin_regex is None:
         return
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(origins),
+        allow_origin_regex=origin_regex,
         allow_credentials=False,
         allow_methods=list(ALLOWED_METHODS),
         allow_headers=list(ALLOWED_HEADERS),

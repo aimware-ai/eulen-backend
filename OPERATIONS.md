@@ -37,6 +37,113 @@ or `test`, it refuses to start rather than running a profile that requires none 
 secrets and serves the API's internal documentation. The deploy log names the variable
 (`config/__init__.py`, `HOSTED_MARKER`).
 
+### Region
+
+**Recorded 2026-12-03: the backend has no region yet, because it is not deployed.** The Railway
+workspace the team's account reaches (read with the Railway CLI and API) holds no Eulen project:
+no `api`, no workers, no identity service, no `production` or `staging` environment. The identity
+section below says the same of the identity service. Read the region from each service's settings
+when the project is provisioned, and replace this paragraph with it.
+
+**The web client runs in EU West (Amsterdam, `europe-west4-drams3a`)**, a founder decision
+recorded in `eulen-frontend`'s `FRONTEND_TECH_STACK.md` §8.3. Every signed-in request goes from
+the student's browser to this backend, and the client's files are only the first load, so a
+backend in another region adds its distance to every request; choosing a region other than EU
+West at provisioning is a founder decision.
+
+**Railway offers no region in the Middle East.** Its four deploy regions
+(`docs.railway.com/deployments/regions`, read 2026-12-03) are US West (California, `us-west2`),
+US East (Virginia, `us-east4-eqdc4a`), EU West (Amsterdam, `europe-west4-drams3a`) and Southeast
+Asia (Singapore, `asia-southeast1-eqsg3a`). **The nearest of them to the Middle East is EU West
+(Amsterdam).** Great-circle distance, in kilometres, from regional capitals and hubs:
+
+| City | EU West (Amsterdam) | Southeast Asia (Singapore) | US East (Virginia) | US West (California) |
+|---|---|---|---|---|
+| Cairo | **3,283** | 8,260 | 9,373 | 12,018 |
+| Beirut | **3,182** | 7,934 | 9,373 | 11,756 |
+| Amman | **3,374** | 7,853 | 9,553 | 11,974 |
+| Baghdad | **3,782** | 7,123 | 9,986 | 12,031 |
+| Tehran | **4,063** | 6,607 | 10,189 | 11,865 |
+| Kuwait City | **4,337** | 6,666 | 10,542 | 12,522 |
+| Jeddah | **4,512** | 7,336 | 10,606 | 13,180 |
+| Riyadh | **4,656** | 6,652 | 10,857 | 13,013 |
+| Manama | **4,770** | 6,318 | 10,975 | 12,903 |
+| Doha | **4,910** | 6,198 | 11,116 | 13,017 |
+| Dubai | **5,160** | 5,837 | 11,349 | 13,055 |
+| Muscat | 5,502 | **5,478** | 11,677 | 13,240 |
+
+Amsterdam is nearest for every city but Muscat, where it and Singapore are within 25 km of each
+other. Distance is a proxy: real round-trip time follows submarine-cable routes, so measure it
+from the students' networks before relying on the comparison. Railway lists no edge location in
+the Middle East either (`FRONTEND_TECH_STACK.md` §8.3). Recheck the regions page when Railway adds
+one; the region of a service without a volume can be changed without downtime, and one with a
+volume needs a migration with downtime (`docs.railway.com/deployments/regions`).
+
+### Browser origins: CORS and sign-in redirects
+
+The web client is served from `https://eulen.ai` in production, `https://staging.eulen.ai` in
+staging, and a generated hostname in each pull request's preview, which runs against staging
+(`FRONTEND_TECH_STACK.md` §8.3). Staging and production both run the `production` profile, so
+these are per-environment variables, not profile rules. Set them on `api` (the only process that
+answers a browser) and on the identity service:
+
+| Service | Variable | `production` | `staging` |
+|---|---|---|---|
+| `api` | `CORS_ALLOWED_ORIGINS` | `["https://eulen.ai"]` | `["https://eulen.ai", "https://staging.eulen.ai"]` |
+| `api` | `CORS_ALLOWED_ORIGIN_REGEX` | **unset** (not blank: a blank value stops the boot) | `^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$` |
+| identity | `GOTRUE_SITE_URL` | `https://eulen.ai` | `https://staging.eulen.ai` |
+| identity | `GOTRUE_URI_ALLOW_LIST` | `https://eulen.ai,https://eulen.ai/**` | the staging pair, then the preview entries below |
+
+**Status, 2026-12-03: none of these is set anywhere**, because neither environment exists yet
+(Region, above). They are applied when each environment is provisioned.
+
+**The preview hostname.** Railway names a pull request's environment `<repository>-pr-<number>`
+and gives each service with a Railway-provided domain `<service>-<environment>.up.railway.app`.
+So the web client's preview for pull request 24 is
+`https://web-eulen-frontend-pr-24.up.railway.app`. Established from the Railway GitHub bot's
+comments on the public example repository of Railway's own PR-environments guide
+(`WillRaphaelson/railway-content`, pull requests 1–4: environment `railway-content-pr-2`, service
+`frontend`, `https://frontend-railway-content-pr-2.up.railway.app`); Railway's documentation does
+not state the shape. **Confirm it against the first `eulen-frontend` preview** — the bot's comment
+on the pull request names it — and correct this table and `tests/eulen/security/test_headers.py`
+together if it differs. A preview whose hostname does not match is refused by both services, so a
+wrong pattern fails closed: the preview cannot call the API or finish signing in.
+
+**`CORS_ALLOWED_ORIGIN_REGEX`** is matched against the whole `Origin` header. It admits only the
+`web` service of `eulen-frontend`'s previews, pull requests 1–9999: escaped dots, a fixed
+`.up.railway.app` suffix, and digits where the number goes, so neither another service's preview,
+another repository's, a longer hostname ending in someone else's domain, nor plain `http` passes.
+The settings refuse a pattern that does not compile or that admits an unrelated origin
+(`config/base.py`, `_cors_origin_pattern_is_narrow`), and the tests prove the staging value against
+the lookalikes. Production sets none.
+
+**`GOTRUE_URI_ALLOW_LIST` in staging** is, as one comma-separated value with no spaces:
+
+```
+https://staging.eulen.ai,https://staging.eulen.ai/**,https://web-eulen-frontend-pr-[1-9].up.railway.app,https://web-eulen-frontend-pr-[1-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app/**
+```
+
+Written against GoTrue v2.197.0's own matching, read from its source: the variable is split on
+every comma and nothing is trimmed (`envconfig` v1.4.0), each entry is compiled with
+`glob.MustCompile(uri, '.', '/')` (`internal/conf/configuration.go`), and a `redirect_to` with its
+fragment removed must match an entry whole (`internal/utilities/request.go`,
+`IsRedirectURLValid`). In that glob syntax `*` matches any run of characters up to a `.` or `/`,
+so `pr-*` would admit `pr-anything`; `[1-9][0-9]…` admits only a pull-request number, one entry
+per length because a `{a,b}` alternative would be split at its comma. Each length needs the bare
+origin and the `/**` form, as the template does (`vendors/supabase_auth/config/auth.env.example`).
+A redirect to `GOTRUE_SITE_URL`'s own scheme, host and port is allowed before the list is read,
+so the staging pair keeps the template's form rather than adding anything.
+
+**What remains open in staging.** A `*.up.railway.app` hostname belongs to whichever Railway
+project claims it first, so while no preview holds `web-eulen-frontend-pr-<n>`, another Railway
+user can create it. For CORS that matters little: the API takes bearer tokens and no cookies, so a
+page at that hostname gains nothing a page anywhere else lacks. For the identity service it
+matters: a sign-in link whose `redirect_to` names such a hostname delivers that sign-in's result
+to it. Production allows none of these hostnames, and staging's identity service and database are
+staging's own, so the exposure is staging accounts only. Whether staging accepts this, with its
+accounts kept to the team's test accounts, or the previews get a custom domain instead, is a
+founder decision, open since 2026-12-03; until it is made, staging holds test accounts only.
+
 ### The diagram browser
 
 `diagram-browser` is the one service not built from `Procfile`: Playwright's official server
