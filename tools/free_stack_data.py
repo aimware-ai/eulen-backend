@@ -529,10 +529,29 @@ class Replay:
     def __init__(self, cells: Mapping[str, Cell], *, language: str, now_year: int) -> None:
         self._cells = {name: cell for name, cell in cells.items() if cell.measured}
         self._now_year = now_year
+        self._figures: dict[tuple[bool | None, int | None, int | None], float] = {}
         self._candidates = {
             name: tuple(_stand_in(work, language) for work in cell.works)
             for name, cell in self._cells.items()
         }
+
+    def _credibility(self, signals: CredibilitySignals | None) -> float:
+        """`adjustment(source_record(signals))`, computed once per distinct reading.
+
+        `adjustment` reads a record's DOAJ membership, citation count and year and nothing else,
+        and `source_record` copies those from the signals unchanged, so those three facts decide
+        the figure. Building an ORM row per candidate per subset was most of `order`'s cost
+        (measured: 1.8 million rows, about 60 s of a 300 s `decide.build`); one figure per
+        distinct triple is the same number.
+        """
+        if signals is None:
+            return adjustment(None, now_year=self._now_year)
+        reading = (signals.in_doaj, signals.citation_count, signals.year)
+        figure = self._figures.get(reading)
+        if figure is None:
+            figure = adjustment(source_record(signals), now_year=self._now_year)
+            self._figures[reading] = figure
+        return figure
 
     def order(
         self,
@@ -579,7 +598,7 @@ class Replay:
             Ranked(
                 key=keys[candidate.canonical_id],
                 score=candidate.score,
-                credibility=adjustment(source_record(candidate.signals), now_year=self._now_year),
+                credibility=self._credibility(candidate.signals),
             )
             for candidate in fused
             if (not language_gate or held[candidate.canonical_id][1])

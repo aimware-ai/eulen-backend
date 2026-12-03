@@ -221,3 +221,56 @@ def test_non_inferiority_is_the_lower_bound_clearing_the_margin() -> None:
 
     assert stats.non_inferior(stats.paired_bootstrap(slightly_worse, a), 0.05)
     assert not stats.non_inferior(stats.paired_bootstrap(much_worse, a), 0.05)
+
+
+# ------------------------------------------------- the draws, reused and unchanged ---
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 7, 64, 65, 100, 1000])
+def test_a_draw_is_randrange_s_draw(n: int) -> None:
+    """`_draws` is `randrange(n)`'s rejection loop written once: the same numbers, in the same
+    order, from the same state — so every committed interval is reproduced."""
+    expected = random.Random(stats.SEED)
+    draw = stats._draws(random.Random(stats.SEED), n)
+
+    assert [draw() for _ in range(5000)] == [expected.randrange(n) for _ in range(5000)]
+
+
+def test_resamples_are_the_draws_a_fresh_generator_makes_and_are_shared() -> None:
+    """Every bootstrap starts from `random.Random(seed)`, so the indices for one size are the
+    same whichever bootstrap asks; they are drawn once and handed out as tuples."""
+    rng = random.Random(stats.SEED)
+    expected = tuple(tuple(rng.randrange(37) for _ in range(37)) for _ in range(200))
+
+    first = stats._resamples(stats.SEED, 37, 200)
+
+    assert first == expected
+    assert stats._resamples(stats.SEED, 37, 200) is first
+
+
+def test_the_bootstraps_give_what_drawing_afresh_gave() -> None:
+    """The intervals are the numbers the per-call `randrange` implementation produced."""
+    generator = random.Random(4)
+    a = [generator.random() for _ in range(53)]
+    b = [generator.random() for _ in range(53)]
+    resamples = 2000
+
+    rng = random.Random(stats.SEED)
+    diffs = [x - y for x, y in zip(a, b, strict=True)]
+    means = sorted(
+        statistics.fmean([diffs[rng.randrange(53)] for _ in range(53)]) for _ in range(resamples)
+    )
+    result = stats.paired_bootstrap(a, b, resamples=resamples)
+    assert (result.low, result.high) == (
+        means[int(0.025 * resamples)],
+        means[int(0.975 * resamples) - 1],
+    )
+
+    rng = random.Random(stats.SEED)
+    interval_means = sorted(
+        statistics.fmean([a[rng.randrange(53)] for _ in range(53)]) for _ in range(resamples)
+    )
+    assert stats.mean_interval(a, resamples=resamples)[1:] == (
+        interval_means[int(0.025 * resamples)],
+        interval_means[int(0.975 * resamples) - 1],
+    )
