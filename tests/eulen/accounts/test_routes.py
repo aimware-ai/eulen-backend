@@ -735,6 +735,8 @@ async def test_a_curated_entity_displays_its_arabic_name_to_an_arabic_reader(
     )
 
     assert response.json()["me"]["university"]["name"] == "جامعة العلوم والتكنولوجيا الأردنية"
+    # The name and the acknowledgement that names it are both Arabic.
+    assert response.headers["content-language"] == "ar"
 
 
 async def test_an_uncurated_entity_falls_back_to_its_english_name(
@@ -752,6 +754,27 @@ async def test_an_uncurated_entity_falls_back_to_its_english_name(
     )
 
     assert response.json()["me"]["major"]["name"] == "Underwater Basket Weaving"
+    # The acknowledgement is Arabic, and the name it carries fell back to English: both named.
+    assert response.headers["content-language"] == "ar, en"
+    me = await api.get("/v1/me", headers=bearer("token"))
+    # The account alone names only the English fallback, so that is all it says.
+    assert me.headers["content-language"] == "en"
+
+
+async def test_an_account_naming_nothing_carries_no_content_language(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """`Content-Language` names the language of text the backend resolved. An account with no
+    university or major holds none — ids, flags and the student's own words — so it names none,
+    whatever the account's language."""
+    await _signed_in(api, identity)
+    preferences = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+    me = await api.get("/v1/me", headers=bearer("token"))
+
+    assert "content-language" not in preferences.headers
+    assert "content-language" not in me.headers
 
 
 # --------------------------------------------------------------- DELETE /v1/me ---
@@ -880,9 +903,27 @@ async def test_a_refusal_is_rendered_in_the_students_language(
     )
     await api.delete("/v1/me", headers=bearer("token"))
 
-    response = await api.get("/v1/me", headers=bearer("token"))
+    # The device asks for English; the account reads Arabic, and the response says which it got.
+    response = await api.get("/v1/me", headers={**bearer("token"), "Accept-Language": "en"})
 
     assert response.json()["error"]["message"] == "تم حذف هذا الحساب."
+    assert response.headers["content-language"] == "ar"
+
+
+async def test_a_refusal_with_no_message_names_no_language(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """A refusal whose body has no `message` (`invalid_scope`) carries no text in any language,
+    so it names none."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"timezone": "Nowhere/Never"}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] is None
+    assert "content-language" not in response.headers
 
 
 async def test_an_unauthenticated_refusal_falls_back_to_accept_language(
@@ -895,3 +936,5 @@ async def test_an_unauthenticated_refusal_falls_back_to_accept_language(
 
     assert arabic.json()["error"]["message"] == UNAUTHENTICATED.ar
     assert english.json()["error"]["message"] == UNAUTHENTICATED.en
+    assert arabic.headers["content-language"] == "ar"
+    assert english.headers["content-language"] == "en"

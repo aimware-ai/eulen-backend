@@ -145,6 +145,26 @@ async def test_an_account_sees_open_announcements_newest_first_in_its_own_langua
     ]
 
 
+async def test_the_list_names_its_language_only_when_it_holds_text(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """`Content-Language` names the language the announcements were resolved into: the account's,
+    whatever the device asks for. An empty list holds no text and names nothing."""
+    await signed_in(api, identity, "device-a", subject="student")
+    headers = {**bearer("device-a"), "Accept-Language": "en"}
+    empty = await api.get("/v1/announcements", headers=headers)
+    assert empty.json() == []
+    assert "content-language" not in empty.headers
+
+    await _published(api)
+    await api.patch(
+        "/v1/me/preferences", json={"preferred_language": "ar"}, headers=bearer("device-a")
+    )
+    listed = await api.get("/v1/announcements", headers=headers)
+    assert listed.json()[0]["title"] == TITLE_AR
+    assert listed.headers["content-language"] == "ar"
+
+
 async def test_a_withdrawn_announcement_is_shown_to_nobody(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:

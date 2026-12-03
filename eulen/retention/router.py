@@ -25,10 +25,10 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
-from eulen.accounts import errors
+from eulen.accounts import content_language, errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.accounts.entitlements import DashboardAccess
 from eulen.accounts.models import Language
@@ -380,14 +380,15 @@ class DismissalResponse(BaseModel):
 
 @router.get("/announcements", summary="Open announcements")
 async def list_announcements(
-    request: Request, principal: PrincipalDep
+    request: Request, response: Response, principal: PrincipalDep
 ) -> list[AnnouncementResponse]:
     """The announcements this account is shown, newest first: published, not withdrawn, and
     not dismissed by this account on any device (D28).
 
     The whole answer to "what should be on screen": a client draws exactly this list and keeps
     no record of its own, so a notice closed elsewhere is never drawn here, not even while
-    loading. Empty is `[]`.
+    loading. Empty is `[]`. Each announcement is written in both languages, so a non-empty list
+    is wholly in the account's language, which `Content-Language` names; `[]` names none.
     """
     language = principal.user.preferred_language
     async with runtime_of(request).database.session() as session:
@@ -402,6 +403,8 @@ async def list_announcements(
             )
             for row in rows
         ]
+    if responses:
+        content_language.mark(response.headers, [language])
     return responses
 
 

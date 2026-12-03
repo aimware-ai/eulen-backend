@@ -24,7 +24,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import content_language, errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.pricing.vendors import Vendor
@@ -762,15 +762,19 @@ def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
 
 
 @router.get("/skills", summary="Eulen's skill library")
-async def list_skills(principal: PrincipalDep) -> SkillLibraryResponse:
+async def list_skills(response: Response, principal: PrincipalDep) -> SkillLibraryResponse:
     """Every skill Eulen offers, by category, in the student's own language (§15.6).
 
     The same on every plan: the library is Eulen's, and no plan holds back any of it (founder
     decision 2026-11-12). What a client builds its menus, its chips and its slash commands from —
     each skill's `id` is the command. Names and descriptions only: a skill's instruction is
     Eulen's and never leaves the backend.
+
+    Every name and description is authored in both languages (`LocalisedText`), so the body is
+    wholly in the account's language, which `Content-Language` names.
     """
     language = principal.user.preferred_language
+    content_language.mark(response.headers, [language])
     return SkillLibraryResponse(
         categories=[
             SkillCategoryResponse(

@@ -34,10 +34,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import content_language, errors
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.models import Language, Major, University, User
-from eulen.accounts.reference import Entity, display_name
+from eulen.accounts.reference import Entity, display_language, display_name
 from eulen.memory import service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor, MemoryCategory, StudentContext
 from eulen.memory.runtime import memory_runtime
@@ -149,21 +149,29 @@ class MemoryPage(BaseModel):
 
 async def _names(
     session: AsyncSession, entity: type[Entity], ids: set[uuid.UUID], arabic: bool
-) -> dict[uuid.UUID, str]:
-    """The reference entities' names in the reader's language, keyed by id."""
+) -> dict[uuid.UUID, tuple[str, Language]]:
+    """The reference entities' names in the reader's language where they have one, keyed by id,
+    each with the language it is in (`display_language`)."""
     if not ids:
         return {}
     found = await session.execute(select(entity).where(entity.id.in_(ids)))
-    return {row.id: display_name(row, arabic) for row in found.scalars().all()}
+    return {
+        row.id: (display_name(row, arabic), display_language(row, arabic))
+        for row in found.scalars().all()
+    }
 
 
 async def _render(
     session: AsyncSession, entries: Sequence[service.Held], *, arabic: bool
-) -> tuple[MemoryResponse, ...]:
-    """Facts as the panel renders them, with what each depends on named once for all of them.
+) -> tuple[tuple[MemoryResponse, ...], frozenset[Language]]:
+    """Facts as the panel renders them, with what each depends on named once for all of them,
+    and the languages those names are in.
 
     The one place a `MemoryResponse` is built, so a fact reads the same from `GET`, `POST`
     and `PATCH`: what it depends on, and whether the student's present context applies it.
+    The names are the only text here resolved into a language — a fact's words are the
+    student's or Eulen's as written — so the languages returned are the names' alone
+    (`Content-Language`, `content_language`), and none when no fact names anything.
     """
     universities = await _names(
         session,
@@ -177,6 +185,8 @@ async def _render(
         {e.memory.major_id for e in entries if e.memory.major_id is not None},
         arabic,
     )
+    # Every name read was read for a fact in `entries`, so these are the names the body holds.
+    languages = frozenset(language for _, language in [*universities.values(), *majors.values()])
     return tuple(
         MemoryResponse(
             id=entry.memory.id,
@@ -185,17 +195,20 @@ async def _render(
             created_at=entry.memory.created_at,
             updated_at=entry.memory.updated_at,
             depends_on=MemoryAnchor.of(entry.memory.university_id, entry.memory.major_id),
-            university=(
-                universities.get(entry.memory.university_id)
-                if entry.memory.university_id is not None
-                else None
-            ),
-            major=majors.get(entry.memory.major_id) if entry.memory.major_id is not None else None,
+            university=_name(universities, entry.memory.university_id),
+            major=_name(majors, entry.memory.major_id),
             applies_now=entry.applies_now,
             applies_to_every_answer=entry.memory.standing,
         )
         for entry in entries
-    )
+    ), languages
+
+
+def _name(names: dict[uuid.UUID, tuple[str, Language]], key: uuid.UUID | None) -> str | None:
+    """The name `names` holds for `key`; `None` when the fact names nothing or the row is gone."""
+    if key is None or key not in names:
+        return None
+    return names[key][0]
 
 
 def _unmet(anchor: MemoryAnchor, context: StudentContext) -> errors.ApiError | None:
@@ -216,7 +229,9 @@ def _unmet(anchor: MemoryAnchor, context: StudentContext) -> errors.ApiError | N
 
 
 @router.get("/memories", summary="What Eulen remembers")
-async def list_memories(request: Request, principal: PrincipalDep) -> MemoryPage:
+async def list_memories(
+    request: Request, response: Response, principal: PrincipalDep
+) -> MemoryPage:
     """The panel's whole read (§11.4).
 
     Every active fact, each marked with whether it applies to the student now (§11.7). A
@@ -228,14 +243,15 @@ async def list_memories(request: Request, principal: PrincipalDep) -> MemoryPage
     arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
         entries = await service.held(session, principal.user_id)
-        memories = await _render(session, entries, arabic=arabic)
+        memories, languages = await _render(session, entries, arabic=arabic)
         session.expunge_all()
+    content_language.mark(response.headers, languages)
     return MemoryPage(memories=memories)
 
 
 @router.post("/memories", summary="Tell Eulen something", status_code=status.HTTP_201_CREATED)
 async def create_memory(
-    request: Request, principal: PrincipalDep, body: MemoryCreate
+    request: Request, response: Response, principal: PrincipalDep, body: MemoryCreate
 ) -> MemoryResponse:
     """A fact the student wrote themselves.
 
@@ -286,11 +302,12 @@ async def create_memory(
         # Rendered inside the session: `updated_at` is the database's own default, so it is
         # expired after a flush and reading it on a detached row would raise rather than
         # return the value the database just wrote.
-        [rendered] = await _render(
+        [rendered], languages = await _render(
             session,
             [service.Held(memory=memory, applies_now=service.holds(memory, context))],
             arabic=arabic,
         )
+    content_language.mark(response.headers, languages)
     # Queued after the write committed, so the job always finds the row (§11.4, §18.9).
     # **§6.2: an unverified account may write a fact but may not spend a credit on its
     # vector.** The row still ranks on its keyword and recency arms (§11.6), exactly as
@@ -302,7 +319,11 @@ async def create_memory(
 
 @router.patch("/memories/{memory_id}", summary="Correct something Eulen remembers")
 async def edit_memory(
-    request: Request, principal: PrincipalDep, memory_id: uuid.UUID, patch: MemoryPatch
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    memory_id: uuid.UUID,
+    patch: MemoryPatch,
 ) -> MemoryResponse:
     """Change a fact's text, what it depends on, or both (§11.4, §11.7).
 
@@ -345,11 +366,12 @@ async def edit_memory(
             standing=patch.applies_to_every_answer,
         )
         await session.refresh(memory)
-        [rendered] = await _render(
+        [rendered], languages = await _render(
             session,
             [service.Held(memory=memory, applies_now=service.holds(memory, context))],
             arabic=arabic,
         )
+    content_language.mark(response.headers, languages)
     if patch.content is not None and principal.entitlements.may_consume_credits:
         await memory_runtime(request).dispatch_embedding(memory_id)
     return rendered

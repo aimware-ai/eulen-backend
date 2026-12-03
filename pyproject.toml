@@ -1491,6 +1491,11 @@ ignore_imports = [
     # §18.8's budget, returned on every generation response in the one shape `GET /v1/usage`
     # serves (`usage_snapshot`), so the stream and the route cannot answer it differently.
     "eulen.chat.** -> eulen.accounts.capabilities",
+    # `Content-Language`, set by each route on the text it resolved into a language.
+    "eulen.agent.** -> eulen.accounts.content_language",
+    "eulen.billing.** -> eulen.accounts.content_language",
+    "eulen.memory.** -> eulen.accounts.content_language",
+    "eulen.retention.** -> eulen.accounts.content_language",
     "eulen.billing.** -> eulen.accounts.copy",
     "eulen.services.** -> eulen.accounts.copy",
     "eulen.workspace.** -> eulen.accounts.copy",
