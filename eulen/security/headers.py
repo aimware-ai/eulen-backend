@@ -162,8 +162,9 @@ def cors_middleware(app: FastAPI, origins: Sequence[str], *, origin_regex: str |
     sitting in the stack implying otherwise.
 
     `origin_regex` admits origins that cannot be listed ahead of time — a pull request's
-    preview of the web client — alongside the exact list, and is passed to Starlette only
-    when set (`cors_allowed_origin_regex`). Either one alone is enough to add the middleware.
+    preview of the web client — alongside the exact list (`cors_allowed_origin_regex`); `None`
+    is Starlette's own default and admits nothing. Either one alone is enough to add the
+    middleware.
     """
     if not origins and origin_regex is None:
         return
