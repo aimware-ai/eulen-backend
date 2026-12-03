@@ -114,6 +114,8 @@ def collect_secret_values(settings: AppSettings) -> tuple[str, ...]:
             values.append(value.get_secret_value())
         elif isinstance(value, str):
             values.append(value)
+            # A rotating secret is configured as `new|old`; either entry can reach a line alone.
+            values.extend(entry for entry in value.split("|") if entry != value)
     return tuple(values)
 
 

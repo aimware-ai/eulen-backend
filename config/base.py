@@ -145,7 +145,13 @@ def _is_base64(text: str) -> bool:
 
 
 def _is_origin(value: str) -> bool:
-    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else."""
+    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else.
+
+    Visible ASCII only, checked first: `urlsplit` strips tabs, line breaks and leading spaces
+    before it parses, so without this an origin carrying a line break would pass and then reach
+    a header built from it (§32.117's `List-Unsubscribe`)."""
+    if not value or not all("!" <= character <= "~" for character in value):
+        return False
     try:
         parts = urlsplit(value)
         # `port` raises for a port outside 0-65535, which is why it is read inside the `try`.

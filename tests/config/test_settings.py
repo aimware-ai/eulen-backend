@@ -611,7 +611,17 @@ def test_two_unsubscribe_keys_are_accepted_while_one_replaces_the_other(
 
 
 @pytest.mark.parametrize(
-    "origin", ["https://api.eulen.app/", "https://api.eulen.app/v1", "api.eulen.app"]
+    "origin",
+    [
+        "https://api.eulen.app/",
+        "https://api.eulen.app/v1",
+        "api.eulen.app",
+        "https://api.eulen.app\r\nX-Injected: 1",
+        "https://api.eulen.app\n",
+        " https://api.eulen.app",
+        "https://api.eulen.app ",
+        "https://api.eulen.app\t",
+    ],
 )
 def test_an_api_origin_that_is_not_an_origin_stops_the_boot(
     monkeypatch: pytest.MonkeyPatch, origin: str

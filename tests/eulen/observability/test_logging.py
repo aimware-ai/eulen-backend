@@ -389,3 +389,34 @@ def test_an_enum_key_is_classified_by_its_value(emit: Any) -> None:
 
     assert record["extra"]["detail"] == {"api_key": REDACTED}
     assert PROVIDER_KEY not in _raw_output()
+
+
+def test_an_unsubscribe_token_in_a_uvicorn_access_line_is_redacted(emit: Any) -> None:
+    """§32.117: the unsubscribe link carries its credential in the query string, and the access
+    log writes the request line whole; the token is a year-long credential for one switch."""
+    record = emit(
+        '%s - "%s %s HTTP/%s" %d',
+        "203.0.113.7:51900",
+        "POST",
+        "/v1/notifications/unsubscribe?token=8e3f6b0c2d1a4c5e9f701b2c3d4e5f60.billing.739588.c2ln",
+        "1.1",
+        200,
+    )
+
+    assert "unsubscribe?token=[redacted] HTTP/1.1" in record["message"]
+    assert "c2ln" not in _raw_output() and "739588" not in _raw_output()
+
+
+def test_each_entry_of_a_rotating_secret_is_scrubbed_on_its_own() -> None:
+    """A rotating secret is configured `new|old`; either half can reach a log line alone."""
+    from config import Environment, load_settings
+    from eulen.observability.logging import collect_secret_values
+
+    new, old = "N" * 43 + "=", "O" * 43 + "="
+    settings = load_settings(Environment.LOCAL).model_copy(
+        update={"notification_unsubscribe_secrets": f"{new}|{old}"}
+    )
+
+    values = collect_secret_values(settings)
+
+    assert {f"{new}|{old}", new, old} <= set(values)

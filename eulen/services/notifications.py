@@ -259,6 +259,14 @@ it can only turn one category's email *off*, for the account it was issued to, a
 idempotent — so a year bounds an old token's reach without stranding a real reader: every newer
 email carries a fresh link, and the settings always work."""
 
+UNSUBSCRIBE_TOKEN_MAX_LENGTH: Final = 160
+"""Longer than any token this signer issues (32 + a category + 7 + 43 + three dots), so anything
+longer is refused before it is split or hashed."""
+
+_CLOCK_SKEW: Final = timedelta(days=1)
+"""How far ahead of the verifier's date an issued day may be: a worker that signs just after
+midnight, by a clock a little ahead of the `api`'s, issues tomorrow's day for a moment."""
+
 _UNSUBSCRIBE_CONTEXT: Final = b"eulen-notification-unsubscribe/v1\x00"
 """Domain separation for the HMAC: a signature made for this purpose is never one for another."""
 
@@ -303,11 +311,15 @@ class UnsubscribeTokens:
         current: a malformed token, an unknown category, a future or expired day, a signature
         no key makes. Never raises on the token's content."""
         parts = token.split(".")
-        if len(parts) != 4:
+        if len(parts) != 4 or not token.isascii():
+            # `compare_digest` refuses non-ASCII text, and nothing this signer issues has any.
             return None
         user_hex, category_value, day, signature = parts
         payload = f"{user_hex}.{category_value}.{day}"
-        if not any(hmac.compare_digest(self._sign(key, payload), signature) for key in self._keys):
+        if not any(
+            hmac.compare_digest(self._sign(key, payload).encode(), signature.encode())
+            for key in self._keys
+        ):
             return None
         try:
             user_id = uuid.UUID(hex=user_hex)
@@ -315,7 +327,7 @@ class UnsubscribeTokens:
             issued = date.fromordinal(int(day))
         except ValueError:
             return None
-        if issued > today or today - issued > UNSUBSCRIBE_TOKEN_LIFETIME:
+        if issued > today + _CLOCK_SKEW or today - issued > UNSUBSCRIBE_TOKEN_LIFETIME:
             return None
         return Unsubscription(user_id=user_id, category=category)
 
@@ -680,6 +692,7 @@ __all__ = [
     "UNSUBSCRIBE_PAGE_POLICY",
     "UNSUBSCRIBE_PATH",
     "UNSUBSCRIBE_TOKEN_LIFETIME",
+    "UNSUBSCRIBE_TOKEN_MAX_LENGTH",
     "ChannelPreference",
     "NotificationPublisher",
     "Notifier",

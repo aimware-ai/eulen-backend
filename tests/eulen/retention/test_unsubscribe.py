@@ -284,12 +284,21 @@ async def test_an_altered_or_expired_link_turns_nothing_off(
     assert all((await _email_switches(database, student)).values())
 
 
-async def test_a_token_longer_than_any_issued_is_refused_before_it_is_read(
-    api: httpx2.AsyncClient,
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"token": ""}, {"token": "a" * 5000}, {"token": "a.b.c.é"}, {"token": "é.b.c.d"}],
+    ids=["missing", "empty", "too-long", "non-ascii-signature", "non-ascii-account"],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_a_missing_truncated_or_crafted_token_gets_the_page_not_an_error(
+    api: httpx2.AsyncClient, method: str, params: dict[str, str]
 ) -> None:
-    response = await api.get(PATH, params={"token": "a" * 257}, headers=_from())
+    """A mail client that truncated the link, or someone crafting one, gets the localized
+    "doesn't work anymore" page — never a validation error, and never a server error."""
+    response = await api.request(method, PATH, params=params, data=ONE_CLICK, headers=_from())
 
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert "<h1>This link doesn&#x27;t work anymore</h1>" in response.text
 
 
 async def test_the_body_is_capped_small_before_anything_reads_it(
@@ -307,24 +316,44 @@ async def test_the_body_is_capped_small_before_anything_reads_it(
     assert response.status_code == 413
 
 
-async def test_the_page_is_limited_per_address(
+async def test_links_that_do_not_verify_are_limited_per_address(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
 ) -> None:
-    """Public, so limited before the token is read; the refusal says when to come back and
-    turns nothing off."""
+    """Probing is all failures, so failures are what an address is limited on; the refusal says
+    when to come back and turns nothing off."""
     student = await _student(api, identity)
-    token = _token(student, NotificationCategory.BILLING)
     address = _from()
 
-    for _attempt in range(UNSUBSCRIBE_LIMIT_PER_MINUTE):
-        allowed = await api.get(PATH, params={"token": token}, headers=address)
-        assert allowed.status_code == 200
-    refused = await api.post(PATH, params={"token": token}, data=ONE_CLICK, headers=address)
+    for attempt in range(UNSUBSCRIBE_LIMIT_PER_MINUTE):
+        refused = await api.get(PATH, params={"token": f"probe-{attempt}"}, headers=address)
+        assert refused.status_code == 400
+    busy = await api.post(PATH, params={"token": "probe"}, data=ONE_CLICK, headers=address)
 
-    assert refused.status_code == 429
-    assert int(refused.headers["retry-after"]) >= 1
-    assert "<h1>Too many tries</h1>" in refused.text
+    assert busy.status_code == 429
+    assert int(busy.headers["retry-after"]) >= 1
+    assert "<h1>Too many tries</h1>" in busy.text
     assert all((await _email_switches(database, student)).values())
+
+
+async def test_a_mail_provider_s_shared_address_is_never_refused_a_valid_link(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
+) -> None:
+    """One provider sends every one of its users' one-click requests from a few addresses;
+    after a bulk send, many genuine unsubscribes a minute come from one. None is refused."""
+    provider = _from()
+    students = [await _student(api, identity) for _ in range(UNSUBSCRIBE_LIMIT_PER_MINUTE + 5)]
+
+    for student in students:
+        response = await api.post(
+            PATH,
+            params={"token": _token(student, NotificationCategory.WEEKLY_RECAP)},
+            data=ONE_CLICK,
+            headers=provider,
+        )
+        assert response.status_code == 200
+
+    for student in students:
+        assert (await _email_switches(database, student))["weekly_recap"] is False
 
 
 async def test_a_deployment_with_no_key_turns_nothing_off(

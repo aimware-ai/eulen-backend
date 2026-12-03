@@ -104,7 +104,7 @@ def test_a_token_works_for_its_lifetime_and_not_a_day_longer() -> None:
 
 
 def test_a_token_dated_in_the_future_verifies_to_nothing() -> None:
-    assert UnsubscribeTokens([KEY]).verify(_issue(), today=TODAY - timedelta(days=1)) is None
+    assert UnsubscribeTokens([KEY]).verify(_issue(), today=TODAY - timedelta(days=2)) is None
 
 
 def test_a_signer_needs_a_key() -> None:
@@ -119,3 +119,28 @@ def test_the_link_is_the_api_origin_the_path_and_the_token_only() -> None:
 
     token = UnsubscribeTokens([KEY]).issue(STUDENT, NotificationCategory.USAGE_WINDOW, today=TODAY)
     assert link == f"https://api.eulen.test{UNSUBSCRIBE_PATH}?token={token}"
+
+
+@pytest.mark.parametrize("segment", [0, 1, 2, 3])
+def test_a_non_ascii_character_anywhere_verifies_to_nothing_and_never_raises(segment: int) -> None:
+    """`hmac.compare_digest` raises on non-ASCII text; a crafted signature must not turn the
+    public page into a server error."""
+    parts = _issue().split(".")
+    parts[segment] = parts[segment][:-1] + "é"
+
+    assert UnsubscribeTokens([KEY]).verify(".".join(parts), today=TODAY) is None
+
+
+def test_a_token_issued_by_a_clock_a_day_ahead_still_verifies() -> None:
+    """A worker that signs just after midnight by a clock slightly ahead of the API's."""
+    signer = UnsubscribeTokens([KEY])
+    token = signer.issue(STUDENT, NotificationCategory.BILLING, today=TODAY + timedelta(days=1))
+
+    assert signer.verify(token, today=TODAY) is not None
+    assert (
+        signer.verify(
+            signer.issue(STUDENT, NotificationCategory.BILLING, today=TODAY + timedelta(days=2)),
+            today=TODAY,
+        )
+        is None
+    )

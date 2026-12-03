@@ -342,13 +342,16 @@ async def update_preference(
 
 UNSUBSCRIBE_LIMIT_PER_MINUTE: Final = 30
 UNSUBSCRIBE_WINDOW: Final = timedelta(minutes=1)
-"""Requests one address may make to the unsubscribe page in a minute, both methods counted.
+"""Links that do not verify one address may present in a minute, both methods counted.
 
-The page is public — its only credential is the signed token in its URL — so it is limited per
-address before the token is read. Thirty is far above a person (one page, one press) and a mail
-provider's single one-click request, and far below what probing would need; an address the
-proxy chain cannot attribute is not limited here, as §19.6's redeem limit is not, rather than
-sharing one allowance among everyone behind the proxy."""
+**Only failures are counted.** A mail provider's one-click requests and a link scanner's
+prefetches come from a few shared addresses on behalf of every one of their users — after a
+weekly recap, many genuine unsubscribes a minute from one address — so a limit on every request
+would refuse the very client RFC 8058 is for. A valid token costs one HMAC and turns one switch
+off, idempotently, so it needs no allowance; what a limit is for is probing, which is all
+failures. Thirty a minute is far above a person mistyping a link and far below what probing a
+256-bit signature would need. An address the proxy chain cannot attribute is not limited, as
+§19.6's redeem limit is not, and that is logged as the deployment defect it is."""
 
 
 async def _one_click_requested(request: Request) -> bool:
@@ -414,35 +417,48 @@ def _unsubscribe_page(
 async def _unsubscribe_request(
     request: Request, token: str
 ) -> tuple[Language, notifier_service.Unsubscription | None] | HTMLResponse:
-    """What every unsubscribe request does first: the address limit, then the token.
+    """What every unsubscribe request does first: verify the token, and count a failure
+    against its address.
 
     Returns the reader's language and what the token grants — `None` for a token that does not
-    verify — or the refusal page when the address is over its limit."""
+    verify — or the refusal page when the address has presented too many that do not."""
     accounts = accounts_runtime_of(request)
     fallback = language_from_accept(request.headers.get("accept-language"))
-    address = attributable_address(
-        dict(request.headers),
-        request.client.host if request.client else None,
-        trusted_networks=accounts.settings.trusted_proxy_networks,
-    )
-    if address is not None:
-        decision = await accounts.limiter.check(
-            "unsubscribe",
-            "address",
-            address,
-            limit=UNSUBSCRIBE_LIMIT_PER_MINUTE,
-            window=UNSUBSCRIBE_WINDOW,
-            label="notification_unsubscribe_address",
-        )
-        if not decision.allowed:
-            response = _unsubscribe_page(
-                request, notifier_service.UnsubscribePage.BUSY, fallback, status_code=429
-            )
-            response.headers["Retry-After"] = str(max(1, round(decision.retry_after_seconds)))
-            return response
     tokens = notifier_service.UnsubscribeTokens.from_settings(accounts.settings)
-    granted = tokens.verify(token, today=datetime.now(UTC).date()) if tokens is not None else None
+    if tokens is None:
+        # Links are signed by whichever process sends the email; an `api` without the key
+        # refuses every one of them, and nothing else would say so.
+        logger.error("An unsubscribe link arrived and no NOTIFICATION_UNSUBSCRIBE_SECRETS is set")
+    granted = (
+        tokens.verify(token, today=datetime.now(UTC).date())
+        if tokens is not None and len(token) <= notifier_service.UNSUBSCRIBE_TOKEN_MAX_LENGTH
+        else None
+    )
     if granted is None:
+        address = attributable_address(
+            dict(request.headers),
+            request.client.host if request.client else None,
+            trusted_networks=accounts.settings.trusted_proxy_networks,
+        )
+        if address is None:
+            logger.error(
+                "No client address could be attributed; unsubscribe failures are not limited"
+            )
+        else:
+            decision = await accounts.limiter.check(
+                "unsubscribe",
+                "address",
+                address,
+                limit=UNSUBSCRIBE_LIMIT_PER_MINUTE,
+                window=UNSUBSCRIBE_WINDOW,
+                label="notification_unsubscribe_address",
+            )
+            if not decision.allowed:
+                response = _unsubscribe_page(
+                    request, notifier_service.UnsubscribePage.BUSY, fallback, status_code=429
+                )
+                response.headers["Retry-After"] = str(max(1, round(decision.retry_after_seconds)))
+                return response
         return fallback, None
     async with accounts.database.session() as session:
         user = await session.get(User, granted.user_id)
@@ -456,7 +472,7 @@ async def _unsubscribe_request(
     response_class=HTMLResponse,
     include_in_schema=False,
 )
-async def unsubscribe_page(request: Request, token: str = Query(max_length=256)) -> HTMLResponse:
+async def unsubscribe_page(request: Request, token: str = Query(default="")) -> HTMLResponse:
     """§32.117's landing page: what the link would turn off, and a button to do it.
 
     **A `GET` changes nothing.** Mail scanners and link previews open every link in a message,
@@ -486,9 +502,7 @@ async def unsubscribe_page(request: Request, token: str = Query(max_length=256))
     response_class=HTMLResponse,
     include_in_schema=False,
 )
-async def unsubscribe_one_click(
-    request: Request, token: str = Query(max_length=256)
-) -> HTMLResponse:
+async def unsubscribe_one_click(request: Request, token: str = Query(default="")) -> HTMLResponse:
     """RFC 8058's one-click unsubscribe, and the landing page's button (§32.117).
 
     **The token is the whole credential**, so there is no session to ride and nothing for a
