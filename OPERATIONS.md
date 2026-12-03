@@ -1460,6 +1460,23 @@ it is a configuration fault — a key Resend no longer accepts, a sender off the
 invite or a notification type Eulen does not send (README §8) — a configuration change on that
 service, not a student's doing.
 
+**Notification email (§17.4, §32.116, founder decision D22).** Every notification email — streak
+milestones, task results, Council sessions, weekly recaps, usage windows and the seven-day seat
+notice — is rendered in the same design as the account emails (`eulen/accounts/email_layout.py`):
+designed HTML and plain text, in the student's saved language, with one **Open Eulen** button
+leading to `<CLIENT_ORIGIN>/`. They are sent by `api` and the workers through the same Resend key
+and sender, so the click- and open-tracking check above (check 1) covers them too.
+
+*Configuration.* Set `CLIENT_ORIGIN` on the workers as well as on `api`, to the same value. A
+process without it still sends every notification email, with the same words and no button; nothing
+refuses to start, because the email is the second channel for a row the student already has in
+the app. Each send carries `Idempotency-Key: eulen-notification/<notification id>`, so Resend sends
+one notification once however often its delivery is re-asked within 24 hours.
+
+*Rendering in real clients* has not been checked yet: render one notification email of each
+language in Gmail, Outlook and Apple Mail alongside the account emails' check 2, before real
+delivery is enabled.
+
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.
 

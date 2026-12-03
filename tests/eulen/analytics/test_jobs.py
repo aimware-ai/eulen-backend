@@ -871,7 +871,7 @@ def notifying(database: Database, settings: Any) -> analytics_jobs.AnalyticsJobs
     `notifications` under its real uniqueness constraint rather than an entry in a list."""
     return replace(
         collaborators(database, settings),
-        notifier=Notifier(database, _Unstreamed(), NullMailer()),
+        notifier=Notifier(database, _Unstreamed(), NullMailer(), client_origin=None),
     )
 
 

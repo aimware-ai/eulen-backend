@@ -106,7 +106,7 @@ class NullStream:
 
 def real_notifier(database: Database) -> Notifier:
     """The production `Notifier`, so the database's own uniqueness is what is exercised."""
-    return Notifier(database, NullStream(), NullMailer())
+    return Notifier(database, NullStream(), NullMailer(), client_origin=None)
 
 
 class RefusingInference:

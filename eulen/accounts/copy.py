@@ -112,8 +112,7 @@ class CountedText:
         so every count in one category renders the same authored form. In Arabic, every
         number substituted is written in Arabic-Indic digits (`_arabic_number`).
         """
-        forms = self.ar if language is Language.AR else self.en
-        form = forms[Locale(language).plural_form(count)]
+        form = self.select(language, count)
         if language is Language.AR:
             values = {
                 name: _arabic_number(value)
@@ -122,6 +121,13 @@ class CountedText:
                 for name, value in values.items()
             }
         return form.format(**values)
+
+    def select(self, language: Language, count: int) -> str:
+        """The authored form `language`'s rules select for `count`, unformatted — for a caller
+        that inserts its values itself, as the email layout does (`eulen.accounts.email_layout`).
+        """
+        forms = self.ar if language is Language.AR else self.en
+        return forms[Locale(language).plural_form(count)]
 
 
 _ARABIC_INDIC_DIGITS: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
@@ -144,6 +150,14 @@ def _arabic_number(value: int) -> str:
     """`value` as Arabic writes a number: Arabic-Indic digits and the Arabic grouping
     separator."""
     return in_arabic_digits(format_decimal(value, locale="ar", numbering_system="arab"))
+
+
+def count_text(value: int, language: Language) -> str:
+    """A count as `language` writes it: Arabic-Indic digits and the Arabic grouping separator in
+    Arabic, and English's own grouping in English."""
+    if language is Language.AR:
+        return _arabic_number(value)
+    return format_decimal(value, locale="en")
 
 
 def price_text(amount: Decimal, currency: str, language: Language) -> str:

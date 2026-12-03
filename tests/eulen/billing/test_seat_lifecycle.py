@@ -192,7 +192,7 @@ def lifecycle(
     return SeatLifecycle(
         database=database,
         gateway=gateway,
-        notifier=Notifier(database, NotificationStream(redis), NullMailer()),
+        notifier=Notifier(database, NotificationStream(redis), NullMailer(), client_origin=None),
         fallback_enabled=enabled,
     )
 

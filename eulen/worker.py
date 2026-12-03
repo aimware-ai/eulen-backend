@@ -817,7 +817,12 @@ async def on_startup(
     # because a notification that reached the stream from one construction and the mailer
     # from another would be two half-deliveries (`services/notifications.py`).
     mailer = build_mailer(settings, ctx[CONTEXT_HTTP])
-    notifier = build_notifier(ctx[CONTEXT_DATABASE], agent_notifications, mailer)
+    notifier = build_notifier(
+        ctx[CONTEXT_DATABASE],
+        agent_notifications,
+        mailer,
+        client_origin=settings.client_origin,
+    )
     # §32.101's seat sweep: the seven-day notice goes out through the same deliverer, and the
     # fallback charge through the same gateway the webhook path records it with.
     ctx[CONTEXT_SEATS] = SeatLifecycle(

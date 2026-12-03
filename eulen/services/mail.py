@@ -4,25 +4,20 @@
 and one HTTP shape; nothing above this module names it, so a provider swap is an
 implementation of the protocol and a settings change (§32.15's reversibility clause).
 
-**Two kinds of message, one integration.** Notification email (§17.4) and the account emails
-the identity provider hands to this backend (§32.115, founder decision D20) go through the same
-key, the same sender and the same endpoint, which keeps one sending reputation rather than two.
-They differ in what a failure means, so they differ in how they are sent:
+**Two kinds of message, one integration, one design.** Notification email (§17.4) and the
+account emails the identity provider hands to this backend (§32.115, founder decision D20) go
+through the same key, the same sender and the same endpoint, which keeps one sending reputation
+rather than two. Both are rendered in Eulen's one email design (`eulen/accounts/email_layout.py`,
+founder decisions D20 and D22) — a designed HTML part beside a plain-text part with the same words
+and the app icon as an inline attachment — and both arrive here as a `DesignedMessage`. They differ
+in what a failure means, so they differ in how they are sent:
 
 - **A notification** (`send`) is the second of two channels for a fact the durable row already
-  holds. It is plain text, it is re-asked through a rate limit, and it reports a bare yes or no.
+  holds. It is re-asked through a rate limit, and it reports a bare yes or no.
 - **An account email** (`send_designed`) is the only channel for a one-time link, and a student
-  is waiting on the request that asked for it. It is a designed HTML part beside a plain-text
-  part with the same words and an inline app icon, it is tried once within the time the
-  identity provider waits for its hook, and it reports *why* it failed (`Delivery`), because
-  that decides what the student is told and whether an operator is alerted.
-
-**Plain text for notifications, and that is still §22.1's decision.** The alternative is HTML,
-where an Arabic message needs `dir="rtl"` and an English one does not — two templates, of which
-one gets tested. Plain text is rendered by the mail client's own bidi algorithm, identically
-well in both directions. D20 makes the account emails the one exception, by founder decision,
-and pays that cost there: `eulen/accounts/account_email.py` renders both languages from one
-template and the tests render every message in both.
+  is waiting on the request that asked for it. It is tried once within the time the identity
+  provider waits for its hook, and it reports *why* it failed (`Delivery`), because that decides
+  what the student is told and whether an operator is alerted.
 
 **An unconfigured mailer sends nothing and fails nothing** (§32.44). No key or no sender
 address is the ordinary state of a development deployment. For a notification, §17.4's other
@@ -46,7 +41,8 @@ from typing import Final, Protocol
 import httpx2
 
 from config.base import AppSettings
-from eulen.accounts.account_email import Delivery, DesignedMessage
+from eulen.accounts.account_email import Delivery
+from eulen.accounts.email_layout import DesignedMessage
 from eulen.services.backoff import retry_after_delay
 
 logger = logging.getLogger(__name__)
@@ -92,15 +88,15 @@ two channels for a fact the student can already read in the app."""
 
 
 class Mailer(Protocol):
-    """§32.15's interface: a notification's plain text, and an account email's designed parts."""
+    """§32.15's interface: a notification, and an account email, each as its designed parts."""
 
     @property
     def is_configured(self) -> bool:
         """Whether this deployment can send at all — no I/O (§32.44)."""
         ...
 
-    async def send(self, *, to: str, subject: str, body: str) -> bool:
-        """Send one notification. Returns whether the provider accepted it.
+    async def send(self, message: DesignedMessage) -> bool:
+        """Send one notification email. Returns whether the provider accepted it.
 
         **Never raises.** A transactional email is the second of two channels for the same
         fact (§17.4), and an exception here would fail a job whose durable half already
@@ -146,7 +142,9 @@ class ResendMailer:
         """The mail extension's state, for a role's startup line (`assess_extensions`)."""
         return {MAIL_EXTENSION: self.is_configured}
 
-    async def send(self, *, to: str, subject: str, body: str) -> bool:
+    async def send(self, message: DesignedMessage) -> bool:
+        """Re-asked through a rate limit with the message's own idempotency key, so a send the
+        provider accepted but whose answer was lost is never delivered twice."""
         if not self.is_configured:
             return False
         try:
@@ -154,8 +152,8 @@ class ResendMailer:
             while True:
                 response = await self._client.post(
                     self._endpoint,
-                    json={"from": self._from_address, "to": [to], "subject": subject, "text": body},
-                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    json=self._payload(message),
+                    headers=self._headers(message),
                     timeout=SEND_TIMEOUT,
                 )
                 if retries < RATE_LIMIT_RETRIES and _is_rate_limited(response):
@@ -194,30 +192,11 @@ class ResendMailer:
         """
         if not self.is_configured:
             return Delivery.NOT_CONFIGURED
-        payload = {
-            "from": self._from_address,
-            "to": [message.to],
-            "subject": message.subject,
-            "html": message.html,
-            "text": message.text,
-            "attachments": [
-                {
-                    "content": base64.b64encode(image.data).decode("ascii"),
-                    "filename": image.filename,
-                    "content_type": image.content_type,
-                    "content_id": image.content_id,
-                }
-                for image in message.inline_images
-            ],
-        }
         try:
             response = await self._client.post(
                 self._endpoint,
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {self._api_key}",
-                    IDEMPOTENCY_HEADER: message.idempotency_key,
-                },
+                json=self._payload(message),
+                headers=self._headers(message),
                 timeout=timeout,
             )
         except (httpx2.HTTPError, httpx2.InvalidURL) as error:
@@ -242,6 +221,32 @@ class ResendMailer:
                 },
             )
         return outcome
+
+    def _payload(self, message: DesignedMessage) -> dict[str, object]:
+        """One message as Resend's send request: `multipart/alternative`, with every inline image
+        as an attachment its HTML references by `content_id`."""
+        return {
+            "from": self._from_address,
+            "to": [message.to],
+            "subject": message.subject,
+            "html": message.html,
+            "text": message.text,
+            "attachments": [
+                {
+                    "content": base64.b64encode(image.data).decode("ascii"),
+                    "filename": image.filename,
+                    "content_type": image.content_type,
+                    "content_id": image.content_id,
+                }
+                for image in message.inline_images
+            ],
+        }
+
+    def _headers(self, message: DesignedMessage) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self._api_key}",
+            IDEMPOTENCY_HEADER: message.idempotency_key,
+        }
 
 
 def _designed_outcome(response: httpx2.Response) -> Delivery:
@@ -299,7 +304,7 @@ class NullMailer:
         """Not configured, reported as such: a role's startup line names the absent mailer."""
         return {MAIL_EXTENSION: False}
 
-    async def send(self, *, to: str, subject: str, body: str) -> bool:
+    async def send(self, message: DesignedMessage) -> bool:
         logger.debug("Notification email skipped; no mail provider is configured")
         return False
 

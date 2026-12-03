@@ -412,8 +412,10 @@ class AppSettings(BaseSettings):
 
     client_origin: str | None = None
     """The client's public origin — `https://<host>`, no path, no trailing slash — and the base
-    of every link an account email carries, which is always `<client_origin>/verify`
-    (§32.115, `FRONTEND_TECH_STACK.md` §3.15).
+    of every link an email carries: an account email's, which is always `<client_origin>/verify`
+    (§32.115, `FRONTEND_TECH_STACK.md` §3.15), and a notification email's button, which is
+    `<client_origin>/` (§32.116). Read by `api` and by every worker that sends notification
+    email; a process without it sends notification email without a button.
 
     Configuration rather than anything the request carries: the identity provider's own
     `redirect_to` is a caller's value, and a link built from it would let a caller choose

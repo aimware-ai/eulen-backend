@@ -10,31 +10,28 @@ Four properties, and each is the mechanism rather than a convention:
 3. **Each channel is its own switch, and a category muted on both produces nothing at
    all** — no row, no stream event, no email. One muted in-app alone is still emailed, from a
    row no in-app surface shows; one muted for email alone is still shown in-app.
-4. **Every category's copy exists in both languages** (§22.1). There is no way to declare
-   a user-visible string here while writing only one of them.
+4. **Every email is one message, sent once.** It is rendered in Eulen's one email design and
+   keyed by its row, so the provider never sends a notification twice. The words themselves —
+   both languages, both parts, the layout — are `test_notification_email.py`'s.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
 
 import pytest
-from babel import Locale
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts.copy import CountedText
+from eulen.accounts.email_layout import APP_ICON, DesignedMessage
 from eulen.accounts.models import Language, User
 from eulen.chat.streaming import EventKind, notification_event
 from eulen.data.engine import Database
-from eulen.retention.streak import MILESTONES
-from eulen.services import copy as retention_copy
 from eulen.services import notifications
 from eulen.services.mail import NullMailer, ResendMailer, build_mailer
 from eulen.services.models import (
@@ -46,6 +43,24 @@ from tests.conftest import until_waiting_on_a_lock
 
 ENDPOINT = AppSettings.model_fields["email_api_url"].default
 """Resend's send endpoint, which is the setting's default and the only value a deployment uses."""
+
+CLIENT_ORIGIN: Final = "https://eulen.test"
+
+RECAP: Final[dict[str, object]] = {"recap_id": str(uuid.uuid4()), "week_start": "2026-11-23"}
+USAGE_LOW: Final[dict[str, object]] = {
+    "pool": "general",
+    "window": "5h",
+    "reset": False,
+    "windows": ["5h"],
+}
+SEAT_NOTICE: Final[dict[str, object]] = {
+    "seat_ends_on": "2026-12-10",
+    "institution": "Jordan University of Science and Technology",
+    "charge": False,
+}
+"""Each category's payload as its sender records it (`retention/jobs.py`, `analytics/jobs.py`,
+`billing/seats.py`): an email is written from these facts, so a test that raises one raises it
+with the facts its real sender would."""
 
 
 async def account(session: AsyncSession, *, language: Language = Language.EN) -> User:
@@ -73,165 +88,6 @@ def test_the_category_enum_is_exactly_section_17_4s_six() -> None:
         "usage_window",
         "billing",
     }
-
-
-def test_every_category_has_copy_in_both_languages() -> None:
-    """§22.1's first binding consequence: there is no English-only path.
-
-    A category added without copy is a `KeyError` here rather than an email that sends an
-    empty message.
-    """
-    for category in NotificationCategory:
-        for language in Language:
-            values = {"days": 7, "task": "Watch the syllabus page", "degraded": False}
-            assert retention_copy.subject(category, language, **values)
-            assert retention_copy.body(category, language, **values)
-
-
-def test_the_streak_copy_states_the_count_and_nothing_about_losing_it() -> None:
-    """§17.2's rule reaching the one place a model or a writer could supply enthusiasm.
-
-    No "don't lose it" clause anywhere: a broken streak is never pushed as a loss, and copy
-    that pre-emptively warns about one is the same pressure applied earlier.
-    """
-    english = retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.EN, days=7)
-
-    assert "7" in english
-    for forbidden in ("don't lose", "keep it", "streak alive", "!"):
-        assert forbidden not in english.lower()
-
-
-# ------------------------------------------------ the rungs' count agreement (§17.2) ---
-#
-# F5: the counted noun's shape is the number's, so one fixed Arabic noun form cannot serve
-# the ladder. The category of every rung is asked of `babel` at run time — the same CLDR
-# rules `CountedText` selects with — so a rule change re-checks every rung instead of
-# leaving an expectation written under the old rules in place.
-
-ARABIC_NOUN: Final[dict[str, str]] = {"few": "أيام", "many": "يومًا", "other": "يوم"}
-"""The counted-noun form each Arabic category selects, per MSA agreement: 3–10 take the
-plural, 11–99 the singular accusative, and 100 with its multiples the singular genitive —
-after مئتان the noun is that same singular genitive; only the numeral is a dual."""
-
-ARABIC_BY_RUNG: Final[dict[int, tuple[str, str]]] = {
-    3: ("لقد درست ٣ أيام على التوالي.", "٣ أيام على التوالي"),
-    7: ("لقد درست ٧ أيام على التوالي.", "٧ أيام على التوالي"),
-    14: ("لقد درست ١٤ يومًا على التوالي.", "١٤ يومًا على التوالي"),
-    30: ("لقد درست ٣٠ يومًا على التوالي.", "٣٠ يومًا على التوالي"),
-    60: ("لقد درست ٦٠ يومًا على التوالي.", "٦٠ يومًا على التوالي"),
-    100: ("لقد درست ١٠٠ يوم على التوالي.", "١٠٠ يوم على التوالي"),
-    200: ("لقد درست ٢٠٠ يوم على التوالي.", "٢٠٠ يوم على التوالي"),
-    365: ("لقد درست ٣٦٥ يومًا على التوالي.", "٣٦٥ يومًا على التوالي"),
-}
-"""Each rung's authored Arabic, as `(body, subject)`, so the wording is pinned and not
-just the noun form the categories above name. The count is in Arabic-Indic digits, the
-digit system Eulen's Arabic interface uses (founder decision, 2026-11-21), so an email and
-the screen it points back to write the same number the same way."""
-
-_ARABIC_INDIC: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
-
-
-def test_the_expected_arabic_covers_the_whole_ladder() -> None:
-    """A guard on the checks below: a rung added to `MILESTONES` without an authored
-    sentence fails here rather than going unrendered."""
-    assert set(ARABIC_BY_RUNG) == set(MILESTONES)
-
-
-@pytest.mark.parametrize("days", sorted(ARABIC_BY_RUNG))
-def test_every_rung_renders_its_own_authored_arabic(days: int) -> None:
-    body_text, subject_text = ARABIC_BY_RUNG[days]
-
-    assert retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days) == (
-        body_text
-    )
-    assert (
-        retention_copy.subject(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
-        == subject_text
-    )
-
-
-@pytest.mark.parametrize("days", MILESTONES)
-def test_the_arabic_agrees_with_the_category_babel_files_the_rung_under(days: int) -> None:
-    """The grammar is the category's: the noun in each rendered string is the form
-    authored for the category `babel` reports for that rung, asked at run time — so a
-    CLDR rule change fails here rather than rendering a form whose category moved under
-    it. The phrase after the noun is what makes the check exact: `يوم` is a substring of
-    `يومًا`, so only the full `{noun} على التوالي` distinguishes the two."""
-    noun = ARABIC_NOUN[Locale("ar").plural_form(days)]
-
-    body_text = retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
-    subject_text = retention_copy.subject(
-        NotificationCategory.STREAK_MILESTONE, Language.AR, days=days
-    )
-
-    assert f"{noun} على التوالي" in body_text
-    assert f"{noun} على التوالي" in subject_text
-    assert str(days).translate(_ARABIC_INDIC) in body_text
-    assert str(days).translate(_ARABIC_INDIC) in subject_text
-    assert not re.search(r"[0-9]", body_text + subject_text)
-
-
-def test_the_ladder_reaches_only_categories_the_streak_copy_authors() -> None:
-    """The `KeyError` contract read from the other side: every rung lands on an authored
-    form, and every authored form is reachable — so the authored set is exactly what the
-    ladder can ask for."""
-    reached = {Locale("ar").plural_form(days) for days in MILESTONES}
-    subject_text = retention_copy._SUBJECTS[NotificationCategory.STREAK_MILESTONE]
-
-    assert isinstance(subject_text, CountedText)
-    assert reached == set(retention_copy.STREAK_MILESTONE.ar)
-    assert reached == set(subject_text.ar)
-
-
-@pytest.mark.parametrize("days", MILESTONES)
-def test_the_english_copy_is_correct_at_every_rung(days: int) -> None:
-    """English authors the one category its rules reach here (`other`), and every rung
-    renders it — the type is not Arabic-special-cased (`CountedText`)."""
-    assert (
-        retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.EN, days=days)
-        == f"You've studied {days} days in a row."
-    )
-    assert (
-        retention_copy.subject(NotificationCategory.STREAK_MILESTONE, Language.EN, days=days)
-        == f"{days} days in a row"
-    )
-
-
-@pytest.mark.parametrize("days", [1, 2])
-def test_a_count_outside_the_ladder_raises_rather_than_borrowing_a_form(days: int) -> None:
-    """CLDR's `one` and `two` are deliberately unauthored — the ladder starts at three —
-    and the failure is loud. Rendering `أيام` for a count that selected nothing is exactly
-    the defect this change removes, so it must not come back as a fallback."""
-    with pytest.raises(KeyError):
-        retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
-    with pytest.raises(KeyError):
-        retention_copy.subject(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
-
-
-def test_a_degraded_task_reads_differently_from_one_that_found_nothing() -> None:
-    """§14.3: a task that cannot locate its target surfaces a degraded state, "never
-    'nothing new'" — two opposite facts that one sentence would blur."""
-    result = retention_copy.body(
-        NotificationCategory.AGENT_TASK_RESULT, Language.EN, task="Watch it", degraded=False
-    )
-    degraded = retention_copy.body(
-        NotificationCategory.AGENT_TASK_RESULT, Language.EN, task="Watch it", degraded=True
-    )
-
-    assert result != degraded
-    assert "couldn't reach" in degraded
-
-
-def test_the_billing_copy_names_no_amount() -> None:
-    """Stripe is the sole source of truth for money (§19.1).
-
-    A notification that summarised an amount would be a second source for it — one that
-    could disagree, in an email, about somebody's card.
-    """
-    english = retention_copy.body(NotificationCategory.BILLING, Language.EN)
-
-    assert "$" not in english
-    assert not any(character.isdigit() for character in english)
 
 
 # ---------------------------------------------------------------- durable delivery ---
@@ -270,19 +126,26 @@ class RecordingMailer:
     def __init__(self, *, configured: bool = True, sends: bool = True) -> None:
         self._configured = configured
         self._sends = sends
-        self.sent: list[tuple[str, str, str]] = []
+        self.sent: list[DesignedMessage] = []
 
     @property
     def is_configured(self) -> bool:
         return self._configured
 
-    async def send(self, *, to: str, subject: str, body: str) -> bool:
-        self.sent.append((to, subject, body))
+    async def send(self, message: DesignedMessage) -> bool:
+        self.sent.append(message)
         return self._sends
 
 
-def notifier(database: object, stream: object, mailer: object) -> notifications.Notifier:
-    return notifications.Notifier(database, stream, mailer)  # type: ignore[arg-type]
+def notifier(
+    database: object, stream: object, mailer: object, *, client_origin: str | None = CLIENT_ORIGIN
+) -> notifications.Notifier:
+    return notifications.Notifier(
+        database,  # type: ignore[arg-type]
+        stream,  # type: ignore[arg-type]
+        mailer,  # type: ignore[arg-type]
+        client_origin=client_origin,
+    )
 
 
 async def test_a_notification_is_a_durable_row_and_both_deliveries(
@@ -297,7 +160,7 @@ async def test_a_notification_is_a_durable_row_and_both_deliveries(
     row = await notifier(database, stream, mailer).raise_for(
         user.id,
         category=NotificationCategory.WEEKLY_RECAP,
-        payload={"recap_id": str(uuid.uuid4())},
+        payload={**RECAP, "recap_id": str(uuid.uuid4())},
         at=datetime.now(UTC),
     )
 
@@ -379,7 +242,7 @@ async def test_an_unconfigured_mailer_sends_nothing_and_fails_nothing(
     row = await notifier(database, RecordingStream(), mailer).raise_for(
         user.id,
         category=NotificationCategory.BILLING,
-        payload={},
+        payload=SEAT_NOTICE,
         at=datetime.now(UTC),
     )
 
@@ -396,7 +259,7 @@ async def test_a_sent_email_is_recorded_on_the_row(database: object, session: As
     at = datetime.now(UTC)
 
     await notifier(database, RecordingStream(), RecordingMailer()).raise_for(
-        user.id, category=NotificationCategory.USAGE_WINDOW, payload={"reset": False}, at=at
+        user.id, category=NotificationCategory.USAGE_WINDOW, payload=USAGE_LOW, at=at
     )
 
     stored = (await notifications.listing(session, user.id))[0]
@@ -414,7 +277,7 @@ async def test_a_soft_deleted_account_is_told_nothing(
     mailer = RecordingMailer()
 
     row = await notifier(database, RecordingStream(), mailer).raise_for(
-        user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload=RECAP, at=datetime.now(UTC)
     )
 
     assert row is None
@@ -494,7 +357,7 @@ async def test_muting_in_app_alone_still_sends_the_email(
     mailer = RecordingMailer()
 
     row = await notifier(database, stream, mailer).raise_for(
-        user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload=RECAP, at=datetime.now(UTC)
     )
 
     assert row is not None and row.in_app is False
@@ -514,7 +377,7 @@ async def test_switching_in_app_back_on_does_not_list_what_was_emailed_while_it_
     user = await account(session)
     await mute(session, user, NotificationCategory.BILLING, NotificationChannel.IN_APP)
     await notifier(database, RecordingStream(), RecordingMailer()).raise_for(
-        user.id, category=NotificationCategory.BILLING, payload={}, at=datetime.now(UTC)
+        user.id, category=NotificationCategory.BILLING, payload=SEAT_NOTICE, at=datetime.now(UTC)
     )
 
     await notifications.set_preference(
@@ -547,7 +410,7 @@ async def test_muting_email_alone_keeps_the_durable_row(
     stream = RecordingStream()
 
     row = await notifier(database, stream, mailer).raise_for(
-        user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload=RECAP, at=datetime.now(UTC)
     )
 
     assert row is not None and row.in_app is True
@@ -590,7 +453,7 @@ async def test_a_delivery_repeated_after_the_email_went_out_does_not_send_it_aga
     row = await service.raise_for(
         user.id,
         category=NotificationCategory.USAGE_WINDOW,
-        payload={"reset": False},
+        payload=USAGE_LOW,
         at=datetime.now(UTC),
     )
     assert row is not None
@@ -749,7 +612,7 @@ async def test_unread_only_is_what_a_badge_counts(session: AsyncSession) -> None
     read = Notification(
         user_id=user.id,
         category=NotificationCategory.BILLING,
-        payload={},
+        payload=SEAT_NOTICE,
         read_at=datetime.now(UTC),
     )
     session.add_all([unread, read])
@@ -775,6 +638,15 @@ def test_the_stream_event_carries_facts_rather_than_a_rendered_sentence() -> Non
 
 # ----------------------------------------------------------------------- the mailer ---
 
+MESSAGE: Final = DesignedMessage(
+    to="student@example.edu.jo",
+    subject="ملخّص أسبوعك",
+    html='<!DOCTYPE html><html lang="ar" dir="rtl"><body>ملخّص أسبوعك</body></html>',
+    text="ملخّص أسبوعك\n",
+    inline_images=(APP_ICON,),
+    idempotency_key="eulen-notification/00000000-0000-0000-0000-000000000001",
+)
+
 
 def test_the_null_mailer_is_an_honest_unavailable_rather_than_a_none() -> None:
     """ "Not configured" is a state the system has and should be able to name — a `None`
@@ -783,7 +655,7 @@ def test_the_null_mailer_is_an_honest_unavailable_rather_than_a_none() -> None:
 
 
 async def test_the_null_mailer_sends_nothing_and_says_so() -> None:
-    assert await NullMailer().send(to="a@b.c", subject="s", body="b") is False
+    assert await NullMailer().send(MESSAGE) is False
 
 
 async def test_an_unreachable_provider_is_a_failed_send_rather_than_an_exception() -> None:
@@ -801,7 +673,7 @@ async def test_an_unreachable_provider_is_a_failed_send_rather_than_an_exception
         endpoint=ENDPOINT,
     )
 
-    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
+    assert await mailer.send(MESSAGE) is False
 
 
 @pytest.mark.parametrize(
@@ -824,13 +696,15 @@ def test_the_mailer_needs_both_a_key_and_a_sender(
     assert mailer.is_configured is configured
 
 
-async def test_a_configured_mailer_posts_the_message_to_the_provider() -> None:
+async def test_a_configured_mailer_posts_both_parts_the_icon_and_the_key_to_the_provider() -> None:
     """§32.15's launch implementation, over a recorded contract rather than a live account.
 
-    Plain text in both languages, and that is a §22.1 decision rather than a shortcut: HTML
-    would need `dir="rtl"` for Arabic and not for English — two templates, of which one gets
-    tested. A mail client's own bidi algorithm renders both equally well.
+    A notification is sent as the account emails are (founder decision D22): the designed HTML
+    beside the plain-text part, the app icon as an inline attachment the HTML references by
+    `cid:`, and the message's own idempotency key, so a re-asked send is never a second email.
     """
+    import base64
+
     import httpx2
 
     seen: list[dict[str, object]] = []
@@ -840,6 +714,7 @@ async def test_a_configured_mailer_posts_the_message_to_the_provider() -> None:
             {
                 "url": str(request.url),
                 "auth": request.headers.get("Authorization"),
+                "key": request.headers.get("Idempotency-Key"),
                 "body": json.loads(request.content),
             }
         )
@@ -852,19 +727,27 @@ async def test_a_configured_mailer_posts_the_message_to_the_provider() -> None:
         endpoint=ENDPOINT,
     )
 
-    sent = await mailer.send(
-        to="student@example.edu.jo", subject="ملخّص أسبوعك", body="تم تلخيص أسبوعك."
-    )
+    sent = await mailer.send(MESSAGE)
 
     assert sent is True
     assert seen[0]["url"] == ENDPOINT
     assert seen[0]["auth"] == "Bearer re_test"
+    assert seen[0]["key"] == MESSAGE.idempotency_key
     body = seen[0]["body"]
     assert isinstance(body, dict)
+    assert body["from"] == "eulen@example.com"
     assert body["to"] == ["student@example.edu.jo"]
-    # Text, never HTML — see the docstring.
-    assert "html" not in body
-    assert body["text"] == "تم تلخيص أسبوعك."
+    assert body["subject"] == MESSAGE.subject
+    assert body["html"] == MESSAGE.html
+    assert body["text"] == MESSAGE.text
+    assert body["attachments"] == [
+        {
+            "content": base64.b64encode(APP_ICON.data).decode("ascii"),
+            "filename": APP_ICON.filename,
+            "content_type": APP_ICON.content_type,
+            "content_id": APP_ICON.content_id,
+        }
+    ]
 
 
 async def test_a_rejected_send_is_reported_rather_than_raised() -> None:
@@ -880,7 +763,7 @@ async def test_a_rejected_send_is_reported_rather_than_raised() -> None:
         endpoint=ENDPOINT,
     )
 
-    assert await mailer.send(to="a@b.c", subject="s", body="b") is False
+    assert await mailer.send(MESSAGE) is False
 
 
 def test_the_process_mailer_is_null_where_nothing_is_configured() -> None:
@@ -920,7 +803,7 @@ async def test_a_rate_limited_send_is_re_asked_after_the_wait_resend_states(
         endpoint=ENDPOINT,
     )
 
-    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is True
+    assert await mailer.send(MESSAGE) is True
     assert waits == [2.0]
 
 
@@ -950,7 +833,7 @@ async def test_a_spent_quota_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> 
         endpoint=ENDPOINT,
     )
 
-    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
+    assert await mailer.send(MESSAGE) is False
     assert len(calls) == 1
     assert waits == []
 
@@ -983,6 +866,150 @@ async def test_a_rate_limit_that_persists_gives_up_after_two_retries_and_a_long_
         endpoint=ENDPOINT,
     )
 
-    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
+    assert await mailer.send(MESSAGE) is False
     assert len(calls) == mail.RATE_LIMIT_RETRIES + 1
     assert waits == [mail.MAXIMUM_RATE_LIMIT_WAIT_SECONDS] * mail.RATE_LIMIT_RETRIES
+
+
+async def test_a_re_asked_send_carries_the_same_idempotency_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The provider returns its first answer for a key it has seen, so a send re-asked after a
+    rate limit is one email however many requests it took."""
+    import httpx2
+
+    from eulen.services import mail
+
+    async def record(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(mail, "sleep", record)
+    keys: list[str | None] = []
+    answers = [
+        httpx2.Response(429, json={"name": "rate_limit_exceeded"}),
+        httpx2.Response(200, json={"id": "re_1"}),
+    ]
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        keys.append(request.headers.get("Idempotency-Key"))
+        return answers.pop(0)
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_key="re_test",
+        from_address="eulen@example.com",
+        endpoint=ENDPOINT,
+    )
+
+    assert await mailer.send(MESSAGE) is True
+    assert keys == [MESSAGE.idempotency_key, MESSAGE.idempotency_key]
+
+
+# ------------------------------------------------------------- the email a row sends ---
+
+
+@pytest.mark.parametrize(
+    ("language", "opening"),
+    [
+        (Language.EN, '<!DOCTYPE html><html lang="en" dir="ltr">'),
+        (Language.AR, '<!DOCTYPE html><html lang="ar" dir="rtl">'),
+    ],
+)
+async def test_the_email_is_the_rows_designed_message_in_the_students_language(
+    database: object, session: AsyncSession, language: Language, opening: str
+) -> None:
+    """D22 and D23: the row's email is rendered in Eulen's one design, in the language the
+    student saved, with the icon inline and the row's own key."""
+    from eulen.accounts.email_layout import render
+    from eulen.services import copy
+
+    user = await account(session, language=language)
+    await session.commit()
+    mailer = RecordingMailer()
+
+    row = await notifier(database, RecordingStream(), mailer).raise_for(
+        user.id, category=NotificationCategory.USAGE_WINDOW, payload=USAGE_LOW, at=datetime.now(UTC)
+    )
+
+    assert row is not None
+    [message] = mailer.sent
+    expected = render(
+        copy.email(
+            NotificationCategory.USAGE_WINDOW, language, USAGE_LOW, client_origin=CLIENT_ORIGIN
+        ),
+        language,
+    )
+    assert message.to == "student@example.edu.jo"
+    assert (message.subject, message.html, message.text) == (
+        expected.subject,
+        expected.html,
+        expected.text,
+    )
+    assert message.html.startswith(opening)
+    assert message.inline_images == (APP_ICON,)
+    assert message.idempotency_key == f"eulen-notification/{row.id}"
+    assert f'href="{CLIENT_ORIGIN}/"' in message.html
+    assert f"{CLIENT_ORIGIN}/" in message.text.splitlines()
+
+
+async def test_without_a_client_origin_the_email_has_the_same_words_and_no_button(
+    database: object, session: AsyncSession
+) -> None:
+    """A deployment with no client origin cannot say where the client is, so it sends the words
+    without a link rather than a button that goes nowhere."""
+    user = await account(session)
+    await session.commit()
+    mailer = RecordingMailer()
+
+    await notifier(database, RecordingStream(), mailer, client_origin=None).raise_for(
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload=RECAP, at=datetime.now(UTC)
+    )
+
+    [message] = mailer.sent
+    assert "<a " not in message.html
+    assert "http" not in message.text
+
+
+async def test_a_row_reaches_the_provider_as_one_designed_message_and_is_marked_emailed(
+    database: object, session: AsyncSession
+) -> None:
+    """The whole path a worker takes, against the real mailer: the durable row, the email
+    rendered in the student's language, the request Resend receives — both parts, the icon, the
+    row's key — and `emailed_at` written once the provider accepts it."""
+    import httpx2
+
+    user = await account(session, language=Language.AR)
+    await session.commit()
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json={"id": "re_1"})
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_key="re_test",
+        from_address="Eulen <no-reply@eulen.test>",
+        endpoint=ENDPOINT,
+    )
+    at = datetime.now(UTC)
+
+    row = await notifier(database, RecordingStream(), mailer).raise_for(
+        user.id, category=NotificationCategory.BILLING, payload=SEAT_NOTICE, at=at
+    )
+
+    assert row is not None
+    [request] = requests
+    assert request.headers["Idempotency-Key"] == f"eulen-notification/{row.id}"
+    body = json.loads(request.content)
+    assert body["to"] == ["student@example.edu.jo"]
+    assert (
+        body["subject"]
+        == "ينتهي اشتراكك عبر Jordan University of Science and Technology في ١٠ ديسمبر ٢٠٢٦"
+    )
+    assert body["html"].startswith('<!DOCTYPE html><html lang="ar" dir="rtl">')
+    assert f'href="{CLIENT_ORIGIN}/"' in body["html"]
+    assert "إعدادات الإشعارات" in body["text"]
+    assert [attachment["content_id"] for attachment in body["attachments"]] == [APP_ICON.content_id]
+    stored = await session.get(Notification, row.id, populate_existing=True)
+    assert stored is not None and stored.emailed_at == at

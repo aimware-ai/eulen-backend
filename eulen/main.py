@@ -246,7 +246,9 @@ def _build_lifespan(
         # §17.4's deliverer, built before the agent runtime because Council and agent
         # tasks raise two of its six categories (§17.4) and both need durable rows rather
         # than stream events a closed laptop deletes.
-        notifier = build_notifier(database, NotificationStream(redis), mailer)
+        notifier = build_notifier(
+            database, NotificationStream(redis), mailer, client_origin=settings.client_origin
+        )
 
         # §4.6 and §16.5: deleting an account leaves its study groups, and `accounts`
         # cannot import the package that owns them, so the departure is registered here,

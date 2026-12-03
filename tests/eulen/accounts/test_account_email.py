@@ -18,20 +18,22 @@ from pathlib import Path
 import pytest
 
 from eulen.accounts.account_email import (
-    APP_ICON,
-    FALLBACK_LINE,
-    LEFT_TO_RIGHT_ISOLATE,
     NEW_EMAIL,
-    POP_DIRECTIONAL_ISOLATE,
-    PRODUCT_NAME,
     WORDS,
     MessageKind,
-    Rendered,
     VerificationType,
     choose_language,
     render,
     sign_up_language,
     verification_link,
+)
+from eulen.accounts.email_layout import (
+    APP_ICON,
+    FALLBACK_LINE,
+    LEFT_TO_RIGHT_ISOLATE,
+    POP_DIRECTIONAL_ISOLATE,
+    PRODUCT_NAME,
+    Rendered,
 )
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 
