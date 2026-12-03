@@ -74,9 +74,10 @@ KERNEL: Final = BlockManifest(
         "eulen/inference/wire.py",
     ),
     # Handed in: billing's Stripe catalogue, which the capabilities endpoint reads plans from,
-    # and the account departures agent and workspace register for their study groups and
-    # reference-manager connections. So no deployment can disable any of the three.
-    needs=frozenset({"agent", "billing", "workspace"}),
+    # and the account departures agent, workspace and retention register for their study groups,
+    # reference-manager connections and announcement dismissals. So no deployment can disable any
+    # of the four.
+    needs=frozenset({"agent", "billing", "retention", "workspace"}),
     # §33.1 item 5's visual ranking signal, built inside retrieval's runtime. It degrades (D5
     # (b)): an unconfigured model leaves the hybrid ranking unwrapped (§32.44).
     extensions=(
