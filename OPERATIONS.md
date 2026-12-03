@@ -100,12 +100,13 @@ answers a browser) and on the identity service:
 
 **The preview hostname.** Railway names a pull request's environment `<repository>-pr-<number>`
 and gives each service with a Railway-provided domain `<service>-<environment>.up.railway.app`.
-So the web client's preview for pull request 24 is
+So the web client's preview for pull request 24 would be
 `https://web-eulen-frontend-pr-24.up.railway.app`. Established from the Railway GitHub bot's
 comments on the public example repository of Railway's own PR-environments guide
 (`WillRaphaelson/railway-content`, pull requests 1–4: environment `railway-content-pr-2`, service
 `frontend`, `https://frontend-railway-content-pr-2.up.railway.app`); Railway's documentation does
-not state the shape. **Confirm it against the first `eulen-frontend` preview** — the bot's comment
+not state the shape. **It has not yet been observed on an `eulen-frontend` preview (none exists on
+2026-12-03); confirm it against the first one** — the bot's comment
 on the pull request names it — and correct this table and `tests/eulen/security/test_headers.py`
 together if it differs. A preview whose hostname does not match is refused by both services, so a
 wrong pattern fails closed: the preview cannot call the API or finish signing in.
