@@ -72,6 +72,7 @@ from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
 from eulen.analytics.runtime import build_analytics_runtime
 from eulen.analytics.sender import OutboxSender
+from eulen.billing import departures as billing_departures
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
@@ -277,8 +278,13 @@ def _build_lifespan(
         #
         # §16.6: a deleted account's pictures go with it — the rows in the deletion's transaction,
         # the objects after it — and its presence ends, told to everyone who could see it.
+        #
+        # And a deleted account is charged nothing more: its seat-fallback consent is withdrawn in
+        # the transaction, and Stripe is asked after it to end its own plan at the period end,
+        # which the departure sweep asks again until Stripe has confirmed (`billing.departures`).
         register_departure(
             compose_departures(
+                billing_departures.departure(database, gateway),
                 presence.departure(),
                 account_pictures.departure(storage),
                 study_groups.departure(database, chat.activity),

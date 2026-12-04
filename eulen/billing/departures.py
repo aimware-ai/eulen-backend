@@ -1,0 +1,164 @@
+"""A deleted account's own plan ends with it (BLK-4).
+
+Deleting an account used to leave a card plan renewing: nothing told Stripe, and a deleted
+account cannot sign in to the billing portal to cancel it, so the student went on being charged
+for a product they had left and had no way to stop. Now three paths end it, each safe to repeat:
+
+- **The deletion itself** (`departure`). In the deletion's transaction a live seat-fallback
+  consent is withdrawn, so no fallback can start a new charge; once it commits, Stripe is asked
+  to end the plan at its period end (`end_plan`).
+- **The departure sweep** (`sweep`), every `jobs.DEPARTURE_SWEEP_INTERVAL`: any deleted account
+  whose plan in force is not one Stripe has confirmed it will end is asked again. That is what
+  makes a Stripe outage at the moment of deletion a delay rather than a missed cancellation,
+  and what ends a plan the account came to be on after it was deleted — a checkout opened
+  before and completed after.
+- **A webhook** (`service.EventProcessor`): a subscription event for a deleted account whose
+  plan is in force and not set to end asks Stripe to end it, under the event's own key; where
+  Stripe cannot be reached the plan is left unrecorded, and the sweep asks again.
+
+**At the period end, not now, and nothing refunded.** The student keeps what they paid for,
+as a student who cancels does, and the plan ends at its period end as every cancellation in
+Eulen does (founder, 2026-10-22). Stripe then sends `customer.subscription.deleted`, which
+pauses the plan as any ending does.
+
+**One cancellation, however often it is asked for.** Every request is `cancel_at_period_end`,
+which Stripe sets once whatever repeats it, under an idempotency key of the subscription's own,
+and the confirmation is recorded (`Subscription.departure_end_requested_for`) so the sweep stops
+asking.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import User
+from eulen.accounts.subscriptions import (
+    PAYING_STATUSES,
+    Subscription,
+    personal_plan_in_force,
+    resolve,
+)
+from eulen.billing.seats import withdraw_consent
+from eulen.billing.service import departure_key
+from eulen.billing.stripe_gateway import StripeGateway, StripeNotConfiguredError
+from eulen.data.engine import Database
+
+logger = logging.getLogger(__name__)
+
+type Departure = Callable[
+    [AsyncSession, uuid.UUID, datetime], Awaitable[Callable[[], Awaitable[None]]]
+]
+"""The account-deletion hook's shape (`eulen.accounts.service.AccountDeparture`)."""
+
+SWEEP_BATCH: Final = 100
+"""Accounts one page of the sweep reads; a bound, for `jobs.SWEEP_BATCH`'s reasons."""
+
+
+async def end_plan(
+    database: Database, gateway: StripeGateway, user_id: uuid.UUID, *, now: datetime
+) -> bool:
+    """Have Stripe end a deleted account's plan at its period end, and record that it will.
+
+    Stripe is called outside any transaction. Whether the plan is now recorded as ending —
+    `False` where there is nothing to end (the account is not deleted, or no plan of its own is
+    in force, or it is already recorded) and where Stripe could not be reached, which the sweep
+    asks again.
+    """
+    async with database.session() as session:
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is None:
+            return False
+        subscription = await resolve(session, user_id)
+        subscription_id = subscription.stripe_subscription_id
+        if (
+            subscription_id is None
+            or not personal_plan_in_force(subscription)
+            or subscription.departure_end_requested_for == subscription_id
+        ):
+            return False
+    try:
+        ended = await gateway.end_at_period_end(
+            subscription_id, idempotency_key=departure_key(subscription_id)
+        )
+    except StripeNotConfiguredError:
+        logger.error(
+            "A deleted account's plan could not be ended: Stripe is not configured",
+            extra={"user_id": str(user_id)},
+        )
+        return False
+    if not ended:
+        return False
+    async with database.session() as session:
+        subscription = await resolve(session, user_id, for_update=True)
+        if subscription.stripe_subscription_id != subscription_id:
+            # The account moved to another plan while Stripe answered; the sweep ends that one.
+            return False
+        subscription.departure_end_requested_for = subscription_id
+    logger.info(
+        "A deleted account's plan was set to end at its period end",
+        extra={"user_id": str(user_id)},
+    )
+    return True
+
+
+def departure(database: Database, gateway: StripeGateway) -> Departure:
+    """Billing's part in an account deletion (`accounts.service.register_departure`)."""
+
+    async def leave(
+        session: AsyncSession, user_id: uuid.UUID, at: datetime
+    ) -> Callable[[], Awaitable[None]]:
+        # In the deletion's own transaction: a deleted account must never be charged a seat's
+        # fallback, and the seat sweep reads a live consent as permission to.
+        await withdraw_consent(session, user_id, at=at)
+
+        async def after() -> None:
+            await end_plan(database, gateway, user_id, now=at)
+
+        return after
+
+    return leave
+
+
+async def sweep(database: Database, gateway: StripeGateway, now: datetime, deadline: float) -> int:
+    """End the plans of deleted accounts that Stripe has not yet confirmed will end, until
+    `deadline` (a `time.monotonic` instant). How many it ended."""
+    pending = (
+        select(Subscription.user_id)
+        .join(User, User.id == Subscription.user_id)
+        .where(User.deleted_at.is_not(None))
+        .where(Subscription.stripe_subscription_id.is_not(None))
+        .where(Subscription.status.in_(PAYING_STATUSES))
+        .where(
+            Subscription.departure_end_requested_for.is_distinct_from(
+                Subscription.stripe_subscription_id
+            )
+        )
+        .order_by(Subscription.user_id)
+        .limit(SWEEP_BATCH)
+    )
+    ended = 0
+    after: uuid.UUID | None = None
+    while time.monotonic() < deadline:
+        statement = pending if after is None else pending.where(Subscription.user_id > after)
+        async with database.session() as session:
+            users = list((await session.execute(statement)).scalars())
+        for user_id in users:
+            if time.monotonic() >= deadline:
+                return ended
+            if await end_plan(database, gateway, user_id, now=now):
+                ended += 1
+        if len(users) < SWEEP_BATCH:
+            break
+        after = users[-1]
+    return ended
+
+
+__all__ = ["SWEEP_BATCH", "departure", "end_plan", "sweep"]

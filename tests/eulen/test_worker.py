@@ -54,6 +54,7 @@ from eulen.analytics.jobs import (
 )
 from eulen.billing.jobs import (
     process_stripe_event,
+    sweep_departed_plans,
     sweep_institutional_seats,
     sweep_stripe_events,
 )
@@ -241,12 +242,15 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     (§24.3). The reference-connection sweep is the newest: the deletion hook
     (`connections.departure`) removes a deleted account's reference-manager connections when
     the deletion runs, and this finds the ones it never saw — the row first, so the credential
-    stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`).
+    stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`). The departure
+    sweep does the same for a deleted account's own plan: the deletion asks Stripe to end it, and
+    this asks again until Stripe has confirmed it will (`eulen/billing/departures.py`).
     """
     assert set(QUEUE_FUNCTIONS[JobQueue.SCHEDULED]) == {
         refresh_disposable_domains,
         sweep_stripe_events,
         sweep_institutional_seats,
+        sweep_departed_plans,
         refresh_retractions,
         run_scheduled_task,
         generate_weekly_recaps,

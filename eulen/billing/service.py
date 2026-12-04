@@ -63,6 +63,7 @@ from eulen.accounts.institutions import (
     record_signal,
 )
 from eulen.accounts.metering import CREDIT_SCALE
+from eulen.accounts.models import User
 from eulen.accounts.movements import Movements
 from eulen.accounts.subscriptions import (
     PAYING_STATUSES,
@@ -83,7 +84,7 @@ from eulen.billing.models import (
     SeatFallbackState,
     StripeEvent,
 )
-from eulen.billing.stripe_gateway import StripeGateway
+from eulen.billing.stripe_gateway import StripeGateway, StripeNotConfiguredError
 
 logger = logging.getLogger(__name__)
 
@@ -492,6 +493,12 @@ class InvoiceSubject:
     subscription: Subscription
     period_end: datetime | None
     """The paid period's end as the invoice reports it, or `None` when it reports none."""
+
+
+def departure_key(subscription_id: str) -> str:
+    """The idempotency key under which Eulen asks Stripe to end `subscription_id` because its
+    account was deleted (`billing.departures`). A webhook's request adds its event's id."""
+    return f"account-deletion:{subscription_id}"
 
 
 class EventProcessor:
@@ -1004,6 +1011,54 @@ class EventProcessor:
             stripe_customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
             stripe_subscription_id=subscription_id,
             current_period_end=_subscription_period_end(obj),
+        )
+        await self._end_if_departed(session, payload, user_id, subscription_id, status)
+
+    async def _end_if_departed(
+        self,
+        session: AsyncSession,
+        payload: dict[str, Any],
+        user_id: uuid.UUID,
+        subscription_id: str | None,
+        status: SubscriptionStatus,
+    ) -> None:
+        """Set a deleted account's plan to end at its period end, where this event shows it in
+        force and not ending (BLK-4, `billing.departures`).
+
+        A checkout opened before the deletion and completed after it, or a plan someone set to
+        renew again, would otherwise charge an account nobody can sign in to. Asked under this
+        event's own key: a redelivery is the same request, and a plan set to renew again after
+        an earlier request is asked afresh rather than answered from Stripe's record of that
+        one. A Stripe that cannot be reached leaves the plan unrecorded, so the departure sweep
+        asks again until it answers — not the event's own retries, which are finite.
+        """
+        obj = _object(payload)
+        if subscription_id is None or status not in PAYING_STATUSES:
+            return
+        if obj.get("cancel_at_period_end") is True or obj.get("cancel_at") is not None:
+            return
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is None:
+            return
+        key = f"{departure_key(subscription_id)}:{payload.get('id')}"
+        try:
+            ended = await self._gateway.end_at_period_end(subscription_id, idempotency_key=key)
+        except StripeNotConfiguredError:
+            ended = False
+        current = await resolve(session, user_id, for_update=True)
+        if current.stripe_subscription_id != subscription_id:
+            return
+        if not ended:
+            current.departure_end_requested_for = None
+            logger.warning(
+                "A deleted account's plan could not be set to end; the departure sweep retries",
+                extra={"user_id": str(user_id)},
+            )
+            return
+        current.departure_end_requested_for = subscription_id
+        logger.info(
+            "A deleted account's plan was set to end at its period end",
+            extra={"user_id": str(user_id)},
         )
 
     async def _resume_seat(

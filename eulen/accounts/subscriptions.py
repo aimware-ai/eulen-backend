@@ -272,6 +272,16 @@ class Subscription(Base, UserScopedMixin):
     missed webhook can never silently un-entitle a paying student.
     """
 
+    departure_end_requested_for: Mapped[str | None] = mapped_column(default=None)
+    """The Stripe subscription Stripe has confirmed it will end at its period end because the
+    account was deleted (`eulen.billing.departures`), or null.
+
+    An identifier rather than a flag, so that a subscription the account comes to be on after
+    the deletion — a checkout opened before it and completed after — is a different one, and
+    is ended in its turn: a deleted account whose plan in force is not the one named here is
+    what the departure sweep looks for.
+    """
+
 
 class EntitlementSnapshot(Base, UserScopedMixin):
     """§4.2's `entitlement_snapshots`: append-only, one row per tier transition.
