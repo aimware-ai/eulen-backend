@@ -37,14 +37,17 @@ class, which would put a plan change behind a Deep Research run.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import select
 
+from eulen.billing import departures
 from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
+from eulen.billing.service import subscription_event_account
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.security.jobs import CONTEXT_DATABASE
@@ -76,6 +79,21 @@ quarter of an hour: a student on a seat that has just ended keeps their plan for
 long while Stripe answers, and for up to `seats.RETRY_WINDOW` while a consented fallback waits
 on a Stripe that does not. The read is a partial-index scan of the accounts on a seat, paged
 by key and bounded by `seats.SWEEP_BUDGET`, which is shorter than this interval."""
+
+SWEEP_DEPARTED_PLANS: Final = "sweep_departed_plans"
+"""The departure sweep's name (BLK-4, `departures.sweep`) — the ARQ registry, `due_work.kind`,
+and the recurring row's `reference`."""
+
+DEPARTURE_SWEEP_INTERVAL: Final = timedelta(minutes=15)
+"""How often deleted accounts' plans are looked at.
+
+The deletion itself asks Stripe at once, so this only decides how long a Stripe outage at that
+moment, or a checkout completed after it, can delay the ending — and a plan renews at most
+monthly, so a quarter of an hour is far inside any renewal. The read is the deleted accounts
+still on a plan of their own that Stripe has not confirmed will end: almost always none."""
+
+DEPARTURE_SWEEP_BUDGET: Final = timedelta(minutes=10)
+"""How long one departure sweep may run: shorter than its interval, so passes never overlap."""
 
 SWEEP_INTERVAL: Final = timedelta(minutes=5)
 """How often the sweeper runs.
@@ -177,6 +195,7 @@ async def _process(
                 return False
 
             event_type = event.event_type
+            named = subscription_event_account(event)
             await runtime.processor.apply(session, event)
             event.attempts += 1
             event.processed_at = datetime.now(UTC)
@@ -213,6 +232,18 @@ async def _process(
         "Stripe event processed",
         extra={"stripe_event_id": event_id, "stripe_event_type": event_type},
     )
+    if named is not None:
+        # After the commit, never inside it: Stripe is not called holding the subscription
+        # row's lock. Only a deleted account still on a plan Stripe has not confirmed it will
+        # end is asked about (`departures.end_plan`); every other account is one read.
+        try:
+            await departures.end_plan(database, runtime.gateway, named, attempt=event_id)
+        except Exception:
+            logger.warning(
+                "A deleted account's plan was not asked to end; the departure sweep retries",
+                exc_info=True,
+                extra={"stripe_event_id": event_id},
+            )
     return True
 
 
@@ -309,6 +340,28 @@ async def sweep_institutional_seats(ctx: dict[str, Any]) -> str:
     return str(report)
 
 
+async def sweep_departed_plans(ctx: dict[str, Any]) -> int:
+    """End the plans deleted accounts still hold, and reschedule (BLK-4, `departures.sweep`).
+
+    Schedules its successor before any work, for the reason `sweep_stripe_events` gives; every
+    request it makes is idempotent, so a run cut short is finished by the next one.
+    """
+    runtime: BillingRuntime = ctx[CONTEXT_BILLING]
+    database: Database = ctx[CONTEXT_DATABASE]
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_DEPARTED_PLANS,
+            now + DEPARTURE_SWEEP_INTERVAL,
+            reference=SWEEP_DEPARTED_PLANS,
+        )
+    deadline = time.monotonic() + DEPARTURE_SWEEP_BUDGET.total_seconds()
+    ended = await departures.sweep(database, runtime.gateway, now, deadline)
+    if ended:
+        logger.info("Deleted accounts' plans set to end", extra={"ended_count": ended})
+    return ended
+
+
 async def ensure_billing_schedules(database: Database, now: datetime) -> None:
     """Make sure each billing sweep has a pending row (§24.4).
 
@@ -317,5 +370,5 @@ async def ensure_billing_schedules(database: Database, now: datetime) -> None:
     restart after an incident collects the backlog — and ends the seats that ran out while
     the process was down — rather than waiting an interval to start.
     """
-    for kind in (SWEEP_STRIPE_EVENTS, SWEEP_INSTITUTIONAL_SEATS):
+    for kind in (SWEEP_STRIPE_EVENTS, SWEEP_INSTITUTIONAL_SEATS, SWEEP_DEPARTED_PLANS):
         await ensure_system_schedule(database, kind, now)

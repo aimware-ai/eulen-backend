@@ -1188,6 +1188,11 @@ scored with one.
 """
 
 
+_IMPORT_DATA: Final = "eulen/inference/tokenizer_cache"
+"""The one data directory `surface_at_revision` materialises: the tokenizer's rank file, which a
+revision's own import reads (`eulen.inference.tokens.ENCODING_CACHE`)."""
+
+
 def surface_at_revision(path: str, commit: str) -> str | None:
     """The model-facing digest `path` sent at `commit`, recomputed rather than believed.
 
@@ -1201,11 +1206,14 @@ def surface_at_revision(path: str, commit: str) -> str | None:
     `commit` must name a commit reachable from HEAD, so an entry can only ever point at a
     revision this history was measured at.
 
-    Only the revision's Python sources are materialised. A surface is computed by importing
-    modules and running extractors whose fixtures are literals in this file, so no corpus,
-    asset or cached model belongs to the computation — and this repository carries hundreds of
-    megabytes of them. A revision that reads a data file while scoring therefore fails here
-    rather than quietly being scored from a partial tree.
+    Only the revision's Python sources are materialised, and the tokenizer's rank file where the
+    revision ships one (`_IMPORT_DATA`). A surface is computed by importing modules and running
+    extractors whose fixtures are literals in this file, so no corpus, asset or cached model
+    belongs to the computation — and this repository carries hundreds of megabytes of them. The
+    rank file is the exception because importing a recent tree needs it: `eulen.services.skills`
+    counts its skills' tokens at import, and without the file every revision since could not be
+    scored at all. A revision that reads any other data file while scoring fails here rather
+    than quietly being scored from a partial tree.
     """
 
     def git(*arguments: str) -> bytes:
@@ -1240,14 +1248,17 @@ def surface_at_revision(path: str, commit: str) -> str | None:
             f"{commit} is not an ancestor of HEAD, so nothing in this history was measured there"
         )
 
-    blob = git("archive", resolved, "--", "*.py")
+    # Named only where the revision has it: `git archive` refuses a path that matches nothing.
+    data = [_IMPORT_DATA] if git("ls-tree", resolved, "--", _IMPORT_DATA).strip() else []
+    blob = git("archive", resolved, "--", "*.py", *data)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
             sources = (
                 member
                 for member in archive.getmembers()
-                if member.isfile() and member.name.endswith(".py")
+                if member.isfile()
+                and (member.name.endswith(".py") or member.name.startswith(f"{_IMPORT_DATA}/"))
             )
             archive.extractall(root, filter="data", members=sources)
         result = subprocess.run(

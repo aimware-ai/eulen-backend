@@ -65,6 +65,7 @@ from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     FetchError,
     FetchLadder,
+    ReaderUnavailableError,
     ThrottledError,
 )
 from eulen.knowledge.external.guard import SSRFRejectedError
@@ -208,6 +209,15 @@ async def check(
             "skipped rather than run.",
             credits=meter.credits,
         )
+    except ReaderUnavailableError:
+        # No fact about the page: this process could not start a reader (it is shutting down,
+        # or a reader did not start in time), so the check did not look.
+        return CheckResult(
+            outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_reason="Eulen could not read pages at the time of this check, so it was "
+            "skipped rather than run.",
+            credits=meter.credits,
+        )
     except AuthenticationWallError:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
@@ -239,6 +249,12 @@ async def check(
             response,
             meter,
             "The page returned a block or challenge page rather than content.",
+        )
+    except boundary.UnreadablePageError:
+        return _unreadable(
+            response,
+            meter,
+            "The page is too large or too complex to read.",
         )
     if document is None or not document.text.strip():
         return _unreadable(

@@ -29,11 +29,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
+
+from redis.exceptions import ResponseError
 
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.services.diagrams import InlineDiagram
@@ -550,10 +553,37 @@ def _position(stream_id: str) -> tuple[int, int]:
     return int(milliseconds), int(sequence or 0)
 
 
+_STREAM_ID: Final = re.compile(r"([0-9]{1,20})-([0-9]{1,20})")
+_STREAM_ID_PART_MAX: Final = 2**64 - 1
+"""A Redis Stream id is two unsigned 64-bit integers; a larger part is refused by Redis."""
+
+
+def resume_cursor(last_event_id: str | None) -> str | None:
+    """A client's `Last-Event-ID` as a cursor `StreamHub.follow` can read from, or `None`.
+
+    Every id this server sends is a Redis Stream id, `<milliseconds>-<sequence>`, so anything
+    else — `undefined`, `abc`, `-1`, a part past 2^64-1 — is not a place this server ever
+    left the client, and is ignored as if the header were absent: the client is given what an
+    unresumed connection is given, as presence already treats an id it cannot vouch for. A 4xx
+    instead would end the browser's automatic reconnection for good over a value it sent
+    back unchanged. Returned in canonical form, so `007-01` and `7-1` are one cursor.
+    """
+    if last_event_id is None:
+        return None
+    match = _STREAM_ID.fullmatch(last_event_id)
+    if match is None:
+        return None
+    milliseconds, sequence = int(match.group(1)), int(match.group(2))
+    if milliseconds > _STREAM_ID_PART_MAX or sequence > _STREAM_ID_PART_MAX:
+        return None
+    return f"{milliseconds}-{sequence}"
+
+
 @dataclass(slots=True, eq=False)
 class _Follower:
     cursor: str
-    inbox: asyncio.Queue[Event]
+    inbox: asyncio.Queue[Event | None]
+    """Events as they arrive, and `None` once the reader has evicted this follower."""
 
 
 class StreamHub:
@@ -572,6 +602,15 @@ class StreamHub:
 
     A new follower joins the read within `block_ms`. The loop exits when nobody follows
     anything and restarts on the next `follow`, so an idle process holds nothing open.
+
+    **One follower can never stall the rest.** The read is shared, so a cursor the read cannot
+    use would stop every stream this process serves: `follow` refuses one that is not a
+    stream id (`resume_cursor` is how a route turns a client's header into one), and when
+    Redis refuses the read each key is read alone: a key refused for what it holds
+    (`WRONGTYPE`), or refused while another key reads, has its followers ended
+    (`UnreadableStreamError`) and everyone else's read goes on. A refusal every key shares
+    (`NOPERM` after an access-control change, a replica without its primary) is waited out like
+    an outage rather than ending every stream.
     """
 
     def __init__(self, connection: RedisConnection, *, block_ms: int = 250) -> None:
@@ -583,7 +622,15 @@ class StreamHub:
     async def follow(self, key: str, *, after: str | None) -> AsyncGenerator[Event | None]:
         """Every event on `key` after `after` (all of them where it is `None`) as it
         arrives — and `None` after each `KEEP_ALIVE_SECONDS` of silence, so the caller can
-        keep its connection alive. Runs until the caller stops iterating."""
+        keep its connection alive. Runs until the caller stops iterating, or until the reader
+        evicts it because Redis refused to read `key` (see the class).
+
+        `after` must be a stream id in canonical form, as `resume_cursor` returns one: it joins
+        a read every other follower in this process shares. Raises `UnreadableStreamError` once
+        Redis has refused to read `key` for what it holds; `ended_when_unreadable` is how a route
+        turns that into the end of its response."""
+        if after is not None and resume_cursor(after) != after:
+            raise ValueError(f"not a stream cursor: {after!r}")
         follower = _Follower(cursor=after or "0-0", inbox=asyncio.Queue())
         self._followers.setdefault(key, set()).add(follower)
         if self._task is None or self._task.done():
@@ -595,6 +642,8 @@ class StreamHub:
                 except TimeoutError:
                     yield None
                     continue
+                if event is None:
+                    raise UnreadableStreamError(key)
                 yield event
         finally:
             watching = self._followers.get(key)
@@ -625,6 +674,20 @@ class StreamHub:
                     block=self._block_ms,
                     count=500,
                 )
+            except ResponseError:
+                # Redis refused the read. Where the refusal is one key's, the same read would be
+                # refused for ever, so that key's followers are ended; where every key is
+                # refused alike, it is waited out.
+                if await self._evict_unreadable(streams):
+                    continue
+                failures += 1
+                logger.warning(
+                    "Stream read refused for every stream; retrying",
+                    exc_info=True,
+                    extra={"stream_read_attempt": failures},
+                )
+                await asyncio.sleep(_backoff(failures))
+                continue
             except BROKER_UNAVAILABLE:
                 failures += 1
                 logger.warning(
@@ -632,7 +695,7 @@ class StreamHub:
                     exc_info=True,
                     extra={"stream_read_attempt": failures},
                 )
-                await asyncio.sleep(min(0.1 * 2**failures, 5.0))
+                await asyncio.sleep(_backoff(failures))
                 continue
             failures = 0
             for key, entries in result or ():
@@ -644,6 +707,84 @@ class StreamHub:
                         if _position(event.id) > _position(follower.cursor):
                             follower.cursor = event.id
                             follower.inbox.put_nowait(event)
+
+    async def _evict_unreadable(self, streams: Mapping[str, str]) -> bool:
+        """Read each key of a refused read alone, and end the followers of every key whose
+        refusal is its own; whether any were ended.
+
+        A key's refusal is its own where it is `WRONGTYPE` (the key holds something other than
+        a stream), or where another key reads while it is refused — a `NOPERM` from an access
+        rule that covers some keys and not this one, say. Where every key is refused for another
+        reason (an access-control change, a replica without its primary) nothing tells one key
+        from another, and the caller waits it out like an outage; so too an outage mid-way.
+        """
+        refused: dict[str, ResponseError] = {}
+        readable = 0
+        for key, cursor in streams.items():
+            try:
+                await self._connection.client.xread({key: cursor}, count=1)
+            except ResponseError as error:
+                refused[key] = error
+            except BROKER_UNAVAILABLE:
+                return False
+            else:
+                readable += 1
+        ending = [key for key, error in refused.items() if readable or _refuses_key(error)]
+        for key in ending:
+            followers = self._followers.pop(key, set())
+            logger.warning(
+                "Stream unreadable; its followers were ended",
+                exc_info=refused[key],
+                extra={"stream_followers_ended": len(followers)},
+            )
+            for follower in followers:
+                follower.inbox.put_nowait(None)
+        return bool(ending)
+
+
+def _backoff(failures: int) -> float:
+    """Seconds to wait after `failures` failed reads in a row: doubling from a tenth of a second
+    to five, the exponent capped so a refusal that lasts all night never overflows a float."""
+    return min(0.1 * (1 << min(failures, 6)), 5.0)
+
+
+def _refuses_key(error: ResponseError) -> bool:
+    """Whether Redis refused a read for what one key holds (`WRONGTYPE`), which reading that
+    key will repeat for ever, rather than for a reason every key shares."""
+    return str(error).startswith("WRONGTYPE")
+
+
+class UnreadableStreamError(RuntimeError):
+    """Redis refuses to read the stream a follower was following (`StreamHub`)."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__("the stream cannot be read")
+
+
+UNREADABLE_RETRY: Final = "retry: 30000\n\n"
+"""What a response following an unreadable stream ends with: SSE's own field for how long a
+client waits before reconnecting, set to the thirty seconds Eulen's client never waits beyond.
+
+A stream Redis cannot read is not the client's to mend, and an operator's fix makes it readable
+again, so the client is not told to stop: it is told to come back slowly. Without this a
+client that had heard anything on the connection reconnects within a second, for ever, and
+each reconnection costs a refused read."""
+
+
+async def ended_when_unreadable(frames: AsyncGenerator[str]) -> AsyncGenerator[str]:
+    """`frames`, ended with `UNREADABLE_RETRY` where the stream they follow cannot be read.
+
+    Every SSE response that follows a stream is built over this. `frames` is closed with it, so
+    its own cleanup runs when the client goes, as it would unwrapped."""
+    try:
+        async for frame in frames:
+            yield frame
+    except UnreadableStreamError:
+        logger.info("A followed stream cannot be read; its client was told to wait")
+        yield UNREADABLE_RETRY
+    finally:
+        await frames.aclose()
 
 
 def queued() -> Event:

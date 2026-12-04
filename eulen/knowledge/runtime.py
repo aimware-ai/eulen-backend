@@ -58,6 +58,7 @@ from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge import library, rerank
 from eulen.knowledge.external import pacing, plans, websearch
 from eulen.knowledge.external.academic import AcademicSource
+from eulen.knowledge.external.boundary import assess
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
@@ -76,6 +77,7 @@ from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
 from eulen.knowledge.external.providers.semanticscholar import SemanticScholarProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
+from eulen.knowledge.external.reader import MarkupReader
 from eulen.knowledge.external.throttle import HostThrottle
 from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
 from eulen.knowledge.rerank import Reranker
@@ -129,6 +131,10 @@ class KnowledgeRuntime:
     reads a discovered one down. A check used to call the hosted scraper directly, which was the
     one route from a URL a student typed to the network that skipped all three."""
 
+    reader: MarkupReader
+    """The child processes the ladder reads pages in (`reader.MarkupReader`), held so the process
+    that built this runtime stops them when it shuts down (`close`)."""
+
     extension_checks: Mapping[str, Callable[[], bool]]
     """Each extension this layer holds (§3.3), and the implementation's own answer to whether it
     can run: a provider's `available()` less the deployment's disabled vendors, the web search
@@ -148,6 +154,10 @@ class KnowledgeRuntime:
         §5.3), as each implementation answers it."""
         return {name: check() for name, check in self.extension_checks.items()}
 
+    async def close(self) -> None:
+        """Stop what this runtime started that outlives a request: the reader processes."""
+        await self.reader.close()
+
 
 def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
     """§21.4's identification and bounds, as one object every rung shares.
@@ -161,6 +171,16 @@ def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
         timeout_seconds=settings.fetch_timeout_seconds,
         max_bytes=settings.fetch_max_bytes,
         pdf_max_bytes=settings.fetch_pdf_max_bytes,
+    )
+
+
+def build_markup_reader(settings: AppSettings) -> MarkupReader:
+    """The processes the fetch ladder reads pages in, sized and bounded by the settings."""
+    return MarkupReader(
+        processes=settings.fetch_read_processes,
+        deadline_seconds=settings.fetch_read_deadline_seconds,
+        # The pipeline `FetchLadder._judge` sends each page to, imported before a child is used.
+        preload=(assess.__module__,),
     )
 
 
@@ -469,12 +489,14 @@ def build_knowledge_runtime(
         ),
         policy=policy,
     )
+    reader = build_markup_reader(settings)
     ladder = FetchLadder(
         policy=policy,
         host_throttle=build_host_throttle(settings, redis),
         firecrawl=firecrawl,
         pacer=pacer,
         browser=browser,
+        reader=reader,
     )
 
     registry = SourceRegistry()
@@ -570,6 +592,7 @@ def build_knowledge_runtime(
         pacer=pacer,
         preprints=preprints,
         ladder=ladder,
+        reader=reader,
         # Every answer is the implementation's own, read when a role reports (§5.3): nothing
         # here restates a rule an implementation already applies.
         extension_checks={

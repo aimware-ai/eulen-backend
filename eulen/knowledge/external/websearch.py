@@ -1037,10 +1037,10 @@ class WebSearchSource:
             return None
 
         try:
-            # In a thread: extraction parses a document that can be megabytes of markup, and run
-            # on the loop it stalls every other request in the process for as long as it takes
-            # (a median 55 ms, a 95th percentile near 900 ms, ten seconds on a five-megabyte
-            # page). A response the ladder has already judged returns at once.
+            # Every page the ladder returns was read in a reader process (`FetchLadder._read`)
+            # and arrives judged, so this returns at once; a response that arrives unjudged is
+            # not a page, and goes no further than the gate. In a thread all the same, because
+            # the gate reads up to five megabytes of markup.
             return await asyncio.to_thread(boundary.extract, response)
         except boundary.BlockedContentError as error:
             logger.info(
@@ -1049,6 +1049,12 @@ class WebSearchSource:
                     "fetch_url": url,
                     "block_tier": error.verdict.tier.value if error.verdict.tier else None,
                 },
+            )
+            return None
+        except boundary.UnreadablePageError as error:
+            logger.info(
+                "A result was too large to read and will not enter context",
+                extra={"fetch_url": url, "fetch_refusal": error.reason},
             )
             return None
 

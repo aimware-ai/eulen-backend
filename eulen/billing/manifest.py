@@ -13,6 +13,7 @@ from eulen.billing.admin import router as admin_router
 from eulen.billing.jobs import (
     ensure_billing_schedules,
     process_stripe_event,
+    sweep_departed_plans,
     sweep_institutional_seats,
     sweep_stripe_events,
 )
@@ -27,10 +28,12 @@ MANIFEST: Final = BlockManifest(
         QueuedJob(process_stripe_event, JobQueue.POST_TURN),
         QueuedJob(sweep_stripe_events, JobQueue.SCHEDULED),
         QueuedJob(sweep_institutional_seats, JobQueue.SCHEDULED),
+        QueuedJob(sweep_departed_plans, JobQueue.SCHEDULED),
     ),
-    # §19.2's webhook sweeper and §32.101's seat sweep. Seeded by the scheduler rather than by the
-    # worker that runs them, because a schedule has to exist before anything is due — a sweeper
-    # that only scheduled its own successor would never have a first run.
+    # §19.2's webhook sweeper, §32.101's seat sweep and the departure sweep (BLK-4). Seeded by
+    # the scheduler rather than by the worker that runs them, because a schedule has to exist
+    # before anything is due — a sweeper that only scheduled its own successor would never have
+    # a first run.
     schedules=(ensure_billing_schedules,),
     settings=frozenset(
         {

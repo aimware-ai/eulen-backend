@@ -16,7 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -98,7 +98,9 @@ from eulen.chat.streaming import (
     EventKind,
     GenerationStream,
     done,
+    ended_when_unreadable,
     error,
+    resume_cursor,
     stopped,
 )
 from eulen.data.engine import Database
@@ -239,7 +241,7 @@ async def _follow_run(
     run_id: uuid.UUID,
     after: str | None,
     ending: Callable[[], Awaitable[Event | None]],
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str]:
     """A long job's events as SSE frames, live, from `after` to its end (§7.5).
 
     The mechanism a chat turn's reattachment uses (`conductor.follow_generation`), over the
@@ -300,7 +302,7 @@ async def follow_deep_research(
         return None
 
     return StreamingResponse(
-        _follow_run(runtime, run_id, last_event_id, ending),
+        ended_when_unreadable(_follow_run(runtime, run_id, resume_cursor(last_event_id), ending)),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
@@ -611,7 +613,9 @@ async def follow_council(
         return None
 
     return StreamingResponse(
-        _follow_run(runtime, session_id, last_event_id, ending),
+        ended_when_unreadable(
+            _follow_run(runtime, session_id, resume_cursor(last_event_id), ending)
+        ),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
@@ -1448,7 +1452,7 @@ async def presence_stream(
             _snapshot_response(taken).model_dump(mode="json"), after=after
         ).sse()
 
-    async def frames() -> AsyncIterator[str]:
+    async def frames() -> AsyncGenerator[str]:
         nonlocal mode, participating
         # Joined inside the body, so the presence a session takes and the `leave` that ends it are
         # in one `try`: a response that never starts streaming never takes a lease.
@@ -1458,8 +1462,9 @@ async def presence_stream(
             # A plan that changed since this viewer's streams last looked decides what they may
             # see differently: such a stream starts from a snapshot, never from a resume.
             changed = await service.note_participating(viewer, participating)
-            resumable = not changed and await service.resumable(viewer, last_event_id)
-            after = last_event_id if resumable else None
+            cursor = resume_cursor(last_event_id)
+            resumable = not changed and await service.resumable(viewer, cursor)
+            after = cursor if resumable else None
             if after is None:
                 after = await service.latest(viewer)
                 yield await snapshot(after)
@@ -1510,7 +1515,9 @@ async def presence_stream(
             # run, or the session holds the student present for its whole lease, not the grace.
             await asyncio.shield(service.leave(viewer, connection))
 
-    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+    return StreamingResponse(
+        ended_when_unreadable(frames()), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS
+    )
 
 
 @router.post(

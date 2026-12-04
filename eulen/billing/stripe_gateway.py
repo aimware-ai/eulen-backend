@@ -841,15 +841,16 @@ class StripeGateway:
         return None
 
     async def end_at_period_end(self, subscription_id: str, *, idempotency_key: str) -> bool:
-        """Set a fallback subscription to end when its paid period does (§32.101).
+        """Set a subscription to end when its paid period does.
 
-        Used only once the fallback has become redundant — a renewal outlasting it, another
-        plan or seat covering the student, or their consent withdrawn: the student keeps the
-        month they paid for, then the seat takes over or the plan pauses. Nothing is refunded
-        or prorated (founder, 2026-10-22). `False` where Stripe could not be reached; the sweep asks
-        again. A request Stripe refuses outright — the subscription is gone or already
-        cancelled — is `True`: there is nothing left to end, and asking again forever would
-        not change that.
+        Two callers: a seat fallback once it has become redundant (§32.101) — a renewal
+        outlasting it, another plan or seat covering the student, or their consent withdrawn —
+        and the plan of an account that was deleted (`billing.departures`). Either way the
+        student keeps the period they paid for and nothing is refunded or prorated (founder,
+        2026-10-22). `False` where Stripe could not be reached; the caller's sweep asks again. A
+        request Stripe refuses outright — the subscription is gone or already cancelled — is
+        `True`: there is nothing left to end, and asking again forever would not change that.
+        Raises `StripeNotConfiguredError` where this deployment has no Stripe key.
         """
         try:
             await self._require().v1.subscriptions.update_async(
@@ -859,12 +860,12 @@ class StripeGateway:
             )
         except stripe.InvalidRequestError as error:
             logger.warning(
-                "A seat fallback had nothing left to end", extra={"stripe_error": _code(error)}
+                "A subscription had nothing left to end", extra={"stripe_error": _code(error)}
             )
             return True
         except stripe.StripeError as error:
             logger.warning(
-                "Ending a seat fallback at its period end failed",
+                "Ending a subscription at its period end failed",
                 extra={"stripe_error": _code(error)},
             )
             return False

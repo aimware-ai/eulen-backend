@@ -728,6 +728,27 @@ async def test_without_a_charge_the_student_agreed_to_the_seat_pauses(
     assert await charges(database, holder.seat_id) == []
 
 
+async def test_a_deleted_account_is_never_charged_a_fallback_by_a_consent_it_left(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """BLK-4: a deletion now withdraws the consent in its own transaction, but an account deleted
+    before that held on to a live one. The sweep reads the deletion, not only the consent: the
+    seat pauses and Stripe is never asked for a charge."""
+    holder = await seated(database)
+    await consented(database, holder)
+    async with database.session() as session:
+        user = await session.get(User, holder.user_id)
+        assert user is not None
+        user.deleted_at = datetime.now(UTC)
+
+    report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
+
+    assert report.paused == 1
+    assert report.charged == 0
+    assert gateway.charges == []
+    assert await charges(database, holder.seat_id) == []
+
+
 async def test_the_switch_off_charges_nobody_who_consented(
     database: Database, gateway: ScriptedGateway, redis: RedisConnection
 ) -> None:

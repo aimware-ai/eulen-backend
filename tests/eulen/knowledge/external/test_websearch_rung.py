@@ -598,6 +598,30 @@ async def test_a_challenge_page_never_becomes_a_passage(
     assert "Chloroplasts convert" in quoted
 
 
+async def test_a_page_too_large_to_read_costs_one_result_and_not_the_rung(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """A page refused for its size (BLK-3) contributes nothing, like a block, and the other
+    result still answers."""
+    flood = "<html><body><p>" + "word<br>" * 80_000 + "</p></body></html>"
+    provider = StubSearch(
+        results=(SearchResult(url="https://flood.test/1"), SearchResult(url="https://a.test/2"))
+    )
+    ladder = StubLadder(bodies={"https://flood.test/1": flood})
+
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=ladder
+    ).search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.OK
+    quoted = " ".join(p.text for p in outcome.passages)
+    assert "word word word" not in quoted
+    assert "Chloroplasts convert" in quoted
+
+
 @pytest.mark.parametrize(
     "failure",
     [

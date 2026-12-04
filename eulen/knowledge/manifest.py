@@ -53,6 +53,8 @@ MANIFEST: Final = BlockManifest(
             "fetch_host_requests_per_minute",
             "fetch_max_bytes",
             "fetch_pdf_max_bytes",
+            "fetch_read_deadline_seconds",
+            "fetch_read_processes",
             "fetch_timeout_seconds",
             "firecrawl_api_key",
             "firecrawl_pdf_max_pages",
