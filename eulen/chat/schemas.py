@@ -60,7 +60,12 @@ the budget could ever admit is refused here. What it does catch is the paste tha
 never fit — refused at the schema, before it is streamed, fit-checked or stored, instead of
 after all three. The number is also already the domain's: it is
 `document_content_max_bytes` (`config.base`), the one other place a single blob of a
-student's text is bounded."""
+student's text is bounded.
+
+Characters are not what a tokeniser reads, though: two million CJK characters are six
+million bytes, under this ceiling yet seconds to count. The budget's own check refuses those
+on their byte length before counting (`inference.context.BYTES_PER_TOKEN_CEILING`), with
+the same typed `413`."""
 
 TurnText = Annotated[
     str,

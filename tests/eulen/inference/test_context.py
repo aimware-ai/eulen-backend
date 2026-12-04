@@ -30,7 +30,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from eulen.accounts.models import Language
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.inference.context import (
+    BYTES_PER_TOKEN_CEILING,
     CLOCK_OPEN,
     COMPACTED_HISTORY,
     CONTEXT_CLOSE,
@@ -364,6 +366,48 @@ def test_nothing_is_assembled_when_the_floor_does_not_fit() -> None:
     """A failed assembly produces no partial context anybody could send by mistake."""
     with pytest.raises(ContextTooLargeError):
         _assemble(turn=Turn(content="x " * 200_000), budget=5_000)
+
+
+def test_a_turn_over_the_byte_ceiling_is_refused_without_being_tokenised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A two-million-character CJK paste took 4.78 seconds to count (BLK-5). Six million
+    bytes against eight per budgeted token is refused on its length alone, and the refusal
+    is the same typed error the exact count raises."""
+
+    def untokenised(*_: object, **__: object) -> int:
+        raise AssertionError("an over-ceiling turn was tokenised")
+
+    monkeypatch.setattr("eulen.inference.context._tokens", untokenised)
+    content = "汉字测试文本" * (2_000_000 // 6)
+
+    with pytest.raises(ContextTooLargeError) as refused:
+        ensure_floor_fits(language=Language.EN, turn=Turn(content=content), budget=BUDGET)
+
+    size = len(content.encode("utf-8"))
+    assert refused.value.required == -(-size // BYTES_PER_TOKEN_CEILING) > BUDGET
+    assert refused.value.budget == BUDGET
+
+
+def test_the_byte_ceiling_is_inert_for_ascii_below_the_schema_ceiling() -> None:
+    """ASCII is one byte a character, so every message `MAX_MESSAGE_CHARACTERS` admits sits
+    under the ceiling and only the exact count can refuse it."""
+    assert MAX_MESSAGE_CHARACTERS < BUDGET * BYTES_PER_TOKEN_CEILING
+    near = "word " * (MAX_MESSAGE_CHARACTERS // 5)
+    with pytest.raises(ContextTooLargeError) as refused:
+        ensure_floor_fits(language=Language.EN, turn=Turn(content=near), budget=BUDGET)
+    assert refused.value.required != -(-len(near) // BYTES_PER_TOKEN_CEILING)
+
+
+def test_the_byte_ceiling_admits_natural_text_that_fits() -> None:
+    """Arabic and English at their real density pass the ceiling and are counted exactly."""
+    for content in ("التمثيل الضوئي عملية حيوية " * 2_000, "photosynthesis in plants " * 2_000):
+        assert ensure_floor_fits(language=Language.EN, turn=Turn(content=content), budget=BUDGET)
+
+
+def test_the_byte_ceiling_tolerates_a_lone_surrogate() -> None:
+    """A JSON body can decode to a lone surrogate; measuring it must not raise."""
+    assert ensure_floor_fits(language=Language.EN, turn=Turn(content="a\ud800b"), budget=BUDGET)
 
 
 # --------------------------------------------------------------- the three regions ---

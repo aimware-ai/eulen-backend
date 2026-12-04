@@ -390,6 +390,25 @@ never fire because both of its branches broke the loop; that clause is gone and 
 lives where it is enforced (`chat/compaction.py`)."""
 
 
+BYTES_PER_TOKEN_CEILING: Final = 8
+"""The most UTF-8 bytes one estimated token is taken to cover, for refusing a turn unread.
+
+**So that a turn too large to ever fit is refused before it is tokenised.** Counting is
+linear in the text, and a two-million-character CJK paste took 4.78 seconds to count on the
+event loop of the replica that received it. A byte-level BPE consumes bytes, and on the
+gold corpora (`eval/gold/v1`, `eval/gold/v2`) no document averages more than 6.42 bytes per
+estimated token in English or 6.20 in Arabic; eight is above both, and above the 7.6
+characters per token `chat.schemas.MAX_MESSAGE_CHARACTERS` already rests on — so for ASCII
+text this bound is inert below that schema ceiling, and it bites only on multi-byte text
+already several times over budget (a CJK character is three bytes and costs most of a token).
+
+**A policy bound, not a proof, and it says so.** One `o200k_base` token spans up to 60
+non-ASCII bytes, so a pathological string of repeated long tokens can cost fewer tokens than
+this assumes. No bound computable without tokenising can rule that out; what this one rules
+out is spending seconds of a request to confirm what every natural text of that size shows.
+The refusal it makes is the same typed `413 context_too_large` the exact count makes."""
+
+
 class ContextTooLargeError(RuntimeError):
     """Region A plus the current turn will not fit in the budget (§8.4 priority 1).
 
@@ -769,7 +788,13 @@ def ensure_floor_fits(*, language: Language, turn: Turn, budget: int) -> int:
 
     `assemble` calls the same function rather than repeating the arithmetic, so the two can
     never disagree about what "fits" means.
+
+    A turn whose text alone exceeds `BYTES_PER_TOKEN_CEILING` bytes per budgeted token is
+    refused before anything is counted, reporting that byte-derived figure as `required`.
     """
+    size = len(turn.content.encode("utf-8", "surrogatepass"))
+    if size > budget * BYTES_PER_TOKEN_CEILING:
+        raise ContextTooLargeError(required=-(-size // BYTES_PER_TOKEN_CEILING), budget=budget)
     floor = _tokens((region_a(language), Message.user(turn.content, turn.attachments)))
     if floor > budget:
         raise ContextTooLargeError(required=floor, budget=budget)

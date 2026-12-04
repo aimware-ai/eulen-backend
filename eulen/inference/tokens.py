@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -285,18 +285,22 @@ def _script_share(text: str) -> float:
     (§8.7: an under-estimate overruns a real window), and inventing a discount nobody
     measured would be the unsafe one. `tests/eulen/inference/test_tokens.py` pins the
     direction so a later "fix" cannot quietly reverse it.
+
+    **Each distinct character is classified once** (`Counter` tallies them in C), so the cost
+    follows the text's alphabet rather than its length: a two-million-character paste was
+    3.7 seconds of per-character Python, and is now one C pass and a loop over its alphabet.
     """
     if text.isascii():
         return 0.0
     letters = 0
     priced = 0
-    for character in text:
+    for character, occurrences in Counter(text).items():
         if not character.isalpha():
             continue
-        letters += 1
+        letters += occurrences
         point = ord(character)
         if _within(point, ARABIC_BLOCKS) or not _within(point, LATIN_BLOCKS):
-            priced += 1
+            priced += occurrences
     if not letters:
         return 0.0
     return priced / letters
