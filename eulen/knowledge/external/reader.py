@@ -293,7 +293,6 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
     process: by file descriptor on POSIX, and on Windows as the bytes `socket.share` makes for
     the child's process id, which is known only once the child exists.
     """
-    windows = sys.platform == "win32"
     ours, theirs = socket.socketpair()
     with theirs:
         try:
@@ -302,7 +301,7 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 env=inherited_environment(),
-                pass_fds=() if windows else (theirs.fileno(),),
+                pass_fds=() if sys.platform == "win32" else (theirs.fileno(),),
             )
         except BaseException:
             ours.close()
@@ -310,7 +309,9 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
         child = _Child(process=process, connection=Connection(ours.detach()))
         try:
             handoff: dict[str, Any] = {"level": level, "preload": preload}
-            if windows:
+            # `sys.platform` tested directly, so the type checker of each platform knows which
+            # branch is that platform's: `share` exists only on Windows.
+            if sys.platform == "win32":
                 handoff["share"] = theirs.share(process.pid)
             else:
                 handoff["fd"] = theirs.fileno()
@@ -325,7 +326,7 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
 def _child_main() -> None:
     """A child's start: read its instructions, take its end of the socket pair, serve."""
     handoff = pickle.load(sys.stdin.buffer)
-    if "share" in handoff:
+    if sys.platform == "win32":
         end = socket.fromshare(handoff["share"])
     else:
         end = socket.socket(fileno=handoff["fd"])
