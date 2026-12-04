@@ -162,6 +162,39 @@ if [ "$(value_of GOTRUE_SECURITY_CAPTCHA_ENABLED)" = "true" ]; then
     require_secret GOTRUE_SECURITY_CAPTCHA_SECRET 16
 fi
 
+# `POST /verify` accepts a one-time code with only the address beside it, so these three settings
+# are one defence (`config/auth.env.example` has the derivation). Unset, GoTrue limits nothing per
+# client; on a header the client can write, a forged value per request resets the limit; and
+# GoTrue's own defaults leave one client a 1.7 % chance of guessing a code in its life. Each is a
+# deployment that looks healthy, which is why they are refused here rather than documented.
+[ "$(value_of GOTRUE_RATE_LIMIT_HEADER)" = "X-Real-IP" ] ||
+    fatal "GOTRUE_RATE_LIMIT_HEADER must be X-Real-IP, the client address Railway's edge writes"
+for _name in \
+    GOTRUE_RATE_LIMIT_VERIFY \
+    GOTRUE_MAILER_OTP_LENGTH \
+    GOTRUE_MAILER_OTP_EXP; do
+    require "$_name"
+    case "$(value_of "$_name")" in
+        # A leading zero is octal to shell arithmetic (`060` is 48, `09` an error).
+        '' | *[!0-9]* | 0?* | ???????*) fatal "$_name must be a whole number below 1000000" ;;
+    esac
+done
+# GoTrue replaces a length outside 6-10 with 6 without saying so (`configuration.go:1206`).
+[ "$GOTRUE_MAILER_OTP_LENGTH" -ge 6 ] && [ "$GOTRUE_MAILER_OTP_LENGTH" -le 10 ] ||
+    fatal "GOTRUE_MAILER_OTP_LENGTH must be 6 to 10: GoTrue turns any other length into 6"
+[ "$GOTRUE_MAILER_OTP_EXP" -ge 1 ] || fatal "GOTRUE_MAILER_OTP_EXP must be at least one second"
+# (30 + VERIFY/300 x EXP) / 10^LENGTH <= 1/1000, in integers: 1000 x (9000 + VERIFY x EXP) <=
+# 300 x 10^LENGTH. Every operand is below 10^6 by the check above, so neither side passes 10^16
+# and the shell's 64-bit arithmetic holds both.
+_codes=1
+_digit=0
+while [ "$_digit" -lt "$GOTRUE_MAILER_OTP_LENGTH" ]; do
+    _codes=$((_codes * 10))
+    _digit=$((_digit + 1))
+done
+[ $((1000 * (9000 + GOTRUE_RATE_LIMIT_VERIFY * GOTRUE_MAILER_OTP_EXP))) -le $((300 * _codes)) ] ||
+    fatal "a client could guess a one-time code with over 1/1000 chance: lengthen GOTRUE_MAILER_OTP_LENGTH or lower GOTRUE_MAILER_OTP_EXP or GOTRUE_RATE_LIMIT_VERIFY"
+
 # The database password is also part of a connection string; the others only travel in a setting.
 # `AUTH_DATABASE_SERVICE_URL`'s password is `AUTH_DB_ADMIN_PASSWORD` by construction — the
 # bootstrap sets the role's password from one and the service connects with the other, and the two

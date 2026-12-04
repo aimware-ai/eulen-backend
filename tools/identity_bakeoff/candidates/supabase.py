@@ -185,11 +185,18 @@ class SupabaseAuth(Candidate):
             # A campus shares one address, and the defaults (30 a window per IP) would measure
             # the limiter rather than the server; the limits are raised, not removed.
             "GOTRUE_RATE_LIMIT_EMAIL_SENT": "100000",
-            "GOTRUE_RATE_LIMIT_VERIFY": "100000",
             "GOTRUE_RATE_LIMIT_TOKEN_REFRESH": "100000",
             "GOTRUE_RATE_LIMIT_ANONYMOUS_USERS": "100000",
             "GOTRUE_RATE_LIMIT_OTP": "100000",
             "GOTRUE_RATE_LIMIT_SSO": "100000",
+            # The deployment's one-time-code defence (`config/auth.env.example`), which the
+            # entrypoint refuses to start without. Per-client limits count from this header, and
+            # the battery's requests carry none — GoTrue then limits nothing per client
+            # (`middleware.go:80-88`), exactly as the raised limits above intend for the harness.
+            "GOTRUE_RATE_LIMIT_HEADER": "X-Real-IP",
+            "GOTRUE_RATE_LIMIT_VERIFY": "60",
+            "GOTRUE_MAILER_OTP_LENGTH": "10",
+            "GOTRUE_MAILER_OTP_EXP": "3600",
             "GOTRUE_LOG_LEVEL": "info",
             "SSL_CERT_FILE": "/ca/ca.pem",
         }
