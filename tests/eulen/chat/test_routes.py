@@ -676,6 +676,32 @@ async def test_the_thread_list_is_cursor_paginated(
     assert body["next_cursor"] is not None
 
 
+async def test_an_archived_thread_leaves_the_list_and_pagination_skips_it(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """`DELETE` hides a thread from the student's list — on every page, not only the first —
+    while it stays readable by id, as `test_a_thread_can_be_renamed_and_archived` proves."""
+    oldest, older, newer, newest = [await _thread(api) for _ in range(4)]
+    archived = await api.delete(f"/v1/threads/{newer}", headers=bearer(TOKEN))
+    assert archived.status_code == status.HTTP_204_NO_CONTENT
+
+    first = (await api.get("/v1/threads?limit=2", headers=bearer(TOKEN))).json()
+    second = (
+        await api.get(
+            "/v1/threads",
+            params={"limit": 2, "cursor": first["next_cursor"]},
+            headers=bearer(TOKEN),
+        )
+    ).json()
+
+    assert [thread["id"] for thread in first["threads"]] == [newest, older]
+    assert [thread["id"] for thread in second["threads"]] == [oldest]
+    assert second["next_cursor"] is None
+    assert (await api.get(f"/v1/threads/{newer}", headers=bearer(TOKEN))).status_code == (
+        status.HTTP_200_OK
+    )
+
+
 # ------------------------------------------------------------- the memory panel ---
 
 
