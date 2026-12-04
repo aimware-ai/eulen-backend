@@ -114,6 +114,7 @@ from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
     RetractionSweep,
 )
+from eulen.knowledge.external.reader import MarkupReader
 from eulen.knowledge.ingestion.jobs import (
     CONTEXT_INGESTION,
     INGESTION_JOB_TIMEOUT_SECONDS,
@@ -395,6 +396,10 @@ pool. Two objects, two keys.
 CONTEXT_INFERENCE: Final = "inference"
 """Key under which this process's inference runtime lives, so shutdown can close it."""
 
+_CONTEXT_READER: Final = "eulen_markup_reader"
+"""Key under which the knowledge runtime's page-reading processes live, so shutdown can stop
+them (`reader.MarkupReader`). Private to the worker, as `_CONTEXT_REDIS` is."""
+
 KEEP_RESULT_SECONDS: Final = 3600
 """How long a job's result stays in Redis after it finishes.
 
@@ -409,6 +414,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_DATABASE,
         CONTEXT_HTTP,
         _CONTEXT_REDIS,
+        _CONTEXT_READER,
         CONTEXT_BILLING,
         CONTEXT_SEATS,
         CONTEXT_METERING,
@@ -709,6 +715,7 @@ async def on_startup(
     knowledge = build_knowledge_runtime(
         settings, ctx[CONTEXT_DATABASE], redis, metering, ctx[CONTEXT_HTTP]
     )
+    ctx[_CONTEXT_READER] = knowledge.reader
     # §32.40's retraction sweep runs here, on the scheduled queue. It is given the same
     # Crossref client the retrieval path uses rather than a second one, so both identify
     # Eulen with the same contact address in Crossref's polite pool (§21.4).
@@ -995,6 +1002,9 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     chat = ctx.get(CONTEXT_CHAT)
     if isinstance(chat, ChatRuntime):
         await chat.hub.close()
+    reader = ctx.get(_CONTEXT_READER)
+    if isinstance(reader, MarkupReader):
+        await reader.close()
     client = ctx.get(CONTEXT_HTTP)
     if isinstance(client, httpx2.AsyncClient):
         await client.aclose()

@@ -240,6 +240,12 @@ async def check(
             meter,
             "The page returned a block or challenge page rather than content.",
         )
+    except boundary.UnreadablePageError:
+        return _unreadable(
+            response,
+            meter,
+            "The page is too large or too complex to read.",
+        )
     if document is None or not document.text.strip():
         return _unreadable(
             response,

@@ -419,6 +419,7 @@ def _build_lifespan(
             await presence.close()
             await chat.hub.close()
             await workspace.pictures.close()
+            await knowledge.close()
             if queue is not None:
                 await queue.aclose()
             await inference.metered.client.aclose()

@@ -188,10 +188,78 @@ that slips past it is caught by the extractor's own floor.
 """
 
 _TAG: Final = re.compile(r"<[^>]*>")
-_SCRIPTLIKE: Final = re.compile(
-    r"(?is)<(script|style|noscript|template|svg|head)\b.*?</\1\s*>|<!--.*?-->"
-)
+_SCRIPTLIKE_NAMES: Final = ("script", "style", "noscript", "template", "svg", "head")
+_CLOSERS: Final = {name: re.compile(rf"</{name}\s*>", re.IGNORECASE) for name in _SCRIPTLIKE_NAMES}
 _WHITESPACE: Final = re.compile(r"\s+")
+
+
+def _openers(names: frozenset[str], comments: bool) -> re.Pattern[str] | None:
+    """Where a scriptlike element or a comment could begin, among the kinds still possible."""
+    alternatives = [rf"(?P<{name}>{name})(?!\w)" for name in _SCRIPTLIKE_NAMES if name in names]
+    if comments:
+        alternatives.append("(?P<comment>!--)")
+    if not alternatives:
+        return None
+    # The lookahead lets the engine dismiss a `<` that starts none of them in one comparison,
+    # which matters on a page that is mostly `<`.
+    initials = "".join(sorted({name[0] for name in names} | ({"!"} if comments else set())))
+    return re.compile(f"<(?=[{initials}])(?:" + "|".join(alternatives) + ")", re.IGNORECASE)
+
+
+def _without_scriptlike(html: str) -> str:
+    """`html` with every script, style, `<noscript>`, `<template>`, SVG, head and comment
+    replaced by a space, in one pass.
+
+    What `(?is)<(script|style|noscript|template|svg|head)\\b.*?</\\1\\s*>|<!--.*?-->`
+    substituted, without its cost: from every opener with no closer after it, that expression
+    scanned to the end of the document, so forty thousand unclosed `<!--` took seconds and a
+    five-megabyte page of them would take hours. Here an opener with no closer after it also
+    proves that no *later* opener of its kind has one, so the kind leaves the search for good:
+    each kind fails at most once, and every byte is read a bounded number of times. Names are
+    matched without regard to case, as HTML defines them.
+    """
+    names = frozenset(_SCRIPTLIKE_NAMES)
+    comments = True
+    pattern = _openers(names, comments)
+    kept: list[str] = []
+    start = position = 0
+    while pattern is not None:
+        opener = pattern.search(html, position)
+        if opener is None:
+            break
+        kind = opener.lastgroup
+        begin, after = opener.span()
+        if kind == "comment":
+            end = html.find("-->", after)
+            end = -1 if end == -1 else end + 3
+        else:
+            assert kind is not None
+            closer = _CLOSERS[kind].search(html, after)
+            end = -1 if closer is None else closer.end()
+        if end == -1:
+            if kind == "comment":
+                comments = False
+            else:
+                names -= {kind}
+            pattern = _openers(names, comments)
+            position = begin
+            continue
+        kept.append(html[start:begin])
+        start = position = end
+    kept.append(html[start:])
+    return " ".join(kept)
+
+
+def _without_tags(text: str) -> str:
+    """`text` with every `<…>` replaced by a space: `_TAG`'s substitution, made linear.
+
+    A `<` with no `>` after it begins no tag, and the expression retried every such `<` against
+    the rest of the document, so forty thousand of them took seconds. Everything after the last
+    `>` is exactly that text, so the expression runs only on what precedes it, where every
+    match ends at the first `>` it meets and nothing is read twice.
+    """
+    cut = text.rfind(">") + 1
+    return _TAG.sub(" ", text[:cut]) + text[cut:]
 
 
 class BlockTier(StrEnum):
@@ -234,9 +302,11 @@ def readable_text(html: str) -> str:
     about to compute properly anyway. Script, style, comments and `<template>` are removed
     first, because a page whose bulk is JavaScript would otherwise read as text-dense to a
     naive tag strip and defeat the tier that exists to catch exactly that page.
+
+    **Linear in the document, whatever it holds**: it reads every response before anything
+    else does, so a page built to make it slow would turn the gate itself into the attack.
     """
-    stripped = _SCRIPTLIKE.sub(" ", html)
-    return _WHITESPACE.sub(" ", _TAG.sub(" ", stripped)).strip()
+    return _WHITESPACE.sub(" ", _without_tags(_without_scriptlike(html))).strip()
 
 
 def structural(status: int, headers: Mapping[str, str]) -> BlockVerdict:

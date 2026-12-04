@@ -1563,6 +1563,21 @@ class AppSettings(BaseSettings):
     parser. Twenty-five megabytes holds a long lecture-note set or a book chapter and is still
     a bound on what an origin can make Eulen hold (§21.3)."""
 
+    fetch_read_processes: int = Field(default=2, gt=0, le=16)
+    """How many child processes read fetched pages, per Eulen process (`reader.MarkupReader`).
+
+    Reading a page is CPU-bound and is done apart from the event loop so a page cannot stall
+    it; this bounds the CPU and memory reading takes (each child holds the reading stack, about
+    fifty megabytes) and how many pages are read at once. A search reads its pages together, so
+    a third page waits for one of the two before it."""
+
+    fetch_read_deadline_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+    """Longest one page may take to read before its reader is killed and the page refused.
+
+    The longest real page measured on 2026-12-04, Wikipedia's "United States" (3 MB), read in
+    2.6 seconds, and a five-megabyte article in 1.9; ten seconds leaves room for a slower host
+    while still bounding what a page built to be slow can take."""
+
     fetch_host_requests_per_minute: int = Field(default=60, gt=0)
     """§21.4's per-host rate limit, before adaptive throttling tightens it.
 

@@ -48,6 +48,7 @@ from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl, SSRFRejectedError
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
+from tests.eulen.knowledge.external.inline_reader import InlineReader
 from tests.eulen.knowledge.external.pdf_fixtures import make_pdf, prose_page
 
 ARTICLE = "<html><body><article><p>" + ("Real content here. " * 60) + "</p></article></body></html>"
@@ -286,6 +287,7 @@ def ladder(
         host_throttle=throttle or StubThrottle(),  # type: ignore[arg-type]
         firecrawl=firecrawl or StubFirecrawl(configured=False),  # type: ignore[arg-type]
         browser=browser or StubBrowser(),  # type: ignore[arg-type]
+        reader=InlineReader(),  # type: ignore[arg-type]
         resolver=resolver or (lambda host, port: ("93.184.216.34",)),  # type: ignore[arg-type]
         pacer=pacer,  # type: ignore[arg-type]
     )

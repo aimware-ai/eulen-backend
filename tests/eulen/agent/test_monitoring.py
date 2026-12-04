@@ -21,6 +21,7 @@ from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPol
 from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.throttle import ThrottleDecision
+from tests.eulen.knowledge.external.inline_reader import InlineReader
 
 URL = "https://example.edu/syllabus"
 # Past the ladder's unrendered-content floor (400 readable characters), or rung 1 escalates it.
@@ -102,6 +103,7 @@ def ladder(
         host_throttle=throttle or _Throttle(),  # type: ignore[arg-type]
         firecrawl=hosted or _Hosted(configured=False),  # type: ignore[arg-type]
         browser=BrowserFetcher(None, policy=POLICY),
+        reader=InlineReader(),  # type: ignore[arg-type]
         resolver=resolver or (lambda host, port: ("93.184.216.34",)),  # type: ignore[arg-type]
     )
     built._impersonating = cheap  # type: ignore[assignment]
@@ -119,6 +121,19 @@ async def check(
 
 
 # ------------------------------------------------------------- a target that is gone ---
+
+
+async def test_a_page_too_large_to_read_is_target_lost_with_that_reason() -> None:
+    """A page refused for its size (BLK-3) is reported as what it is, not as a restyled page
+    and not as a block, and the hosted rung is not paid to fetch it again."""
+    flood = "<html><body><p>" + "word<br>" * 80_000 + "</p></body></html>"
+    hosted = _Hosted(page=ScrapedPage(url=URL, html=flood))
+
+    result = await check(ladder(_Cheap(body=flood), hosted))
+
+    assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
+    assert result.failure_reason == "The page is too large or too complex to read."
+    assert hosted.calls == []
 
 
 async def test_a_page_the_site_reports_gone_is_target_lost_not_unchanged() -> None:
