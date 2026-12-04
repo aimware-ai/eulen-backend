@@ -23,6 +23,7 @@ from eulen.agent.models import (
     TaskStatus,
 )
 from eulen.agent.presence import PresenceState
+from eulen.agent.scheduling import MAX_RULE_CHARACTERS
 from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillCategory, SkillChoice
@@ -197,7 +198,7 @@ class TaskRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
     schedule_kind: ScheduleKind
     timezone: str
-    rrule: str | None = None
+    rrule: str | None = Field(default=None, max_length=MAX_RULE_CHARACTERS)
     deadline_at: datetime | None = None
     prepare_before: PreparationLead = PreparationLead.ONE_DAY
     """How far ahead of `deadline_at` a one-shot deadline task prepares (§14.1).

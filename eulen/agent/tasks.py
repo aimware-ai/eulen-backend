@@ -50,6 +50,7 @@ everything here is one trailing user message, so the prefix is read from cache (
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Sequence
@@ -358,12 +359,12 @@ async def create(
             # of the recurrence.
             deadline_at = scheduling.normalize_deadline(deadline_at, timezone_name=timezone_name)
         if rrule:
-            scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=moment)
-            next_run = scheduling.next_occurrence(
+            next_run = await asyncio.to_thread(
+                _recurrence_after,
                 rrule,
                 timezone_name=timezone_name,
+                created=moment,
                 after=moment,
-                anchor=moment,
                 deadline=deadline_at,
             )
         elif deadline_at is not None:
@@ -486,7 +487,7 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     if task.status is not TaskStatus.PAUSED:
         return
     try:
-        next_run = _next_for(task, after=now)
+        next_run = await _next_for(task, after=now)
     except (
         scheduling.InvalidRecurrenceError,
         scheduling.InvalidTimezoneError,
@@ -531,7 +532,27 @@ async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
     await session.flush()
 
 
-def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
+def _recurrence_after(
+    rrule: str,
+    *,
+    timezone_name: str,
+    created: datetime,
+    after: datetime,
+    deadline: datetime | None,
+) -> datetime | None:
+    """A rule's proof and its next occurrence after `after`, walked from `created` (§14.2).
+
+    Synchronous and free of the session, so callers run it on a worker thread: a walk is
+    bounded (`scheduling.HORIZON_YEARS`), but it is still CPU an event loop would otherwise
+    spend serving every other request on the replica.
+    """
+    scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=created)
+    return scheduling.next_occurrence(
+        rrule, timezone_name=timezone_name, after=after, anchor=created, deadline=deadline
+    )
+
+
+async def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     """The occurrence after `after`, by the same rule `create` scheduled the first one by.
 
     A rule where the task has one — bounded by its deadline where it has that too — and the
@@ -543,12 +564,12 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     schedules the first one by, so a resumed or advanced one-shot lands where it would have.
     """
     if task.rrule:
-        scheduling.validate_recurrence(task.rrule, timezone_name=task.timezone, now=task.created_at)
-        return scheduling.next_occurrence(
+        return await asyncio.to_thread(
+            _recurrence_after,
             task.rrule,
             timezone_name=task.timezone,
+            created=task.created_at,
             after=after,
-            anchor=task.created_at,
             deadline=task.deadline_at,
         )
     if task.deadline_at is None:
@@ -1899,7 +1920,7 @@ async def _advance(
         return _Advanced(paused=True)
 
     try:
-        next_run = _next_for(task, after=max(moment, occurred))
+        next_run = await _next_for(task, after=max(moment, occurred))
     except (
         scheduling.InvalidRecurrenceError,
         scheduling.InvalidTimezoneError,

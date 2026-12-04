@@ -8,6 +8,9 @@ cancelling withdraw the pending work; resuming schedules a fresh occurrence from
 
 from __future__ import annotations
 
+import json
+import threading
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -21,6 +24,7 @@ from sqlalchemy import select
 
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.agent import tasks
 from eulen.agent.models import (
     ScheduledTask,
     ScheduleKind,
@@ -226,6 +230,50 @@ async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_5
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert reason in response.json()["error"]["details"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("rrule", "reason"),
+    [
+        ("FREQ=MINUTELY;INTERVAL=5;BYMONTH=2;BYMONTHDAY=30", "no occurrence in the next 8 years"),
+        ("FREQ=WEEKLY;BYDAY=MO;BYSETPOS=2", "no occurrence in the next 8 years"),
+        ("FREQ=MINUTELY;INTERVAL=1440;BYHOUR=3", "produces no occurrence"),
+        ("FREQ=DAILY;BYHOUR=9;BYMINUTE=" + ",".join(["0"] * 300), "at most 512 characters"),
+    ],
+)
+async def test_a_rule_with_no_near_occurrence_is_refused_promptly_and_off_the_loop(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    rrule: str,
+    reason: str,
+) -> None:
+    """BLK-6: a rule no date satisfies walked every day to year 9999 — over 45 seconds on the
+    request's own event loop. The walk now ends `HORIZON_YEARS` out, a rule `dateutil` finds
+    empty only mid-walk is a refusal rather than a `500`, an over-long rule is refused by its
+    length, and the proof and walk run on a worker thread."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    loop_thread = threading.get_ident()
+    walked_on: list[int] = []
+    exact = tasks._recurrence_after
+
+    def recording(*arguments: Any, **keywords: Any) -> datetime | None:
+        walked_on.append(threading.get_ident())
+        return exact(*arguments, **keywords)
+
+    monkeypatch.setattr(tasks, "_recurrence_after", recording)
+
+    started = time.perf_counter()
+    response = await _create(api, _monitoring(thread_id, rrule=rrule))
+    elapsed = time.perf_counter() - started
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert reason in json.dumps(response.json())
+    assert elapsed < 2.0, f"refused after {elapsed:.2f}s"
+    assert loop_thread not in walked_on
 
 
 async def test_a_deadline_the_clocks_skip_is_refused_and_one_they_repeat_takes_the_earlier_instant(

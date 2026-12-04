@@ -27,11 +27,14 @@ PEP 495's "the first, earlier occurrence" by definition.
 
 from __future__ import annotations
 
+import datetime as datetime_module
 import math
 import re
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from importlib.resources import files
+from types import FunctionType, SimpleNamespace
 from typing import Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -43,6 +46,36 @@ MINIMUM_RECURRING_INTERVAL: Final = timedelta(minutes=5)
 
 MAX_COUNT: Final = 4096
 MAX_TRANSITIONS: Final = 20_000
+
+MAX_RULE_CHARACTERS: Final = 512
+"""The longest recurrence rule accepted.
+
+A rule a student means — "weekdays at 09:30", "the last Friday of each month" — is a few
+dozen characters; every `BYMINUTE` value of an hour listed out is under 200. Each `BY*` list
+multiplies the candidates `dateutil` builds per period, so the text is bounded rather than
+every list inside it."""
+
+HORIZON_YEARS: Final = 8
+"""How many calendar years past a lookup the next occurrence is searched for.
+
+**Why there is a horizon at all.** `dateutil` checks `UNTIL` only on a candidate it is about
+to yield, and stops otherwise only past year 9999, so a rule no date satisfies
+(`FREQ=MINUTELY;INTERVAL=5;BYMONTH=2;BYMONTHDAY=30`) walked every day to that year — over 45
+seconds on the request that created it. With the walk ending after this many years, the
+same rule is refused in milliseconds.
+
+**Why eight.** The longest gap between occurrences of a rule a person plausibly writes is a
+leap day's, and around a century year that is not a leap year it is eight years (29 February
+2096 to 29 February 2104). A rule with no occurrence that close is refused when it is
+created, and an existing task whose next occurrence lies further away is paused rather than
+silently completed (`tasks._advance`)."""
+
+_DATEUTIL_WALK: Final[FunctionType] = vars(rrule)["_iter"]  # `_walk_until` runs it bounded
+if not {"datetime", "MAXYEAR"} <= set(_DATEUTIL_WALK.__code__.co_names):
+    raise RuntimeError(
+        "python-dateutil's rrule walk no longer ends at datetime.MAXYEAR; the recurrence "
+        "horizon (`scheduling._walk_until`) must be re-derived for this version."
+    )
 # Both readers use the declared, locked tzdata package, independent of the host image.
 whenever.reset_tzpath([])
 _IANA_ZONES: Final = frozenset(files("tzdata").joinpath("zones").read_text().splitlines())
@@ -135,7 +168,7 @@ def _prove_interval(rule: rrule, zone: ZoneInfo, now: datetime) -> None:
     quantum. A quantum below the floor is unproven and is refused, even if a filter
     might make that particular rule safe. This is the founder's bounded policy.
     """
-    fields = dict(part.split("=", 1) for part in str(rule).split("RRULE:", 1)[1].split(";"))
+    fields = _rule_parts(rule)
     frequency = fields["FREQ"]
     interval = int(fields.get("INTERVAL", "1"))
     count = int(fields.get("COUNT", "0"))
@@ -202,6 +235,30 @@ def _anchor(anchor: datetime, zone: ZoneInfo) -> datetime:
     face it describes is the one it fires on.
     """
     return anchor.astimezone(zone).replace(tzinfo=None, second=0, microsecond=0)
+
+
+@lru_cache(maxsize=64)
+def _walk_until(last_year: int) -> Callable[[rrule], Iterator[datetime]]:
+    """`dateutil`'s own occurrence walk, ending after `last_year` instead of year 9999.
+
+    The walk's only unconditional stop is its comparison of the year it has reached against
+    `datetime.MAXYEAR`, read from its module's globals. This is the same code object run
+    with that one name resolved to a namespace whose `MAXYEAR` is `last_year`. Every
+    occurrence through the end of `last_year` is the one `dateutil` itself produces — RFC
+    5545's expansion stays the library's, as this module's docstring requires — and a
+    period begun before the boundary may still yield past it. The import-time check above
+    refuses to load against a `dateutil` whose walk no longer reads that name;
+    `tests/eulen/agent/test_scheduling_horizon.py` pins the series as equal to the
+    library's.
+    """
+    clock = SimpleNamespace(**{**vars(datetime_module), "MAXYEAR": last_year})
+    walk = FunctionType(_DATEUTIL_WALK.__code__, {**_DATEUTIL_WALK.__globals__, "datetime": clock})
+    return walk
+
+
+def _rule_parts(rule: rrule) -> dict[str, str]:
+    """The rule's own `NAME=value` parts, as `dateutil` normalises them."""
+    return dict(part.split("=", 1) for part in str(rule).split("RRULE:", 1)[1].split(";"))
 
 
 _FREQ: Final = re.compile(r"(?:^|;)FREQ=(MINUTELY|HOURLY)(?:;|$)", re.IGNORECASE)
@@ -272,31 +329,63 @@ def next_occurrence(
     would then refuse as a duplicate `(task_id, scheduled_instant)` and strand the task. A
     candidate at or before `after` is therefore skipped, never returned; the series stays
     strictly increasing and no instant is produced twice.
+
+    **The search ends `HORIZON_YEARS` calendar years past `after`.** A rule still open at
+    that point — no `UNTIL` or `COUNT` that ended it, no `deadline` before it — is refused
+    with `InvalidRecurrenceError` rather than answered `None`, because `None` means the
+    series is over and would complete a task whose rule simply has no occurrence that soon.
     """
     zone = resolve_zone(timezone_name)
     after_utc = after.astimezone(UTC)
     local_after = after_utc.astimezone(zone).replace(tzinfo=None)
     fixed = _anchor(anchor, zone)
+    if len(rrule_text) > MAX_RULE_CHARACTERS:
+        raise InvalidRecurrenceError(
+            f"Use a recurrence rule of at most {MAX_RULE_CHARACTERS} characters."
+        )
     try:
         rule = rrulestr(rrule_text, dtstart=_walk_start(rrule_text, fixed, local_after))
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
+    if not isinstance(rule, rrule):
+        raise InvalidRecurrenceError("Use a single recurrence rule.")
 
-    for candidate in rule.xafter(local_after, inc=False):
-        instant = _to_utc(candidate, zone)
-        if deadline is not None and instant > deadline:
-            return None
-        if not _exists(candidate, zone):
-            # A DST gap: this exact wall-clock time never happens. Skipped rather
-            # than nudged forward, since dateutil's own iterator already knows the
-            # next real occurrence the rule intends.
-            continue
-        if instant <= after_utc:
-            # The repeated hour's second pass: this reading already happened, at its
-            # earlier instant, before `after`.
-            continue
-        return instant
-    return None
+    last_year = local_after.year + HORIZON_YEARS
+    walked = 0
+    try:
+        for candidate in _walk_until(last_year)(rule):
+            walked += 1
+            if candidate <= local_after:
+                continue
+            instant = _to_utc(candidate, zone)
+            if deadline is not None and instant > deadline:
+                return None
+            if not _exists(candidate, zone):
+                # A DST gap: this exact wall-clock time never happens. Skipped rather
+                # than nudged forward, since dateutil's own iterator already knows the
+                # next real occurrence the rule intends.
+                continue
+            if instant <= after_utc:
+                # The repeated hour's second pass: this reading already happened, at its
+                # earlier instant, before `after`.
+                continue
+            return instant
+    except ValueError as error:
+        # `dateutil` finds some interval and `BYHOUR` combinations empty only while walking.
+        raise InvalidRecurrenceError(f"'{rrule_text}' produces no occurrence: {error}") from error
+
+    parts = _rule_parts(rule)
+    horizon = datetime(last_year + 1, 1, 1)
+    ended = (
+        ("UNTIL" in parts and int(parts["UNTIL"][:4]) <= last_year)
+        or ("COUNT" in parts and walked >= int(parts["COUNT"]))
+        or (deadline is not None and deadline.astimezone(zone).replace(tzinfo=None) < horizon)
+    )
+    if ended:
+        return None
+    raise InvalidRecurrenceError(
+        f"This recurrence has no occurrence in the next {HORIZON_YEARS} years."
+    )
 
 
 def normalize_deadline(deadline_at: datetime, *, timezone_name: str) -> datetime:
@@ -354,6 +443,10 @@ def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -
     compensate for a rule whose interval has not been established.
     """
     zone = resolve_zone(timezone_name)
+    if len(rrule_text) > MAX_RULE_CHARACTERS:
+        raise InvalidRecurrenceError(
+            f"Use a recurrence rule of at most {MAX_RULE_CHARACTERS} characters."
+        )
     try:
         # The anchor a task created `now` walks its series from (`_anchor`), so the
         # occurrences probed here are the ones it will actually fire on.
@@ -369,6 +462,8 @@ def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -
 
 
 __all__ = [
+    "HORIZON_YEARS",
+    "MAX_RULE_CHARACTERS",
     "MINIMUM_RECURRING_INTERVAL",
     "IntervalTooShortError",
     "InvalidRecurrenceError",
