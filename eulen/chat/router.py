@@ -584,7 +584,7 @@ async def thread_activity(
     async with runtime.database.session() as session:
         await service.readable(session, thread_id, principal.user_id, entitled=_entitled(principal))
         current = await conductor.turns_of(session, thread_id)
-    latest = last_event_id or await runtime.activity.latest(str(thread_id))
+    latest = streaming.resume_cursor(last_event_id) or await runtime.activity.latest(str(thread_id))
 
     async def frames() -> AsyncIterator[str]:
         yield streaming.turns(current.model_dump(mode="json")).sse()
@@ -647,7 +647,7 @@ async def reattach(
         conductor.follow_generation(
             runtime,
             generation_id,
-            after=last_event_id,
+            after=streaming.resume_cursor(last_event_id),
             reasoning=_sees_reasoning(thread, generation.user_id, principal.user_id),
             budget=generation.user_id == principal.user_id,
         )
@@ -711,7 +711,8 @@ async def events(
 
     async def frames() -> AsyncIterator[str]:
         events = runtime.hub.follow(
-            NotificationStream.key(str(principal.user_id)), after=last_event_id
+            NotificationStream.key(str(principal.user_id)),
+            after=streaming.resume_cursor(last_event_id),
         )
         try:
             async for event in events:

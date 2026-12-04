@@ -479,6 +479,66 @@ async def test_a_reattachment_from_a_last_event_id_resumes_without_a_gap_or_a_re
     assert "".join(text for _, text in deltas[:2]) + "".join(text for _, text in after) == ANSWER
 
 
+@pytest.mark.parametrize(
+    "last_event_id",
+    ["abc", "undefined", "-1", "", "1-2-3", " 1-0", "18446744073709551616-0", "1-0x1"],
+)
+async def test_a_last_event_id_that_is_no_stream_id_is_ignored_and_stalls_nobody(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID, last_event_id: str
+) -> None:
+    """BLK-2: a header this server never sent is treated as absent — the whole answer — and the
+    process's one shared reader survives it, so a follower after it still resumes exactly.
+
+    Before, `abc`, `undefined` and `-1` crashed the reader every stream on the replica shared,
+    and an id past 2^64-1 had Redis refuse the shared read forever: one request stalled every
+    answer, thread and notification the process was serving."""
+    install(api_app, answering(chunks=("Mitosis ", "is how ", "one cell ", "becomes two.")))
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation_id = (await session.execute(select(Generation))).scalars().one().id
+    path = f"/v1/generations/{generation_id}/stream"
+
+    async with asyncio.timeout(30):
+        ignored = await api.get(path, headers={**bearer(TOKEN), "Last-Event-ID": last_event_id})
+        whole = await api.get(path, headers=bearer(TOKEN))
+        deltas = [
+            (event_id, payload["text"])
+            for kind, event_id, payload in _frames(whole.text)
+            if kind == EventKind.DELTA.value
+        ]
+        resumed = await api.get(path, headers={**bearer(TOKEN), "Last-Event-ID": str(deltas[0][0])})
+
+    assert ignored.status_code == status.HTTP_200_OK
+    assert _frames(ignored.text) == _frames(whole.text), "ignored, exactly as if never sent"
+    assert resumed.status_code == status.HTTP_200_OK
+    assert [
+        payload["text"]
+        for kind, _, payload in _frames(resumed.text)
+        if kind == EventKind.DELTA.value
+    ] == [text for _, text in deltas[1:]], "the shared reader still serves a real resume"
+
+
+async def test_the_notification_stream_ignores_a_last_event_id_it_never_sent(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """BLK-2 on `GET /v1/events`: a malformed header replays everything queued, as no header
+    does, rather than ending the stream or stalling the reader."""
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    from eulen.chat import streaming
+
+    await runtime.notifications.publish(str(student), streaming.done(message_id="task-1"))
+
+    async with asyncio.timeout(30):
+        response = await api.get(
+            "/v1/events", headers={**bearer(TOKEN), "Last-Event-ID": "undefined"}
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert [payload["message_id"] for _, payload in _events(response.text)] == ["task-1"]
+
+
 async def test_another_students_generation_is_not_reattachable(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, student: uuid.UUID
 ) -> None:

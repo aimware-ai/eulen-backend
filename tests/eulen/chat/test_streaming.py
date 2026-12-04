@@ -297,6 +297,42 @@ async def test_two_followers_of_one_stream_each_keep_their_own_place(
     assert [event.data["text"] for event in from_cursor] == ["two", "three"]
 
 
+async def test_a_stream_redis_refuses_to_read_ends_its_followers_and_no_one_elses(
+    redis: RedisConnection,
+) -> None:
+    """BLK-2: the read is shared, so a key Redis refuses (here, one holding a string, so `XREAD`
+    answers `WRONGTYPE` for the whole request) once stalled every stream in the process — the
+    refusal was retried as an outage, forever. Now that key's followers are ended and the rest are
+    served: before, during and after the refusal."""
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    healthy, broken = f"test-{uuid.uuid4().hex}", f"test-{uuid.uuid4().hex}"
+    await redis.client.set(GenerationStream.key(broken), "not a stream", ex=60)
+    await stream.publish(healthy, streaming.delta("before"))
+    watching = hub.follow(GenerationStream.key(healthy), after=None)
+    try:
+        [before] = await _take(watching, 1)
+        doomed = hub.follow(GenerationStream.key(broken), after=None)
+        async with asyncio.timeout(10):
+            ended = [event async for event in doomed if event is not None]
+        await stream.publish(healthy, streaming.delta("after"))
+        [after] = await _take(watching, 1)
+        # A fresh follower after the eviction starts the reader's read cleanly too.
+        late = hub.follow(GenerationStream.key(healthy), after=None)
+        try:
+            replay = await _take(late, 2)
+        finally:
+            await late.aclose()
+    finally:
+        await watching.aclose()
+        await hub.close()
+        await redis.client.delete(GenerationStream.key(broken))
+
+    assert ended == [], "the unreadable stream's follower is ended, with nothing delivered"
+    assert [before.data["text"], after.data["text"]] == ["before", "after"]
+    assert [event.data["text"] for event in replay] == ["before", "after"]
+
+
 async def test_a_follower_on_another_stream_is_unaffected(redis: RedisConnection) -> None:
     stream = GenerationStream(redis)
     hub = StreamHub(redis, block_ms=50)

@@ -99,6 +99,7 @@ from eulen.chat.streaming import (
     GenerationStream,
     done,
     error,
+    resume_cursor,
     stopped,
 )
 from eulen.data.engine import Database
@@ -300,7 +301,7 @@ async def follow_deep_research(
         return None
 
     return StreamingResponse(
-        _follow_run(runtime, run_id, last_event_id, ending),
+        _follow_run(runtime, run_id, resume_cursor(last_event_id), ending),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
@@ -611,7 +612,7 @@ async def follow_council(
         return None
 
     return StreamingResponse(
-        _follow_run(runtime, session_id, last_event_id, ending),
+        _follow_run(runtime, session_id, resume_cursor(last_event_id), ending),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
@@ -1458,8 +1459,9 @@ async def presence_stream(
             # A plan that changed since this viewer's streams last looked decides what they may
             # see differently: such a stream starts from a snapshot, never from a resume.
             changed = await service.note_participating(viewer, participating)
-            resumable = not changed and await service.resumable(viewer, last_event_id)
-            after = last_event_id if resumable else None
+            cursor = resume_cursor(last_event_id)
+            resumable = not changed and await service.resumable(viewer, cursor)
+            after = cursor if resumable else None
             if after is None:
                 after = await service.latest(viewer)
                 yield await snapshot(after)
