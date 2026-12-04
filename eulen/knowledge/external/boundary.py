@@ -512,10 +512,10 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     **CPU-bound, so it is never run on an event loop.** It parses a document that can be
     megabytes of markup: measured over 284 real pages, a median 55 ms but a 95th percentile
     near 900 ms. The fetch ladder reads every page it returns in a child process under a
-    deadline (`FetchLadder._judge`, `reader.MarkupReader`), so a response from the ladder
-    arrives judged and this returns at once. One that arrives unjudged is not a page, or is one
-    the block gate stopped, and reading it goes no further than the gate, which is linear in
-    the markup; a caller on a loop still runs it in a thread.
+    deadline (`FetchLadder._read`, `reader.MarkupReader`), whichever rung produced it, so a
+    page from the ladder arrives judged and this returns at once. A response that arrives
+    unjudged is not a page (`disposition`), and reading it goes no further than the gate, which
+    is linear in the markup; a caller on a loop still runs it in a thread.
     """
     judgement = assess(response)
     if judgement.blocked is not None:

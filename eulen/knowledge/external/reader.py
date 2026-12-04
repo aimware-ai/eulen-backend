@@ -18,27 +18,33 @@ pool, so an abandoned read can neither leak a child nor leave one with a stale a
 **Logs cross the pipe.** A record the reading stack logs in the child is sent back with the
 result and handled by the parent's own logger of the same name, so it is formatted, redacted
 and shipped exactly as if the page had been read in-process.
+
+**A child is `python -m eulen.knowledge.external.reader`, not a `multiprocessing` process.**
+`multiprocessing`'s spawn re-imports the parent's main module in every child, and a worker's is
+`eulen.worker`: measured 2026-12-04, a child that imports it holds 281 MiB and takes 5.2 s to
+start, against 58 MiB and 0.6 s for the reading stack alone. So the child is started as this
+module, handed one end of a socket pair, and imports nothing but `preload`. It inherits this
+process's environment, as a spawned child always did (`config.inherited_environment`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import multiprocessing
 import pickle
 import queue
+import socket
+import subprocess
+import sys
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
 from logging.handlers import QueueHandler
-from multiprocessing.process import BaseProcess
-from typing import TYPE_CHECKING, Any, Final
+from multiprocessing.connection import Connection
+from typing import Any, Final
 
-if TYPE_CHECKING:
-    # The common base of a POSIX `Connection` and a Windows `PipeConnection`, which is what
-    # `Pipe()` returns on each.
-    from multiprocessing.connection import _ConnectionBase
+from config import inherited_environment
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +54,9 @@ cold start on a busy host is slow and is not the page's fault; a child that neve
 a deployment fault, raised rather than refused."""
 
 _READY: Final = "ready"
+
+_MODULE: Final = "eulen.knowledge.external.reader"
+"""What a child runs as (`python -m`): this module, whose `__main__` block serves."""
 
 
 class ReadRefusedError(RuntimeError):
@@ -62,7 +71,7 @@ class ReaderUnavailableError(RuntimeError):
     """A child process could not be started, or did not report ready within `STARTUP_SECONDS`."""
 
 
-def _serve(connection: _ConnectionBase[Any, Any], level: int, preload: tuple[str, ...]) -> None:
+def _serve(connection: Connection[Any, Any], level: int, preload: tuple[str, ...]) -> None:
     """A child's whole life: import `preload`, report ready, then answer one call at a time.
 
     Each answer is `(("value", result) | ("error", exception), records)`, the records being what
@@ -107,8 +116,21 @@ def _portable(error: Exception) -> Exception:
 
 @dataclass(slots=True, eq=False)
 class _Child:
-    process: BaseProcess
-    connection: _ConnectionBase[Any, Any]
+    process: subprocess.Popen[bytes]
+    connection: Connection[Any, Any]
+
+    def alive(self) -> bool:
+        """Whether an idle child can take a call. Its socket is read as well as its process:
+        an idle child has sent everything it owes, so anything readable is the end of the
+        stream, and that is what a child's death leaves — also where the process watched is a
+        launcher that outlives the interpreter (a virtual environment's `python.exe` on
+        Windows)."""
+        if self.process.poll() is not None:
+            return False
+        try:
+            return not self.connection.poll(0)
+        except (EOFError, OSError):
+            return False
 
 
 class MarkupReader:
@@ -131,7 +153,6 @@ class MarkupReader:
         self._idle: list[_Child] = []
         self._live: set[_Child] = set()
         self._calls: set[asyncio.Task[Any]] = set()
-        self._context = multiprocessing.get_context("spawn")
         self._closed = False
 
     async def run[A, R](self, function: Callable[[A], R], argument: A) -> R:
@@ -145,11 +166,20 @@ class MarkupReader:
         call = asyncio.create_task(self._call(function, argument))
         self._calls.add(call)
         call.add_done_callback(self._settled)
-        result: R = await asyncio.shield(call)
+        try:
+            result: R = await asyncio.shield(call)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if call.cancelled() and (current is None or current.cancelling() == 0):
+                # `close` ended the call, not this caller: the page was not read, and the
+                # caller is told so as it is told of any other reader it cannot have.
+                raise ReaderUnavailableError("the reader closed") from None
+            raise
         return result
 
     async def close(self) -> None:
-        """Stop every child, including any mid-read; a call still waiting is refused."""
+        """Stop every child, including any mid-read; a call still waiting is answered with
+        `ReaderUnavailableError`."""
         self._closed = True
         for call in list(self._calls):
             call.cancel()
@@ -168,9 +198,8 @@ class MarkupReader:
 
     async def _call(self, function: Callable[[Any], Any], argument: Any) -> Any:
         async with self._capacity:
-            child = self._idle.pop() if self._idle else await self._spawn()
+            child = await self._send(function, argument)
             try:
-                await asyncio.to_thread(child.connection.send, (function, argument))
                 ready = await asyncio.to_thread(child.connection.poll, self._deadline)
                 if not ready:
                     raise ReadRefusedError(f"not read within {self._deadline:g} seconds")
@@ -196,17 +225,39 @@ class MarkupReader:
             raise value
         return value
 
+    async def _send(self, function: Callable[[Any], Any], argument: Any) -> _Child:
+        """A child holding the call. An idle child that has since died (killed, or out of
+        memory) is replaced before the page reaches it, and so is one whose pipe refuses the
+        call: the page was never read, so it is not refused for its reader's death."""
+        while self._idle:
+            child = self._idle.pop()
+            if child.alive():
+                try:
+                    await asyncio.to_thread(child.connection.send, (function, argument))
+                except (EOFError, OSError):
+                    await self._discard(child)
+                    continue
+                return child
+            await self._discard(child)
+        child = await self._spawn()
+        try:
+            await asyncio.to_thread(child.connection.send, (function, argument))
+        except (EOFError, OSError) as error:
+            await self._discard(child)
+            raise ReaderUnavailableError("a new reader process refused its first call") from error
+        except BaseException:
+            await self._discard(child)
+            raise
+        return child
+
     async def _spawn(self) -> _Child:
-        parent, child_end = self._context.Pipe()
-        process = self._context.Process(
-            target=_serve,
-            args=(child_end, logging.getLogger().getEffectiveLevel(), self._preload),
-            name="eulen-markup-reader",
-            daemon=True,
-        )
-        await asyncio.to_thread(process.start)
-        child_end.close()
-        child = _Child(process=process, connection=parent)
+        try:
+            child = await asyncio.to_thread(
+                _launch, logging.getLogger().getEffectiveLevel(), self._preload
+            )
+        except OSError as error:
+            raise ReaderUnavailableError("a reader process could not be started") from error
+        parent = child.connection
         self._live.add(child)
         try:
             ready = await asyncio.to_thread(parent.poll, STARTUP_SECONDS)
@@ -229,11 +280,61 @@ class MarkupReader:
         await asyncio.to_thread(_stop, child)
 
 
+def _launch(level: int, preload: tuple[str, ...]) -> _Child:
+    """Start one child (`python -m eulen.knowledge.external.reader`) and hand it its end of a
+    socket pair and its instructions over its standard input (`_child_main`).
+
+    A socket rather than a pipe because a socket is what both platforms can hand to another
+    process: by file descriptor on POSIX, and on Windows as the bytes `socket.share` makes for
+    the child's process id, which is known only once the child exists.
+    """
+    windows = sys.platform == "win32"
+    ours, theirs = socket.socketpair()
+    with theirs:
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-m", _MODULE],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                env=inherited_environment(),
+                pass_fds=() if windows else (theirs.fileno(),),
+            )
+        except BaseException:
+            ours.close()
+            raise
+        child = _Child(process=process, connection=Connection(ours.detach()))
+        try:
+            handoff: dict[str, Any] = {"level": level, "preload": preload}
+            if windows:
+                handoff["share"] = theirs.share(process.pid)
+            else:
+                handoff["fd"] = theirs.fileno()
+            with process.stdin as instructions:  # type: ignore[union-attr]  # stdin=PIPE
+                instructions.write(pickle.dumps(handoff))
+        except BaseException:
+            _stop(child)
+            raise
+    return child
+
+
+def _child_main() -> None:
+    """A child's start: read its instructions, take its end of the socket pair, serve."""
+    handoff = pickle.load(sys.stdin.buffer)
+    if "share" in handoff:
+        end = socket.fromshare(handoff["share"])
+    else:
+        end = socket.socket(fileno=handoff["fd"])
+    _serve(Connection(end.detach()), handoff["level"], tuple(handoff["preload"]))
+
+
 def _stop(child: _Child) -> None:
     child.connection.close()
-    if child.process.is_alive():
+    if child.process.poll() is None:
         child.process.kill()
-    child.process.join()
+    child.process.wait()
 
 
 __all__ = ["STARTUP_SECONDS", "MarkupReader", "ReadRefusedError", "ReaderUnavailableError"]
+
+if __name__ == "__main__":
+    _child_main()

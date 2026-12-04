@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 
 logger = logging.getLogger("tests.reader_calls")
@@ -49,3 +50,14 @@ class TwoArgumentError(Exception):
 
 def raise_unportable(_: object) -> None:
     raise TwoArgumentError("one", "two")
+
+
+def loaded(names: list[str]) -> list[str]:
+    """Which of `names` the child has imported."""
+    return [name for name in names if name in sys.modules]
+
+
+def main_module(_: object) -> str | None:
+    """The name the child's own main module was run as."""
+    spec = sys.modules["__main__"].__spec__
+    return None if spec is None else spec.name

@@ -1567,9 +1567,9 @@ class AppSettings(BaseSettings):
     """How many child processes read fetched pages, per Eulen process (`reader.MarkupReader`).
 
     Reading a page is CPU-bound and is done apart from the event loop so a page cannot stall
-    it; this bounds the CPU and memory reading takes (each child holds the reading stack, about
-    fifty megabytes) and how many pages are read at once. A search reads its pages together, so
-    a third page waits for one of the two before it."""
+    it; this bounds the CPU and memory reading takes (each child holds the reading stack: 58 MiB
+    resident before its first page, measured 2026-12-04) and how many pages are read at once. A
+    search reads its pages together, so a third page waits for one of the two before it."""
 
     fetch_read_deadline_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
     """Longest one page may take to read before its reader is killed and the page refused.

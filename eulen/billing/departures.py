@@ -12,9 +12,11 @@ for a product they had left and had no way to stop. Now three paths end it, each
   makes a Stripe outage at the moment of deletion a delay rather than a missed cancellation,
   and what ends a plan the account came to be on after it was deleted — a checkout opened
   before and completed after.
-- **A webhook** (`service.EventProcessor`): a subscription event for a deleted account whose
-  plan is in force and not set to end asks Stripe to end it, under the event's own key; where
-  Stripe cannot be reached the plan is left unrecorded, and the sweep asks again.
+- **A webhook** (`jobs._process`): once a subscription event for a deleted account has
+  committed, Stripe is asked to end the plan it names. An event that shows the recorded plan
+  set to renew again first clears the record, in its own transaction
+  (`service.EventProcessor`), so that request — and the sweep, if Stripe cannot be reached —
+  asks again.
 
 **At the period end, not now, and nothing refunded.** The student keeps what they paid for,
 as a student who cancels does, and the plan ends at its period end as every cancellation in
@@ -22,9 +24,11 @@ Eulen does (founder, 2026-10-22). Stripe then sends `customer.subscription.delet
 pauses the plan as any ending does.
 
 **One cancellation, however often it is asked for.** Every request is `cancel_at_period_end`,
-which Stripe sets once whatever repeats it, under an idempotency key of the subscription's own,
-and the confirmation is recorded (`Subscription.departure_end_requested_for`) so the sweep stops
-asking.
+which a repeat leaves as it is, and the confirmation is recorded
+(`Subscription.departure_end_requested_for`) so the sweep stops asking. Each attempt has a key
+of its own (`idempotency_key`): Stripe answers a repeated key from its record of the first
+request for a day, so one key for every attempt would let a plan set to renew again be
+"ended" by a replay of the answer that preceded it, or let a failure be replayed for a day.
 """
 
 from __future__ import annotations
@@ -47,7 +51,6 @@ from eulen.accounts.subscriptions import (
     resolve,
 )
 from eulen.billing.seats import withdraw_consent
-from eulen.billing.service import departure_key
 from eulen.billing.stripe_gateway import StripeGateway, StripeNotConfiguredError
 from eulen.data.engine import Database
 
@@ -62,8 +65,15 @@ SWEEP_BATCH: Final = 100
 """Accounts one page of the sweep reads; a bound, for `jobs.SWEEP_BATCH`'s reasons."""
 
 
+def idempotency_key(subscription_id: str, attempt: str) -> str:
+    """The key one attempt to end `subscription_id` goes under: the deletion's instant, the
+    sweep's, or the webhook event that asked. A retry inside one attempt (the Stripe client's
+    own) is the same request; another attempt is asked afresh."""
+    return f"account-deletion:{subscription_id}:{attempt}"
+
+
 async def end_plan(
-    database: Database, gateway: StripeGateway, user_id: uuid.UUID, *, now: datetime
+    database: Database, gateway: StripeGateway, user_id: uuid.UUID, *, attempt: str
 ) -> bool:
     """Have Stripe end a deleted account's plan at its period end, and record that it will.
 
@@ -86,7 +96,7 @@ async def end_plan(
             return False
     try:
         ended = await gateway.end_at_period_end(
-            subscription_id, idempotency_key=departure_key(subscription_id)
+            subscription_id, idempotency_key=idempotency_key(subscription_id, attempt)
         )
     except StripeNotConfiguredError:
         logger.error(
@@ -120,7 +130,7 @@ def departure(database: Database, gateway: StripeGateway) -> Departure:
         await withdraw_consent(session, user_id, at=at)
 
         async def after() -> None:
-            await end_plan(database, gateway, user_id, now=at)
+            await end_plan(database, gateway, user_id, attempt=at.isoformat())
 
         return after
 
@@ -153,7 +163,7 @@ async def sweep(database: Database, gateway: StripeGateway, now: datetime, deadl
         for user_id in users:
             if time.monotonic() >= deadline:
                 return ended
-            if await end_plan(database, gateway, user_id, now=now):
+            if await end_plan(database, gateway, user_id, attempt=now.isoformat()):
                 ended += 1
         if len(users) < SWEEP_BATCH:
             break
@@ -161,4 +171,4 @@ async def sweep(database: Database, gateway: StripeGateway, now: datetime, deadl
     return ended
 
 
-__all__ = ["SWEEP_BATCH", "departure", "end_plan", "sweep"]
+__all__ = ["SWEEP_BATCH", "departure", "end_plan", "idempotency_key", "sweep"]

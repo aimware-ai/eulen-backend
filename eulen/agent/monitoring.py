@@ -65,6 +65,7 @@ from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     FetchError,
     FetchLadder,
+    ReaderUnavailableError,
     ThrottledError,
 )
 from eulen.knowledge.external.guard import SSRFRejectedError
@@ -205,6 +206,15 @@ async def check(
         return CheckResult(
             outcome=CheckOutcome.NOT_ATTEMPTED,
             failure_reason="This page's site asked Eulen to slow down, so this check was "
+            "skipped rather than run.",
+            credits=meter.credits,
+        )
+    except ReaderUnavailableError:
+        # No fact about the page: this process could not start a reader (it is shutting down,
+        # or a reader did not start in time), so the check did not look.
+        return CheckResult(
+            outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_reason="Eulen could not read pages at the time of this check, so it was "
             "skipped rather than run.",
             credits=meter.credits,
         )

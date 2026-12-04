@@ -16,6 +16,7 @@ import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
+from redis.exceptions import NoPermissionError
 
 from eulen.chat import streaming
 from eulen.chat.streaming import (
@@ -25,6 +26,7 @@ from eulen.chat.streaming import (
     NotificationStream,
     StreamHub,
     ThreadActivity,
+    UnreadableStreamError,
 )
 from eulen.data.redis import RedisConnection
 
@@ -313,8 +315,10 @@ async def test_a_stream_redis_refuses_to_read_ends_its_followers_and_no_one_else
     try:
         [before] = await _take(watching, 1)
         doomed = hub.follow(GenerationStream.key(broken), after=None)
-        async with asyncio.timeout(10):
-            ended = [event async for event in doomed if event is not None]
+        ended: list[Event] = []
+        with pytest.raises(UnreadableStreamError):
+            async with asyncio.timeout(10):
+                ended = [event async for event in doomed if event is not None]
         await stream.publish(healthy, streaming.delta("after"))
         [after] = await _take(watching, 1)
         # A fresh follower after the eviction starts the reader's read cleanly too.
@@ -331,6 +335,38 @@ async def test_a_stream_redis_refuses_to_read_ends_its_followers_and_no_one_else
     assert ended == [], "the unreadable stream's follower is ended, with nothing delivered"
     assert [before.data["text"], after.data["text"]] == ["before", "after"]
     assert [event.data["text"] for event in replay] == ["before", "after"]
+
+
+async def test_a_refusal_every_key_shares_is_waited_out_and_ends_no_one(
+    redis: RedisConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal that is not about one key — `NOPERM` after an access-control change, say —
+    refuses every key's read alike. Ending each key's followers for it would end every stream
+    in the process at once; it is waited out like an outage, and the stream goes on."""
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    key = f"test-{uuid.uuid4().hex}"
+    real = redis.client.xread
+    refusals = 3
+
+    async def refusing(*args: object, **kwargs: object) -> object:
+        nonlocal refusals
+        if refusals > 0:
+            refusals -= 1
+            raise NoPermissionError("this user has no permissions to run the 'xread' command")
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(redis.client, "xread", refusing)
+    await stream.publish(key, streaming.delta("still here"))
+    events = hub.follow(GenerationStream.key(key), after=None)
+    try:
+        [received] = await _take(events, 1)
+    finally:
+        await events.aclose()
+        await hub.close()
+
+    assert refusals == 0
+    assert received.data["text"] == "still here"
 
 
 async def test_a_follower_on_another_stream_is_unaffected(redis: RedisConnection) -> None:

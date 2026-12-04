@@ -39,7 +39,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -1420,7 +1420,7 @@ async def follow_generation(
     after: str | None,
     reasoning: bool,
     budget: bool,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str]:
     """A generation's events as SSE frames, live, from `after` to its end (§7.5).
 
     `reasoning` is whether this viewer may see the reasoning trace: always the turn's own
@@ -1463,7 +1463,7 @@ async def follow_generation(
         await events.aclose()
 
 
-async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> AsyncIterator[str]:
+async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> AsyncGenerator[str]:
     """A submission's own stream, for its author (§7.9): `accepted`, then — while it waits
     — its place in the queue, then its turn's events to their end.
 

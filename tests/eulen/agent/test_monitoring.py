@@ -20,6 +20,7 @@ from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl
+from eulen.knowledge.external.reader import ReaderUnavailableError
 from eulen.knowledge.external.throttle import ThrottleDecision
 from tests.eulen.knowledge.external.inline_reader import InlineReader
 
@@ -134,6 +135,25 @@ async def test_a_page_too_large_to_read_is_target_lost_with_that_reason() -> Non
     assert result.outcome is monitoring.CheckOutcome.TARGET_LOST
     assert result.failure_reason == "The page is too large or too complex to read."
     assert hosted.calls == []
+
+
+class _NoReader:
+    """A reader that cannot be had: the process is shutting down, or a child did not start."""
+
+    async def run(self, function: object, argument: object) -> object:
+        raise ReaderUnavailableError("the reader is closed")
+
+
+async def test_a_check_that_could_not_read_the_page_was_not_attempted() -> None:
+    """No reader is no fact about the page: the check says it did not look, rather than
+    failing the job or reporting the target lost."""
+    walk = ladder(_Cheap(body=PAGE))
+    walk._reader = _NoReader()  # type: ignore[assignment]
+
+    result = await check(walk, known="anything")
+
+    assert result.outcome is monitoring.CheckOutcome.NOT_ATTEMPTED
+    assert result.failure_reason is not None and "skipped" in result.failure_reason
 
 
 async def test_a_page_the_site_reports_gone_is_target_lost_not_unchanged() -> None:

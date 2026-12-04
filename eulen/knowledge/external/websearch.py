@@ -1037,10 +1037,10 @@ class WebSearchSource:
             return None
 
         try:
-            # A page the ladder returns was read in a reader process (`FetchLadder._judge`) and
-            # arrives judged, so this returns at once; one that arrives unjudged is no page, or
-            # one the block gate stopped, and goes no further than the gate. In a thread all the
-            # same, because the gate reads up to five megabytes of markup.
+            # Every page the ladder returns was read in a reader process (`FetchLadder._read`)
+            # and arrives judged, so this returns at once; a response that arrives unjudged is
+            # not a page, and goes no further than the gate. In a thread all the same, because
+            # the gate reads up to five megabytes of markup.
             return await asyncio.to_thread(boundary.extract, response)
         except boundary.BlockedContentError as error:
             logger.info(

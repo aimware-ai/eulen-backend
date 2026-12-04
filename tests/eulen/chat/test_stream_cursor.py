@@ -9,11 +9,18 @@ one.
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from typing import Any, cast
 
 import pytest
 
-from eulen.chat.streaming import StreamHub, resume_cursor
+from eulen.chat.streaming import (
+    UNREADABLE_RETRY,
+    StreamHub,
+    UnreadableStreamError,
+    ended_when_unreadable,
+    resume_cursor,
+)
 from eulen.data.redis import RedisConnection
 
 LARGEST: str = str(2**64 - 1)
@@ -66,3 +73,40 @@ async def test_the_shared_read_refuses_a_cursor_no_route_has_checked(after: str)
 
     with pytest.raises(ValueError, match="not a stream cursor"):
         await anext(events)
+
+
+async def test_a_response_on_an_unreadable_stream_ends_telling_the_client_to_wait() -> None:
+    """The client reconnects whenever a stream ends, within a second once it has heard anything;
+    SSE's `retry:` field is how the server slows it while the stream cannot be read. And the
+    response's own generator is closed, so what it does on the way out still runs."""
+    closed: list[bool] = []
+
+    async def frames() -> AsyncGenerator[str]:
+        try:
+            yield "event: turns\ndata: {}\n\n"
+            raise UnreadableStreamError("eulen:stream:broken")
+        finally:
+            closed.append(True)
+
+    sent = [frame async for frame in ended_when_unreadable(frames())]
+
+    assert sent == ["event: turns\ndata: {}\n\n", UNREADABLE_RETRY]
+    assert UNREADABLE_RETRY == "retry: 30000\n\n"
+    assert closed == [True]
+
+
+async def test_a_client_that_leaves_closes_the_response_beneath_the_wrapper() -> None:
+    closed: list[bool] = []
+
+    async def frames() -> AsyncGenerator[str]:
+        try:
+            while True:
+                yield ": keep-alive\n\n"
+        finally:
+            closed.append(True)
+
+    wrapped = ended_when_unreadable(frames())
+    assert await anext(wrapped) == ": keep-alive\n\n"
+    await wrapped.aclose()
+
+    assert closed == [True]

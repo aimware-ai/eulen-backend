@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -24,11 +25,11 @@ from sqlalchemy import select
 from eulen.accounts.models import Language, User
 from eulen.accounts.service import soft_delete
 from eulen.accounts.subscriptions import BillingInterval, Tier, resolve
+from eulen.billing.departures import idempotency_key
 from eulen.billing.jobs import CONTEXT_BILLING, SWEEP_DEPARTED_PLANS, sweep_departed_plans
 from eulen.billing.models import SeatFallbackConsent, StripeEvent
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.seats import give_consent
-from eulen.billing.service import departure_key
 from eulen.billing.stripe_gateway import Cadence, Price, StripeGateway
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
@@ -47,19 +48,24 @@ __all__ = ["billing_app", "student"]  # fixtures this module requests
 
 pytestmark = pytest.mark.usefixtures("api_app")
 
+DELETION_PREFIX = "account-deletion:"
+
 
 @dataclass
 class StripeEnds:
     """`StripeGateway.end_at_period_end`, answered by the test: every request it was sent, and
-    whether Stripe "answers" the next one."""
+    whether Stripe "answers" the next one. Set on the class and not bound, so it is called with
+    the method's own arguments."""
 
     reachable: bool = True
     requests: list[tuple[str, str]] = field(default_factory=list)
+    during: Callable[[], Awaitable[None]] | None = None
+    """Run while the request is "in flight", to look at what the caller holds at that moment."""
 
-    async def __call__(
-        self, gateway: StripeGateway, subscription_id: str, *, idempotency_key: str
-    ) -> bool:
+    async def __call__(self, subscription_id: str, *, idempotency_key: str) -> bool:
         self.requests.append((subscription_id, idempotency_key))
+        if self.during is not None:
+            await self.during()
         return self.reachable
 
 
@@ -80,7 +86,7 @@ async def deliver(
     response = await post(api, payload, stripe_signature(payload))
     assert response.status_code == 200
     event_id = str(json.loads(payload)["id"])
-    await _run(app, database, event_id)
+    assert await _run(app, database, event_id)
     return event_id
 
 
@@ -117,6 +123,14 @@ async def sweep(app: FastAPI, database: Database) -> int:
     return await sweep_departed_plans({CONTEXT_BILLING: runtime, CONTEXT_DATABASE: database})
 
 
+def attempts(requests: list[tuple[str, str]], subscription_id: str) -> list[str]:
+    """The attempts asked to end `subscription_id`, each key checked for its shape."""
+    prefix = f"{DELETION_PREFIX}{subscription_id}:"
+    asked = [key for named, key in requests if named == subscription_id]
+    assert all(key.startswith(prefix) for key in asked), asked
+    return [key.removeprefix(prefix) for key in asked]
+
+
 async def test_deleting_an_account_ends_its_card_plan_at_the_period_end(
     billing_app: FastAPI,
     api: httpx2.AsyncClient,
@@ -128,7 +142,13 @@ async def test_deleting_an_account_ends_its_card_plan_at_the_period_end(
 
     await delete_account(api)
 
-    assert stripe_ends.requests == [("sub_test_1", departure_key("sub_test_1"))]
+    async with database.session() as session:
+        deleted = await session.get(User, student)
+        assert deleted is not None and deleted.deleted_at is not None
+        deleted_at = deleted.deleted_at
+    assert stripe_ends.requests == [
+        ("sub_test_1", idempotency_key("sub_test_1", deleted_at.isoformat()))
+    ]
     assert await marker(database, student) == "sub_test_1"
 
 
@@ -160,13 +180,15 @@ async def test_deleting_again_and_sweeping_asks_stripe_nothing_more(
     assert len(stripe_ends.requests) == 1
 
 
-async def test_a_stripe_outage_at_deletion_is_retried_by_the_sweep_under_the_same_key(
+async def test_a_stripe_outage_at_deletion_is_retried_by_the_sweep_until_it_answers(
     billing_app: FastAPI,
     api: httpx2.AsyncClient,
     database: Database,
     student: uuid.UUID,
     stripe_ends: StripeEnds,
 ) -> None:
+    """Each attempt is asked under its own key, so a failure Stripe recorded under one key is
+    never replayed to the next."""
     await on_plan(billing_app, api, database, student)
     stripe_ends.reachable = False
 
@@ -179,8 +201,9 @@ async def test_a_stripe_outage_at_deletion_is_retried_by_the_sweep_under_the_sam
     assert await sweep(billing_app, database) == 1
     assert await sweep(billing_app, database) == 0
 
-    key = departure_key("sub_test_1")
-    assert stripe_ends.requests == [("sub_test_1", key)] * 3
+    asked = attempts(stripe_ends.requests, "sub_test_1")
+    assert len(asked) == 3
+    assert len(set(asked)) == 3
     assert await marker(database, student) == "sub_test_1"
     async with database.session() as session:
         scheduled = (
@@ -204,14 +227,14 @@ async def test_a_plan_the_account_came_to_be_on_after_its_deletion_is_ended_too(
     await on_plan(billing_app, api, database, student)
     await delete_account(api)
 
-    event_id = await deliver(
+    await deliver(
         billing_app,
         api,
         database,
         "customer.subscription.updated",
         subscription(student, "sub_test_1", cancel_at_period_end=True),
     )
-    assert len(stripe_ends.requests) == 1  # already ending: nothing to ask
+    assert len(stripe_ends.requests) == 1  # already ending, and recorded: nothing to ask
 
     event_id = await deliver(
         billing_app,
@@ -221,21 +244,45 @@ async def test_a_plan_the_account_came_to_be_on_after_its_deletion_is_ended_too(
         subscription(student, "sub_test_2"),
     )
 
-    assert stripe_ends.requests[1:] == [("sub_test_2", f"{departure_key('sub_test_2')}:{event_id}")]
+    assert stripe_ends.requests[1:] == [("sub_test_2", idempotency_key("sub_test_2", event_id))]
     assert await marker(database, student) == "sub_test_2"
     assert await sweep(billing_app, database) == 0
 
 
-async def test_a_deleted_accounts_plan_set_to_renew_again_is_ended_again(
+async def test_a_deleted_accounts_plan_set_to_renew_again_is_ended_again_after_the_commit(
     billing_app: FastAPI,
     api: httpx2.AsyncClient,
     database: Database,
     student: uuid.UUID,
     stripe_ends: StripeEnds,
 ) -> None:
+    """The event clears the record in its transaction and Stripe is asked once it has
+    committed: never while the event holds the subscription row's lock."""
     await on_plan(billing_app, api, database, student)
     await delete_account(api)
+    seen: list[tuple[bool, str | None]] = []
 
+    async def look() -> None:
+        async with database.session() as session:
+            events = (
+                (
+                    await session.execute(
+                        select(StripeEvent).where(
+                            StripeEvent.event_type == "customer.subscription.updated"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        seen.append(
+            (
+                all(event.processed_at is not None for event in events),
+                await marker(database, student),
+            )
+        )
+
+    stripe_ends.during = look
     event_id = await deliver(
         billing_app,
         api,
@@ -244,7 +291,9 @@ async def test_a_deleted_accounts_plan_set_to_renew_again_is_ended_again(
         subscription(student, "sub_test_1", cancel_at_period_end=False),
     )
 
-    assert stripe_ends.requests[-1] == ("sub_test_1", f"{departure_key('sub_test_1')}:{event_id}")
+    assert stripe_ends.requests[-1] == ("sub_test_1", idempotency_key("sub_test_1", event_id))
+    assert seen == [(True, None)], "asked after the event committed, with the record cleared"
+    assert await marker(database, student) == "sub_test_1"
 
 
 async def test_a_webhook_that_cannot_reach_stripe_leaves_the_plan_to_the_sweep(
@@ -278,10 +327,9 @@ async def test_a_webhook_that_cannot_reach_stripe_leaves_the_plan_to_the_sweep(
     stripe_ends.reachable = True
     assert await sweep(billing_app, database) == 1
 
-    assert stripe_ends.requests[1:] == [
-        ("sub_test_1", f"{departure_key('sub_test_1')}:{event_id}"),
-        ("sub_test_1", departure_key("sub_test_1")),
-    ]
+    asked = attempts(stripe_ends.requests, "sub_test_1")
+    assert asked[1] == event_id
+    assert len(asked) == 3 and len(set(asked)) == 3
     assert await marker(database, student) == "sub_test_1"
 
 
@@ -304,6 +352,7 @@ async def test_an_account_that_is_not_deleted_is_never_asked_about(
 
     assert await sweep(billing_app, database) == 0
     assert stripe_ends.requests == []
+    assert await marker(database, student) is None
 
 
 async def test_deleting_an_account_withdraws_its_seat_fallback_consent(

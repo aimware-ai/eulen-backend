@@ -47,6 +47,7 @@ from eulen.billing import departures
 from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.seats import SeatLifecycle
+from eulen.billing.service import subscription_event_account
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.security.jobs import CONTEXT_DATABASE
@@ -194,6 +195,7 @@ async def _process(
                 return False
 
             event_type = event.event_type
+            named = subscription_event_account(event)
             await runtime.processor.apply(session, event)
             event.attempts += 1
             event.processed_at = datetime.now(UTC)
@@ -230,6 +232,18 @@ async def _process(
         "Stripe event processed",
         extra={"stripe_event_id": event_id, "stripe_event_type": event_type},
     )
+    if named is not None:
+        # After the commit, never inside it: Stripe is not called holding the subscription
+        # row's lock. Only a deleted account still on a plan Stripe has not confirmed it will
+        # end is asked about (`departures.end_plan`); every other account is one read.
+        try:
+            await departures.end_plan(database, runtime.gateway, named, attempt=event_id)
+        except Exception:
+            logger.warning(
+                "A deleted account's plan was not asked to end; the departure sweep retries",
+                exc_info=True,
+                extra={"stripe_event_id": event_id},
+            )
     return True
 
 

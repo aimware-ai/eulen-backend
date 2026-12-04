@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -320,8 +320,10 @@ async def archive_thread(
 # ------------------------------------------------------------------------ messages ---
 
 
-def _stream(frames: AsyncIterator[str]) -> StreamingResponse:
-    return StreamingResponse(frames, media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+def _stream(frames: AsyncGenerator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        streaming.ended_when_unreadable(frames), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS
+    )
 
 
 async def _submitted(
@@ -586,7 +588,7 @@ async def thread_activity(
         current = await conductor.turns_of(session, thread_id)
     latest = streaming.resume_cursor(last_event_id) or await runtime.activity.latest(str(thread_id))
 
-    async def frames() -> AsyncIterator[str]:
+    async def frames() -> AsyncGenerator[str]:
         yield streaming.turns(current.model_dump(mode="json")).sse()
         events = runtime.hub.follow(ThreadActivity.key(str(thread_id)), after=latest)
         try:
@@ -709,7 +711,7 @@ async def events(
     """
     runtime = runtime_of(request)
 
-    async def frames() -> AsyncIterator[str]:
+    async def frames() -> AsyncGenerator[str]:
         events = runtime.hub.follow(
             NotificationStream.key(str(principal.user_id)),
             after=streaming.resume_cursor(last_event_id),

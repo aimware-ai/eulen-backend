@@ -11,6 +11,7 @@ import logging
 import os
 import time
 
+import psutil
 import pytest
 
 from eulen.knowledge.external.reader import MarkupReader, ReaderUnavailableError, ReadRefusedError
@@ -136,10 +137,63 @@ async def test_a_closed_reader_stops_its_children_and_refuses_calls() -> None:
 
     await reader.close()
 
-    with pytest.raises(asyncio.CancelledError):
+    # The page was not read, and its caller is told so rather than cancelled: a caller that
+    # drops one page on an error would otherwise unwind as though it had itself been stopped.
+    with pytest.raises(ReaderUnavailableError, match="closed"):
         await running
     with pytest.raises(ReaderUnavailableError):
         await reader.run(reader_calls.double, 1)
+
+
+async def test_a_caller_cancelled_while_waiting_is_cancelled() -> None:
+    """The reverse of the above: a caller stopped by its own deadline sees its cancellation."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        waiting = asyncio.create_task(reader.run(reader_calls.sleep_then_echo, 5.0))
+        await asyncio.sleep(0.2)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+    finally:
+        await reader.close()
+
+
+async def test_an_idle_child_that_died_is_replaced_and_the_page_still_read() -> None:
+    """A reader killed while idle (the out-of-memory killer, an operator) is no fact about the
+    next page, which is read by a new child rather than refused."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        first = await reader.run(reader_calls.process_id, None)
+        killed = psutil.Process(first)
+        # On Windows a virtual environment's `python.exe` is a launcher whose own child is the
+        # interpreter, and the child is gone only once both are: wait for the launcher too.
+        launcher = killed.parent()
+        gone = [killed] if launcher is None or launcher.pid == os.getpid() else [killed, launcher]
+        killed.kill()
+        await asyncio.to_thread(psutil.wait_procs, gone, 30)
+
+        assert await reader.run(reader_calls.double, 7) == 14
+        assert await reader.run(reader_calls.process_id, None) != first
+    finally:
+        await reader.close()
+
+
+async def test_a_child_imports_its_preload_and_not_its_parents_main_module() -> None:
+    """`multiprocessing` would re-import the parent's main module in each child — under the
+    worker, the whole of `eulen.worker`."""
+    reader = MarkupReader(
+        processes=1, deadline_seconds=30, preload=("eulen.knowledge.external.boundary",)
+    )
+    try:
+        found = await reader.run(
+            reader_calls.loaded, ["eulen.knowledge.external.boundary", "eulen.worker", "eulen.main"]
+        )
+        main = await reader.run(reader_calls.main_module, None)
+    finally:
+        await reader.close()
+
+    assert found == ["eulen.knowledge.external.boundary"]
+    assert main == "eulen.knowledge.external.reader"
 
 
 @pytest.mark.parametrize(("processes", "deadline"), [(0, 1.0), (1, 0.0), (1, -1.0)])

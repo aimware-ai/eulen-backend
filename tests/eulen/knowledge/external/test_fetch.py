@@ -433,6 +433,49 @@ async def test_the_browser_rung_is_reached_only_when_the_hosted_api_also_fails()
     assert browser.calls == ["https://example.org/p"]
 
 
+class _CountingReader(InlineReader):
+    """The inline reader, recording the rung of every page it was asked to read."""
+
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    async def run[A, R](self, function: Callable[[A], R], argument: A) -> R:
+        assert isinstance(argument, RawResponse)
+        self.read.append(argument.rung)
+        return function(argument)
+
+
+async def test_a_page_the_browser_rendered_arrives_judged() -> None:
+    """BLK-3: the browser's markup is the page's own, as hostile as any. Read in a reader
+    process like every other page the ladder returns, so the boundary never reads it on the
+    caller's loop."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=SHELL))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
+    reader = _CountingReader()
+    walk._reader = reader  # type: ignore[assignment]
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.BROWSER.value
+    assert result.judgement is not None
+    assert reader.read[-1] == Rung.BROWSER.value
+
+
+async def test_a_page_whose_rung_above_was_wanted_and_absent_arrives_judged() -> None:
+    """A challenge with no rung configured to climb to is returned as it is — read, so the
+    boundary's verdict on it is the reader's, not a read on the caller's loop."""
+    walk, _ = ladder(answers=[response(CHALLENGE)])
+    reader = _CountingReader()
+    walk._reader = reader  # type: ignore[assignment]
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.judgement is not None
+    assert result.judgement.blocked is not None
+    assert reader.read == [Rung.IMPERSONATE.value]
+
+
 async def test_an_unconfigured_browser_stops_the_ladder_honestly() -> None:
     """§32.44: configuration is not availability, and its absence is a state rather than a
     failure.
