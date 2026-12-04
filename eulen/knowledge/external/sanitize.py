@@ -181,10 +181,23 @@ is a page built to be deep. The extractor reads nothing below `libxml2`'s 255 le
 """
 
 
+MAX_PARSED_NESTING: Final = 2_000
+"""Nested this deep as written, a page is refused before anything else is done with it.
+
+Because past it the page cannot be read whole everywhere this runs. `libxml2` builds differ:
+the Linux wheels production runs stop parsing at 2,048 levels even with `huge_tree`, and keep
+only what came before, while the Windows wheel (libxml2 2.11.9) reads twenty thousand levels
+(CI run 47393904771, 2026-12-04). A page cut off there would be read as if it were whole, so a
+page that deep is refused on every platform instead. Real pages nest a few dozen levels, and a
+browser's own parser stops nesting at 512.
+"""
+
+
 class UnreadableMarkupError(ValueError):
-    """A page this stage refuses to read: more nodes than `MAX_ELEMENTS`, or nesting deeper
-    than `MAX_NESTING` after collapsing. Raised rather than returned as empty, because a page
-    too large to read is not a page with nothing on it, and the caller says which."""
+    """A page this stage refuses to read: more nodes than `MAX_ELEMENTS`, nesting
+    `MAX_PARSED_NESTING` deep as written, or deeper than `MAX_NESTING` after collapsing. Raised
+    rather than returned as empty, because a page too large to read is not a page with nothing
+    on it, and the caller says which."""
 
 
 # ------------------------------------------------------------------ inline styles ---
@@ -713,6 +726,13 @@ def strip_hidden_elements(html: str) -> str:
     try:
         if len(held) > MAX_ELEMENTS:
             raise UnreadableMarkupError(f"{len(held)} nodes, above {MAX_ELEMENTS}")
+        if _depth_of(tree) >= MAX_PARSED_NESTING:
+            # The depth reached is the parser's, not the page's, where a build stopped at its
+            # limit; so the message says only that it is at least this deep.
+            raise UnreadableMarkupError(
+                f"nested at least {MAX_PARSED_NESTING} levels deep as written, beyond what is "
+                "read whole"
+            )
         return _strip(tree)
     finally:
         while held:
@@ -902,6 +922,7 @@ __all__ = [
     "DROPPED_TAGS",
     "MAX_ELEMENTS",
     "MAX_NESTING",
+    "MAX_PARSED_NESTING",
     "OFFSCREEN_PX",
     "ORTHOGRAPHIC_CHARACTERS",
     "PRESERVED_CONTROLS",

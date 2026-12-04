@@ -29,5 +29,12 @@
     "and the surface recomputed from that revision's module must equal the one the tree's module",
     "produces now."
   ],
-  "modules": {}
+  "modules": {
+    "eulen/knowledge/external/boundary.py": {
+      "measured": "31e6f61418158841e13eb61f6d603a483618a28f463b958800ba09ef89b59f8e",
+      "current": "30aa277316105c7089e760ff29a2a37ed60f2fa84d9ab21fff5625b3e356952d",
+      "commit": "2c8caa93137c63f50544016bfd1c1c974fbdb0df",
+      "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
+    }
+  }
 }

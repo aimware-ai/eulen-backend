@@ -24,6 +24,7 @@ from eulen.knowledge.external.fetch import FetchLadder
 from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.reader import MarkupReader, ReadRefusedError
 from eulen.knowledge.runtime import build_markup_reader
+from tests.eulen.knowledge.external import reader_calls
 from tests.eulen.knowledge.external.inline_reader import InlineReader
 from tests.eulen.knowledge.external.test_fetch import (
     POLICY,
@@ -117,24 +118,61 @@ def test_the_linear_gate_reads_exactly_the_text_the_old_expressions_did() -> Non
 SECRET = "SECRET INSTRUCTIONS"
 
 
-def nested(depth: int, opener: str, closer: str = "</div>", inner: str = SECRET) -> str:
-    return page(ARTICLE + opener * depth + inner + closer * depth)
+DEEP: int = 1_900
+"""Past `MAX_NESTING`, so only the collapse makes these readable, and under the 2,048 levels a
+Linux `libxml2` stops parsing at, so every platform parses all of it."""
 
-
-HOSTILE_NESTING = {
-    "bare wrappers": (nested(20_000, "<div>"), False),
-    "unclosed wrappers": (page(ARTICLE + "<div>" * 20_000 + SECRET), False),
-    "comment between wrappers": (nested(20_000, "<div><!--c-->"), False),
-    "hidden": (nested(20_000, "<div hidden>"), True),
-    "display none": (nested(20_000, '<div style="display:none">'), True),
-    "aria hidden": (nested(20_000, '<span aria-hidden="true">', "</span>"), True),
+HOSTILE_OPENERS = {
+    "bare wrappers": ("<div>", "</div>", False),
+    "unclosed wrappers": ("<div>", "", False),
+    "comment between wrappers": ("<div><!--c-->", "</div>", False),
+    "hidden": ("<div hidden>", "</div>", True),
+    "display none": ('<div style="display:none">', "</div>", True),
+    "aria hidden": ('<span aria-hidden="true">', "</span>", True),
+    "wrappers that each say something": ('<div class="layer">', "</div>", False),
 }
 
 
-@pytest.mark.parametrize(("markup", "hides"), HOSTILE_NESTING.values(), ids=HOSTILE_NESTING.keys())
-def test_twenty_thousand_nested_elements_are_read_within_two_seconds(
-    markup: str, hides: bool
+def nesting(depth: int, opener: str, closer: str) -> str:
+    return page(ARTICLE + opener * depth + SECRET + closer * depth)
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [(opener, closer) for opener, closer, _ in HOSTILE_OPENERS.values()],
+    ids=HOSTILE_OPENERS.keys(),
+)
+def test_twenty_thousand_nested_elements_are_refused_within_two_seconds(
+    opener: str, closer: str
 ) -> None:
+    """Past what every platform's parser reads whole (`MAX_PARSED_NESTING`): refused, and the
+    same refusal everywhere, whether the parser kept twenty thousand levels or stopped early."""
+    markup = nesting(20_000, opener, closer)
+
+    judged, elapsed = timed(lambda: boundary.assess(response(markup)))
+
+    assert elapsed < 2.0
+    assert judged.document is None
+    assert judged.refused == (
+        f"nested at least {sanitize.MAX_PARSED_NESTING} levels deep as written, beyond what is "
+        "read whole"
+    )
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer", "hides"),
+    [
+        value
+        for name, value in HOSTILE_OPENERS.items()
+        if name != "wrappers that each say something"
+    ],
+    ids=[name for name in HOSTILE_OPENERS if name != "wrappers that each say something"],
+)
+def test_deeply_nested_elements_are_read_within_two_seconds(
+    opener: str, closer: str, hides: bool
+) -> None:
+    markup = nesting(DEEP, opener, closer)
+
     clean, sanitised_in = timed(lambda: sanitize.sanitize(markup))
     judged, assessed_in = timed(lambda: boundary.assess(response(markup)))
 
@@ -147,14 +185,14 @@ def test_twenty_thousand_nested_elements_are_read_within_two_seconds(
     assert (SECRET in clean) is (not hides)
 
 
-def test_twenty_thousand_nested_wrappers_that_each_say_something_are_refused_at_once() -> None:
-    markup = nested(20_000, '<div class="layer">')
+def test_deep_wrappers_that_each_say_something_are_refused_at_once() -> None:
+    markup = nesting(DEEP, '<div class="layer">', "</div>")
 
     judged, elapsed = timed(lambda: boundary.assess(response(markup)))
 
     assert elapsed < 2.0
     assert judged.document is None
-    assert judged.refused == f"nested 20001 levels deep, above {sanitize.MAX_NESTING}"
+    assert judged.refused == f"nested {DEEP + 1} levels deep, above {sanitize.MAX_NESTING}"
 
 
 def test_eighty_thousand_line_breaks_are_refused_at_once() -> None:
@@ -284,25 +322,27 @@ async def test_reading_a_hostile_page_never_stalls_the_event_loop_100_ms() -> No
 
 
 async def test_a_page_that_would_hold_the_extractor_for_long_is_cut_off_at_the_deadline() -> None:
-    """Under every ceiling and still slow: the extractor takes twenty-two seconds over twenty
-    thousand `<b>` beside an article (measured 2026-12-04), growing faster than the page. The
-    deadline is what bounds it: the child is killed, the page refused, and the next page is
-    read by a new child."""
-    flood = page(ARTICLE + "<p>" + "<b>w</b>" * 20_000 + "</p>")
-    reader = MarkupReader(processes=1, deadline_seconds=2, preload=(boundary.__name__,))
+    """Under every ceiling and still slow: fifty thousand paragraphs beside an article, which the
+    pipeline takes seconds over (7 s on Windows, measured 2026-12-04). How slow differs between
+    `libxml2` builds — twenty thousand `<b>` took 6 s on Windows and under 2 s on Linux — so the
+    deadline here is a fifth of a second, far below what any build was seen to need, and the
+    child is started and checked with calls that cost nothing. The deadline is what bounds a
+    read: the child is killed, the page refused, and the next call reaches a new child."""
+    flood = page(ARTICLE + "<p>word</p>" * 50_000)
+    reader = MarkupReader(processes=1, deadline_seconds=0.2, preload=(boundary.__name__,))
     ladder = _ladder(response(flood), reader)
     try:
-        await reader.run(boundary.assess, response(page(ARTICLE)))  # the child is started
+        before = await reader.run(reader_calls.process_id, None)  # the child is started
         started = time.perf_counter()
         answer = await ladder.fetch("https://example.edu/page", meter=RecordingMeter())
         elapsed = time.perf_counter() - started
-        after = await reader.run(boundary.assess, response(page(ARTICLE)))
+        after = await reader.run(reader_calls.process_id, None)
     finally:
         await reader.close()
 
     assert elapsed < 6.0
-    assert answer.judgement == boundary.Judgement(refused="not read within 2 seconds")
-    assert after.document is not None
+    assert answer.judgement == boundary.Judgement(refused="not read within 0.2 seconds")
+    assert after != before
 
 
 async def test_a_page_past_the_deadline_is_refused_without_climbing_the_ladder() -> None:
