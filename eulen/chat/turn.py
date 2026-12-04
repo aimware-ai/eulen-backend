@@ -83,7 +83,7 @@ from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import attachment_context, compaction, service, streaming
-from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
+from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
@@ -1674,26 +1674,8 @@ class TurnRunner:
         """
         if not checked:
             return
-        # The answer cited a number that was in no passage. There is no chunk to reference,
-        # so there is no row to write — the failure is counted in the log line `_enforce`
-        # already emitted, and a citation row with a null chunk would be a row nothing
-        # could render or verify later. It spends no ordinal, so the rows that are written
-        # are numbered contiguously in the answer's own order.
-        written = [citation for citation in checked if citation.chunk_id is not None]
         async with self._database.session() as session:
-            for ordinal, citation in enumerate(written):
-                session.add(
-                    MessageCitation(
-                        message_id=prepared.assistant_message_id,
-                        chunk_id=citation.chunk_id,
-                        quote=citation.quote,
-                        char_start=citation.char_start,
-                        char_end=citation.char_end,
-                        page=citation.page,
-                        verified=citation.verified,
-                        ordinal=ordinal,
-                    )
-                )
+            service.record_citations(session, prepared.assistant_message_id, checked)
             await session.flush()
 
     async def _finish(
