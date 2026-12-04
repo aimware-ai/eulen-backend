@@ -26,11 +26,13 @@ from eulen.security.headers import (
     ALLOWED_HEADERS,
     ALLOWED_METHODS,
     DOCUMENTATION_PATHS,
+    EXPOSED_HEADERS,
     HSTS_HEADER,
     SECURITY_HEADERS,
     SecurityHeadersMiddleware,
     cors_middleware,
 )
+from eulen.services.pagination import NEXT_CURSOR_HEADER
 from tests.conftest import REPOSITORY_ROOT
 
 
@@ -158,12 +160,14 @@ def test_a_configured_origin_is_allowed_and_others_are_not() -> None:
     assert "access-control-allow-origin" not in refused.headers
 
 
-def test_a_browser_may_read_the_correlation_id_retry_after_and_content_language() -> None:
+def test_a_browser_may_read_every_header_a_client_relies_on() -> None:
     """A cross-origin response shows a script only the headers it exposes. The correlation id is
     the reference a failure state quotes (§26.3), `Retry-After` is when a rate-limited client
     may come back (`errors.rate_limited`), and `Content-Language` is the language of the text a
     response resolved (`accounts.content_language`); without the first two exposed, the browser
-    hides them, and the third is listed so the policy names every header a client reads."""
+    hides them, and the third is listed so the policy names every header a client reads.
+    `Link` and `X-Next-Cursor` are a list's next page (BLK-8): hidden, every paged list ended at
+    its first page in a browser."""
     response = bare(origins=("https://eulen.ai",)).get(
         "/thing", headers={"Origin": "https://eulen.ai"}
     )
@@ -172,7 +176,14 @@ def test_a_browser_may_read_the_correlation_id_retry_after_and_content_language(
         name.strip().lower()
         for name in response.headers["access-control-expose-headers"].split(",")
     }
-    assert exposed == {"x-correlation-id", "retry-after", "content-language"}
+    assert exposed == {
+        "x-correlation-id",
+        "retry-after",
+        "content-language",
+        "link",
+        NEXT_CURSOR_HEADER.lower(),
+    }
+    assert exposed == {name.lower() for name in EXPOSED_HEADERS}
 
 
 def test_credentials_are_never_allowed() -> None:

@@ -190,23 +190,41 @@ def cors_middleware(app: FastAPI, origins: Sequence[str], *, origin_regex: str |
         allow_credentials=False,
         allow_methods=list(ALLOWED_METHODS),
         allow_headers=list(ALLOWED_HEADERS),
-        # `Last-Event-ID` is a *request* header a browser sends on an SSE reconnect, but
-        # the id itself travels in the event stream — so what is exposed is the correlation id
-        # an operator quotes in a support conversation, and `Retry-After`, which a `429` sends
-        # to say when to come back (`errors.rate_limited`): unexposed, a browser client cannot
-        # read it and falls back to guessing. `Content-Language` names the language of the text a
-        # response resolved (`accounts.content_language`); the Fetch standard already lists it as
-        # a CORS-safelisted response header, and it is named here so the policy states every
-        # header a client relies on rather than leaving one to the standard's list.
-        expose_headers=["X-Correlation-ID", "Retry-After", "Content-Language"],
+        expose_headers=list(EXPOSED_HEADERS),
         max_age=600,
     )
+
+
+EXPOSED_HEADERS: Final[tuple[str, ...]] = (
+    "X-Correlation-ID",
+    "Retry-After",
+    "Content-Language",
+    "Link",
+    "X-Next-Cursor",
+)
+"""The response headers a cross-origin browser client may read (§21.7).
+
+`Last-Event-ID` is a *request* header a browser sends on an SSE reconnect, but the id itself
+travels in the event stream — so what is exposed is the correlation id an operator quotes in a
+support conversation, and `Retry-After`, which a `429` sends to say when to come back
+(`errors.rate_limited`): unexposed, a browser client cannot read it and falls back to guessing.
+`Content-Language` names the language of the text a response resolved
+(`accounts.content_language`); the Fetch standard already lists it as a CORS-safelisted response
+header, and it is named here so the policy states every header a client relies on rather than
+leaving one to the standard's list.
+
+`Link` and `X-Next-Cursor` announce a list's next page (`services.pagination.announce`). The
+Library, Writer documents, card sets and Council sessions answer with a bare array and put the
+next page only there, so a browser client that cannot read them sees every list end at its
+first page. `X-Next-Cursor` is `pagination.NEXT_CURSOR_HEADER`, which this package sits beneath
+and cannot import; `tests/eulen/security/test_headers.py` holds the two names together."""
 
 
 __all__ = [
     "ALLOWED_HEADERS",
     "ALLOWED_METHODS",
     "DOCUMENTATION_PATHS",
+    "EXPOSED_HEADERS",
     "HSTS_HEADER",
     "HSTS_VALUE",
     "SECURITY_HEADERS",
