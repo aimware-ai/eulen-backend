@@ -45,6 +45,23 @@ stated in this note — not by an edit to the copy. A refresh of the pin from up
 correction makes this paragraph historical; until then, read the two lines named above as
 superseded rather than as decisions.
 
+§4.13's frontend line ("**shadcn/ui** as the exclusive component library — **no native/raw
+HTML elements**; every UI element is a customized shadcn/ui component") and the "shadcn/ui" in
+§4.12's stage-1 technology cell ("TypeScript + Vite + shadcn/ui") were **superseded on
+2026-12-04** by a founder decision given in `eulen-frontend`. TypeScript and Vite are unchanged.
+Eulen's web components are its own: React components built in the frontend repository on Base UI
+(`@base-ui/react`, the only headless primitive layer, used wherever a component needs focus,
+keyboard, ARIA or positioning behaviour) and plain elements where none is needed, styled with
+plain CSS over CSS custom-property design tokens. Native HTML elements are used wherever they
+carry the right semantics; Base UI itself renders native elements. shadcn/ui is not installed:
+its official registry remains a source a component may be generated or ported from, and a
+generated shadcn/ui component may replace a hand-built one only when it demonstrably achieves
+equivalent visual, sensory and experiential quality. Tailwind CSS is not used. The decision is
+recorded in `eulen-frontend`'s `FRONTEND_TECH_STACK.md` §2, §3.3 and §9.1, and here in
+`EULEN_BACKEND_ARCHITECTURE.md` §33.4. As with Supabase, the copy is not edited: until a refresh
+of the pin picks up the same change, read those two statements as superseded rather than as
+decisions.
+
 **Local amendment (2026-10-20).** §4.5.3 carries one added paragraph, marked
 `[DECIDED — revisitable]`, recording the Founder's clarification of 2026-10-20 that the
 memory-mechanism decision (no new database, no third-party memory framework) is revisitable
