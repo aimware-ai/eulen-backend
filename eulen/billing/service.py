@@ -332,8 +332,9 @@ def _is_seat_fallback(subscription: dict[str, Any]) -> bool:
     return isinstance(metadata, dict) and metadata.get(METADATA_PURPOSE) == PURPOSE_SEAT_FALLBACK
 
 
-def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
-    """Eulen's own user id, from the session's metadata or reference.
+def _user_id(payload: dict[str, Any], *, report: bool = True) -> uuid.UUID | None:
+    """Eulen's own user id, from the session's metadata or reference. An unparseable one is
+    logged unless `report` is off, for a second read of an object already reported.
 
     Read from what Eulen wrote onto the session, never inferred from an email address:
     §4.2 deliberately does not make `users.email` unique, because uniqueness there would
@@ -361,6 +362,8 @@ def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
     try:
         return uuid.UUID(raw)
     except ValueError:
+        if not report:
+            return None
         # The object's own type, never the id: this line exists so support can tell which
         # Stripe object arrived malformed, and a value that failed to parse as a UUID is
         # not something a log should keep either way.
@@ -504,7 +507,8 @@ def subscription_event_account(event: StripeEvent) -> uuid.UUID | None:
     """
     if event.event_type not in (SUBSCRIPTION_CREATED, SUBSCRIPTION_UPDATED):
         return None
-    return _user_id(event.payload)
+    # Not reported: the event's own handler reads the same id and reports a malformed one.
+    return _user_id(event.payload, report=False)
 
 
 class EventProcessor:

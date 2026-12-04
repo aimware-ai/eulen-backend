@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import pytest
 
+from eulen.chat import streaming
 from eulen.chat.streaming import (
     UNREADABLE_RETRY,
     StreamHub,
@@ -110,3 +111,12 @@ async def test_a_client_that_leaves_closes_the_response_beneath_the_wrapper() ->
     await wrapped.aclose()
 
     assert closed == [True]
+
+
+@pytest.mark.parametrize(("failures", "seconds"), [(1, 0.2), (5, 3.2), (6, 5.0), (10_000, 5.0)])
+def test_the_reader_backs_off_to_five_seconds_however_long_a_refusal_lasts(
+    failures: int, seconds: float
+) -> None:
+    """An overnight refusal counts past a thousand failures; `0.1 * 2**1024` overflows a float,
+    which would end the one reader every stream in the process depends on."""
+    assert streaming._backoff(failures) == pytest.approx(seconds)

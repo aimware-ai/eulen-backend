@@ -237,6 +237,11 @@ class MarkupReader:
                 except (EOFError, OSError):
                     await self._discard(child)
                     continue
+                except BaseException:
+                    # Not the child's fault (an argument that cannot be pickled, a cancelled
+                    # caller), but it may hold half a call: it is stopped, never left running.
+                    await self._discard(child)
+                    raise
                 return child
             await self._discard(child)
         child = await self._spawn()

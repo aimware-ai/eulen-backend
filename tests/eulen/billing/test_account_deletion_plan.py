@@ -10,6 +10,7 @@ recovery can be produced on demand.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -397,3 +398,28 @@ async def test_deleting_an_account_withdraws_its_seat_fallback_consent(
         )
     assert [consent.withdrawn_at is not None for consent in consents] == [True]
     assert stripe_ends.requests == []  # no plan of its own: nothing to end
+
+
+async def test_a_malformed_account_id_is_reported_once(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    stripe_ends: StripeEnds,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The event's own handler reports an id it cannot parse; reading the same id again to hand
+    it on after the commit does not report it a second time."""
+    obj = subscription(student, "sub_test_1")
+    obj["metadata"] = {"eulen_user_id": "not-an-id"}
+
+    with caplog.at_level(logging.WARNING, logger="eulen.billing.service"):
+        await deliver(billing_app, api, database, "customer.subscription.updated", obj)
+
+    reports = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "Stripe object carried an unparseable Eulen user id"
+    ]
+    assert len(reports) == 1
+    assert stripe_ends.requests == []

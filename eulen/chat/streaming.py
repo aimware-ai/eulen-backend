@@ -605,12 +605,12 @@ class StreamHub:
 
     **One follower can never stall the rest.** The read is shared, so a cursor the read cannot
     use would stop every stream this process serves: `follow` refuses one that is not a
-    stream id (`resume_cursor` is how a route turns a client's header into one), and a key
-    Redis refuses to read for what it holds (`WRONGTYPE`: something other than a stream) is
-    found by reading each key alone, and only its followers are ended
-    (`UnreadableStreamError`) — everyone else's read goes on. A refusal that is not about one
-    key (`NOPERM` after an access-control change, a replica without its primary) would refuse
-    every key alike, so it is waited out like an outage rather than ending every stream.
+    stream id (`resume_cursor` is how a route turns a client's header into one), and when
+    Redis refuses the read each key is read alone: a key refused for what it holds
+    (`WRONGTYPE`), or refused while another key reads, has its followers ended
+    (`UnreadableStreamError`) and everyone else's read goes on. A refusal every key shares
+    (`NOPERM` after an access-control change, a replica without its primary) is waited out like
+    an outage rather than ending every stream.
     """
 
     def __init__(self, connection: RedisConnection, *, block_ms: int = 250) -> None:
@@ -674,19 +674,19 @@ class StreamHub:
                     block=self._block_ms,
                     count=500,
                 )
-            except ResponseError as error:
-                if _refuses_key(error):
-                    # Redis refused a key for what it holds: not an outage to wait out, since
-                    # the same read would be refused again forever.
-                    await self._evict_unreadable(streams)
+            except ResponseError:
+                # Redis refused the read. Where the refusal is one key's, the same read would be
+                # refused for ever, so that key's followers are ended; where every key is
+                # refused alike, it is waited out.
+                if await self._evict_unreadable(streams):
                     continue
                 failures += 1
                 logger.warning(
-                    "Stream read refused; retrying",
+                    "Stream read refused for every stream; retrying",
                     exc_info=True,
                     extra={"stream_read_attempt": failures},
                 )
-                await asyncio.sleep(min(0.1 * 2**failures, 5.0))
+                await asyncio.sleep(_backoff(failures))
                 continue
             except BROKER_UNAVAILABLE:
                 failures += 1
@@ -695,7 +695,7 @@ class StreamHub:
                     exc_info=True,
                     extra={"stream_read_attempt": failures},
                 )
-                await asyncio.sleep(min(0.1 * 2**failures, 5.0))
+                await asyncio.sleep(_backoff(failures))
                 continue
             failures = 0
             for key, entries in result or ():
@@ -708,33 +708,44 @@ class StreamHub:
                             follower.cursor = event.id
                             follower.inbox.put_nowait(event)
 
-    async def _evict_unreadable(self, streams: Mapping[str, str]) -> None:
-        """Read each key of a refused read alone, and end the followers of every key Redis
-        refuses for what it holds, so the shared read goes on for the rest. A refusal no single
-        key reproduces is waited out like an outage."""
-        evicted = 0
+    async def _evict_unreadable(self, streams: Mapping[str, str]) -> bool:
+        """Read each key of a refused read alone, and end the followers of every key whose
+        refusal is its own; whether any were ended.
+
+        A key's refusal is its own where it is `WRONGTYPE` (the key holds something other than
+        a stream), or where another key reads while it is refused — a `NOPERM` from an access
+        rule that covers some keys and not this one, say. Where every key is refused for another
+        reason (an access-control change, a replica without its primary) nothing tells one key
+        from another, and the caller waits it out like an outage; so too an outage mid-way.
+        """
+        refused: dict[str, ResponseError] = {}
+        readable = 0
         for key, cursor in streams.items():
             try:
                 await self._connection.client.xread({key: cursor}, count=1)
             except ResponseError as error:
-                if not _refuses_key(error):
-                    # Not about this key after all: the next shared read waits it out.
-                    return
-                followers = self._followers.pop(key, set())
-                evicted += len(followers)
-                logger.warning(
-                    "Stream unreadable; its followers were ended",
-                    exc_info=True,
-                    extra={"stream_followers_ended": len(followers)},
-                )
-                for follower in followers:
-                    follower.inbox.put_nowait(None)
+                refused[key] = error
             except BROKER_UNAVAILABLE:
-                # An outage mid-way: the next read finds it and waits it out as one.
-                return
-        if not evicted:
-            logger.error("Stream read refused, and by no single stream; retrying")
-            await asyncio.sleep(1.0)
+                return False
+            else:
+                readable += 1
+        ending = [key for key, error in refused.items() if readable or _refuses_key(error)]
+        for key in ending:
+            followers = self._followers.pop(key, set())
+            logger.warning(
+                "Stream unreadable; its followers were ended",
+                exc_info=refused[key],
+                extra={"stream_followers_ended": len(followers)},
+            )
+            for follower in followers:
+                follower.inbox.put_nowait(None)
+        return bool(ending)
+
+
+def _backoff(failures: int) -> float:
+    """Seconds to wait after `failures` failed reads in a row: doubling from a tenth of a second
+    to five, the exponent capped so a refusal that lasts all night never overflows a float."""
+    return min(0.1 * (1 << min(failures, 6)), 5.0)
 
 
 def _refuses_key(error: ResponseError) -> bool:

@@ -369,6 +369,42 @@ async def test_a_refusal_every_key_shares_is_waited_out_and_ends_no_one(
     assert received.data["text"] == "still here"
 
 
+async def test_a_refusal_only_one_key_meets_ends_that_keys_followers_alone(
+    redis: RedisConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `NOPERM` from an access rule that covers some keys and not one is that key's own, though
+    it is not `WRONGTYPE`: another key reads while it is refused. Waiting it out would stall
+    every stream for as long as the rule stands."""
+    stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    healthy, denied = f"test-{uuid.uuid4().hex}", f"test-{uuid.uuid4().hex}"
+    denied_key = GenerationStream.key(denied)
+    real = redis.client.xread
+
+    async def guarded(streams: dict[str, str], *args: object, **kwargs: object) -> object:
+        if any(denied_key in str(key) for key in streams):
+            raise NoPermissionError("No permissions to access a key")
+        return await real(streams, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(redis.client, "xread", guarded)
+    await stream.publish(healthy, streaming.delta("before"))
+    watching = hub.follow(GenerationStream.key(healthy), after=None)
+    try:
+        [before] = await _take(watching, 1)
+        doomed = hub.follow(denied_key, after=None)
+        with pytest.raises(UnreadableStreamError):
+            async with asyncio.timeout(10):
+                async for _ in doomed:
+                    pass
+        await stream.publish(healthy, streaming.delta("after"))
+        [after] = await _take(watching, 1)
+    finally:
+        await watching.aclose()
+        await hub.close()
+
+    assert [before.data["text"], after.data["text"]] == ["before", "after"]
+
+
 async def test_a_follower_on_another_stream_is_unaffected(redis: RedisConnection) -> None:
     stream = GenerationStream(redis)
     hub = StreamHub(redis, block_ms=50)

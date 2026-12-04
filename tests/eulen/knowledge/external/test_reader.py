@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import pickle
 import time
 
 import psutil
@@ -194,6 +195,22 @@ async def test_a_child_imports_its_preload_and_not_its_parents_main_module() -> 
 
     assert found == ["eulen.knowledge.external.boundary"]
     assert main == "eulen.knowledge.external.reader"
+
+
+async def test_a_call_that_cannot_be_sent_stops_its_child_rather_than_leaking_it() -> None:
+    """An argument that cannot be pickled fails in the parent, before any page is read; the
+    idle child it was meant for is stopped, not left running outside the pool's bound."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        child = psutil.Process(await reader.run(reader_calls.process_id, None))
+        with pytest.raises((pickle.PicklingError, AttributeError, TypeError)):
+            await reader.run(reader_calls.double, lambda: None)  # type: ignore[arg-type]
+        await asyncio.to_thread(psutil.wait_procs, [child], 30)
+
+        assert not child.is_running()
+        assert await reader.run(reader_calls.double, 2) == 4
+    finally:
+        await reader.close()
 
 
 @pytest.mark.parametrize(("processes", "deadline"), [(0, 1.0), (1, 0.0), (1, -1.0)])
