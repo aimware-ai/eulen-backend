@@ -69,6 +69,7 @@ from eulen.chat.models import (
 from eulen.inference import context as assembly
 from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
+from eulen.knowledge import citations as citation_rules
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage
 
 logger = logging.getLogger(__name__)
@@ -924,6 +925,9 @@ class CitedPassage:
     bbox: dict[str, float] | None
     char_start: int
     char_end: int
+    ordinal: int
+    """`MessageCitation.ordinal`: its place in the answer's own citation sequence, which is
+    what `citation_markers` resolves a marker against."""
 
 
 async def citations_for(
@@ -955,6 +959,7 @@ async def citations_for(
             MessageCitation.char_start,
             MessageCitation.char_end,
             MessageCitation.page,
+            MessageCitation.ordinal,
             CorpusChunk.bbox,
             CorpusDocument.title,
         )
@@ -978,9 +983,104 @@ async def citations_for(
                 bbox=dict(row.bbox) if row.bbox is not None else None,
                 char_start=row.char_start,
                 char_end=row.char_end,
+                ordinal=row.ordinal,
             )
         )
     return {message_id: tuple(rows) for message_id, rows in grouped.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class CitedMarker:
+    """One citation marker in an answer, resolved to the verified citations it names.
+
+    `start` and `end` are the bracket's half-open range in UTF-16 code units (see
+    `schemas.CitationMarker`); `citation_ids` are `CitedPassage.id`s in the marker's own order.
+    """
+
+    start: int
+    end: int
+    citation_ids: tuple[uuid.UUID, ...]
+
+
+def citation_markers(content: str, cited: Sequence[CitedPassage]) -> tuple[CitedMarker, ...]:
+    """Each citation marker in an answer's `content`, tied to its verified rows (§10.12).
+
+    **The rows are matched to the answer by the order they were written in, never by guessing.**
+    Both writers number an answer's rows (`ordinal`) in `citations.extract` order over the answer
+    whose every quotation verified — the answer that was released, before `strip_bare`, which
+    removes only numbers no quotation carries and so leaves `extract` reading what it read then.
+    They differ in one thing:
+
+    - a chat turn (`turn.TurnRunner._enforce`) writes a span once (`turn._span`), so a quotation
+      cited twice to the same passage is one row, numbered where it first appeared;
+    - a Deep Research report (`agent.deep_research`) writes one row per citation, repeats
+      included.
+
+    Each passage in a turn's material is a different chunk (retrieval keeps one passage per
+    document; a report's material is keyed by chunk), so two citations are the same span exactly
+    when their quotation and passage number are the same. The verified rows therefore line up
+    with either every citation `extract` reads, or with its distinct (quotation, number) pairs in
+    first-seen order — and since a repeat makes the second list shorter than the first, the row
+    count says which. The verified rows are numbered `0..n-1`: a released answer's spans come
+    before any failure from an earlier attempt, and an answer released uncited keeps no verified
+    row.
+
+    **Anything that does not line up exactly resolves nothing.** A count that fits neither
+    reading, a row whose quotation is not the one in that place, or rows written before `ordinal`
+    existed (each numbered `0`, so their order among themselves is arbitrary) mean the order
+    cannot be trusted, and a marker pointed at the wrong source is worse than a marker shown as
+    text. So none is returned for that answer, and its `citations` are unaffected.
+
+    A marker inside code is matched like any other — it was verified and has its row — but not
+    returned: a client shows code as code.
+    """
+    if not cited:
+        return ()
+    if len(cited) > 1 and [row.ordinal for row in cited] != list(range(len(cited))):
+        return ()
+    found = citation_rules.markers(content)
+    keys = [(citation.quote, citation.index) for marker in found for citation in marker.citations]
+    distinct = list(dict.fromkeys(keys))
+    if len(cited) == len(keys):
+        rows = list(cited)
+    elif len(cited) == len(distinct):
+        row_of = dict(zip(distinct, cited, strict=True))
+        rows = [row_of[key] for key in keys]
+    else:
+        return ()
+    if any(row.quote != quote for row, (quote, _) in zip(rows, keys, strict=True)):
+        return ()
+    resolved: list[CitedMarker] = []
+    position = 0
+    for marker in found:
+        ids = tuple(row.id for row in rows[position : position + len(marker.citations)])
+        position += len(marker.citations)
+        if not marker.in_code:
+            resolved.append(CitedMarker(start=marker.start, end=marker.end, citation_ids=ids))
+    return _in_utf16(content, resolved)
+
+
+def _in_utf16(content: str, found: Sequence[CitedMarker]) -> tuple[CitedMarker, ...]:
+    """`found`, with code-point offsets into `content` counted in UTF-16 code units instead.
+
+    A JavaScript string is indexed in UTF-16 units and a Python one in code points; the two
+    agree until a character outside the Basic Multilingual Plane, which is two units. Arabic is
+    inside it, an emoji is not. One pass over the text, because the markers are in order.
+    """
+    if content.isascii() or max(content) <= "￿":
+        return tuple(found)
+    converted: list[CitedMarker] = []
+    astral, counted = 0, 0
+    for marker in found:
+        offsets: list[int] = []
+        for offset in (marker.start, marker.end):
+            astral += sum(1 for character in content[counted:offset] if character > "￿")
+            counted = offset
+            offsets.append(offset + astral)
+        converted.append(
+            CitedMarker(start=offsets[0], end=offsets[1], citation_ids=marker.citation_ids)
+        )
+    return tuple(converted)
 
 
 @dataclass(frozen=True, slots=True)
