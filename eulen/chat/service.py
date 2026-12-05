@@ -868,14 +868,17 @@ async def threads_for(
     limit: int,
     before: datetime | None = None,
 ) -> list[Thread]:
-    """A page of the student's threads, newest first (§26.2, §26.3).
+    """A page of the student's threads, newest first (§26.2, §26.3), archived ones left out.
 
     **Cursor-based, never offset** (§26.3). The cursor is the previous page's oldest
     `created_at`: offset pagination over a list that grows at the head skips rows whenever
     a thread is created between two page loads, which on this surface means a student
     scrolling their own history sees gaps.
+
+    **An archived thread is not listed**: archiving is how a student hides a thread from this
+    list (`DELETE /v1/threads/{id}`). The row is retained, so it stays readable by id.
     """
-    query = select(Thread).where(Thread.user_id == user_id)
+    query = select(Thread).where(Thread.user_id == user_id, Thread.archived_at.is_(None))
     if before is not None:
         query = query.where(Thread.created_at < before)
     found = await session.execute(query.order_by(Thread.created_at.desc()).limit(limit))
