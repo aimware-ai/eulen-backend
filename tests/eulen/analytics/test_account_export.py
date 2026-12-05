@@ -60,6 +60,7 @@ from eulen.memory.models import (
     UserMemory,
 )
 from eulen.observability.redaction import REDACTED
+from eulen.retention import announcements
 from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import ACCOUNT_ROWS
 from eulen.workspace.models import (
@@ -83,6 +84,10 @@ EXPECTED_TABLES = {
     # The account itself: who it is, how it signs in, and what it is on.
     "users",
     "user_identities",
+    # §16.6: the pictures it holds, and in the manifest each stored size of them, and what
+    # operators did to them.
+    "profile_pictures",
+    "picture_moderations",
     "subscriptions",
     "entitlement_snapshots",
     "institution_seats",
@@ -130,6 +135,7 @@ EXPECTED_TABLES = {
     "ledger_lines",
     "notifications",
     "notification_preferences",
+    "announcement_dismissals",
     "daily_activity",
     "recaps",
     # What it did with other people.
@@ -468,6 +474,7 @@ async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
         "attachments",
         "library_uploads",
         "exports",
+        "profile_pictures",
     }
     assert "tables" in archive.manifest
 
@@ -556,8 +563,9 @@ def test_the_archive_names_every_table_the_schema_has() -> None:
 
 
 def test_every_contributed_table_is_the_contributing_blocks_own() -> None:
-    """D6(a): `agent`, `workspace` and `billing` hand in their own rows, so a block contributes
-    only tables its own models map — never one it would have had to reach sideways for."""
+    """D6(a): `agent`, `workspace`, `billing` and `retention` hand in their own rows, so a block
+    contributes only tables its own models map — never one it would have had to reach sideways
+    for."""
     owner = {
         mapper.class_.__tablename__: mapper.class_.__module__.split(".")[1]
         for mapper in Base.registry.mappers
@@ -849,6 +857,25 @@ async def test_a_soft_deleted_account_is_exported_and_flagged(session: AsyncSess
     assert rows(entries(archive.as_zip())["users.jsonl"])[0]["deleted_at"] is not None
 
 
+async def test_the_account_row_carries_the_students_preferences(session: AsyncSession) -> None:
+    """The `users` row is built from the mapper's columns, so a stored preference is in the
+    archive as the student set it — `sounds_enabled` (D4) and `reduce_motion` (D10) among
+    them, beside `web_search_enabled` — with no per-table field list to fall behind."""
+    user_id = await seed(session)
+    user = await session.get(User, user_id)
+    assert user is not None
+    user.sounds_enabled = False
+    user.reduce_motion = True
+    await session.flush()
+
+    archive = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
+
+    account = rows(entries(archive.as_zip())["users.jsonl"])[0]
+    assert account["sounds_enabled"] is False
+    assert account["reduce_motion"] is True
+    assert account["web_search_enabled"] is False
+
+
 # --------------------------------------------------------------- artifact retention ---
 
 
@@ -1036,3 +1063,35 @@ async def test_workspace_records_are_included_and_a_connections_tokens_are_redac
     (card,) = rows(files["cards.jsonl"])
     assert card["prompt"] == "What is mitosis?"
     assert "library_uploads" in json.loads(files["manifest.json"])["object_storage_keys"]
+
+
+async def test_the_announcements_the_subject_closed_are_exported_and_nobody_elses(
+    session: AsyncSession,
+) -> None:
+    """D28: an account's dismissals are its record; another account's are not, and the notices
+    themselves are platform content the archive names as out of scope."""
+    subject = await seed(session)
+    other = User(email="other@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    notice = await announcements.publish(
+        session,
+        title=announcements.Wording(
+            en="Sources now open in place", ar="المصادر تفتح الآن في مكانها"
+        ),
+        body=None,
+        operator="ops",
+        evidence="release note",
+    )
+    await announcements.dismiss(session, subject, notice.id)
+    await announcements.dismiss(session, other.id, notice.id)
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject, ACCOUNT_ROWS)).as_zip())
+
+    exported = rows(files["announcement_dismissals.jsonl"])
+    assert [(row["user_id"], row["announcement_id"]) for row in exported] == [
+        (str(subject), str(notice.id))
+    ]
+    assert "announcements.jsonl" not in files
+    assert "announcements" in account_export.OUT_OF_SCOPE

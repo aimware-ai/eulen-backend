@@ -41,6 +41,7 @@ from eulen import worker as worker_module
 from eulen.accounts.credits import admitted_work_ceiling
 from eulen.accounts.jobs import sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
+from eulen.agent.pictures import ingest_provider_picture
 from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
@@ -53,6 +54,7 @@ from eulen.analytics.jobs import (
 )
 from eulen.billing.jobs import (
     process_stripe_event,
+    sweep_departed_plans,
     sweep_institutional_seats,
     sweep_stripe_events,
 )
@@ -240,12 +242,15 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     (§24.3). The reference-connection sweep is the newest: the deletion hook
     (`connections.departure`) removes a deleted account's reference-manager connections when
     the deletion runs, and this finds the ones it never saw — the row first, so the credential
-    stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`).
+    stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`). The departure
+    sweep does the same for a deleted account's own plan: the deletion asks Stripe to end it, and
+    this asks again until Stripe has confirmed it will (`eulen/billing/departures.py`).
     """
     assert set(QUEUE_FUNCTIONS[JobQueue.SCHEDULED]) == {
         refresh_disposable_domains,
         sweep_stripe_events,
         sweep_institutional_seats,
+        sweep_departed_plans,
         refresh_retractions,
         run_scheduled_task,
         generate_weekly_recaps,
@@ -284,6 +289,8 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
         generate_title,
         embed_memory,
         record_activity,
+        # §16.6: an identity provider's picture, fetched after the request that noticed it.
+        ingest_provider_picture,
     }
 
 
@@ -1105,6 +1112,7 @@ def test_every_dispatch_in_the_application_names_its_queue() -> None:
 
 DISPATCHING_MODULES: frozenset[str] = frozenset(
     {
+        "eulen/agent/pictures.py",
         "eulen/agent/runs.py",
         "eulen/analytics/router.py",
         "eulen/billing/router.py",

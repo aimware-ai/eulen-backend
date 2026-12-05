@@ -112,8 +112,7 @@ class CountedText:
         so every count in one category renders the same authored form. In Arabic, every
         number substituted is written in Arabic-Indic digits (`_arabic_number`).
         """
-        forms = self.ar if language is Language.AR else self.en
-        form = forms[Locale(language).plural_form(count)]
+        form = self.select(language, count)
         if language is Language.AR:
             values = {
                 name: _arabic_number(value)
@@ -122,6 +121,13 @@ class CountedText:
                 for name, value in values.items()
             }
         return form.format(**values)
+
+    def select(self, language: Language, count: int) -> str:
+        """The authored form `language`'s rules select for `count`, unformatted — for a caller
+        that inserts its values itself, as the email layout does (`eulen.accounts.email_layout`).
+        """
+        forms = self.ar if language is Language.AR else self.en
+        return forms[Locale(language).plural_form(count)]
 
 
 _ARABIC_INDIC_DIGITS: Final = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
@@ -146,21 +152,42 @@ def _arabic_number(value: int) -> str:
     return in_arabic_digits(format_decimal(value, locale="ar", numbering_system="arab"))
 
 
+def count_text(value: int, language: Language) -> str:
+    """A count as `language` writes it: Arabic-Indic digits and the Arabic grouping separator in
+    Arabic, and English's own grouping in English."""
+    if language is Language.AR:
+        return _arabic_number(value)
+    return format_decimal(value, locale="en")
+
+
+LEFT_TO_RIGHT_MARK: Final = "\u200e"
+
+
 def price_text(amount: Decimal, currency: str, language: Language) -> str:
     """A price as the consent wording and the seat notice show it, in `language`.
 
-    English is `$10.00` — dollars by symbol, any other currency by code, since a symbol for a
-    currency Eulen does not sell in would be a guess. Arabic is CLDR's own currency form for
-    `ar` (the right-to-left mark, the Arabic decimal separator, the symbol after the number)
-    in Arabic-Indic digits.
+    English is CLDR's own form for `en`, grouping included — `$1,234.50` — for dollars, and for
+    any other currency the same grouped number followed by its code, since a symbol for a
+    currency Eulen does not sell in would be a guess.
+
+    Arabic is CLDR's own currency form for `ar` (the right-to-left mark, the Arabic grouping and
+    decimal separators, the symbol after the number) in Arabic-Indic digits, **followed by a
+    left-to-right mark**. The form ends in the Latin `US$`, and every Arabic sentence that
+    names a price goes on after it in Arabic; the `$` — a neutral between the Latin `S` and the
+    Arabic word after it — would otherwise take the sentence's direction and be drawn before
+    the letters, as `$US` (seen in a browser, 2026-12-03). The mark keeps the symbol with its
+    letters and leaves the number first, where CLDR puts it.
     """
     if language is Language.AR:
-        return in_arabic_digits(
-            format_currency(amount, currency, locale="ar", numbering_system="arab")
+        return (
+            in_arabic_digits(
+                format_currency(amount, currency, locale="ar", numbering_system="arab")
+            )
+            + LEFT_TO_RIGHT_MARK
         )
     if currency == "USD":
-        return f"${amount}"
-    return f"{amount} {currency}"
+        return format_currency(amount, currency, locale="en")
+    return format_currency(amount, currency, format="#,##0.00 ¤¤", locale="en")
 
 
 def language_from_accept(header: str | None) -> Language:
@@ -707,6 +734,49 @@ Says what happened and the one remedy the student controls, and nothing about pl
 allowance is the same on every tier, so there is nothing to buy. The number is in `details`
 for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
 
+PICTURE_REJECTED: Final = LocalisedText(
+    en="I can't use that file as a picture. Choose a photo or a screenshot instead.",
+    ar="لا أستطيع استخدام هذا الملف صورةً. اختر صورة فوتوغرافية أو لقطة شاشة بدلًا منه.",
+)
+"""A profile picture upload that is not an image Eulen takes (§16.6): not a JPEG, PNG or WebP, or
+one whose bytes do not decode. Names what works in words a student uses rather than format names,
+which would put Latin script in the Arabic sentence; the formats themselves are published by
+`GET /v1/capabilities/pictures` and shown by the client beside the control. It does not say which
+check failed, for `ATTACHMENT_REJECTED`'s reason."""
+
+PICTURE_TOO_LARGE: Final = LocalisedText(
+    en="That picture is larger than I can take. Choose a smaller one.",
+    ar="هذه الصورة أكبر مما أستطيع استقباله. اختر صورة أصغر.",
+)
+"""A profile picture over the byte limit or the pixel limit (§16.6). One sentence for both: the
+remedy is the same smaller picture. The byte limit is in `details` and published by
+`GET /v1/capabilities/pictures`, for `ATTACHMENT_TOO_LARGE`'s reason."""
+
+PICTURE_TOO_SMALL: Final = LocalisedText(
+    en="That picture is too small to show clearly. Choose a larger one.",
+    ar="هذه الصورة أصغر من أن تظهر بوضوح. اختر صورة أكبر.",
+)
+"""A profile picture shorter than the smallest side Eulen takes (§16.6); the side is in
+`details`."""
+
+PICTURE_SUSPENDED: Final = LocalisedText(
+    en=(
+        "Changing your picture is turned off for this account. "
+        "Reach out to support if that's not what you expected."
+    ),
+    ar="تغيير الصورة متوقف لهذا الحساب. تواصل مع الدعم إن لم يكن هذا ما توقعته.",
+)
+"""An operator has suspended this account's pictures (§16.6). Says plainly what is off and where
+to turn, as `ACCOUNT_RESTRICTED` does, without naming the report or the evidence behind it: those
+are the operator's, and the account's export carries the record."""
+
+PICTURES_UNAVAILABLE: Final = LocalisedText(
+    en="I can't save pictures right now. Try again in a little while.",
+    ar="لا أستطيع حفظ الصور الآن. حاول مرة أخرى بعد قليل.",
+)
+"""Picture storage is not reachable or not set up (§16.6). Nothing was changed, and trying again
+is the honest remedy."""
+
 MEMORY_FULL: Final = LocalisedText(
     en=(
         "I'm holding as much as I can about you. Delete something you no longer need and "
@@ -766,7 +836,7 @@ student already covered by a seat that is still paid for is subscribed, and the 
 hold is left unredeemed for someone it would cover.
 """
 
-SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-11-21"
+SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-12-03"
 """The version of `SEAT_FALLBACK_CONSENT` a student agrees to, stored on their consent row.
 
 **The approved template is never edited; a change to what a student reads moves this version
@@ -778,6 +848,10 @@ The versions, and what each showed:
 - `2026-10-22` — the template below, with `{price}` written `$10.00` in both languages.
 - `2026-11-21` — the same template; the Arabic `{price}` is `price_text`'s Arabic form, in
   Arabic-Indic digits (founder decision, 2026-11-21). The English is unchanged.
+- `2026-12-03` — the same template and the same words; only how `{price}` is written moved
+  (lead decision under the founder's delegation, 2026-12-03). English groups thousands
+  (`$1,234.50`; `$10.00` is unchanged), and Arabic follows the price with a left-to-right mark,
+  so its `US$` is no longer drawn as `$US` before the Arabic word after it.
 
 A consent row of either version names the same tier and price (`billing.seats.covers`), so
 a version change alone asks nobody to agree again.

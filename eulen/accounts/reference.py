@@ -36,7 +36,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.models import Major, ReferenceEntityMixin, University
+from eulen.accounts.models import Language, Major, ReferenceEntityMixin, University
 
 logger = logging.getLogger(__name__)
 
@@ -200,3 +200,13 @@ def display_name(entity: ReferenceEntityMixin, arabic: bool) -> str:
     if arabic and entity.canonical_name_ar:
         return entity.canonical_name_ar
     return entity.canonical_name_en
+
+
+def display_language(entity: ReferenceEntityMixin, arabic: bool) -> Language:
+    """The language `display_name` returns for the same arguments.
+
+    Arabic only where the reader's language is Arabic and the row has an Arabic name; the
+    English name otherwise, including as the fallback for an Arabic reader. What a response's
+    `Content-Language` names, so it says what the body holds rather than what was asked for.
+    """
+    return Language.AR if arabic and entity.canonical_name_ar else Language.EN

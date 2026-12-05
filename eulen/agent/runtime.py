@@ -16,6 +16,7 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
+from eulen.agent.presence import PresenceService
 from eulen.agent.research_tools import EmbedFn
 from eulen.chat.streaming import (
     GenerationStream,
@@ -24,6 +25,7 @@ from eulen.chat.streaming import (
     ThreadActivity,
 )
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient
 from eulen.inference.runtime import InferenceRuntime
@@ -90,6 +92,14 @@ class AgentRuntime:
     lexically, as a turn does (§11.6). Held by the worker, which executes runs; the API process
     only reserves and dispatches them."""
 
+    presence: PresenceService | None = None
+    """§16.6's presence: who is online, away, busy or offline, and the streams that tell the people
+    who may see it. Absent in a worker, which neither holds a session nor follows a stream."""
+
+    storage: ObjectStorage | None = None
+    """Object storage, for serving profile pictures to the people who may see them (§16.6). Absent
+    where the application was assembled without it, and the picture route then says so."""
+
 
 def runtime_of(request: Request) -> AgentRuntime:
     """The runtime this application was built with."""
@@ -117,6 +127,8 @@ def build_agent_runtime(
     hub: StreamHub | None = None,
     max_tries: int = 5,
     embed: EmbedFn | None = None,
+    presence: PresenceService | None = None,
+    storage: ObjectStorage | None = None,
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
     Phases 4/5/7/8 already built — nothing here duplicates a provider client, an
@@ -139,6 +151,8 @@ def build_agent_runtime(
         hub=hub,
         max_tries=max_tries,
         embed=embed,
+        presence=presence,
+        storage=storage,
     )
 
 

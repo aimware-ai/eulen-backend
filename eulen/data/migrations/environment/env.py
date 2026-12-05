@@ -40,7 +40,14 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import Major, University, User, UserIdentity
+from eulen.accounts.models import (
+    Major,
+    PictureModeration,
+    ProfilePicture,
+    University,
+    User,
+    UserIdentity,
+)
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.agent.models import (
     CouncilSession,
@@ -81,6 +88,7 @@ from eulen.knowledge.models import (
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
+from eulen.retention.models import Announcement, AnnouncementDismissal
 from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
 from eulen.services.models import (
@@ -106,6 +114,8 @@ from eulen.workspace.models import (
 
 MAPPED_MODELS = (
     AccountExport,
+    Announcement,
+    AnnouncementDismissal,
     Attachment,
     BalanceMovement,
     CallExposure,
@@ -154,6 +164,8 @@ MAPPED_MODELS = (
     OverageBalance,
     OveragePurchase,
     PendingMemoryEvent,
+    ProfilePicture,
+    PictureModeration,
     Recap,
     ReferenceImportRecord,
     ReferenceManagerConnection,

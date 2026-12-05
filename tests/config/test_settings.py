@@ -477,6 +477,55 @@ def test_anything_but_an_origin_is_refused_as_the_client_origin(
         load_settings(Environment.LOCAL)
 
 
+def test_an_origin_pattern_that_does_not_compile_stops_the_boot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CORS_ALLOWED_ORIGIN_REGEX", r"^https://web-[1-9.up\.railway\.app$")
+
+    with pytest.raises(ValidationError, match="CORS_ALLOWED_ORIGIN_REGEX is not a valid"):
+        load_settings(Environment.LOCAL)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        ".*",
+        "https?://.*",
+        r"https://[^/]+",
+        r"https://.*example\.(com|net)",
+        r"https://[a-z.]+\.(com|net)",
+        r"null|https://eulen\.ai",
+    ],
+)
+def test_an_origin_pattern_that_admits_an_unrelated_origin_stops_the_boot(
+    monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    """The permissive shapes a mistaken pattern takes, refused outright."""
+    monkeypatch.setenv("CORS_ALLOWED_ORIGIN_REGEX", pattern)
+
+    with pytest.raises(ValidationError, match="CORS_ALLOWED_ORIGIN_REGEX admits"):
+        load_settings(Environment.LOCAL)
+
+
+def test_a_blank_origin_pattern_is_refused_rather_than_read_as_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production leaves the variable unset; an empty value there is a mistake, not a choice."""
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGIN_REGEX", "")
+
+    with pytest.raises(BlankConfigurationValueError, match="CORS_ALLOWED_ORIGIN_REGEX"):
+        load_settings(Environment.PRODUCTION)
+
+
+def test_production_without_the_variable_has_no_origin_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_all_required(monkeypatch)
+
+    assert load_settings(Environment.PRODUCTION).cors_allowed_origin_regex is None
+
+
 def test_production_sends_account_email_links_and_requests_over_tls_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -493,6 +542,94 @@ def test_production_sends_account_email_links_and_requests_over_tls_only(
     monkeypatch.delenv("EMAIL_API_URL")
     settings = load_settings(Environment.PRODUCTION)
     assert settings.email_api_url == "https://api.resend.com/emails"
+
+
+UNSUBSCRIBE_KEY = "A" * 43 + "="
+"""Standard base64 of 32 bytes: the least an unsubscribe key may be."""
+
+
+def test_production_that_sends_email_refuses_to_boot_without_unsubscribe_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.117: a process that can send notification email can sign their one-click unsubscribe
+    link, and the API that honours it knows its own origin — or it does not start."""
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("EMAIL_API_KEY", "re_live")
+    monkeypatch.setenv("EMAIL_FROM_ADDRESS", "Eulen <no-reply@eulen.app>")
+    with pytest.raises(ValidationError, match="NOTIFICATION_UNSUBSCRIBE_SECRETS, API_ORIGIN"):
+        load_settings(Environment.PRODUCTION)
+
+    monkeypatch.setenv("NOTIFICATION_UNSUBSCRIBE_SECRETS", UNSUBSCRIBE_KEY)
+    with pytest.raises(ValidationError, match="API_ORIGIN is required beside EMAIL_API_KEY"):
+        load_settings(Environment.PRODUCTION)
+
+    monkeypatch.setenv("API_ORIGIN", "http://api.eulen.app")
+    with pytest.raises(ValidationError, match="API_ORIGIN must use https"):
+        load_settings(Environment.PRODUCTION)
+
+    monkeypatch.setenv("API_ORIGIN", "https://api.eulen.app")
+    settings = load_settings(Environment.PRODUCTION)
+    assert settings.api_origin == "https://api.eulen.app"
+
+
+def test_production_without_email_needs_no_unsubscribe_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_all_required(monkeypatch)
+
+    settings = load_settings(Environment.PRODUCTION)
+
+    assert settings.notification_unsubscribe_secrets is None and settings.api_origin is None
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "A" * 40,  # base64 of 30 bytes: too short to be the key
+        "not base64!",
+        f"{UNSUBSCRIBE_KEY}|short",
+        f"{UNSUBSCRIBE_KEY}|",
+    ],
+)
+def test_an_unsubscribe_key_that_is_not_one_stops_the_boot_without_repeating_it(
+    monkeypatch: pytest.MonkeyPatch, configured: str
+) -> None:
+    monkeypatch.setenv("NOTIFICATION_UNSUBSCRIBE_SECRETS", configured)
+
+    with pytest.raises(ValidationError, match="NOTIFICATION_UNSUBSCRIBE_SECRETS must be") as error:
+        load_settings(Environment.LOCAL)
+
+    assert configured not in str(error.value).split("[type=")[0].split("must be")[1]
+
+
+def test_two_unsubscribe_keys_are_accepted_while_one_replaces_the_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NOTIFICATION_UNSUBSCRIBE_SECRETS", f"{UNSUBSCRIBE_KEY}|{'B' * 43}=")
+
+    assert load_settings(Environment.LOCAL).notification_unsubscribe_secrets is not None
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://api.eulen.app/",
+        "https://api.eulen.app/v1",
+        "api.eulen.app",
+        "https://api.eulen.app\r\nX-Injected: 1",
+        "https://api.eulen.app\n",
+        " https://api.eulen.app",
+        "https://api.eulen.app ",
+        "https://api.eulen.app\t",
+    ],
+)
+def test_an_api_origin_that_is_not_an_origin_stops_the_boot(
+    monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    monkeypatch.setenv("API_ORIGIN", origin)
+
+    with pytest.raises(ValidationError, match="API_ORIGIN must be an origin"):
+        load_settings(Environment.LOCAL)
 
 
 # ---------------------------------------------------------- blank is not unset ---

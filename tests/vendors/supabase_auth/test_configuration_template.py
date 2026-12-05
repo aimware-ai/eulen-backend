@@ -244,6 +244,38 @@ def test_no_secret_in_the_template_carries_a_usable_value() -> None:
             assert value == "" or "<" in value, f"{name} must be a placeholder, not a value"
 
 
+VERIFY_BURST: Final = 30
+"""GoTrue's burst for `/verify`, fixed in code (`internal/api/apilimiter/apilimiter.go`, `New`)."""
+
+
+def test_a_one_time_code_cannot_be_guessed_from_one_client() -> None:
+    """BLK-1: `POST /verify` accepts a code with only the address beside it, so a client may make at
+    most `30 + VERIFY/300 × EXP` guesses in a code's life, and that over `10^LENGTH` is at most one
+    in a thousand — counted per address from the header Railway's edge overwrites, the only one a
+    client cannot forge."""
+    documented = template()
+    length = int(documented["GOTRUE_MAILER_OTP_LENGTH"])
+    expiry = int(documented["GOTRUE_MAILER_OTP_EXP"])
+    verify = int(documented["GOTRUE_RATE_LIMIT_VERIFY"])
+
+    assert documented["GOTRUE_RATE_LIMIT_HEADER"] == "X-Real-IP"
+    assert 6 <= length <= 10, "GoTrue turns any other length into 6 (`configuration.go:1206`)"
+    guesses = VERIFY_BURST + verify / 300 * expiry
+    assert guesses / 10**length <= 0.001
+    assert (length, expiry, verify) == (10, 3600, 60), "the values measured through the edge"
+
+
+def test_forty_rapid_guesses_meet_a_refusal_before_the_fortieth() -> None:
+    """Forty guesses inside forty seconds — one a second, slower than the edge measurement's nine
+    seconds for all forty — find the burst spent and fewer than ten tokens refilled, so the 39th
+    is refused at the latest."""
+    verify = int(template()["GOTRUE_RATE_LIMIT_VERIFY"])
+
+    allowed = VERIFY_BURST + verify / 300 * 40
+
+    assert allowed < 39
+
+
 def test_the_template_hands_every_account_email_to_the_backend() -> None:
     """D20 (§32.115): the hook on, at the backend's own path over `https`, with a secret the
     deployment supplies — and no transport of GoTrue's own beside it."""

@@ -15,8 +15,10 @@ equipped to make it. Phase 3 created identity, the email gate, the optional prof
 `reasoning_default` alongside §9.5's tier gate and its refusal. Phase 8 adds
 `web_search_enabled` alongside §10.9's toggleable web-search rung and the separate quota
 that meters it. Phase 10 adds `council_reasoning_default` alongside §13.4's own dial and
-`timezone` alongside §14.2's scheduler. Adding each later is an ordinary additive migration
-under expand-migrate-contract (§30.4).
+`timezone` alongside §14.2's scheduler. `sounds_enabled` follows the founders' decision D4
+that interface sound is on by default and stored per account, and `reduce_motion` follows
+D10 that the client's own "Reduce motion" setting is off by default and stored per account.
+Adding each later is an ordinary additive migration under expand-migrate-contract (§30.4).
 
 **Enumerated columns are native Postgres enums with explicit names.** Standard
 PostgreSQL, so §32.67 is unaffected, and a named type is one Alembic can create and drop
@@ -78,6 +80,45 @@ A default is unavoidable — some string has to be emitted before anyone has exp
 preference — and English being it reflects the authoring order §6 of `EULEN_VOICE.md`
 already records, not a judgement that Arabic is secondary.
 """
+
+
+class PresenceMode(StrEnum):
+    """How a student's presence is shown to the people they share a study group with (§16.6)."""
+
+    AUTOMATIC = "automatic"
+    """Online while a session of theirs is active, away while every one is idle, offline when
+    none is connected."""
+
+    BUSY = "busy"
+    """Busy while any session of theirs is connected, offline when none is: busy says "here, but
+    not to be interrupted", which is untrue of someone who is not here."""
+
+    INVISIBLE = "invisible"
+    """Offline to everyone, whatever their sessions say."""
+
+
+class PictureSource(StrEnum):
+    """Where a profile picture came from (§16.6). An account holds at most one of each."""
+
+    UPLOAD = "upload"
+    """A picture the student uploaded. Shown in preference to the provider's."""
+
+    PROVIDER = "provider"
+    """The picture their identity provider supplied at sign-in, fetched and re-encoded here."""
+
+
+class PictureModerationAction(StrEnum):
+    """What an operator did to an account's picture (§16.6's moderation)."""
+
+    REMOVED = "removed"
+    """Every picture the account held was removed; it shows initials."""
+
+    SUSPENDED = "suspended"
+    """The account may no longer set a picture: uploads are refused, the provider's is not
+    fetched."""
+
+    RESTORED = "restored"
+    """A suspension was lifted."""
 
 
 class ReferenceEntityMixin:
@@ -300,6 +341,76 @@ class User(Base):
     instead of quietly being worse.
     """
 
+    sounds_enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("true"), nullable=False
+    )
+    """Whether the client plays its interface sounds for this account (founder decision D4).
+
+    **A presentation preference the server stores and never acts on.** The backend emits no
+    sound and reads this nowhere but the account body; the client applies it. It is kept here
+    rather than on the device so the choice follows the student to every browser they sign in
+    from.
+
+    **On by default, the founders' decision**, so an existing row reads `true` the moment the
+    column exists. Not null, for the reason `web_search_enabled` is not: a client either plays
+    its sounds or does not, and there is no third state for a null to mean. No tier gate: it
+    changes nothing about what a plan includes.
+    """
+
+    reduce_motion: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """Whether the student asked Eulen itself to reduce motion (founder decision D10).
+
+    **A presentation preference the server stores and never acts on**, exactly as
+    `sounds_enabled` is: the client switches its animations to their reduced forms when this is
+    on *or* the device asks for reduced motion. It can only add reduction, so `false` means
+    "follow the device", never "force full motion". Kept on the account so the choice follows
+    the student to every browser they sign in from.
+
+    **Off by default, the founders' decision**, so an existing row reads `false` the moment the
+    column exists. Not null: the setting is either on or following the device, and there is no
+    third state for a null to mean. No tier gate: it changes nothing about what a plan includes.
+    """
+
+    presence_mode: Mapped[PresenceMode] = mapped_column(
+        native_enum(PresenceMode, "presence_mode"),
+        server_default=text(f"'{PresenceMode.AUTOMATIC.value}'"),
+        nullable=False,
+    )
+    """How the student's presence is shown to the people they share a study group with (§16.6).
+
+    `automatic` shows what their open sessions say (online, or away when idle); `busy` shows
+    busy while they are connected; `invisible` shows them offline to everyone, whatever they are
+    doing. **The system of record**: Redis holds a mirror of it for the presence computation,
+    and a missing mirror reads as `invisible` until it is rewritten, never as `automatic`
+    (`agent.presence`). Not null: a presence is always shown one of these three ways.
+    """
+
+    provider_picture_digest: Mapped[str | None] = mapped_column(default=None)
+    """The SHA-256 of the identity provider's picture address this account last began ingesting
+    (§16.6), or null where the provider never offered one.
+
+    A digest rather than the address: the address is the provider's, may carry a signature, and
+    nothing here needs to read it back — only to notice that a later sign-in offers a different
+    one (`accounts.dependencies._reconcile`), which is when the picture is fetched again."""
+
+    provider_picture_removed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student removed the picture their identity provider supplied, or null.
+
+    Set by removing the picture while the provider's is the one shown. From then on no picture
+    is taken from the provider for this account, whatever a later sign-in offers: a student who
+    removed it chose initials, and the next sign-in is not a reason to undo that. Uploading a
+    picture of their own is unaffected."""
+
+    picture_suspended_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an operator suspended this account's ability to set a picture, or null (§16.6).
+
+    While set, an upload is refused with `picture_suspended` and the identity provider's picture
+    is neither fetched nor stored; lifting it changes nothing else, so a student who had no
+    picture still has none until they choose one. Who suspended it, when and on what evidence is
+    in `picture_moderations`. Cleared when the account is deleted."""
+
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
     """§4.6's account soft delete.
 
@@ -351,3 +462,59 @@ class UserIdentity(Base, UserScopedMixin):
     re-attached is the same row's second linking, and §4.2 names this column because
     that is a question about the account rather than about the record.
     """
+
+
+class ProfilePicture(Base, UserScopedMixin):
+    """One profile picture an account holds, re-encoded into its fixed sizes (§16.6).
+
+    **At most one per source** (`uq_profile_pictures_user_id_source`): a student's upload and
+    the picture their identity provider supplied. The upload is shown where there is one, the
+    provider's otherwise, initials where there is neither (`accounts.pictures.shown`).
+
+    **A replaced picture is a new row with a new id**, never an update: the id names the bytes,
+    so a client may cache what it fetched under an id for as long as it likes, and a viewer
+    holding an old id is told it is gone rather than shown the new picture under the old name.
+    The objects live under `pic/`, one per size (`accounts.pictures.object_key`), and go when the
+    row does — on replacement, on removal and when the account is deleted.
+    """
+
+    __tablename__ = "profile_pictures"
+    __table_args__ = (
+        UniqueConstraint("user_id", "source"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_profile_pictures_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    source: Mapped[PictureSource] = mapped_column(
+        native_enum(PictureSource, "picture_source"), nullable=False
+    )
+
+
+class PictureModeration(Base, UserScopedMixin):
+    """One operator's act on an account's picture (§16.6): a removal, a suspension, a restoration.
+
+    Written by the administrative surface only (`agent.admin`), with the operator who acted and
+    the evidence they relied on, as every operator change is. One record per change, never
+    updated; an act that changes nothing (a removal with no picture, a second suspension) records
+    nothing. In the account's export, and deleted with the account.
+    """
+
+    __tablename__ = "picture_moderations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_picture_moderations_user_id_users"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    action: Mapped[PictureModerationAction] = mapped_column(
+        native_enum(PictureModerationAction, "picture_moderation_action"), nullable=False
+    )
+
+    operator: Mapped[str] = mapped_column(Text(), nullable=False)
+    """Who acted, as the operator's tooling names them."""
+
+    evidence: Mapped[str] = mapped_column(Text(), nullable=False)
+    """What the operator relied on: the report, ticket or decision the act answers."""

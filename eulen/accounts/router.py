@@ -27,14 +27,17 @@ from zoneinfo import available_timezones
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from eulen.accounts import errors
+from eulen.accounts import content_language, errors, pictures
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
-from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit, runtime_of
 from eulen.accounts.entitlements import permits_reasoning
-from eulen.accounts.models import Language, Role, User
+from eulen.accounts.models import Language, PictureSource, ProfilePicture, Role, User
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.schemas import (
     MeResponse,
+    MyPictureResponse,
+    OwnPictureResponse,
+    PictureCapabilities,
     PreferencesPatch,
     ProfilePatch,
     ProfileResponse,
@@ -84,24 +87,39 @@ def _require_level(levels: ReasoningLevels, field: str, level: str) -> None:
         )
 
 
-async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResponse:
-    """Render one account in its own language.
+def _own(picture: ProfilePicture | None) -> OwnPictureResponse | None:
+    if picture is None:
+        return None
+    return OwnPictureResponse(id=picture.id, source=picture.source)
+
+
+async def _me(
+    database: Database, user: User, levels: ReasoningLevels
+) -> tuple[MeResponse, frozenset[Language]]:
+    """Render one account in its own language, and say which languages that took.
 
     The reference names are read here rather than carried on the user object, because
     what a student sees for their university depends on the language they chose — the
-    row is one thing, its presentation is two (§22.1).
+    row is one thing, its presentation is two (§22.1). They are the only text in the body
+    resolved into a language, so the languages returned are theirs (`Content-Language`,
+    `content_language`): none when the account names neither.
     """
     async with database.session() as session:
         university, major = await load_reference_names(
             session, user, arabic=user.preferred_language is Language.AR
         )
+        picture = (await pictures.shown(session, [user.id])).get(user.id)
 
+    languages = frozenset(name.language for name in (university, major) if name is not None)
     return MeResponse(
         id=user.id,
         email=user.email,
         email_verified=user.email_verified_at is not None,
         role=user.role if isinstance(user.role, Role) else None,
         display_name=user.display_name,
+        picture=_own(picture),
+        picture_suspended=user.picture_suspended_at is not None,
+        presence_mode=user.presence_mode,
         residence=user.residence,
         university=(
             ReferenceEntityResponse(id=university[0], name=university[1])
@@ -111,11 +129,13 @@ async def _me(database: Database, user: User, levels: ReasoningLevels) -> MeResp
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
+        sounds_enabled=user.sounds_enabled,
+        reduce_motion=user.reduce_motion,
         reasoning_default=levels.resolve(user.reasoning_default),
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
         created_at=user.created_at,
-    )
+    ), languages
 
 
 def _edit_from(patch: ProfilePatch) -> ProfileEdit:
@@ -137,7 +157,7 @@ def _edit_from(patch: ProfilePatch) -> ProfileEdit:
 
 
 @router.get("/me", summary="The signed-in account")
-async def read_me(request: Request, principal: PrincipalDep) -> MeResponse:
+async def read_me(request: Request, response: Response, principal: PrincipalDep) -> MeResponse:
     """Return the student's own account.
 
     Which fields are null *is* §5.4's onboarding surface: the client's contextual nudge
@@ -145,12 +165,14 @@ async def read_me(request: Request, principal: PrincipalDep) -> MeResponse:
     no such concept (§32.24).
     """
     runtime = runtime_of(request)
-    return await _me(runtime.database, principal.user, reasoning_levels(runtime.settings))
+    me, languages = await _me(runtime.database, principal.user, reasoning_levels(runtime.settings))
+    content_language.mark(response.headers, languages)
+    return me
 
 
 @router.patch("/me/profile", summary="Update the optional profile")
 async def update_profile(
-    request: Request, principal: PrincipalDep, patch: ProfilePatch
+    request: Request, response: Response, principal: PrincipalDep, patch: ProfilePatch
 ) -> ProfileResponse:
     """§5.4's one profile edit — every field independently optional.
 
@@ -174,15 +196,18 @@ async def update_profile(
     if signal is not None:
         signals = (SignalResponse(name=CONTEXT_CHANGED_SIGNAL, message=signal),)
     levels = reasoning_levels(runtime_of(request).settings)
-    return ProfileResponse(me=await _me(database, merged, levels), signals=signals)
+    me, languages = await _me(database, merged, levels)
+    content_language.mark(response.headers, languages | update.context_signal_languages)
+    return ProfileResponse(me=me, signals=signals)
 
 
 @router.patch("/me/preferences", summary="Update preferences")
 async def update_preferences(
-    request: Request, principal: PrincipalDep, patch: PreferencesPatch
+    request: Request, response: Response, principal: PrincipalDep, patch: PreferencesPatch
 ) -> MeResponse:
     """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, Council's own
-    dial (§13.4), and §10.9's web-search toggle.
+    dial (§13.4), §10.9's web-search toggle, whether the client plays interface sounds (D4), and
+    whether the client reduces motion beyond what the device asks for (D10).
 
     **The reasoning gate is enforced here, not rendered here.** On Idle, the most intensive
     level is visible but locked (§9.5): `GET /v1/capabilities` publishes the permitted levels so
@@ -206,6 +231,10 @@ async def update_preferences(
     Refusing the toggle for an Idle student would deny a capability their plan includes, and
     refusing it because their quota is spent would make a preference expire — a setting that
     silently reverts is the same lie as one that is silently downgraded.
+
+    **`sounds_enabled` and `reduce_motion` are checked against nothing either.** Each is a
+    presentation preference the client applies; neither changes anything a plan includes, so no
+    plan has a reason to refuse it.
     """
     levels = reasoning_levels(runtime_of(request).settings)
     capabilities = principal.entitlements.capabilities
@@ -233,12 +262,16 @@ async def update_preferences(
             language=patch.preferred_language,
             reasoning_default=patch.reasoning_default,
             web_search_enabled=patch.web_search_enabled,
+            sounds_enabled=patch.sounds_enabled,
+            reduce_motion=patch.reduce_motion,
             timezone_name=patch.timezone,
             council_reasoning_default=patch.council_reasoning_default,
         )
         session.expunge(merged)
 
-    return await _me(database, merged, levels)
+    me, languages = await _me(database, merged, levels)
+    content_language.mark(response.headers, languages)
+    return me
 
 
 @router.delete(
@@ -264,3 +297,106 @@ async def delete_me(request: Request, principal: PrincipalDep) -> Response:
     await aftermath()
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------- the picture ---
+
+
+async def _body_within(request: Request, limit: int) -> bytes:
+    """The request body, refused with `picture_too_large` as soon as it passes `limit` bytes.
+
+    Counted as it arrives rather than trusted from `Content-Length`, which a client may omit or
+    misstate; a declared length over the limit is refused before a byte is read. The transport's
+    own bound (`security.body_limit`) sits above this one and is never what answers."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > limit:
+        raise errors.picture_too_large(limit)
+    received = bytearray()
+    async for chunk in request.stream():
+        received.extend(chunk)
+        if len(received) > limit:
+            raise errors.picture_too_large(limit)
+    return bytes(received)
+
+
+@router.get("/capabilities/pictures", summary="What a profile picture may be")
+async def picture_capabilities(request: Request, principal: PrincipalDep) -> PictureCapabilities:
+    """§16.6: the accepted types, the byte limit and the smallest side a picture upload may have,
+    and the sizes pictures are served at — so a client refuses a file before sending it rather
+    than after."""
+    del principal  # Authenticated like every `/v1` read; the answer is the same for everyone.
+    return PictureCapabilities(
+        accepted_types=pictures.ACCEPTED_MEDIA_TYPES,
+        max_bytes=runtime_of(request).settings.picture_max_bytes,
+        min_side=pictures.MIN_PICTURE_SIDE,
+        sizes=pictures.PICTURE_SIZES,
+    )
+
+
+@router.put("/me/picture", summary="Upload a profile picture")
+async def upload_picture(request: Request, principal: PrincipalDep) -> MyPictureResponse:
+    """§16.6: make the request body — a JPEG, PNG or WebP image, sent as it is — the account's
+    picture, replacing any picture it uploaded before.
+
+    The body is decoded and re-encoded into fixed sizes here, and only that is stored, so nothing
+    of the original — its metadata, or anything else it carried — is kept or ever served
+    (`accounts.pictures`). The type is decided by the bytes, not by `Content-Type` or a file name.
+    The answer is the picture the account now shows, which is this one. Idempotent in effect: the
+    same picture sent again leaves the same picture shown, under a new id.
+    """
+    runtime = runtime_of(request)
+    # Refused before the body is read or decoded; `store` refuses again under the account's lock,
+    # for a suspension that lands while this upload is being decoded.
+    if principal.user.picture_suspended_at is not None:
+        raise errors.picture_suspended()
+    storage = runtime.storage
+    if storage is None or not storage.is_configured():
+        raise errors.pictures_unavailable()
+    await enforce_workload_limit(
+        request, principal, action="picture_upload", setting="picture_upload_rate_limit_per_hour"
+    )
+    limit = runtime.settings.picture_max_bytes
+    data = await _body_within(request, limit)
+    try:
+        renditions = await pictures.render_async(data)
+    except pictures.PictureRejectedError as error:
+        if error.rejection is pictures.PictureRejection.TOO_LARGE:
+            raise errors.picture_too_large(limit) from error
+        if error.rejection is pictures.PictureRejection.TOO_SMALL:
+            raise errors.picture_too_small(pictures.MIN_PICTURE_SIDE) from error
+        raise errors.picture_rejected() from error
+    try:
+        picture = await pictures.store(
+            runtime.database,
+            storage,
+            user_id=principal.user_id,
+            source=PictureSource.UPLOAD,
+            renditions=renditions,
+        )
+    except pictures.PictureStorageError as error:
+        logger.warning("A profile picture could not be stored", exc_info=True)
+        raise errors.pictures_unavailable() from error
+    except pictures.PictureOwnerGoneError as error:
+        raise errors.account_deleted() from error
+    except pictures.PictureSuspendedError as error:
+        raise errors.picture_suspended() from error
+    return MyPictureResponse(picture=_own(picture))
+
+
+@router.delete("/me/picture", summary="Remove the profile picture")
+async def remove_picture(request: Request, principal: PrincipalDep) -> MyPictureResponse:
+    """§16.6: remove the picture the account shows, and answer with the one it shows now.
+
+    The upload where there is one, after which the picture the identity provider supplied shows
+    if the account has it; otherwise the provider's picture, which is then never taken from the
+    provider again for this account. Idempotent: with no picture, nothing changes and the answer
+    says so.
+    """
+    runtime = runtime_of(request)
+    storage = runtime.storage
+    if storage is None or not storage.is_configured():
+        raise errors.pictures_unavailable()
+    remaining = await pictures.remove(
+        runtime.database, storage, user_id=principal.user_id, at=datetime.now(UTC)
+    )
+    return MyPictureResponse(picture=_own(remaining))

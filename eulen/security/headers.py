@@ -67,14 +67,24 @@ HSTS_VALUE: Final = "max-age=31536000; includeSubDomains"
 """One year, including subdomains. §21.7 requires TLS everywhere; this is the part a
 browser can enforce on the deployment's behalf."""
 
+SELF_POLICED_PATHS: Final[frozenset[str]] = frozenset({"/v1/notifications/unsubscribe"})
+"""Paths whose route answers with an HTML page under a content policy of its own, which is kept
+in place of `SECURITY_HEADERS`' rather than intersected with it — two policies would both be
+enforced, and `default-src 'none'` would leave the page unstyled. Only for these paths, and only
+when the route did set one: a response from them without a policy still gets the strict one.
+The one entry is the notification unsubscribe page (§32.117), whose policy names its stylesheet
+by hash and lets its form post to this origin and nothing else."""
+
 DOCUMENTATION_PATHS: Final[frozenset[str]] = frozenset({"/docs", "/openapi.json"})
 """The two paths the strict CSP is not applied to, where the application serves them. See the
 module docstring."""
 
-ALLOWED_METHODS: Final[tuple[str, ...]] = ("GET", "POST", "PATCH", "DELETE", "OPTIONS")
-"""The methods §26's surface actually uses. `PUT` is absent because no route accepts one,
-and a method list that named more than the API offers would be a claim rather than a
-policy."""
+ALLOWED_METHODS: Final[tuple[str, ...]] = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+"""The methods §26's surface actually uses, and no more: a method list that named more than the
+API offers would be a claim rather than a policy. A method missing from it is a route a browser
+cannot call at all — its preflight is refused before the request leaves the page — which is what
+`PUT` was for sharing a thread with a study group and for dismissing an announcement until both
+were checked against the mounted routes (`tests/eulen/accounts/test_authorization.py`)."""
 
 ALLOWED_HEADERS: Final[tuple[str, ...]] = (
     "Authorization",
@@ -139,8 +149,13 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                own_policy = path in SELF_POLICED_PATHS and any(
+                    header.lower() == b"content-security-policy" for header, _value in headers
+                )
                 for name, value in SECURITY_HEADERS.items():
-                    if name == "Content-Security-Policy" and path in self.documentation_paths:
+                    if name == "Content-Security-Policy" and (
+                        path in self.documentation_paths or own_policy
+                    ):
                         continue
                     headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
                 if secure:
@@ -153,26 +168,37 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def cors_middleware(app: FastAPI, origins: Sequence[str]) -> None:
+def cors_middleware(app: FastAPI, origins: Sequence[str], *, origin_regex: str | None) -> None:
     """Register §21.7's CORS policy, or none at all where no origin is configured.
 
     **No origins means the middleware is not added**, rather than added with an empty list.
     The two behave identically for a browser, and not adding it is the honest statement:
     this deployment permits no cross-origin browser client, and there is no middleware
     sitting in the stack implying otherwise.
+
+    `origin_regex` admits origins that cannot be listed ahead of time — a pull request's
+    preview of the web client — alongside the exact list (`cors_allowed_origin_regex`); `None`
+    is Starlette's own default and admits nothing. Either one alone is enough to add the
+    middleware.
     """
-    if not origins:
+    if not origins and origin_regex is None:
         return
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(origins),
+        allow_origin_regex=origin_regex,
         allow_credentials=False,
         allow_methods=list(ALLOWED_METHODS),
         allow_headers=list(ALLOWED_HEADERS),
         # `Last-Event-ID` is a *request* header a browser sends on an SSE reconnect, but
-        # the id itself travels in the event stream — so nothing needs exposing beyond the
-        # correlation id an operator quotes in a support conversation.
-        expose_headers=["X-Correlation-ID"],
+        # the id itself travels in the event stream — so what is exposed is the correlation id
+        # an operator quotes in a support conversation, and `Retry-After`, which a `429` sends
+        # to say when to come back (`errors.rate_limited`): unexposed, a browser client cannot
+        # read it and falls back to guessing. `Content-Language` names the language of the text a
+        # response resolved (`accounts.content_language`); the Fetch standard already lists it as
+        # a CORS-safelisted response header, and it is named here so the policy states every
+        # header a client relies on rather than leaving one to the standard's list.
+        expose_headers=["X-Correlation-ID", "Retry-After", "Content-Language"],
         max_age=600,
     )
 
@@ -184,6 +210,7 @@ __all__ = [
     "HSTS_HEADER",
     "HSTS_VALUE",
     "SECURITY_HEADERS",
+    "SELF_POLICED_PATHS",
     "SecurityHeadersMiddleware",
     "cors_middleware",
 ]

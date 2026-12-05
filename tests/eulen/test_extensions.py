@@ -76,6 +76,10 @@ def _production_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REDIS_URL", UNREACHABLE_BROKER.replace("redis://", "rediss://"))
     for name, value in ACCOUNT_EMAIL_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
+    # A production process with a mail provider can sign notification email's unsubscribe
+    # links (§32.117), or it does not start.
+    monkeypatch.setenv("NOTIFICATION_UNSUBSCRIBE_SECRETS", base64.b64encode(b"u" * 32).decode())
+    monkeypatch.setenv("API_ORIGIN", "https://api.eulen.test")
 
 
 ACCOUNT_EMAIL_ENVIRONMENT = {

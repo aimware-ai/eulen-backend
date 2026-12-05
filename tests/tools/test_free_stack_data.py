@@ -399,3 +399,31 @@ def test_a_query_record_exposes_its_cells_by_arm() -> None:
 
     assert set(built.cells("after")) == {"openalex"}
     assert built.cells("before") == {}
+
+
+def test_each_work_s_credibility_is_the_figure_its_own_signals_give() -> None:
+    """`Replay` computes the figure once per distinct DOAJ, citation and year reading; every work
+    still carries exactly `adjustment(source_record(signals))`, including two works whose
+    readings coincide and one with none."""
+    readings = {
+        "doaj": signals("10.1/doaj", citations=40, year=2019, in_doaj=True),
+        "twin-a": signals("10.1/twin-a", citations=7, year=2022),
+        "twin-b": signals("10.1/twin-b", citations=7, year=2022),
+        "old": signals("10.1/old", citations=0, year=1990),
+    }
+    cells = {
+        "openalex": cell(
+            "openalex",
+            [
+                *(work(key, rank, sig=sig) for rank, (key, sig) in enumerate(readings.items())),
+                work("bare", 4),
+            ],
+        )
+    }
+
+    order = Replay(cells, language="en", now_year=YEAR).order(["openalex"], WEIGHTS)
+
+    figures = {ranked.key: ranked.credibility for ranked in order}
+    for key, sig in readings.items():
+        assert figures[key] == adjustment(data.source_record(sig.credibility()), now_year=YEAR)
+    assert figures["bare"] == 0.0

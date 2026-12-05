@@ -20,26 +20,26 @@
 # argument rather than an environment variable, on the same reasoning the scheduler
 # records for its role: it is a fact about which command ran.
 #
-# **Dependency groups per image.** `uv sync` installs the runtime dependencies alone;
-# the `ingest` group (§27's "Document processing" list -- `docling`, `pdfplumber`, `pypdf`
-# and the adopted OCR engine's SDK) is what the `api` and `scheduler` processes never
-# import, and §32.1 puts ingestion in its own image for exactly that reason. What remains
-# heavy in it is `torch`, behind Docling's layout models; the OCR half is now an endpoint
-# and a key, because §10.3.4's gate selected a hosted service and the four local engines it
-# beat moved to `bakeoff`. The processes that parse documents install it, and so does the one
-# that publishes what can be parsed:
+# **Dependency groups per image.** Nixpacks installs the runtime dependencies alone; the
+# `ingest` group (§27's "Document processing" list -- `docling`, `pdfplumber`, `pypdf` and
+# the adopted OCR engine's SDK) is what `scheduler`, `worker-interactive` and
+# `worker-post-turn` never import, and §32.1 puts ingestion in its own image for exactly
+# that reason. What remains heavy in it is `torch`, behind Docling's layout models; the OCR
+# half is now an endpoint and a key, because §10.3.4's gate selected a hosted service and
+# the four local engines it beat moved to `bakeoff`. A service asks for the group with
+# `EULEN_INGEST_GROUP=1`, which `nixpacks.toml`'s install phase turns into
+# `uv sync --frozen --no-dev --group ingest`:
 #
-#     uv sync --frozen --group ingest      # api, worker-long-running, ingest
-#     uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
+#     EULEN_INGEST_GROUP=1   # api, worker-long-running, ingest
+#     (unset)                # scheduler, worker-interactive, worker-post-turn
 #
-# **`api` is on the first line, and that is a correction rather than a preference.** §32.44
-# makes availability an *import probe* in the process that answers it, and the process that
+# **`api` asks, and that is a correction rather than a preference.** §32.44 makes
+# availability an *import probe* in the process that answers it, and the process that
 # answers `GET /v1/capabilities/attachments` -- and validates `POST /v1/attachments` against
-# the same answer -- is `api`. An `api` image without the group therefore publishes only the
-# text and citation routes: no PDF, no images, no Office, no spreadsheets, whatever the
-# workers can actually do. That is not "not broken", it is a product with no attachments,
-# and it is measured rather than argued in
-# `test_the_api_image_must_install_the_group_it_publishes_from`.
+# the same answer -- is `api`. An `api` image without the group does not merely publish
+# fewer types: production refuses to start, because hosted OCR is an extension it cannot
+# honestly run without (`Unavailable.REFUSES`). `tests/eulen/test_extensions.py` holds that
+# refusal, and `tests/eulen/test_nixpacks.py` holds the install phase and its opt-in guard.
 #
 # The alternative -- publishing from configuration and a declared role rather than from a
 # probe -- is exactly the claim §32.44 refuses, so the group follows the endpoint. One

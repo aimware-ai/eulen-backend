@@ -37,6 +37,120 @@ or `test`, it refuses to start rather than running a profile that requires none 
 secrets and serves the API's internal documentation. The deploy log names the variable
 (`config/__init__.py`, `HOSTED_MARKER`).
 
+### Region
+
+**Recorded 2026-12-03: the backend has no region yet, because it is not deployed.** The Railway
+workspace the team's account reaches (read with the Railway CLI and API) holds no Eulen project:
+no `api`, no workers, no identity service, no `production` or `staging` environment. The identity
+section below says the same of the identity service. Read the region from each service's settings
+when the project is provisioned, and replace this paragraph with it.
+
+**The web client runs in EU West (Amsterdam, `europe-west4-drams3a`)**, a founder decision
+recorded in `eulen-frontend`'s `FRONTEND_TECH_STACK.md` §8.3. Every signed-in request goes from
+the student's browser to this backend, and the client's files are only the first load, so a
+backend in another region adds its distance to every request. **Provision the backend in EU West
+as well** (decided 2026-12-03 by the lead, under the founder's instruction); only a proposal for a
+different region goes to the founders.
+
+**Railway offers no region in the Middle East.** Its four deploy regions
+(`docs.railway.com/deployments/regions`, read 2026-12-03) are US West (California, `us-west2`),
+US East (Virginia, `us-east4-eqdc4a`), EU West (Amsterdam, `europe-west4-drams3a`) and Southeast
+Asia (Singapore, `asia-southeast1-eqsg3a`). **The nearest of them to the Middle East is EU West
+(Amsterdam).** Great-circle distance, in kilometres, from regional capitals and hubs:
+
+| City | EU West (Amsterdam) | Southeast Asia (Singapore) | US East (Virginia) | US West (California) |
+|---|---|---|---|---|
+| Cairo | **3,283** | 8,260 | 9,373 | 12,018 |
+| Beirut | **3,182** | 7,934 | 9,373 | 11,756 |
+| Amman | **3,374** | 7,853 | 9,553 | 11,974 |
+| Baghdad | **3,782** | 7,123 | 9,986 | 12,031 |
+| Tehran | **4,063** | 6,607 | 10,189 | 11,865 |
+| Kuwait City | **4,337** | 6,666 | 10,542 | 12,522 |
+| Jeddah | **4,512** | 7,336 | 10,606 | 13,180 |
+| Riyadh | **4,656** | 6,652 | 10,857 | 13,013 |
+| Manama | **4,770** | 6,318 | 10,975 | 12,903 |
+| Doha | **4,910** | 6,198 | 11,116 | 13,017 |
+| Dubai | **5,160** | 5,837 | 11,349 | 13,055 |
+| Muscat | 5,502 | **5,478** | 11,677 | 13,240 |
+
+Amsterdam is nearest for every city but Muscat, where it and Singapore are within 25 km of each
+other. Distance is a proxy: real round-trip time follows submarine-cable routes, so measure it
+from the students' networks before relying on the comparison. Railway lists no edge location in
+the Middle East either (`FRONTEND_TECH_STACK.md` §8.3). Recheck the regions page when Railway adds
+one; the region of a service without a volume can be changed without downtime, and one with a
+volume needs a migration with downtime (`docs.railway.com/deployments/regions`).
+
+### Browser origins: CORS and sign-in redirects
+
+The web client is served from `https://eulen.ai` in production, `https://staging.eulen.ai` in
+staging, and a generated hostname in each pull request's preview, which runs against staging
+(`FRONTEND_TECH_STACK.md` §8.3). Staging and production both run the `production` profile, so
+these are per-environment variables, not profile rules. Set them on `api` (the only process that
+answers a browser) and on the identity service:
+
+| Service | Variable | `production` | `staging` |
+|---|---|---|---|
+| `api` | `CORS_ALLOWED_ORIGINS` | `["https://eulen.ai"]` | `["https://eulen.ai", "https://staging.eulen.ai"]` |
+| `api` | `CORS_ALLOWED_ORIGIN_REGEX` | **unset** (not blank: a blank value stops the boot) | `^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$` |
+| identity | `GOTRUE_SITE_URL` | `https://eulen.ai` | `https://staging.eulen.ai` |
+| identity | `GOTRUE_URI_ALLOW_LIST` | `https://eulen.ai,https://eulen.ai/**` | the staging pair, then the preview entries below |
+
+**Status, 2026-12-03: none of these is set anywhere**, because neither environment exists yet
+(Region, above). They are applied when each environment is provisioned.
+
+**The preview hostname.** Railway names a pull request's environment `<repository>-pr-<number>`
+and gives each service with a Railway-provided domain `<service>-<environment>.up.railway.app`.
+So the web client's preview for pull request 24 would be
+`https://web-eulen-frontend-pr-24.up.railway.app`. Established from the Railway GitHub bot's
+comments on the public example repository of Railway's own PR-environments guide
+(`WillRaphaelson/railway-content`, pull requests 1–4: environment `railway-content-pr-2`, service
+`frontend`, `https://frontend-railway-content-pr-2.up.railway.app`); Railway's documentation does
+not state the shape. **It has not yet been observed on an `eulen-frontend` preview (none exists on
+2026-12-03); confirm it against the first one** — the bot's comment
+on the pull request names it — and correct this table and `tests/eulen/security/test_headers.py`
+together if it differs. A preview whose hostname does not match is refused by both services, so a
+wrong pattern fails closed: the preview cannot call the API or finish signing in.
+
+**`CORS_ALLOWED_ORIGIN_REGEX`** is matched against the whole `Origin` header. It admits only the
+`web` service of `eulen-frontend`'s previews, pull requests 1–9999: escaped dots, a fixed
+`.up.railway.app` suffix, and digits where the number goes, so neither another service's preview,
+another repository's, a longer hostname ending in someone else's domain, nor plain `http` passes.
+The settings refuse a pattern that does not compile or that admits an unrelated origin
+(`config/base.py`, `_cors_origin_pattern_is_narrow`), and the tests prove the staging value against
+the lookalikes. Production sets none.
+
+**`GOTRUE_URI_ALLOW_LIST` in staging** is, as one comma-separated value with no spaces:
+
+```
+https://staging.eulen.ai,https://staging.eulen.ai/**,https://web-eulen-frontend-pr-[1-9].up.railway.app,https://web-eulen-frontend-pr-[1-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app/**
+```
+
+Written against GoTrue v2.197.0's own matching, read from its source: the variable is split on
+every comma and nothing is trimmed (`envconfig` v1.4.0), each entry is compiled with
+`glob.MustCompile(uri, '.', '/')` (`internal/conf/configuration.go`), and a `redirect_to` with its
+fragment removed must match an entry whole (`internal/utilities/request.go`,
+`IsRedirectURLValid`). In that glob syntax `*` matches any run of characters up to a `.` or `/`,
+so `pr-*` would admit `pr-anything`; `[1-9][0-9]…` admits only a pull-request number, one entry
+per length because a `{a,b}` alternative would be split at its comma. Each length needs the bare
+origin and the `/**` form, as the template does (`vendors/supabase_auth/config/auth.env.example`).
+A redirect to `GOTRUE_SITE_URL`'s own scheme, host and port is allowed before the list is read,
+so the staging pair keeps the template's form rather than adding anything.
+
+**The accepted risk in staging, and the rule that bounds it.** A `*.up.railway.app` hostname
+belongs to whichever Railway project claims it first, so while no preview holds
+`web-eulen-frontend-pr-<n>`, another Railway user can create it. For CORS that matters little: the
+API takes bearer tokens and no cookies, so a page at that hostname gains nothing a page anywhere
+else lacks. For the identity service it matters: a sign-in link whose `redirect_to` names such a
+hostname delivers that sign-in's result to it. Production allows none of these hostnames, and
+staging's identity service and database are staging's own, so the exposure is staging accounts
+only.
+
+**Decided 2026-12-03 by the lead, under the founder's instruction to add the preview pattern to
+staging's allow list: the preview entries are accepted, and staging holds only the team's test
+accounts — never real student data and never real credentials.** This is binding on every
+operator. It is revisited if staging ever holds real users, or if the previews move to custom
+domains under `eulen.ai`.
+
 ### The diagram browser
 
 `diagram-browser` is the one service not built from `Procfile`: Playwright's official server
@@ -131,9 +245,10 @@ few hundred bytes of the real format to decode, once, on first use. Both `api` a
 `ingestion_types_withdrawn` (a type whose route is served but whose decoder failed — the line to read
 when someone reports that a format is missing). After a deploy, check that the capabilities answer
 lists every type you expect; a missing `image/heic`, `application/pdf` or `.xlsx` means that
-service's image did not install the `ingest` dependency group (`uv sync --frozen --group ingest`) or
-a native library did not load, and a warning with `decoder_canary` names which check failed. Nothing
-fails for the student: the type is simply not offered.
+service's image did not install the `ingest` dependency group (it is missing `EULEN_INGEST_GROUP=1`,
+see below) or a native library did not load, and a warning with `decoder_canary` names which check
+failed. Nothing fails for the student: the type is simply not offered. An `api` without the group
+does not start at all in production — same variable, different symptom, named there.
 
 ### Grobid (optional)
 
@@ -157,14 +272,23 @@ reference export contains without a deploy. Sources: `grobid.readthedocs.io/en/l
 
 ### Dependency groups per image
 
-```
-uv sync --frozen --group ingest      # api, worker-long-running, ingest
-uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
-```
+Nixpacks installs the base runtime set (`uv sync --no-dev --frozen`). A service asks for the
+`ingest` group with one Railway variable, which `nixpacks.toml`'s `[phases.install]` reads and
+turns into `uv sync --frozen --no-dev --group ingest`:
 
-`api` installs the ingest group because §32.44 makes availability an **import probe** in
-the process that answers it, and `api` is what answers `GET /v1/capabilities/attachments`.
-An `api` image without the group publishes a product with no attachments.
+| Service | `EULEN_INGEST_GROUP` | What it gets |
+|---|---|---|
+| `api`, `worker-long-running`, `ingest` | `1` | base + `ingest` (Docling, `pdfplumber`, `pypdf`, the OCR SDK) |
+| `scheduler`, `worker-interactive`, `worker-post-turn` | unset | base only |
+
+`api` asks because §32.44 makes availability an **import probe** in the process that answers
+it, and `api` is what answers `GET /v1/capabilities/attachments`. An `api` image without the
+group does not start in production: its OCR extension reports itself unavailable and
+`assess_extensions` raises `RequiredExtensionError` before the first request. The two ingestion
+roles ask because they parse; the other three never do, and their images do not carry Docling,
+torch or the OCR SDK. `tests/eulen/test_nixpacks.py` holds the install phase, the opt-in guard
+and the group's contents; CI's **Image install and startup** job installs the group with that
+command, imports the OCR SDK and Docling, and starts a production `api` against it.
 
 **Docling's models are fetched at build, not at the first upload** (§32.89). The structural
 parser loads a layout model and a table model on its first document. Measured: with the models
@@ -309,6 +433,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
 | `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
+| `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end` under the key `account-deletion:<subscription id>`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end |
 | `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
@@ -562,7 +687,7 @@ Every operation is a signed request to `/internal/v1/admin` (`ADMIN_API_SECRET`)
 `"<t>.<METHOD> <path>[?<raw query>]." + raw body` — the method and the exact target are signed
 as well as the body, so a signature is good for one request only and cannot be replayed
 against another institution (founder, 2026-10-22; `eulen/security/signed_requests.py`). The
-account export and the skill-review surface sign the same way. Every change names the
+account export and the announcement operations sign the same way. Every change names the
 operator and the evidence they relied on, and is recorded in the institution's history
 (`institution_events`); a GET signs its method, path and query over empty bytes. Institutional money
 may arrive by invoice, transfer or cash, so **nothing lapses or renews on its own** — Stripe's
@@ -607,6 +732,97 @@ fallback set to end at its period end). It needs no webhook event beyond those a
 id for each tier (`STRIPE_PRICE_PLUS_MONTH`, `STRIPE_PRICE_PRO_MONTH`,
 `STRIPE_PRICE_MAX_MONTH`); a tier with no monthly
 price always pauses.
+
+### Announcements: publishing and withdrawing one
+
+An announcement is a short notice every account sees — a tip, or a change worth knowing — until the
+student closes it; it shows in the app's announcement card (`eulen-frontend`
+`docs/design/components/Announcement.md`). Closing it is stored per account, so it stays closed on
+every device and in every session (D28). Publishing is a signed request to the same administrative
+surface as above (`ADMIN_API_SECRET`), and every change names the operator and the evidence:
+
+```
+POST /internal/v1/admin/announcements                           # publish; 201 with its id
+  {"title_en", "title_ar", "body_en"?, "body_ar"?, "operator", "evidence"}
+GET  /internal/v1/admin/announcements                           # every one, newest first, withdrawn included
+POST /internal/v1/admin/announcements/{id}/withdraw             # {"operator", "evidence"}
+```
+
+- **Both languages, always.** The title is required in English and Arabic (at most 120
+  characters each); the description is optional, at most 300, and in both or neither. The Arabic
+  must be Arabic, different from the English, and neither may use an exclamation mark
+  (`EULEN_VOICE.md` §4.4); a `422` says which. Write the copy to `EULEN_VOICE.md`: no internal
+  disclosure, no demographic address, Arabic-Indic digits in the Arabic.
+- **Publishing is not idempotent**: each request is a new notice. If you cannot tell whether one
+  landed, list before sending it again.
+- **There is no edit.** A notice's words never change under its id, so a student who closed it is
+  never shown different words in its place. To correct one, withdraw it and publish the new
+  words: the new notice is shown to everyone, including those who closed the old one.
+- **Withdrawing** stops it showing at once, for everyone. It cannot be undone; publish again
+  instead. Repeating a withdrawal changes and records nothing (`"changed": false`).
+- **Every published, unwithdrawn notice shows to every account**, newest first. Keep the live set
+  short: the app shows one at a time.
+- A student's dismissals are in their account export (`announcement_dismissals`) and are deleted
+  when they delete their account.
+
+### Profile pictures and presence (§16.6)
+
+A student's picture and presence are shown only to the people who share a live study group with
+them. What an operator may need to know:
+
+- **Settings** (all optional, defaults shown): `PICTURE_MAX_BYTES=10000000`,
+  `PICTURE_UPLOAD_RATE_LIMIT_PER_HOUR=30`, `PRESENCE_AWAY_AFTER_SECONDS=600`,
+  `PROVIDER_PICTURE_FETCH_TIMEOUT_SECONDS=10`, and `PROVIDER_PICTURE_HOSTS` — the image hosts an
+  identity provider's picture may be fetched from (`["googleusercontent.com", "fbcdn.net",
+  "fbsbx.com", "twimg.com"]`, each admitting its subdomains). If a provider moves its pictures to a
+  new host, new sign-ins' pictures are refused and logged as `A provider's picture could not be
+  used`; add the host here rather than loosening anything else.
+- **The provider's picture is fetched by the `post_turn` worker** (`ingest_provider_picture`). With
+  that worker down, a new student keeps their initials until it is back; the job is retried while
+  the failure may pass (`Retry` after 60 s).
+- **Storage:** pictures live under `pic/<picture id>/<96|192|384>` in the bucket, one row per
+  picture in `profile_pictures`. An object whose row is gone is unreferenced and safe to delete. A
+  deleted account's pictures are deleted with it.
+- **Memory:** each API process decodes one picture at a time; a decode holds up to about 240 MB
+  (a WebP at the 16-megapixel limit), far less for a photograph. A second upload waits for the
+  first, so a burst of uploads is slower, never larger.
+- **Presence lives in Redis** under `eulen:presence:` (leases, activity, the last shown state, the
+  mode mirror, the `due` set and one `inbox:<user>` stream per viewer); every key expires. A Redis
+  flush shows everyone offline until their open sessions renew (within 45 s) and can never show a
+  student who chose to appear offline: a renewing session refills the mode from
+  `users.presence_mode`, the record of each student's choice. Joining or leaving a study group, and
+  a plan change, refresh the affected students' open streams (`presence_refresh`).
+- **"I appear offline but I'm here":** check the student's mode (`users.presence_mode`), that their
+  client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
+  `Presence sweep failed` warning means Redis is unreachable).
+
+### Removing a reported picture, and suspending an account's pictures
+
+A reported profile picture is taken down on the same signed administrative surface
+(`ADMIN_API_SECRET`). Every change names the operator and the evidence, and is recorded in
+`picture_moderations`:
+
+```
+GET  /internal/v1/admin/accounts/{user_id}/picture              # what it holds, its suspension, every act
+POST /internal/v1/admin/accounts/{user_id}/picture/remove       # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/picture/suspend      # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/picture/restore      # {"operator", "evidence"}
+```
+
+1. **Remove** takes away both the upload and the identity provider's picture and deletes their
+   objects under `pic/`. The account shows initials straight away: everyone who may see it is told
+   on their open stream, and the removed picture's address answers `not_found` from then on, to
+   copies a browser kept as well (it revalidates every time). The same provider picture is not
+   fetched again at the next sign-in.
+2. **Suspend** as well if the student should not simply upload another. Uploads are then refused
+   with "Changing your picture is turned off for this account" in their language, and no picture
+   is taken from their provider. A suspension removes nothing by itself, so remove first. The
+   student can still remove their own picture.
+3. **Restore** lifts the suspension and nothing else.
+
+Each act is idempotent: repeated, it answers `"changed": false` and records nothing, so if you
+cannot tell whether a request landed, send it again. An unknown or deleted account is `404`. The
+record and the suspension are in the student's account export, and are deleted with the account.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
@@ -708,6 +924,7 @@ presented — those rows say so.
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Create the new key in Resend, set it, redeploy `api` and the workers, then delete the old key | Notification email is skipped; **the durable row still exists** (§17.4). **Account emails fail closed**: while `api` holds a key Resend refuses, every sign-up confirmation and password reset fails and the student is asked to retry (§32.115) — so the old key is deleted only after the new one is live |
 | `ACCOUNT_EMAIL_HOOK_SECRETS` (`api`) and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (`auth`) | `api`; the identity service | **One value in two services, rotated so neither ever lacks the other's.** Generate the new secret: `python -c "import base64,secrets;print('v1,whsec_'+base64.b64encode(secrets.token_bytes(32)).decode())"`. 1) Set `api`'s to `<old>\|<new>` and redeploy `api`: it accepts either. 2) Set `auth`'s to `<new>` and redeploy `auth`: it signs with the new one. 3) Set `api`'s to `<new>` and redeploy `api`. Never the other order: an identity service signing with a secret `api` does not hold is a `401` on every account email | Between a wrong step and its correction every sign-up confirmation and password reset fails (GoTrue logs `Hook requires authorization token`); nothing is sent with a wrong signature and nothing is lost but the requests in the gap, which students retry |
+| `NOTIFICATION_UNSUBSCRIBE_SECRETS` | `api`, workers | Generate a new key; set `<new>\|<old>` everywhere and redeploy `api` and the workers (links already sent keep working); after a year and a day (the links' lifetime), set `<new>` alone | While a process lacks the key that signed a link, that link answers "doesn't work anymore" and the student uses the settings; nothing else is affected. Leaked, it can only switch emails off, so rotate it then |
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
@@ -1042,7 +1259,7 @@ live response read that day; the sources are listed at the end of this section.
 | Redis | Railway's own service (replaces Upstash pay-as-you-go: 10,000 commands/s, $0.20 per 100,000) | None imposed; a node does 70,000 to 180,000 operations a second (redis.io); resources bill at RAM $10/GB-month, CPU $20/vCPU-month, volume $0.15/GB-month | AOF every second, `noeviction`; private network | **Closed** — see the decision record below |
 | Railway | Pro | 42 replicas a service, 24 vCPU and 24 GB each; a request lasts up to 15 minutes if bytes keep flowing, 5 minutes idle; 10,000 connections and 11,000 requests/s a domain | Replicas below; SSE keep-alive every 15 s and `Last-Event-ID` reattachment | **Closed** |
 | Railway Postgres | The template's own | `max_connections` 100 by default, 3 reserved for superusers (PostgreSQL docs); the template carries no pgvector (Railway docs), so the pgvector template is required | Pool of 5 and overflow of 5 a process | **Closed with the sizing below** |
-| Supabase Auth (self-hosted) | None: Eulen runs it, so there is no vendor plan. A Railway service, its own Postgres and a volume | GoTrue's own limits are raised to 100,000 (`GOTRUE_RATE_LIMIT_*`) because a campus shares one address, and the backend's per-principal limit (§6.4) is the one that binds. Measured on a 2 vCPU container with a 1 vCPU Postgres: about 20 sign-ins/s and about 13 refreshes/s, **Postgres-CPU-bound** (`eval/identity_bakeoff/`) | `IDENTITY_JWKS_CACHE_SECONDS` 600; the rotation's overlap is derived from it | **Closed** in CI on the image this repository builds; **not yet deployed to Railway** — see the identity section below |
+| Supabase Auth (self-hosted) | None: Eulen runs it, so there is no vendor plan. A Railway service, its own Postgres and a volume | GoTrue's own sign-up, sign-in, refresh and email limits are raised to 100,000 (`GOTRUE_RATE_LIMIT_*`) because a campus shares one address, and the backend's per-principal limit (§6.4) is the one that binds; `GOTRUE_RATE_LIMIT_VERIFY` is 60 (a burst of 30), because it is what stops a client guessing a one-time code, and every per-client limit counts from `X-Real-IP` (`GOTRUE_RATE_LIMIT_HEADER`) — unset, as it was until 2026-12-04, GoTrue limited nothing per client. Measured on a 2 vCPU container with a 1 vCPU Postgres: about 20 sign-ins/s and about 13 refreshes/s, **Postgres-CPU-bound** (`eval/identity_bakeoff/`) | `IDENTITY_JWKS_CACHE_SECONDS` 600; the rotation's overlap is derived from it | **Closed** in CI on the image this repository builds; **not yet deployed to Railway** — see the identity section below |
 | Sentry | Not needed | Developer 5,000 errors a month; Team and Business 50,000; quota exhaustion drops events | Traces off; scrubbing unconditional | **Closed** |
 
 **Streamed answers and Redis — the one finding that changed a plan.** Every provider delta,
@@ -1204,7 +1421,7 @@ and a gate in the deployed run, not a dashboard setting to remember): asymmetric
 (Eulen refuses HS256); an `email_verified` claim from the Custom Access Token hook (without it §4.15
 leaves every account unable to spend a credit); the hook enabled; every provider fully configured or the
 container refuses to start; every account e-mail handed to the backend's send-email hook — the hook on,
-its URI and a Standard Webhooks secret present, any `GOTRUE_SMTP_*` transport refused (§32.115); Turnstile's secret required when the captcha is on; the owner's database credentials gone from
+its URI and a Standard Webhooks secret present, any `GOTRUE_SMTP_*` transport refused (§32.115); Turnstile's secret required when the captcha is on; per-client limits counted from `X-Real-IP` (`GOTRUE_RATE_LIMIT_HEADER`, which Railway's edge overwrites with the connecting address — measured 2026-12-04 — and without which GoTrue limits nothing per client), and a one-time code whose length, life and verify limit keep one client's chance of guessing it at or under one in a thousand (`config/auth.env.example`; ten digits, an hour, 60 guesses per five minutes after a burst of 30); the owner's database credentials gone from
 the environment before the service starts; `GOTRUE_JWT_KEYS` and the Apple client secret removed from
 the environment so that the rotation's document is their only source.
 
@@ -1244,13 +1461,34 @@ and **delete** `GOTRUE_SMTP_HOST`, `_PORT`, `_USER`, `_PASS`, `_ADMIN_EMAIL`, `_
 `GOTRUE_MAILER_URLPATHS_*` — its entrypoint refuses to start while any of the SMTP ones remains.
 The hook must be `https`: GoTrue accepts plain `http` only for a loopback host.
 
-*Order of the first deployment.* `api` first, then the identity service. An identity service whose
-hook points at an `api` that is not yet serving it fails every sign-up until it is. Both services
+*Order of the first deployment — committed by founder decision D24 (2026-11-28).*
+
+1. **Deploy `api`** with its four settings: `ACCOUNT_EMAIL_HOOK_SECRETS`, `CLIENT_ORIGIN`,
+   `EMAIL_API_KEY`, `EMAIL_FROM_ADDRESS`.
+2. **Verify it is ready**: `/health` answers and the startup log carries no
+   `RequiredExtensionError: account_email`.
+3. **Update the identity service's configuration**: `GOTRUE_HOOK_SEND_EMAIL_ENABLED`,
+   `GOTRUE_HOOK_SEND_EMAIL_URI`, `GOTRUE_HOOK_SEND_EMAIL_SECRETS`.
+4. **Remove the obsolete email settings**: every `GOTRUE_SMTP_*` except `GOTRUE_SMTP_MAX_FREQUENCY`
+   (and `GOTRUE_MAILER_URLPATHS_*`).
+
+An identity service whose hook points at an `api` that is not yet serving it fails every sign-up
+until it is, which is why `api` comes first. Both services
 build from this repository (`railway.json`, `vendors/supabase_auth/image/railway.json` — the latter
 watches `vendors/supabase_auth/**`), so **set both services' variables before the change reaches the
 branch they deploy from**: a rebuilt identity service without the hook variables refuses to start
 (exit 64, the variable named), which keeps the previous deployment serving but is an alarm nobody
 needs.
+
+*Acceptance gate — mandatory, founder decision D24 (2026-11-28).* Real email delivery is not
+enabled until all three pass, and they have **not been run yet**:
+
+- **(a) Rendering** verified in Gmail, Outlook and Apple Mail (check 2 below).
+- **(b) Real delivery through Resend** verified (check 2 below: messages actually arrive from
+  `EMAIL_FROM_ADDRESS`).
+- **(c) Link tracking disabled**, with proof that links are not rewritten and one-time tokens are
+  not exposed (check 1 below, plus the received messages' links compared byte for byte with
+  `<CLIENT_ORIGIN>/verify?token_hash=…&type=…`, and check 4).
 
 *Acceptance checks, once, before the first student signs up, and again after any change to the
 sending domain or the mail provider:*
@@ -1282,6 +1520,35 @@ it is a configuration fault — a key Resend no longer accepts, a sender off the
 `Account email refused: Eulen does not send this type` means the identity service was asked for an
 invite or a notification type Eulen does not send (README §8) — a configuration change on that
 service, not a student's doing.
+
+**Notification email (§17.4, §32.116, founder decision D22).** Every notification email — streak
+milestones, task results, Council sessions, weekly recaps, usage windows and the seven-day seat
+notice — is rendered in the same design as the account emails (`eulen/accounts/email_layout.py`):
+designed HTML and plain text, in the student's saved language, with one **Open Eulen** button
+leading to `<CLIENT_ORIGIN>/`. They are sent by `api` and the workers through the same Resend key
+and sender, so the click- and open-tracking check above (check 1) covers them too.
+
+*Configuration.* Set `CLIENT_ORIGIN` on the workers as well as on `api`, to the same value. A
+process without it still sends every notification email, with the same words and no button; nothing
+refuses to start, because the email is the second channel for a row the student already has in
+the app. Each send carries `Idempotency-Key: eulen-notification/<notification id>`, so Resend sends
+one notification once however often its delivery is re-asked within 24 hours.
+
+*Rendering in real clients* has not been checked yet: render one notification email of each
+language in Gmail, Outlook and Apple Mail alongside the account emails' check 2, before real
+delivery is enabled.
+
+*One-click unsubscribe (§32.117).* Every notification email carries `List-Unsubscribe:
+<https://<API_ORIGIN>/v1/notifications/unsubscribe?token=…>` and `List-Unsubscribe-Post:
+List-Unsubscribe=One-Click`; account emails carry neither. Set on `api` **and** every worker:
+`NOTIFICATION_UNSUBSCRIBE_SECRETS` (generate with
+`python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"`)
+and `API_ORIGIN` (the API's public `https` origin, no path). A production process with
+`EMAIL_API_KEY` **refuses to start** without both. Check once, with a real message: in Gmail the
+"Unsubscribe" control appears beside the sender, using it turns that category's email switch off
+for the account (`GET /v1/notifications/preferences`), and opening the footer link alone changes
+nothing. A log line `Notification email category turned off from an unsubscribe link` names the
+category for each one-click.
 
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.

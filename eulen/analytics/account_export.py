@@ -8,32 +8,32 @@ There is no user-facing surface, no `/v1` route, and no student token that reach
 (§25.4). `EULEN_UX_BLUEPRINT.md` §9.9's user-facing half is per-artifact export (§16.4),
 which is a different capability that already exists.
 
-**What the archive holds: everything the account's own record touches, and nothing else.**
-§25.4 says "a **full** per-account dataset", and the archive is only worth its access controls if
-a whole record means a whole record: the tables that existed when that sentence was written, and
-every one a later phase added — the account's identities and its plan, its threads and messages
-**including soft-deleted rows**, `turn_requests` — every submission the account made, including
-those withdrawn or refused before they became messages (§7.9) — its generations, citations and
-**retrieval events** (what a turn actually asked for and what it was allowed to see), its uploads
-and their ingestion state, its memories **including superseded rows**, its Library and the
-documents and passages behind it, its imported references and its reference-manager connections,
-its Writer documents with revisions, citations and **assistant edit requests**, its card sets,
-cards and **reviews**, its exports, its scheduled tasks and runs, its Deep Research runs, Council
-sessions and takes, its skills and their publication state, its credit ledger with every
-`ledger_lines` row that priced it, its notifications and notification preferences, its daily
-activity and recaps, the audit rows of its own exports, and its part in every study group (§16.5)
-— the groups it owns or was ever in, its own memberships, the invites it issued or redeemed, the
-reports it filed or was the subject of, and the group history entries it took part in — plus a
-**manifest of object-storage keys rather than the objects themselves**. The archive references a
-200 MB lecture recording; it does not contain one.
+**What the archive holds: everything the account's own record touches, and nothing else.** §25.4
+says "a **full** per-account dataset", and the archive is only worth its access controls if a whole
+record means a whole record: the tables that existed when that sentence was written, and every one a
+later phase added — the account's identities and its plan, its threads and messages **including
+soft-deleted rows**, `turn_requests` — every submission the account made, including those withdrawn
+or refused before they became messages (§7.9) — its generations, citations and **retrieval events**
+(what a turn actually asked for and what it was allowed to see), its uploads and their ingestion
+state, its memories **including superseded rows**, its Library and the documents and passages behind
+it, its imported references and its reference-manager connections, its Writer documents with
+revisions, citations and **assistant edit requests**, its card sets, cards and **reviews**, its
+exports, its scheduled tasks and runs, its Deep Research runs, Council sessions and takes, its
+skills and their publication state, its credit ledger with every `ledger_lines` row that priced it,
+its notifications and notification preferences, the announcements it closed, its daily activity and
+recaps, the audit rows of its own exports, and its part in every study group (§16.5) — the groups it
+owns or was ever in, its own memberships, the invites it issued or redeemed, the reports it filed or
+was the subject of, and the group history entries it took part in — plus a **manifest of
+object-storage keys rather than the objects themselves**. The archive references a 200 MB lecture
+recording; it does not contain one.
 
-**Three blocks hand their own rows in** (D6(a), `EULEN_MODULAR_MONOLITH.md` §4.3). `agent`,
-`workspace` and `billing` sit beside `analytics` in the layer contract, so this module may not
-read their tables; each contributes its tables — and `workspace` the storage keys its rows point
-at — through `AccountRows`, filled by the worker (`eulen.worker.ACCOUNT_ROWS`). The order of the
-archive, the scoping rules every query follows, the serialisation and the redaction stay here:
-`extracts` places each contributed table where it always stood, and a contribution that is
-missing, doubled or names a table this list does not place is refused as a composition defect.
+**Four blocks hand their own rows in** (D6(a), `EULEN_MODULAR_MONOLITH.md` §4.3). `agent`,
+`workspace`, `billing` and `retention` sit beside `analytics` in the layer contract, so this module
+may not read their tables; each contributes its tables — and `workspace` the storage keys its rows
+point at — through `AccountRows`, filled by the worker (`eulen.worker.ACCOUNT_ROWS`). The order of
+the archive, the scoping rules every query follows, the serialisation and the redaction stay here:
+`extracts` places each contributed table where it always stood, and a contribution that is missing,
+doubled or names a table this list does not place is refused as a composition defect.
 
 **The list is a decision, not a remainder.** `extracts` and `OUT_OF_SCOPE` must between them name
 every table the schema has, and a test fails if they do not — the same rule `row_of` applies to a
@@ -87,6 +87,7 @@ from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
+from eulen.accounts import pictures
 from eulen.accounts.institutions import InstitutionSeat
 from eulen.accounts.metering import (
     CreditBucket,
@@ -95,7 +96,7 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import User, UserIdentity
+from eulen.accounts.models import PictureModeration, ProfilePicture, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -284,6 +285,11 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "account. What the job *did* is in the tables its work wrote."
     ),
     "disposable_domains": "Reference data: a domain list, with no account in it.",
+    "announcements": (
+        "Platform content: the notices operators publish to every account, with no account in "
+        "them. Which of them this account closed, and when, is its record, in "
+        "`announcement_dismissals`."
+    ),
     "universities": "Reference data: the institution lookup, with no account in it.",
     "majors": "Reference data: the field-of-study lookup, with no account in it.",
     "institutions": (
@@ -380,8 +386,8 @@ class AccountRows(Protocol):
     `tables` is each table the block owns that names an account, mapped to the one query that
     scopes it to the subject; `storage_keys` is each class of stored object its rows point at,
     mapped to a query selecting their keys. `agent.account_rows.AgentAccountRows`,
-    `workspace.account_rows.WorkspaceAccountRows` and `billing.account_rows.BillingAccountRows`
-    satisfy it structurally.
+    `workspace.account_rows.WorkspaceAccountRows`, `billing.account_rows.BillingAccountRows` and
+    `retention.account_rows.RetentionAccountRows` satisfy it structurally.
     """
 
     def tables(self, subject_user_id: uuid.UUID) -> Mapping[str, Select[Any]]: ...
@@ -474,6 +480,18 @@ def extracts(
     ordered = (
         ("users", select(User).where(User.id == subject_user_id)),
         ("user_identities", select(UserIdentity).where(UserIdentity.user_id == subject_user_id)),
+        # §16.6: the pictures the account holds — its upload, its provider's — whose objects the
+        # manifest lists under `profile_pictures`.
+        (
+            "profile_pictures",
+            select(ProfilePicture).where(ProfilePicture.user_id == subject_user_id),
+        ),
+        # §16.6: what operators did to those pictures, and on what evidence — the account's own
+        # record, as `users.picture_suspended_at` is its current suspension.
+        (
+            "picture_moderations",
+            select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
+        ),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
         (
             "entitlement_snapshots",
@@ -568,6 +586,7 @@ def extracts(
             "notification_preferences",
             select(NotificationPreference).where(NotificationPreference.user_id == subject_user_id),
         ),
+        contributed.take("announcement_dismissals"),
         ("daily_activity", select(DailyActivity).where(DailyActivity.user_id == subject_user_id)),
         ("recaps", select(Recap).where(Recap.user_id == subject_user_id)),
         contributed.take("study_groups"),
@@ -639,9 +658,10 @@ async def _object_keys(
 ) -> dict[str, list[str]]:
     """The storage keys this account's record references (§25.4, §4.3).
 
-    Three classes, and all named rather than inlined: chat attachments and Library
-    uploads, which are the student's own files, and generated exports, which are regenerable
-    artifacts that may already have expired. Rendered page images are omitted deliberately —
+    Four classes, and all named rather than inlined: chat attachments and Library
+    uploads, which are the student's own files, generated exports, which are regenerable
+    artifacts that may already have expired, and the account's profile pictures at each of
+    their stored sizes (§16.6). Rendered page images are omitted deliberately —
     they belong to the corpus document rather than to the account, and a content-addressed
     page image is shared across every student whose upload produced the same bytes (§32.22).
     """
@@ -666,6 +686,8 @@ def storage_key_queries(
         ),
         contributed.take("library_uploads"),
         contributed.take("exports"),
+        # §16.6: every stored size of every picture the account holds.
+        ("profile_pictures", pictures.object_keys_query(subject_user_id)),
     )
     contributed.done()
     return ordered

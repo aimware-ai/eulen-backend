@@ -10,6 +10,8 @@ from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from eulen.accounts.models import PresenceMode
+from eulen.accounts.schemas import PictureResponse
 from eulen.agent.models import (
     CouncilStatus,
     DeepResearchStatus,
@@ -20,6 +22,7 @@ from eulen.agent.models import (
     TaskKind,
     TaskStatus,
 )
+from eulen.agent.presence import PresenceState
 from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillCategory, SkillChoice
@@ -389,6 +392,49 @@ class RedeemInviteRequest(BaseModel):
     unbounded string."""
 
 
+class PresenceResponse(BaseModel):
+    """One person's presence as last shown (§16.6). `version` only grows: a client keeps, for each
+    person, the state with the highest version it has seen, from here or from the stream."""
+
+    model_config = ConfigDict(frozen=True)
+
+    state: PresenceState
+    version: int = Field(ge=0)
+
+
+class PersonPresenceResponse(PresenceResponse):
+    user_id: uuid.UUID
+
+
+class PresenceSnapshotResponse(BaseModel):
+    """`GET /v1/presence`, and the data of the stream's `presence_snapshot` event (§16.6):
+    everyone the caller may see — themselves, and while their plan includes study groups, everyone
+    they share a live group with — and the caller's own mode."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mode: PresenceMode
+    people: list[PersonPresenceResponse]
+    activity_interval_seconds: int
+    """How often, at most, a client reports activity with `POST /v1/presence/activity` while the
+    student is active. Far below the away threshold, so a missed report changes nothing."""
+
+
+class PresenceModeRequest(BaseModel):
+    """`PUT /v1/me/presence` (§16.6): how the student's presence is shown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: PresenceMode
+
+
+class OwnPresenceResponse(PresenceResponse):
+    """`PUT /v1/me/presence`'s answer: the mode now stored, and what the people the student
+    studies with now see."""
+
+    mode: PresenceMode
+
+
 class MemberResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -398,6 +444,15 @@ class MemberResponse(BaseModel):
     display_name: str | None
     """The name the member chose for themselves, or null where they set none (§5.4's
     optional profile). What a client renders a shared thread's authors by."""
+
+    picture: PictureResponse | None
+    """The member's picture (§16.6), or null where they have none — and the client draws their
+    initials from `display_name`. Every other response names a person by id only, and a client
+    shows them by this list, as it already does for their name."""
+
+    presence: PresenceResponse
+    """The member's presence as last shown (§16.6). Kept current afterwards by
+    `GET /v1/presence/stream`, whose changes carry a higher `version`."""
 
 
 class ReportRequest(BaseModel):

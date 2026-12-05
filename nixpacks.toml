@@ -12,6 +12,25 @@
 [phases.setup]
 aptPkgs = ["...", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-noto-core"]
 
+# The document-processing group, installed only by the services that parse documents (§32.1,
+# §32.44, §27). Nixpacks' Python provider installs the base set with
+# `uv sync --no-dev --frozen`, which does **not** include a non-default dependency group — so
+# without this phase `api` starts in production with no `azure-ai-documentintelligence`, its OCR
+# extension reports itself unavailable, and `assess_extensions` refuses to serve at all; and
+# `worker-long-running`/`ingest` fail their build at Docling's import.
+#
+# A service opts in with `EULEN_INGEST_GROUP=1` as a Railway variable. `api`,
+# `worker-long-running` and `ingest` set it (`Procfile`, `README.md` "Deploying",
+# `OPERATIONS.md` "Dependency groups per image"); every other service leaves it unset and runs
+# only the base install, so a process that never parses a document does not pay for Docling,
+# torch or the OCR SDK. `--no-dev` keeps the development group out, and no other group is
+# named: the bake-off's local engines stay out of every deployed image.
+[phases.install]
+cmds = [
+  "...",
+  'if [ -n "$EULEN_INGEST_GROUP" ]; then uv sync --frozen --no-dev --group ingest; fi',
+]
+
 # Docling's layout and table models are fetched at build time, into the image, for a service that
 # asks (§32.89). A service asks by having `DOCLING_ARTIFACTS_PATH` set as a Railway variable --
 # `/app/docling-models` -- which Railway makes available both here and at run time, so the

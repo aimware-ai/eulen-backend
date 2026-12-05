@@ -1,6 +1,6 @@
 """`X-Eulen-Admin-Signature`: how an operator's tooling signs a request to a machine-only
 surface — provisioning and the institutional lifecycle (§19.6, §32.101), the account export
-(§25.4) and the community-skill review (§15.4).
+(§25.4), the announcements operators publish (D28) and profile-picture moderation (§16.6).
 
 **The signed material is the whole request, not only its body** (founder, 2026-10-22):
 
@@ -20,12 +20,13 @@ timestamp inside the signed material, constant-time comparison, every `v1=` valu
 a secret can be rotated), and one `False` for every failure, an absent secret included —
 absent means unavailable, never open (§32.44, §21.1).
 
-**One verifier for every operator surface** (`verify_operator`). All twelve signed machine
-routes — provisioning and the institutional lifecycle in `billing`, the community-skill review
-in `agent`, analytics' reconciliation and account export — check against this one function, each
-with exactly one check. Each surface supplies its own secret: billing and `agent` declare the
-dependency with `operator_signature`, so the check, its log line and its bare `401` are one
-implementation rather than one copy per surface; analytics' `require_track_a` and
+**One verifier for every operator surface** (`verify_operator`). All sixteen signed machine
+routes — provisioning and the institutional lifecycle in `billing`, the announcements in
+`retention`, picture moderation in `agent`, analytics' reconciliation and account export — check
+against this one function, each with exactly one check. Each surface supplies its own secret:
+billing, `retention` and `agent` declare the dependency with `operator_signature`, so the
+check, its log line and its bare `401` are one implementation rather than one copy per surface;
+analytics' `require_track_a` and
 `require_operator` call `verify_operator` directly, then apply the per-credential rate limit,
 which fails closed with `503` (founder, 2026-10-25) — the reconciliation read verifies with
 Track A's secret (`EULEN_MODULAR_MONOLITH.md` B9).

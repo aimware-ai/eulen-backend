@@ -50,8 +50,22 @@ async def _signed_in(
     email: str = "student@example.com",
     email_verified: bool = True,
 ) -> dict[str, Any]:
-    """Create an account through the ordinary first-request path and return it."""
-    identity.issue(token, email=email, email_verified=email_verified)
+    """Create an account through the ordinary first-request path and return it.
+
+    The first sign-in of a token in a test gives it a subject of the test's own, as
+    `tests/eulen/agent/conftest.py`'s `signed_in_fresh` does and for its reason: the database
+    forgets a principal between tests, but §6.4's per-principal limiter counts in a fixed
+    one-minute Redis window, so one shared subject would pour every test of this module into a
+    single window and be refused `rate_limited` partway through a serial run. Signing the same
+    token in again within a test reuses its identity, so it names the same account.
+    """
+    if token not in identity.identities:
+        identity.issue(
+            token,
+            email=email,
+            email_verified=email_verified,
+            subject=f"{token}-{uuid.uuid4().hex}",
+        )
     response = await api.get("/v1/me", headers=bearer(token))
     assert response.status_code == 200
     body: dict[str, Any] = response.json()
@@ -538,6 +552,140 @@ async def test_the_web_search_toggle_is_not_tier_gated(
     assert response.status_code == 200
 
 
+async def test_interface_sounds_are_on_by_default_and_round_trip(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Founder decision D4: interface sound is on by default and stored per account.
+
+    Settable both ways on an account with no paid subscription — no plan gates a presentation
+    preference — and returned on the body every preference edit returns.
+    """
+    body = await _signed_in(api, identity)
+    assert body["sounds_enabled"] is True
+
+    off = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": False}
+    )
+    assert off.status_code == 200
+    assert off.json()["sounds_enabled"] is False
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.sounds_enabled is False
+    me = await api.get("/v1/me", headers=bearer("token"))
+    assert me.json()["sounds_enabled"] is False
+
+    on = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": True}
+    )
+    assert on.status_code == 200
+    assert on.json()["sounds_enabled"] is True
+    await session.refresh(stored)
+    assert stored.sounds_enabled is True
+
+
+async def test_a_body_without_sounds_enabled_leaves_it_unchanged(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Absence is not a request to reset: a student changing their language does not restate
+    whether sounds play, and an explicit `null` means the same as absence, exactly as it does
+    for `web_search_enabled` — neither has an unset state for a null to return to."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": False})
+
+    for body in ({"preferred_language": "ar"}, {"sounds_enabled": None}):
+        response = await api.patch("/v1/me/preferences", headers=bearer("token"), json=body)
+        assert response.status_code == 200, body
+        assert response.json()["sounds_enabled"] is False, body
+
+
+@pytest.mark.parametrize("value", [None, "maybe", [], {}, "false", 0])
+async def test_sounds_enabled_validates_exactly_as_web_search_enabled_does(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, value: object
+) -> None:
+    """The two booleans of `PreferencesPatch` share one declaration, `bool | None`, so a value
+    one accepts the other accepts and a value one refuses the other refuses: `null` is absence,
+    a value that is not a boolean is a `422`, and the lenient forms Pydantic reads as a
+    boolean (`"false"`, `0`) are read the same way for both."""
+    await _signed_in(api, identity)
+
+    sounds = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": value}
+    )
+    web_search = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"web_search_enabled": value}
+    )
+
+    assert sounds.status_code == web_search.status_code
+    assert sounds.status_code == (422 if value in ("maybe", [], {}) else 200)
+
+
+async def test_reduce_motion_is_off_by_default_and_round_trips(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Founder decision D10: Eulen's own "Reduce motion" is off by default — off meaning
+    "follow the device" — and stored per account.
+
+    Settable both ways on an account with no paid subscription — no plan gates a presentation
+    preference — and returned on the body every preference edit returns. Setting it leaves the
+    other presentation preference, `sounds_enabled`, where it was.
+    """
+    body = await _signed_in(api, identity)
+    assert body["reduce_motion"] is False
+
+    on = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"reduce_motion": True}
+    )
+    assert on.status_code == 200
+    assert on.json()["reduce_motion"] is True
+    assert on.json()["sounds_enabled"] is True
+    stored = (await session.execute(select(User))).scalars().one()
+    assert stored.reduce_motion is True
+    me = await api.get("/v1/me", headers=bearer("token"))
+    assert me.json()["reduce_motion"] is True
+
+    off = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"reduce_motion": False}
+    )
+    assert off.status_code == 200
+    assert off.json()["reduce_motion"] is False
+    await session.refresh(stored)
+    assert stored.reduce_motion is False
+
+
+async def test_a_body_without_reduce_motion_leaves_it_unchanged(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """Absence is not a request to reset, and an explicit `null` means the same as absence,
+    exactly as for `sounds_enabled`: a student turning sounds off does not restate whether
+    motion is reduced."""
+    await _signed_in(api, identity)
+    await api.patch("/v1/me/preferences", headers=bearer("token"), json={"reduce_motion": True})
+
+    for body in ({"sounds_enabled": False}, {"preferred_language": "ar"}, {"reduce_motion": None}):
+        response = await api.patch("/v1/me/preferences", headers=bearer("token"), json=body)
+        assert response.status_code == 200, body
+        assert response.json()["reduce_motion"] is True, body
+
+
+@pytest.mark.parametrize("value", [None, "maybe", [], {}, "true", 1])
+async def test_reduce_motion_validates_exactly_as_sounds_enabled_does(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, value: object
+) -> None:
+    """`reduce_motion` shares `sounds_enabled`'s declaration, `bool | None`: `null` is absence,
+    a value that is not a boolean is a `422`, and the lenient forms Pydantic reads as a boolean
+    (`"true"`, `1`) are read the same way for both."""
+    await _signed_in(api, identity)
+
+    motion = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"reduce_motion": value}
+    )
+    sounds = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"sounds_enabled": value}
+    )
+
+    assert motion.status_code == sounds.status_code
+    assert motion.status_code == (422 if value in ("maybe", [], {}) else 200)
+
+
 # ------------------------------------------------------- reference-entity display ---
 
 
@@ -587,6 +735,8 @@ async def test_a_curated_entity_displays_its_arabic_name_to_an_arabic_reader(
     )
 
     assert response.json()["me"]["university"]["name"] == "جامعة العلوم والتكنولوجيا الأردنية"
+    # The name and the acknowledgement that names it are both Arabic.
+    assert response.headers["content-language"] == "ar"
 
 
 async def test_an_uncurated_entity_falls_back_to_its_english_name(
@@ -604,6 +754,27 @@ async def test_an_uncurated_entity_falls_back_to_its_english_name(
     )
 
     assert response.json()["me"]["major"]["name"] == "Underwater Basket Weaving"
+    # The acknowledgement is Arabic, and the name it carries fell back to English: both named.
+    assert response.headers["content-language"] == "ar, en"
+    me = await api.get("/v1/me", headers=bearer("token"))
+    # The account alone names only the English fallback, so that is all it says.
+    assert me.headers["content-language"] == "en"
+
+
+async def test_an_account_naming_nothing_carries_no_content_language(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """`Content-Language` names the language of text the backend resolved. An account with no
+    university or major holds none — ids, flags and the student's own words — so it names none,
+    whatever the account's language."""
+    await _signed_in(api, identity)
+    preferences = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
+    )
+    me = await api.get("/v1/me", headers=bearer("token"))
+
+    assert "content-language" not in preferences.headers
+    assert "content-language" not in me.headers
 
 
 # --------------------------------------------------------------- DELETE /v1/me ---
@@ -732,9 +903,27 @@ async def test_a_refusal_is_rendered_in_the_students_language(
     )
     await api.delete("/v1/me", headers=bearer("token"))
 
-    response = await api.get("/v1/me", headers=bearer("token"))
+    # The device asks for English; the account reads Arabic, and the response says which it got.
+    response = await api.get("/v1/me", headers={**bearer("token"), "Accept-Language": "en"})
 
     assert response.json()["error"]["message"] == "تم حذف هذا الحساب."
+    assert response.headers["content-language"] == "ar"
+
+
+async def test_a_refusal_with_no_message_names_no_language(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """A refusal whose body has no `message` (`invalid_scope`) carries no text in any language,
+    so it names none."""
+    await _signed_in(api, identity)
+
+    response = await api.patch(
+        "/v1/me/preferences", headers=bearer("token"), json={"timezone": "Nowhere/Never"}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] is None
+    assert "content-language" not in response.headers
 
 
 async def test_an_unauthenticated_refusal_falls_back_to_accept_language(
@@ -747,3 +936,5 @@ async def test_an_unauthenticated_refusal_falls_back_to_accept_language(
 
     assert arabic.json()["error"]["message"] == UNAUTHENTICATED.ar
     assert english.json()["error"]["message"] == UNAUTHENTICATED.en
+    assert arabic.headers["content-language"] == "ar"
+    assert english.headers["content-language"] == "en"

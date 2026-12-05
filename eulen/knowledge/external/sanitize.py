@@ -110,10 +110,12 @@ import logging
 import re
 import secrets
 import unicodedata
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Final
 
 import tinycss2
+from lxml import etree
 from lxml.html import HtmlComment, HtmlElement, HTMLParser, document_fromstring, tostring
 from tinycss2.ast import (
     Declaration,
@@ -157,6 +159,46 @@ the depth the parser starts discarding at. Chosen well above the nesting any han
 has — a table in a modal in a dialog is a dozen levels — so the collapse is a fallback for a
 page built by a generator, not a pass over ordinary markup.
 """
+
+MAX_ELEMENTS: Final = 60_000
+"""Above this many nodes a page is refused rather than read (`UnreadableMarkupError`).
+
+A bound on what a page can make the extractor spend, not a judgement of the page. The
+extractor's cost grows with the number of elements, about a tenth of a millisecond each, and a
+page of fifty thousand empty ones held a process for two to six seconds whatever their shape
+(measured 2026-12-04: a flood of `<span>`, `<a>`, `<li>`, `<td>`, `<p>`, `<div>`, `word<br>`).
+The longest real pages measured that day — Wikipedia's "United States" (3 MB, 21,852 elements),
+"World War II" (16,808) and eight other articles and papers — stay under half of it.
+"""
+
+MAX_NESTING: Final = 1_000
+"""Deeper than this once redundant wrappers are collapsed, a page is refused rather than read.
+
+The deepest real page measured on 2026-12-04 nested 36 levels; what is deeper after
+`_collapse_depth` is a chain of wrappers that each say something (an attribute, a word), which
+is a page built to be deep. The extractor reads nothing below `libxml2`'s 255 levels anyway
+(`DEEP_NESTING_LEVELS`), so refusing loses nothing a reader would have been given.
+"""
+
+
+MAX_PARSED_NESTING: Final = 2_000
+"""Nested this deep as written, a page is refused before anything else is done with it.
+
+Because past it the page cannot be read whole everywhere this runs. `libxml2` builds differ:
+the Linux wheels production runs stop parsing at 2,048 levels even with `huge_tree`, and keep
+only what came before, while the Windows wheel (libxml2 2.11.9) reads twenty thousand levels
+(CI run 47393904771, 2026-12-04). A page cut off there would be read as if it were whole, so a
+page that deep is refused on every platform instead. Real pages nest a few dozen levels, and a
+browser's own parser stops nesting at 512.
+"""
+
+
+class UnreadableMarkupError(ValueError):
+    """A page this stage refuses to read: more nodes than `MAX_ELEMENTS`, nesting
+    `MAX_PARSED_NESTING` deep as written, or deeper than `MAX_NESTING` after collapsing. Raised
+    rather than returned as empty, because a page too large to read is not a page with nothing
+    on it, and the caller says which."""
+
 
 # ------------------------------------------------------------------ inline styles ---
 
@@ -562,50 +604,75 @@ def _depth_of(tree: HtmlElement) -> int:
     return deepest
 
 
+_COLLAPSED: Final = "eulen-collapsed-wrapper"
+"""The tag a redundant wrapper is renamed to before `etree.strip_tags` removes every one at
+once. Not an HTML element, so no page's own markup is mistaken for a wrapper."""
+
+
+def _is_redundant_wrapper(node: object) -> bool:
+    """A `<div>` with no attributes and nothing in it but one `<div>`, whitespace aside."""
+    if not isinstance(node, HtmlElement) or node.tag != "div" or node.attrib or len(node) != 1:
+        return False
+    if node.text and node.text.strip():
+        return False
+    child = node[0]
+    return (
+        isinstance(child, HtmlElement)
+        and child.tag == "div"
+        and not (child.tail and child.tail.strip())
+    )
+
+
 def _collapse_depth(tree: HtmlElement) -> int:
-    """Collapse a wrapper whose only child is another wrapper with no attributes, and return
-    how many were collapsed.
+    """Remove every redundant wrapper (`_is_redundant_wrapper`) and return how many there were.
 
     **Layout, not content.** A generator that emits a component tree wraps a result in its own
     container at every level, so an article ends up inside three hundred `<div>`s that say
-    nothing between them. Collapsing one that carries no attributes and holds nothing but the
-    next wrapper is invisible to a reader and to the extractor's heuristics — which is why it
+    nothing between them. Removing one that carries no attributes and holds nothing but the
+    next `<div>` is invisible to a reader and to the extractor's heuristics — which is why it
     is safe — and it is what puts the text back inside the depth the extractor reads to.
 
-    **A wrapper with an attribute is left alone.** A `class`, an `id`, a `style` or a `hidden`
-    is a statement about the element that a reader's cascade acts on, and a collapse that
-    dropped one would be this module changing the page rather than undoing redundant nesting.
-    So is a wrapper that holds anything but the single nested element: a text node beside a
-    child is content, and only the child's wrapper is redundant.
+    **A wrapper with an attribute is kept.** A `class`, an `id`, a `style` or a `hidden` is a
+    statement about the element that a reader's cascade acts on, so removing that element
+    would be this module changing the page rather than undoing redundant nesting: a
+    `<div hidden>` round a bare `<div>` once lost its `hidden` here, and the text it hid was
+    handed to the model. So is a wrapper with text in it.
 
-    The walk mutates as it goes and is `O(n)` for it: only a node with an only child can be
-    collapsed, so re-parenting a child can never make its new parent a candidate again, and
-    `parent.insert(0, …)` says where the child goes rather than searching for it.
+    **Judged on the page as parsed, then removed in one pass.** Each wrapper is renamed to
+    `_COLLAPSED` and `etree.strip_tags` unwraps all of them together, which keeps every text,
+    tail and descendant where it stood. Moving one element at a time cost a walk of the moved
+    subtree per move — twenty thousand nested wrappers took about twenty seconds — and the
+    moves themselves dropped a wrapper's text and put its child before its earlier siblings.
     """
-    collapsed = 0
-    for node in list(tree.iter()):
-        if not isinstance(node, HtmlElement) or node.tag != "div" or len(node) != 1:
+    wrappers = [node for node in tree.iter() if _is_redundant_wrapper(node)]
+    for node in wrappers:
+        node.tag = _COLLAPSED
+    if wrappers:
+        etree.strip_tags(tree, _COLLAPSED)
+    return len(wrappers)
+
+
+def _outermost(tree: HtmlElement, matches: Callable[[object], bool]) -> list[HtmlElement]:
+    """The nodes `matches` holds true of that have no ancestor it holds true of, in document
+    order, in one walk that does not enter a match.
+
+    Removing an element walks its subtree, so removing every match — a nested one, then its
+    ancestor — read the inner subtrees again and again, and a chain of a few thousand nested
+    hidden elements cost seconds. Each outermost match takes its descendants with it.
+    """
+    found: list[HtmlElement] = []
+    stack: list[HtmlElement] = [tree]
+    while stack:
+        node = stack.pop()
+        if matches(node):
+            found.append(node)
             continue
-        child = node[0]
-        if not isinstance(child, HtmlElement) or child.tag != "div" or child.attrib:
-            continue
-        if child.text and child.text.strip():
-            continue
-        parent = node.getparent()
-        if parent is None:
-            continue
-        tail = node.tail
-        previous = node.getprevious()
-        parent.remove(node)
-        parent.insert(0, child)
-        if previous is not None:
-            previous.tail = tail
-        elif parent.text:
-            parent.text = parent.text + (tail or "")
-        else:
-            parent.text = tail
-        collapsed += 1
-    return collapsed
+        stack.extend(reversed(node))
+    return found
+
+
+def _is_concealed_node(node: object) -> bool:
+    return isinstance(node, HtmlElement) and _is_concealed(node)
 
 
 def strip_hidden_elements(html: str) -> str:
@@ -650,26 +717,36 @@ def strip_hidden_elements(html: str) -> str:
     except Exception:
         return ""
 
-    if _depth_of(tree) >= DEEP_NESTING_LEVELS:
-        collapsed = _collapse_depth(tree)
-        logger.info(
-            "A deeply nested page was collapsed before extraction",
-            extra={"sanitize_collapsed_wrappers": collapsed},
-        )
+    # Every node's Python object is held while the tree is worked on, and let go last first.
+    # `lxml` frees an object nothing holds by walking up its ancestors, and one whose ancestors
+    # are gone by walking its descendants, so making and discarding one per node, as every walk
+    # below would, or letting go of a removed subtree from the top, costs the depth per node:
+    # twenty thousand nested elements took seconds a walk.
+    held = list(tree.iter())
+    try:
+        if len(held) > MAX_ELEMENTS:
+            raise UnreadableMarkupError(f"{len(held)} nodes, above {MAX_ELEMENTS}")
+        if _depth_of(tree) >= MAX_PARSED_NESTING:
+            # The depth reached is the parser's, not the page's, where a build stopped at its
+            # limit; so the message says only that it is at least this deep.
+            raise UnreadableMarkupError(
+                f"nested at least {MAX_PARSED_NESTING} levels deep as written, beyond what is "
+                "read whole"
+            )
+        return _strip(tree)
+    finally:
+        while held:
+            held.pop()
 
-    unconditional = [node for node in tree.iter() if _is_removed_outright(node)]
-    if not _drop(unconditional):
+
+def _strip(tree: HtmlElement) -> str:
+    """`strip_hidden_elements` on a parsed tree."""
+    if not _drop(_outermost(tree, _is_removed_outright)):
         return ""
 
-    concealed = {
-        node for node in tree.iter() if isinstance(node, HtmlElement) and _is_concealed(node)
-    }
-    if concealed:
-        masks = {
-            node
-            for node in concealed
-            if _is_mask(node) and not any(a in concealed for a in node.iterancestors())
-        }
+    outermost = _outermost(tree, _is_concealed_node)
+    if outermost:
+        masks = {node for node in outermost if _is_mask(node)}
         total = _text_length(tree)
         hidden = sum(_text_length(node) for node in masks)
         if total and hidden / total >= SHIELD_SHARE:
@@ -680,9 +757,24 @@ def strip_hidden_elements(html: str) -> str:
                     "sanitize_hidden_regions": len(masks),
                 },
             )
-            concealed -= masks
-        if not _drop(list(concealed)):
+            # A kept mask is kept as a mask; what it hides inside itself in any other way is
+            # still concealment, and goes.
+            outermost = [node for node in outermost if node not in masks]
+            for mask in masks:
+                for child in mask:
+                    outermost.extend(_outermost(child, _is_concealed_node))
+        if not _drop(outermost):
             return ""
+
+    if _depth_of(tree) >= DEEP_NESTING_LEVELS:
+        collapsed = _collapse_depth(tree)
+        logger.info(
+            "A deeply nested page was collapsed before extraction",
+            extra={"sanitize_collapsed_wrappers": collapsed},
+        )
+        depth = _depth_of(tree)
+        if depth > MAX_NESTING:
+            raise UnreadableMarkupError(f"nested {depth} levels deep, above {MAX_NESTING}")
 
     return str(tostring(tree, encoding="unicode"))
 
@@ -828,11 +920,15 @@ def sanitize(html: str) -> str:
 __all__ = [
     "DEEP_NESTING_LEVELS",
     "DROPPED_TAGS",
+    "MAX_ELEMENTS",
+    "MAX_NESTING",
+    "MAX_PARSED_NESTING",
     "OFFSCREEN_PX",
     "ORTHOGRAPHIC_CHARACTERS",
     "PRESERVED_CONTROLS",
     "SHIELD_SHARE",
     "TINY_TEXT_PX",
+    "UnreadableMarkupError",
     "hidden_by_style",
     "protect_orthography",
     "restore_orthography",

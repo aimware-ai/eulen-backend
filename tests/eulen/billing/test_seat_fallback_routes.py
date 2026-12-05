@@ -533,6 +533,8 @@ async def test_nothing_is_offered_while_the_fallback_is_switched_off(
         "wording_version": None,
         "price": None,
     }
+    # No wording, no price: nothing in the body is in a language.
+    assert "content-language" not in response.headers
 
 
 async def test_nothing_is_offered_to_a_student_who_is_not_on_a_seat(
@@ -578,7 +580,42 @@ async def test_the_offer_carries_the_exact_wording_and_price(
         "wording_version": SEAT_FALLBACK_CONSENT_VERSION,
         "price": "$10.00",
     }
+    assert before.headers["content-language"] == "en"
     assert after.json()["consented"] is True
+
+
+@pytest.mark.parametrize("earlier", ["2026-10-22", "2026-11-21"])
+async def test_a_consent_under_an_earlier_wording_version_still_covers_the_charge(
+    api: httpx2.AsyncClient,
+    database: Database,
+    gateway: FallbackGateway,
+    switch: Callable[[bool], None],
+    student: uuid.UUID,
+    keys: Keys,
+    earlier: str,
+) -> None:
+    """A new consent version changes how the wording is written, never what a student agreed
+    to: a consent given under an earlier version, to the same tier and price, still shows as
+    given — nobody is asked to agree again — while the current version is the one served."""
+    switch(True)
+    await _hold(database, (await keys())[0], student)
+    await api.post(
+        "/v1/billing/seat-fallback",
+        headers=bearer(TOKEN),
+        json={"wording_version": SEAT_FALLBACK_CONSENT_VERSION},
+    )
+    async with database.session() as session:
+        await session.execute(
+            update(SeatFallbackConsent)
+            .where(SeatFallbackConsent.user_id == student)
+            .values(wording_version=earlier)
+        )
+
+    response = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+
+    assert [consent.wording_version for consent in await _consents(database, student)] == [earlier]
+    assert response.json()["consented"] is True
+    assert response.json()["wording_version"] == SEAT_FALLBACK_CONSENT_VERSION
 
 
 async def test_nothing_is_offered_at_a_price_stripe_does_not_bill_as_configured(
@@ -638,7 +675,7 @@ async def test_the_wording_is_in_the_students_own_language(
 
     response = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
 
-    arabic_price = "‏١٠٫٠٠\xa0US$"
+    arabic_price = "\u200f١٠٫٠٠\xa0US$\u200e"
     assert response.json()["wording"] == SEAT_FALLBACK_CONSENT.ar.format(price=arabic_price)
     assert response.json()["price"] == arabic_price
 

@@ -63,6 +63,7 @@ from eulen.accounts.institutions import (
     record_signal,
 )
 from eulen.accounts.metering import CREDIT_SCALE
+from eulen.accounts.models import User
 from eulen.accounts.movements import Movements
 from eulen.accounts.subscriptions import (
     PAYING_STATUSES,
@@ -331,8 +332,9 @@ def _is_seat_fallback(subscription: dict[str, Any]) -> bool:
     return isinstance(metadata, dict) and metadata.get(METADATA_PURPOSE) == PURPOSE_SEAT_FALLBACK
 
 
-def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
-    """Eulen's own user id, from the session's metadata or reference.
+def _user_id(payload: dict[str, Any], *, report: bool = True) -> uuid.UUID | None:
+    """Eulen's own user id, from the session's metadata or reference. An unparseable one is
+    logged unless `report` is off, for a second read of an object already reported.
 
     Read from what Eulen wrote onto the session, never inferred from an email address:
     §4.2 deliberately does not make `users.email` unique, because uniqueness there would
@@ -360,6 +362,8 @@ def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
     try:
         return uuid.UUID(raw)
     except ValueError:
+        if not report:
+            return None
         # The object's own type, never the id: this line exists so support can tell which
         # Stripe object arrived malformed, and a value that failed to parse as a UUID is
         # not something a log should keep either way.
@@ -492,6 +496,19 @@ class InvoiceSubject:
     subscription: Subscription
     period_end: datetime | None
     """The paid period's end as the invoice reports it, or `None` when it reports none."""
+
+
+def subscription_event_account(event: StripeEvent) -> uuid.UUID | None:
+    """The account a subscription's creation or change names, or `None` for any other event.
+
+    What the event's processing hands on once it has committed (`jobs._process`): a deleted
+    account a subscription event names may hold a plan that must be ended
+    (`billing.departures`), and Stripe is asked outside the event's transaction.
+    """
+    if event.event_type not in (SUBSCRIPTION_CREATED, SUBSCRIPTION_UPDATED):
+        return None
+    # Not reported: the event's own handler reads the same id and reports a malformed one.
+    return _user_id(event.payload, report=False)
 
 
 class EventProcessor:
@@ -1005,6 +1022,36 @@ class EventProcessor:
             stripe_subscription_id=subscription_id,
             current_period_end=_subscription_period_end(obj),
         )
+        await self._reopen_departure(session, payload, user_id, subscription_id, status)
+
+    async def _reopen_departure(
+        self,
+        session: AsyncSession,
+        payload: dict[str, Any],
+        user_id: uuid.UUID,
+        subscription_id: str | None,
+        status: SubscriptionStatus,
+    ) -> None:
+        """Forget that Stripe confirmed it will end a deleted account's plan, where this event
+        shows the plan in force and no longer ending (BLK-4, `billing.departures`).
+
+        Someone set it to renew again, or a cancellation was undone: either way the account,
+        which nobody can sign in to, would be charged at the next renewal. With the record
+        cleared, the request this event's processing makes once it commits — and the departure
+        sweep after it, until Stripe answers — ends the plan again. Stripe is not called here:
+        this runs inside the event's transaction, holding the subscription row's lock.
+        """
+        if subscription_id is None or status not in PAYING_STATUSES:
+            return
+        obj = _object(payload)
+        if obj.get("cancel_at_period_end") is True or obj.get("cancel_at") is not None:
+            return
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is None:
+            return
+        current = await resolve(session, user_id, for_update=True)
+        if current.departure_end_requested_for == subscription_id:
+            current.departure_end_requested_for = None
 
     async def _resume_seat(
         self, session: AsyncSession, current: Subscription, at: datetime

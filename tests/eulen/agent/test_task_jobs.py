@@ -90,6 +90,7 @@ from tests.eulen.agent.conftest import (
     signed_in_fresh,
 )
 from tests.eulen.inference.conftest import LEVELS
+from tests.eulen.knowledge.external.inline_reader import InlineReader
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -232,6 +233,7 @@ def _ladder(
         host_throttle=_OpenThrottle(),  # type: ignore[arg-type]
         firecrawl=firecrawl,  # type: ignore[arg-type]
         browser=BrowserFetcher(None, policy=policy),
+        reader=InlineReader(),  # type: ignore[arg-type]
         resolver=resolver or (lambda host, port: ("93.184.216.34",)),
         pacer=pacer,  # type: ignore[arg-type]
     )

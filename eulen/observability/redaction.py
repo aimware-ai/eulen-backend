@@ -143,6 +143,9 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # `whsec_` body is standard base64 and so carries `+`, `/` and `=` (§32.115). Stopping at
     # the first `+` would have left the rest of that secret in the line.
     (re.compile(r"\b(?:sk|rk|whsec)_[A-Za-z0-9_+/=]{8,}"), REDACTED),
+    # A one-time or signed token carried in a query string — the notification unsubscribe link's
+    # `token=` (§32.117), which the access log would otherwise write with its request line.
+    (re.compile(r"(?i)([?&]token=)[^&\s\"']+"), r"\1" + REDACTED),
     # Credentials embedded in connection-string userinfo, e.g. postgres://u:p@host.
     (re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"), REDACTED),
 )

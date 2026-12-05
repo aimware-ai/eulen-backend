@@ -69,16 +69,18 @@ from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.data.scheduling import DueWork
 from eulen.security.jobs import CONTEXT_DATABASE
-from eulen.services.mail import NullMailer
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
+from tests.eulen.services.written import CLIENT_ORIGIN, UNSUBSCRIBE, WritingMailer
 
 PLUS_MONTH = "price_plus_month_test"
 CUSTOMER = "cus_seat_holder_test"
 CARD = "pm_card_test"
 FALLBACK = "sub_fallback_test"
 INSTITUTION = "University of Jordan"
+
+pytestmark = pytest.mark.usefixtures("emails_are_written")
 
 
 def plus_monthly(price_id: str, amount: Decimal) -> PriceRef:
@@ -188,11 +190,18 @@ def lifecycle(
     database: Database, gateway: ScriptedGateway, redis: RedisConnection, *, enabled: bool
 ) -> SeatLifecycle:
     """The sweep as the worker assembles it: the real notifier, over the real Redis stream,
-    with no mail provider — so a notice is a durable row and an event, and nothing else."""
+    and a mail provider that accepts everything — so a notice is a durable row, an event and
+    an email written from the sweep's own payload (`emails_are_written`)."""
     return SeatLifecycle(
         database=database,
         gateway=gateway,
-        notifier=Notifier(database, NotificationStream(redis), NullMailer()),
+        notifier=Notifier(
+            database,
+            NotificationStream(redis),
+            WritingMailer(),
+            client_origin=CLIENT_ORIGIN,
+            unsubscribe=UNSUBSCRIBE,
+        ),
         fallback_enabled=enabled,
     )
 
@@ -715,6 +724,27 @@ async def test_without_a_charge_the_student_agreed_to_the_seat_pauses(
 
     assert report.paused == 1
     assert (await plan(database, holder.user_id))[1] is SubscriptionStatus.PAUSED
+    assert gateway.charges == []
+    assert await charges(database, holder.seat_id) == []
+
+
+async def test_a_deleted_account_is_never_charged_a_fallback_by_a_consent_it_left(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """BLK-4: a deletion now withdraws the consent in its own transaction, but an account deleted
+    before that held on to a live one. The sweep reads the deletion, not only the consent: the
+    seat pauses and Stripe is never asked for a charge."""
+    holder = await seated(database)
+    await consented(database, holder)
+    async with database.session() as session:
+        user = await session.get(User, holder.user_id)
+        assert user is not None
+        user.deleted_at = datetime.now(UTC)
+
+    report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
+
+    assert report.paused == 1
+    assert report.charged == 0
     assert gateway.charges == []
     assert await charges(database, holder.seat_id) == []
 

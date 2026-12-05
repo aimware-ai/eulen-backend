@@ -97,6 +97,7 @@ from eulen.knowledge.external.boundary import (
     PDF_CONTENT_TYPES,
     PDF_MAGIC,
     Disposition,
+    Judgement,
     ParsedText,
     RawResponse,
     assess,
@@ -117,6 +118,7 @@ from eulen.knowledge.external.guard import (
 )
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.pdf import read_text_layer
+from eulen.knowledge.external.reader import MarkupReader, ReaderUnavailableError, ReadRefusedError
 from eulen.knowledge.external.throttle import HostThrottle
 
 logger = logging.getLogger(__name__)
@@ -698,10 +700,13 @@ class FetchLadder:
         host_throttle: HostThrottle,
         firecrawl: FirecrawlClient,
         browser: BrowserFetcher,
+        reader: MarkupReader,
         resolver: Resolver = system_resolver,
         pacer: ProviderPacer | None = None,
     ) -> None:
         self._policy = policy
+        self._reader = reader
+        """Where every page is judged (`_judge`): a child process, under a deadline."""
         self._throttle = host_throttle
         self._firecrawl = firecrawl
         self._browser = browser
@@ -733,6 +738,7 @@ class FetchLadder:
             response, skipped = await self._climb(pinned, meter, background=background)
             location = _redirect_target(response)
             if location is None:
+                response = await self._read(response)
                 return replace(response, unavailable=skipped) if skipped else response
             # A hop re-enters the loop from the top: the throttle is consulted again for the
             # new host and `resolve_and_pin` runs against it. That is the property a guard
@@ -845,6 +851,34 @@ class FetchLadder:
         meter.record(Vendor.HOSTED_BROWSER, minutes)
         return rendered, ()
 
+    async def _read(self, response: RawResponse) -> RawResponse:
+        """A page, carrying what the pipeline made of it (`boundary.assess`), read in a child
+        process under a deadline because it is CPU-bound and the page chose how much
+        (`reader.MarkupReader`).
+
+        Every page the ladder returns has been through here — whichever rung produced it, and
+        whether or not a rung above was wanted — so the boundary never reads markup on the
+        caller's loop. A response that is not a page (`404`, JSON, an image, a PDF already read),
+        or that has been read, is returned as it is. A page held past the deadline, or one whose
+        reader died on it, is refused rather than read. Raises `ReaderUnavailableError` where no
+        reader could be started: that is no fact about the page.
+        """
+        if (
+            response.judgement is not None
+            or response.parsed is not None
+            or disposition(response) is not Disposition.READABLE
+        ):
+            return response
+        try:
+            judged = await self._reader.run(assess, response)
+        except ReadRefusedError as refusal:
+            logger.warning(
+                "A fetched page was refused: it was not read within bounds",
+                extra={"fetch_rung": response.rung, "fetch_refusal": refusal.reason},
+            )
+            judged = Judgement(refused=refusal.reason)
+        return replace(response, judgement=judged)
+
     async def _read_pdf(self, response: RawResponse) -> RawResponse:
         """A PDF the cheap rung downloaded, read here (`pdf.read_text_layer`, §32.82).
 
@@ -888,8 +922,9 @@ class FetchLadder:
         §32.43's three signals, the third read from the outcome. A text-layer PDF that read as
         language is accepted; one that mostly did not is a scan, and only the hosted parser
         can OCR a scan. For a page, the cheap signals come first (`needs_escalation`), and a
-        page that passes them is *run through the pipeline*, in a thread because it is CPU-bound:
-        if that produces no document — after the precision pass and the recall pass — it is
+        page that passes them is *run through the pipeline*, in a child process under a deadline
+        because it is CPU-bound and the page chose how much (`reader.MarkupReader`): if that
+        produces no document — after the precision pass and the recall pass — it is
         either a shell whose article is in JavaScript or a page with nothing on it, and only a
         rendering rung can tell which. A response that is not a page at all (`404`, JSON, an
         image) is not judged: no rung makes it one.
@@ -901,15 +936,20 @@ class FetchLadder:
                 response,
                 "a PDF whose text layer is mostly missing; only the hosted parser can OCR it",
             )
-        signal = needs_escalation(response)
+        # In a thread: the block gate reads up to five megabytes of markup.
+        signal = await asyncio.to_thread(needs_escalation, response)
         if signal is not None:
             return response, signal
-        if disposition(response) is not Disposition.READABLE:
+        response = await self._read(response)
+        judged = response.judgement
+        if judged is None:
             return response, None
-        judged = await asyncio.to_thread(assess, response)
-        response = replace(response, judgement=judged)
         if judged.blocked is not None:
             return response, f"{judged.blocked.tier}: {judged.blocked.detail}"
+        if judged.refused is not None:
+            # Not a signal: a rung that renders the page hands back more markup, not less, and a
+            # page refused for its size would only be refused again at a vendor's price.
+            return response, None
         if judged.document is None:
             return response, "the page yielded no document"
         return response, None
@@ -1109,6 +1149,7 @@ __all__ = [
     "FetchLadder",
     "FetchPolicy",
     "ImpersonatingFetcher",
+    "ReaderUnavailableError",
     "Rung",
     "ThrottledError",
     "needs_escalation",

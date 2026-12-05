@@ -37,6 +37,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 import subprocess
 import sys
@@ -101,6 +102,9 @@ FROM_TEMPLATE: Final = (
     "GOTRUE_RATE_LIMIT_VERIFY",
     "GOTRUE_RATE_LIMIT_TOKEN_REFRESH",
     "GOTRUE_RATE_LIMIT_OTP",
+    "GOTRUE_RATE_LIMIT_HEADER",
+    "GOTRUE_MAILER_OTP_LENGTH",
+    "GOTRUE_MAILER_OTP_EXP",
 )
 """The template's settings this run takes verbatim, so the mail behaviour proven here is the
 deployment's: a changed value in the template is a changed value here."""
@@ -406,11 +410,15 @@ class Run:
         self.steps.append({"step": name, "passed": True, **facts})
         logger.info("passed: %s", name)
 
-    async def verify(self, link: Link) -> dict[str, Any]:
+    async def verify(
+        self, link: Link, *, headers: Mapping[str, str] | None = None
+    ) -> dict[str, Any]:
         """The client's `/verify`: both values, once, to the identity provider's `POST /verify`."""
         self.hashes.add(link.token_hash)
         response = await self.http.post(
-            f"{GOTRUE}/verify", json={"type": link.type, "token_hash": link.token_hash}
+            f"{GOTRUE}/verify",
+            json={"type": link.type, "token_hash": link.token_hash},
+            headers=dict(headers or {}),
         )
         require(response.status_code == 200, f"POST /verify answered {response.status_code}")
         answer: dict[str, Any] = response.json()
@@ -574,6 +582,85 @@ async def flows(run: Run) -> None:
     done = await run.verify(current_link)
     require(done.get("user", {}).get("email") == changed, "both confirmations change the address")
     run.step("email change confirmed from both addresses", type=new_link.type)
+
+    await one_time_codes(run, student, {"Authorization": f"Bearer {recovered['access_token']}"})
+
+
+GUESSES: Final = 40
+GUESSER: Final = "203.0.113.50"
+STUDENT_ADDRESS: Final = "203.0.113.51"
+"""Two clients, as Railway's edge names them in `X-Real-IP` (`GOTRUE_RATE_LIMIT_HEADER`): it
+replaces whatever a client sends there with the connecting address, so a client cannot choose
+its own (measured through the edge, `config/auth.env.example`). Here nothing stands in front of
+the identity provider, so this run writes the header the edge would — and the client's own
+forgeries go in every header the edge leaves alone."""
+
+
+async def one_time_codes(run: Run, address: str, bearer: Mapping[str, str]) -> None:
+    """BLK-1: the code is as long as the template says; forty wrong codes from one client meet a
+    refusal before the fortieth however that client rewrites its forwarding headers; and the
+    student's own link, from the student's own address, still signs them in."""
+    values = template_values()
+    digits = int(values["GOTRUE_MAILER_OTP_LENGTH"])
+    header = values["GOTRUE_RATE_LIMIT_HEADER"]
+
+    # The one message that carries the code itself rather than a link.
+    await asyncio.sleep(INTERVAL_SECONDS + 0.2)
+    before = run.capture.count_to(address)
+    response = await run.http.get(f"{GOTRUE}/reauthenticate", headers=dict(bearer))
+    require(response.status_code == 200, f"reauthenticate answered {response.status_code}")
+    message = (await run.receive(address, count=before + 1))[-1]
+    check_message(message, MessageKind.VERIFICATION_CODE, Language.AR)
+    codes = set(re.findall(r"(?<![0-9])[0-9]{6,}(?![0-9])", message.body["text"]))
+    require(len(codes) == 1, f"one code in the message, found {len(codes)}")
+    require(len(next(iter(codes))) == digits, f"the code is {digits} digits")
+    run.step("the one-time code is the template's length", digits=digits)
+
+    # A reset the guesser asked for, as anybody may, and then guesses at its code.
+    await asyncio.sleep(INTERVAL_SECONDS + 0.2)
+    before = run.capture.count_to(address)
+    response = await run.http.post(f"{GOTRUE}/recover", json={"email": address, **pkce()})
+    require(response.status_code == 200, f"recover answered {response.status_code}")
+    link = link_in((await run.receive(address, count=before + 1))[-1])
+    statuses: list[int] = []
+    for attempt in range(1, GUESSES + 1):
+        forged = f"198.51.100.{attempt}"
+        response = await run.http.post(
+            f"{GOTRUE}/verify",
+            json={
+                "type": "recovery",
+                "email": address,
+                "token": f"{secrets.randbelow(10**digits):0{digits}d}",
+            },
+            headers={
+                header: GUESSER,
+                "X-Forwarded-For": forged,
+                "True-Client-IP": forged,
+                "Forwarded": f"for={forged}",
+            },
+        )
+        statuses.append(response.status_code)
+        require(
+            response.status_code in (403, 429),
+            f"guess {attempt} answered {response.status_code}, neither refused nor rate-limited",
+        )
+        if response.status_code == 429:
+            require(
+                response.json().get("error_code") == "over_request_rate_limit",
+                "the request limit's refusal",
+            )
+    require(429 in statuses, f"{GUESSES} guesses from one client were never rate-limited")
+    first = statuses.index(429) + 1
+    require(first < GUESSES, f"the first refusal came at guess {first}, not before {GUESSES}")
+    run.step(
+        "one client's guesses at a code are rate-limited whatever it forges",
+        first_refusal_at=first,
+        guesses=GUESSES,
+    )
+
+    recovered = await run.verify(link, headers={header: STUDENT_ADDRESS})
+    require(bool(recovered.get("access_token")), "the student's own link still signs them in")
+    run.step("the token-hash link still works beside a rate-limited guesser", type=link.type)
 
 
 # ------------------------------------------------------------------------- confidentiality ---

@@ -87,6 +87,10 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "GOTRUE_HOOK_SEND_EMAIL_SECRETS": HOOK_SECRET,
         "GOTRUE_SMTP_MAX_FREQUENCY": "1s",
         "GOTRUE_SECURITY_CAPTCHA_SECRET": "turnstile-0123456789abcdef",
+        "GOTRUE_RATE_LIMIT_HEADER": "X-Real-IP",
+        "GOTRUE_RATE_LIMIT_VERIFY": "60",
+        "GOTRUE_MAILER_OTP_LENGTH": "10",
+        "GOTRUE_MAILER_OTP_EXP": "3600",
         "AUTH_APPLE_TEAM_KEY": "-----BEGIN PRIVATE KEY-----\nTEAMKEY\n-----END PRIVATE KEY-----\n",
         "AUTH_APPLE_TEAM_ID": "TEAM123456",
         "AUTH_APPLE_KEY_ID": "KEY1234567",
@@ -210,6 +214,86 @@ def test_the_per_address_frequency_is_the_one_smtp_setting_that_stays(tmp_path: 
     ran = _run(tmp_path, GOTRUE_SMTP_MAX_FREQUENCY="1s")
 
     assert ran.returncode == 7, ran.stderr
+
+
+@posix_shell
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        # Unset: GoTrue limits nothing per client (`middleware.go:75-78`).
+        ("GOTRUE_RATE_LIMIT_HEADER", ""),
+        # Headers a client can write, which Railway's edge passes through or GoTrue reads first.
+        ("GOTRUE_RATE_LIMIT_HEADER", "X-Forwarded-For"),
+        ("GOTRUE_RATE_LIMIT_HEADER", "True-Client-IP"),
+        ("GOTRUE_RATE_LIMIT_HEADER", "Forwarded"),
+        ("GOTRUE_RATE_LIMIT_VERIFY", ""),
+        ("GOTRUE_RATE_LIMIT_VERIFY", "sixty"),
+        ("GOTRUE_RATE_LIMIT_VERIFY", "60.5"),
+        ("GOTRUE_RATE_LIMIT_VERIFY", "-60"),
+        ("GOTRUE_RATE_LIMIT_VERIFY", "060"),
+        ("GOTRUE_RATE_LIMIT_VERIFY", "1000000"),
+        ("GOTRUE_MAILER_OTP_LENGTH", ""),
+        ("GOTRUE_MAILER_OTP_LENGTH", "5"),
+        ("GOTRUE_MAILER_OTP_LENGTH", "11"),
+        ("GOTRUE_MAILER_OTP_EXP", ""),
+        ("GOTRUE_MAILER_OTP_EXP", "0"),
+        ("GOTRUE_MAILER_OTP_EXP", "1h"),
+    ],
+)
+def test_it_refuses_a_one_time_code_a_client_could_guess(
+    tmp_path: Path, variable: str, value: str
+) -> None:
+    """`POST /verify` takes a code and an address and nothing else, so the client-address header,
+    the verify limit and the code's length and life are refused together unless
+    `(30 + VERIFY/300 × EXP) / 10^LENGTH ≤ 1/1000` from a header only the edge writes."""
+    _shims(tmp_path)
+    environment = _environment(tmp_path, **{variable: value})
+    if not value:
+        del environment[variable]
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 64, ran.stderr
+    assert variable in ran.stderr
+    assert _calls(tmp_path) == [], "nothing may be started before the configuration is accepted"
+
+
+@posix_shell
+@pytest.mark.parametrize(
+    ("length", "expiry", "verify", "starts"),
+    [
+        ("10", "3600", "60", True),  # the template: (30 + 720) / 10^10
+        ("10", "86400", "60", True),  # (30 + 17,280) / 10^10
+        ("8", "3600", "60", True),  # (30 + 720) / 10^8
+        ("6", "3600", "80", True),  # (30 + 960) / 10^6 = 9.9e-4, just inside
+        ("6", "1", "0", True),  # the burst alone: 30 / 10^6
+        ("10", "999999", "60", True),  # the longest life: (30 + 199,999.8) / 10^10
+        # GoTrue's defaults, six digits for a day: 1.7 % for one client even at 60 a window.
+        ("6", "86400", "60", False),
+        ("6", "3600", "81", False),  # (30 + 972) / 10^6 = 1.002e-3, just outside
+        ("10", "3600", "999999", False),  # (30 + 12M) / 10^10 = 1.2e-3
+        # The largest operands: ~10^15 against 3 × 10^12, refused rather than wrapped round.
+        ("10", "999999", "999999", False),
+    ],
+)
+def test_it_starts_exactly_when_the_code_is_within_the_bound(
+    tmp_path: Path, length: str, expiry: str, verify: str, starts: bool
+) -> None:
+    """The bound is the rule, not the template's numbers: every setting inside it starts, and every
+    setting outside it is refused by name."""
+    ran = _run(
+        tmp_path,
+        GOTRUE_MAILER_OTP_LENGTH=length,
+        GOTRUE_MAILER_OTP_EXP=expiry,
+        GOTRUE_RATE_LIMIT_VERIFY=verify,
+    )
+
+    if starts:
+        assert ran.returncode == 7, ran.stderr
+    else:
+        assert ran.returncode == 64, ran.stderr
+        assert "1/1000" in ran.stderr
+        assert _calls(tmp_path) == []
 
 
 @posix_shell

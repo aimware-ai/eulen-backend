@@ -28,10 +28,14 @@ from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.data.redis import RedisConnection
 from eulen.memory import service as memory_service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryStatus, UserMemory
+from eulen.memory.runtime import MemoryRuntime
 from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
 TOKEN = "chat-student"
+
+UNVERIFIED_TOKEN = "chat-student-unverified"
+"""A principal §6.2 permits to sign in and see the shell, and forbids from spending a credit."""
 
 BUDGET = "budget"
 """The event §18.8's first obligation is met by on a turn's stream: its name on the wire, which
@@ -47,6 +51,19 @@ async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uu
     # requests as one persona pours them into a single window (`signed_in_fresh`).
     identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_200_OK
+    return uuid.UUID(response.json()["id"])
+
+
+@pytest.fixture
+async def unverified_student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
+    """An account that has signed in but not confirmed its address (§6.2)."""
+    identity.issue(
+        UNVERIFIED_TOKEN,
+        subject=f"{UNVERIFIED_TOKEN}-{uuid.uuid4().hex}",
+        email_verified=False,
+    )
+    response = await api.get("/v1/me", headers=bearer(UNVERIFIED_TOKEN))
     assert response.status_code == status.HTTP_200_OK
     return uuid.UUID(response.json()["id"])
 
@@ -462,6 +479,66 @@ async def test_a_reattachment_from_a_last_event_id_resumes_without_a_gap_or_a_re
     assert "".join(text for _, text in deltas[:2]) + "".join(text for _, text in after) == ANSWER
 
 
+@pytest.mark.parametrize(
+    "last_event_id",
+    ["abc", "undefined", "-1", "", "1-2-3", " 1-0", "18446744073709551616-0", "1-0x1"],
+)
+async def test_a_last_event_id_that_is_no_stream_id_is_ignored_and_stalls_nobody(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID, last_event_id: str
+) -> None:
+    """BLK-2: a header this server never sent is treated as absent — the whole answer — and the
+    process's one shared reader survives it, so a follower after it still resumes exactly.
+
+    Before, `abc`, `undefined` and `-1` crashed the reader every stream on the replica shared,
+    and an id past 2^64-1 had Redis refuse the shared read forever: one request stalled every
+    answer, thread and notification the process was serving."""
+    install(api_app, answering(chunks=("Mitosis ", "is how ", "one cell ", "becomes two.")))
+    thread_id = await _thread(api)
+    await _send(api, thread_id, "what is mitosis?")
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation_id = (await session.execute(select(Generation))).scalars().one().id
+    path = f"/v1/generations/{generation_id}/stream"
+
+    async with asyncio.timeout(30):
+        ignored = await api.get(path, headers={**bearer(TOKEN), "Last-Event-ID": last_event_id})
+        whole = await api.get(path, headers=bearer(TOKEN))
+        deltas = [
+            (event_id, payload["text"])
+            for kind, event_id, payload in _frames(whole.text)
+            if kind == EventKind.DELTA.value
+        ]
+        resumed = await api.get(path, headers={**bearer(TOKEN), "Last-Event-ID": str(deltas[0][0])})
+
+    assert ignored.status_code == status.HTTP_200_OK
+    assert _frames(ignored.text) == _frames(whole.text), "ignored, exactly as if never sent"
+    assert resumed.status_code == status.HTTP_200_OK
+    assert [
+        payload["text"]
+        for kind, _, payload in _frames(resumed.text)
+        if kind == EventKind.DELTA.value
+    ] == [text for _, text in deltas[1:]], "the shared reader still serves a real resume"
+
+
+async def test_the_notification_stream_ignores_a_last_event_id_it_never_sent(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """BLK-2 on `GET /v1/events`: a malformed header replays everything queued, as no header
+    does, rather than ending the stream or stalling the reader."""
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    from eulen.chat import streaming
+
+    await runtime.notifications.publish(str(student), streaming.done(message_id="task-1"))
+
+    async with asyncio.timeout(30):
+        response = await api.get(
+            "/v1/events", headers={**bearer(TOKEN), "Last-Event-ID": "undefined"}
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert [payload["message_id"] for _, payload in _events(response.text)] == ["task-1"]
+
+
 async def test_another_students_generation_is_not_reattachable(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, student: uuid.UUID
 ) -> None:
@@ -599,6 +676,32 @@ async def test_the_thread_list_is_cursor_paginated(
     assert body["next_cursor"] is not None
 
 
+async def test_an_archived_thread_leaves_the_list_and_pagination_skips_it(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """`DELETE` hides a thread from the student's list — on every page, not only the first —
+    while it stays readable by id, as `test_a_thread_can_be_renamed_and_archived` proves."""
+    oldest, older, newer, newest = [await _thread(api) for _ in range(4)]
+    archived = await api.delete(f"/v1/threads/{newer}", headers=bearer(TOKEN))
+    assert archived.status_code == status.HTTP_204_NO_CONTENT
+
+    first = (await api.get("/v1/threads?limit=2", headers=bearer(TOKEN))).json()
+    second = (
+        await api.get(
+            "/v1/threads",
+            params={"limit": 2, "cursor": first["next_cursor"]},
+            headers=bearer(TOKEN),
+        )
+    ).json()
+
+    assert [thread["id"] for thread in first["threads"]] == [newest, older]
+    assert [thread["id"] for thread in second["threads"]] == [oldest]
+    assert second["next_cursor"] is None
+    assert (await api.get(f"/v1/threads/{newer}", headers=bearer(TOKEN))).status_code == (
+        status.HTTP_200_OK
+    )
+
+
 # ------------------------------------------------------------- the memory panel ---
 
 
@@ -622,6 +725,66 @@ async def test_the_memory_panel_is_direct_crud(api: httpx2.AsyncClient, student:
     removed = await api.delete(f"/v1/memories/{memory_id}", headers=bearer(TOKEN))
     assert removed.status_code == status.HTTP_204_NO_CONTENT
     assert (await api.get("/v1/memories", headers=bearer(TOKEN))).json()["memories"] == []
+
+
+@pytest.mark.parametrize("tier", [None, Tier.PLUS], ids=["idle", "plus"])
+async def test_an_unverified_account_writes_facts_without_buying_a_vector(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    subscribe: Any,
+    unverified_student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: Tier | None,
+) -> None:
+    """§6.2: the write is free and stays available; the embedding it would otherwise queue is
+    a paid operation and is not dispatched. The fact remains rankable on its other two arms
+    (§11.6), which is the same degradation `library_router`'s pin applies. Both an Idle
+    account and a paying one that has not confirmed its address are held to it."""
+    if tier is not None:
+        await subscribe(unverified_student, tier)
+    dispatched: list[uuid.UUID] = []
+
+    async def record(memory_id: uuid.UUID) -> None:
+        dispatched.append(memory_id)
+
+    monkeypatch.setattr(api_app.state, "memory", MemoryRuntime(dispatch_embedding=record))
+
+    created = await api.post(
+        "/v1/memories",
+        json={"content": "I prefer worked examples"},
+        headers=bearer(UNVERIFIED_TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED
+    edited = await api.patch(
+        f"/v1/memories/{created.json()['id']}",
+        json={"content": "I prefer diagrams"},
+        headers=bearer(UNVERIFIED_TOKEN),
+    )
+
+    assert edited.status_code == status.HTTP_200_OK
+    assert dispatched == []
+
+
+async def test_a_verified_account_still_dispatches_the_embedding(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: the gate is about verification, not about disabling the vector."""
+    dispatched: list[uuid.UUID] = []
+
+    async def record(memory_id: uuid.UUID) -> None:
+        dispatched.append(memory_id)
+
+    monkeypatch.setattr(api_app.state, "memory", MemoryRuntime(dispatch_embedding=record))
+
+    created = await api.post(
+        "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
+    )
+
+    assert created.status_code == status.HTTP_201_CREATED
+    assert dispatched == [uuid.UUID(created.json()["id"])]
 
 
 async def test_a_panel_edit_waits_for_the_judges_change_and_keeps_it(
@@ -742,6 +905,33 @@ async def test_a_fact_written_for_the_students_university_is_set_aside_when_they
 
     await _profile(api, university="JUST")
     assert (await _panel(api))["The library closes at ten"]["applies_now"] is True
+
+
+async def test_the_panel_names_the_language_of_the_names_it_holds_and_nothing_else(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """A fact's words are the student's as written; the only text the panel resolves into a
+    language is the name of what a fact depends on (`Content-Language`). An uncurated name has no
+    Arabic form, so even an Arabic reader is given, and told, English."""
+    plain = await api.post(
+        "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
+    )
+    assert "content-language" not in plain.headers
+    listed = await api.get("/v1/memories", headers=bearer(TOKEN))
+    assert "content-language" not in listed.headers
+
+    await _profile(api, university="JUST")
+    tied = await api.post(
+        "/v1/memories",
+        json={"content": "The library closes at ten", "depends_on": "university"},
+        headers=bearer(TOKEN),
+    )
+    assert tied.headers["content-language"] == "en"
+
+    await api.patch("/v1/me/preferences", json={"preferred_language": "ar"}, headers=bearer(TOKEN))
+    listed = await api.get("/v1/memories", headers=bearer(TOKEN))
+    assert {row["university"] for row in listed.json()["memories"]} == {None, "JUST"}
+    assert listed.headers["content-language"] == "en"
 
 
 async def test_a_fact_that_depends_on_nothing_applies_wherever_the_student_is(

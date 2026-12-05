@@ -62,16 +62,15 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.base import HOOK_SECRET_PREFIX
 from eulen.accounts.account_email import (
-    APP_ICON,
     AccountMailer,
     Delivery,
-    DesignedMessage,
     MessageKind,
     VerificationType,
     render,
     resolve_language,
     verification_link,
 )
+from eulen.accounts.email_layout import APP_ICON, DesignedMessage
 from eulen.accounts.models import Language
 from eulen.data.engine import Database, DatabaseNotConfiguredError
 from eulen.data.redis import (

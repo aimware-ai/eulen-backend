@@ -348,7 +348,8 @@ class SeatLifecycle:
     async def _plan(self, user_id: uuid.UUID, tier: Tier) -> FallbackPlan | None:
         """The fallback charge this account would get, or `None` where it gets the pause.
 
-        `None` for each honest reason: the switch is off, there is no live consent, it names
+        `None` for each honest reason: the switch is off, the account was deleted (it is charged
+        nothing more, whatever consent it left behind), there is no live consent, it names
         another tier or price, this deployment sells no monthly price for the tier, Stripe
         bills that price as something other than the configured plan (`sellable_price`), or
         there is no card on file. Raises `SeatTransientError` where Stripe could not be read —
@@ -359,6 +360,9 @@ class SeatLifecycle:
         if not self._fallback_enabled or not self._gateway.can_checkout:
             return None
         async with self._database.session() as session:
+            user = await session.get(User, user_id)
+            if user is None or user.deleted_at is not None:
+                return None
             consent = await live_consent(session, user_id)
             customer_id = (await resolve(session, user_id)).stripe_customer_id
         if consent is None or customer_id is None:

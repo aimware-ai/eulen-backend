@@ -323,14 +323,18 @@ async def test_the_library_is_served_in_the_students_language_without_any_instru
     ]
     assert category["skills"][0]["name"] == "APA 7"
     assert APA not in english.text
+    assert english.headers["content-language"] == "en"
 
     switched = await api.patch(
         "/v1/me/preferences", json={"preferred_language": "ar"}, headers=bearer(TOKEN)
     )
     assert switched.status_code == status.HTTP_200_OK, switched.text
-    arabic = (await api.get("/v1/skills", headers=bearer(TOKEN))).json()
+    # The account's language decides, whatever the device asks for, and the response says so.
+    response = await api.get("/v1/skills", headers={**bearer(TOKEN), "Accept-Language": "en"})
+    arabic = response.json()
     assert arabic["categories"][0]["name"] == "أسلوب التوثيق"
     assert arabic["categories"][0]["skills"][0]["name"] == skill_library.get("apa").name.ar
+    assert response.headers["content-language"] == "ar"
 
 
 async def test_intent_matching_offers_the_styles_a_draft_names(

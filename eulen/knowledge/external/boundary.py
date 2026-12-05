@@ -174,6 +174,22 @@ class BlockedContentError(RuntimeError):
         super().__init__(f"{url} was blocked ({verdict.tier}): {verdict.detail}.")
 
 
+class UnreadablePageError(RuntimeError):
+    """A fetched page was refused rather than read: too large or too deeply built to read within
+    bounds (`sanitize.MAX_ELEMENTS`, `sanitize.MAX_NESTING`), or it held its reader past the
+    deadline (`reader.MarkupReader`).
+
+    Neither a block nor an absence: the page may well hold what was asked for, and Eulen chose
+    not to spend more on reading it. Raised, like a block, so no code path can treat it as a
+    page with nothing on it.
+    """
+
+    def __init__(self, url: str, reason: str) -> None:
+        self.url = url
+        self.reason = reason
+        super().__init__(f"{url} was not read: {reason}.")
+
+
 class Disposition(StrEnum):
     """What a response is, before anyone tries to read it (§21.4, §10.11).
 
@@ -346,15 +362,17 @@ class ParsedText:
 
 @dataclass(frozen=True, slots=True)
 class Judgement:
-    """What the pipeline made of one response: a document, a block, or nothing.
+    """What the pipeline made of one response: a document, a block, a refusal, or nothing.
 
-    Three outcomes as a value rather than as a return and a raise, so that the fetch ladder can
-    ask the question "was this page readable?" — the question its third escalation signal is
-    — without catching exceptions, and without extracting twice. `extract` is this, unwrapped.
+    Outcomes as a value rather than as a return and a raise, so that the fetch ladder can ask
+    the question "was this page readable?" — the question its third escalation signal is —
+    without catching exceptions, and without extracting twice. `extract` is this, unwrapped.
     """
 
     document: ExtractedDocument | None = None
     blocked: BlockVerdict | None = None
+    refused: str | None = None
+    """Why the page was not read (`UnreadablePageError`), or `None` where it was."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,21 +501,27 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     covers a status that is not a page (`disposition`), a body that is not markup, and a
     page that extracts to less than `MINIMUM_DOCUMENT_CHARACTERS`. Raises
     `BlockedContentError` where the gate fired, because a block says nothing about whether
-    the material exists and must never be reported as absence (§32.44).
+    the material exists and must never be reported as absence (§32.44), and
+    `UnreadablePageError` where the page was refused as too large to read, for the same reason.
 
     The order inside the gate is cheapest first and body last: the status and vendor headers
     (`antibot.structural`), then what the response *is* (`disposition`), and only then the two
     tiers that read the body — because running a regular expression over a megabyte of
     compressed stream to learn that it is not a page is the cost the order exists to avoid.
 
-    **CPU-bound, so callers on an event loop run it in a thread** (`asyncio.to_thread`): it
-    parses a document that can be megabytes of markup, and measured over 284 real pages it
-    takes a median 55 ms but a 95th percentile near 900 ms and, on a five-megabyte page, ten
-    seconds — each of which, run on the loop, stalls every other request in the process.
+    **CPU-bound, so it is never run on an event loop.** It parses a document that can be
+    megabytes of markup: measured over 284 real pages, a median 55 ms but a 95th percentile
+    near 900 ms. The fetch ladder reads every page it returns in a child process under a
+    deadline (`FetchLadder._read`, `reader.MarkupReader`), whichever rung produced it, so a
+    page from the ladder arrives judged and this returns at once. A response that arrives
+    unjudged is not a page (`disposition`), and reading it goes no further than the gate, which
+    is linear in the markup; a caller on a loop still runs it in a thread.
     """
     judgement = assess(response)
     if judgement.blocked is not None:
         raise BlockedContentError(response.url, judgement.blocked)
+    if judgement.refused is not None:
+        raise UnreadablePageError(response.url, judgement.refused)
     return judgement.document
 
 
@@ -509,6 +533,12 @@ def assess(response: RawResponse) -> Judgement:
         return Judgement(document=_run(response))
     except BlockedContentError as error:
         return Judgement(blocked=error.verdict)
+    except sanitize.UnreadableMarkupError as error:
+        logger.warning(
+            "A fetched page was refused as too large to read",
+            extra={"fetch_rung": response.rung, "fetch_refusal": str(error)},
+        )
+        return Judgement(refused=str(error))
 
 
 def _run(response: RawResponse) -> ExtractedDocument | None:
@@ -708,7 +738,7 @@ def extract_all(responses: Sequence[RawResponse]) -> tuple[ExtractedDocument, ..
     for response in responses:
         try:
             document = extract(response)
-        except BlockedContentError:
+        except (BlockedContentError, UnreadablePageError):
             continue
         if document is not None:
             documents.append(document)
@@ -731,6 +761,7 @@ __all__ = [
     "Judgement",
     "ParsedText",
     "RawResponse",
+    "UnreadablePageError",
     "assess",
     "chunk_text",
     "disposition",

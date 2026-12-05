@@ -45,7 +45,11 @@ from eulen.knowledge.external.websearch import (
     SearchResult,
     WebSearch,
 )
-from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
+from eulen.knowledge.runtime import (
+    build_fetch_policy,
+    build_host_throttle,
+    build_markup_reader,
+)
 from tools import clients
 from tools.paper_retrieval_comparison import BOOTSTRAP, mcnemar, paired, percentile
 from tools.paths import REPOSITORY_ROOT, recorded
@@ -149,6 +153,7 @@ async def run(args: argparse.Namespace) -> int:
         BraveSearch(brave_key, client=http, policy=policy),
     ]
     redis = harness_redis(settings)
+    reader = build_markup_reader(settings)
     ladder = FetchLadder(
         policy=policy,
         host_throttle=build_host_throttle(settings, redis),
@@ -161,6 +166,7 @@ async def run(args: argparse.Namespace) -> int:
             pdf_max_pages=settings.firecrawl_pdf_max_pages,
         ),
         browser=BrowserFetcher(None, policy=policy),
+        reader=reader,
     )
     pipeline = Pipeline(
         ladder,
@@ -234,6 +240,7 @@ async def run(args: argparse.Namespace) -> int:
     for provider in providers:
         await provider.aclose()
     await redis.close()
+    await reader.close()
     return 0
 
 

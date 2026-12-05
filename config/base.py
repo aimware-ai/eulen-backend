@@ -120,6 +120,9 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
         return super().__call__()
 
 
+UNSUBSCRIBE_SECRET_MINIMUM_BYTES: Final = 32
+"""A notification unsubscribe key's least length: an HMAC-SHA256 key of the hash's own size."""
+
 HOOK_SECRET_PREFIX: Final = "v1,whsec_"
 """How a Standard Webhooks symmetric secret is written for the identity provider (§32.115)."""
 
@@ -142,7 +145,13 @@ def _is_base64(text: str) -> bool:
 
 
 def _is_origin(value: str) -> bool:
-    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else."""
+    """Whether `value` is a bare `http(s)` origin: scheme, host and optional port, nothing else.
+
+    Visible ASCII only, checked first: `urlsplit` strips tabs, line breaks and leading spaces
+    before it parses, so without this an origin carrying a line break would pass and then reach
+    a header built from it (§32.117's `List-Unsubscribe`)."""
+    if not value or not all("!" <= character <= "~" for character in value):
+        return False
     try:
         parts = urlsplit(value)
         # `port` raises for a port outside 0-65535, which is why it is read inside the `try`.
@@ -160,6 +169,15 @@ def _is_origin(value: str) -> bool:
         and parts.fragment == ""
         and not value.endswith(("?", "#"))
     )
+
+
+_UNRELATED_ORIGINS: Final[tuple[str, ...]] = (
+    "null",
+    "http://example.com",
+    "https://example.com",
+    "https://example.com.example.net",
+)
+"""Origins no `cors_allowed_origin_regex` may match. See `_cors_origin_pattern_is_narrow`."""
 
 
 _DEFAULT_TRUSTED_PROXY_NETWORKS: tuple[IPvAnyNetwork, ...] = (
@@ -403,13 +421,31 @@ class AppSettings(BaseSettings):
 
     client_origin: str | None = None
     """The client's public origin — `https://<host>`, no path, no trailing slash — and the base
-    of every link an account email carries, which is always `<client_origin>/verify`
-    (§32.115, `FRONTEND_TECH_STACK.md` §3.15).
+    of every link an email carries: an account email's, which is always `<client_origin>/verify`
+    (§32.115, `FRONTEND_TECH_STACK.md` §3.15), and a notification email's button, which is
+    `<client_origin>/` (§32.116). Read by `api` and by every worker that sends notification
+    email; a process without it sends notification email without a button.
 
     Configuration rather than anything the request carries: the identity provider's own
     `redirect_to` is a caller's value, and a link built from it would let a caller choose
     where a student's one-time value is sent. It equals the identity provider's
     `GOTRUE_SITE_URL`. Production refuses anything but `https`."""
+
+    notification_unsubscribe_secrets: str | None = None
+    """The key every notification email's one-click unsubscribe link is signed with (§32.117),
+    as standard base64 of at least 32 random bytes, and two such entries separated by `|` while
+    one replaces the other: the first signs, every entry verifies (`OPERATIONS.md` §6).
+
+    Its only use is that link, which turns off one email category for one student, so it is a
+    key of its own rather than any other secret this backend holds: a leaked unsubscribe key
+    can switch emails off and do nothing else. A production process that can send email refuses
+    to start without it (`config/production.py`)."""
+
+    api_origin: str | None = None
+    """This API's public origin — `https://<host>`, no path, no trailing slash — which a mail
+    provider posts a one-click unsubscribe to and a student's browser opens the unsubscribe page
+    at (§32.117). Configuration, never a request's `Host`. A production process that can send
+    email refuses to start without it, and refuses anything but `https`."""
 
     # ------------------------------------------------------ inference (§9.1) — P5 ---
 
@@ -1527,6 +1563,21 @@ class AppSettings(BaseSettings):
     parser. Twenty-five megabytes holds a long lecture-note set or a book chapter and is still
     a bound on what an origin can make Eulen hold (§21.3)."""
 
+    fetch_read_processes: int = Field(default=2, gt=0, le=16)
+    """How many child processes read fetched pages, per Eulen process (`reader.MarkupReader`).
+
+    Reading a page is CPU-bound and is done apart from the event loop so a page cannot stall
+    it; this bounds the CPU and memory reading takes (each child holds the reading stack: 58 MiB
+    resident before its first page, measured 2026-12-04) and how many pages are read at once. A
+    search reads its pages together, so a third page waits for one of the two before it."""
+
+    fetch_read_deadline_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+    """Longest one page may take to read before its reader is killed and the page refused.
+
+    The longest real page measured on 2026-12-04, Wikipedia's "United States" (3 MB), read in
+    2.6 seconds, and a five-megabyte article in 1.9; ten seconds leaves room for a slower host
+    while still bounding what a page built to be slow can take."""
+
     fetch_host_requests_per_minute: int = Field(default=60, gt=0)
     """§21.4's per-host rate limit, before adaptive throttling tightens it.
 
@@ -2183,6 +2234,45 @@ class AppSettings(BaseSettings):
     library_upload_rate_limit_per_hour: int = Field(default=120, gt=0)
     """Library uploads one account may open per hour (§16.1)."""
 
+    picture_upload_rate_limit_per_hour: int = Field(default=30, gt=0)
+    """Profile pictures one account may upload per hour (§16.6). Each one is decoded and
+    re-encoded in the API process, so it is CPU work a script could otherwise repeat as fast as
+    the per-minute limit allows. Thirty is a student trying picture after picture for an hour."""
+
+    # ---------------------------------------------- people: pictures and presence (§16.6) ---
+
+    picture_max_bytes: int = Field(default=10_000_000, gt=0, le=16 * 1024 * 1024)
+    """The largest profile picture upload accepted, in bytes (§16.6).
+
+    Ten megabytes holds a full-resolution photograph from any current phone camera, which is
+    what a student picks from their library. At most the transport's own body bound
+    (`security.body_limit.MAX_BODY_BYTES`), because a larger number could never be reached: the
+    transport would refuse first, with a plain `413` instead of the typed one."""
+
+    provider_picture_hosts: tuple[str, ...] = (
+        "googleusercontent.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "twimg.com",
+    )
+    """The hosts a picture the identity provider names may be fetched from (§16.6), each
+    admitting itself and its subdomains.
+
+    The providers the auth server offers that supply a picture at all: Google's profile photos
+    are served from `*.googleusercontent.com`, Facebook's from `*.fbcdn.net` and
+    `*.fbsbx.com`, and X's from `pbs.twimg.com`. Apple and Microsoft supply none. A picture
+    address is a URL a third party chose, so it is fetched only from these, over `https`, and
+    through the SSRF guard every outbound fetch uses (§21.4)."""
+
+    provider_picture_fetch_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    """How long one fetch of an identity provider's picture may take, every redirect included."""
+
+    presence_away_after_seconds: int = Field(default=600, ge=60, le=3600)
+    """How long a student may go without any activity in any of their sessions before their
+    presence turns from online to away (§16.6). Ten minutes: long enough that reading a long
+    answer without touching anything is not "away", short enough that a laptop left open over
+    lunch does not keep saying "online"."""
+
     @model_validator(mode="after")
     def _workload_limits_can_bind(self) -> AppSettings:
         """Refuse a workload limit the global limiter would always answer first (§6.4).
@@ -2202,6 +2292,7 @@ class AppSettings(BaseSettings):
             "diagram_render_rate_limit_per_hour",
             "reference_import_rate_limit_per_hour",
             "library_upload_rate_limit_per_hour",
+            "picture_upload_rate_limit_per_hour",
         ):
             limit = getattr(self, name)
             if limit > ceiling:
@@ -2234,6 +2325,28 @@ class AppSettings(BaseSettings):
         if self.client_origin is not None and not _is_origin(self.client_origin):
             raise ValueError(
                 "CLIENT_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
+                "no path, query, fragment, credentials or trailing slash"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _unsubscribe_settings_are_well_formed(self) -> AppSettings:
+        """Refuse an unsubscribe key too short to be a key, or an API origin that is not one
+        (§32.117). Neither error repeats the value: one of them is a secret."""
+        if self.notification_unsubscribe_secrets is not None:
+            for entry in self.notification_unsubscribe_secrets.split("|"):
+                if (
+                    not _is_base64(entry)
+                    or len(base64.b64decode(entry)) < UNSUBSCRIBE_SECRET_MINIMUM_BYTES
+                ):
+                    raise ValueError(
+                        "NOTIFICATION_UNSUBSCRIBE_SECRETS must be standard base64 of at least "
+                        f"{UNSUBSCRIBE_SECRET_MINIMUM_BYTES} bytes, two separated by `|` while "
+                        "one replaces the other"
+                    )
+        if self.api_origin is not None and not _is_origin(self.api_origin):
+            raise ValueError(
+                "API_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
                 "no path, query, fragment, credentials or trailing slash"
             )
         return self
@@ -2350,6 +2463,22 @@ class AppSettings(BaseSettings):
     """Client origins permitted by CORS. Explicitly configured, never left permissive
     (§21.7). Supplied as a JSON array, e.g. `["https://eulen.ai"]`."""
 
+    cors_allowed_origin_regex: str | None = None
+    """A pattern for client origins that cannot be listed ahead of time: the hostnames the
+    platform generates for a pull request's preview of the web client (§21.7).
+
+    **Unset everywhere except the staging environment.** Production lists its origins in
+    `cors_allowed_origins` and sets no pattern; staging and production both run the
+    `production` profile, so this is an environment's value, not a profile's rule, and
+    `OPERATIONS.md` §1 records what each environment sets. Unset means unset: a blank value is
+    refused like any other (§32.66).
+
+    Matched against the whole `Origin` header (Starlette's `allow_origin_regex` uses
+    `fullmatch`), alongside the exact list rather than instead of it. Written exact anyway:
+    escaped dots, a fixed suffix, and a character class rather than `.*` where the hostname
+    varies, so that no domain somebody else registers can satisfy it. A pattern that does
+    not compile, or that matches an unrelated origin, stops the boot."""
+
     trusted_proxy_networks: tuple[IPvAnyNetwork, ...] = _DEFAULT_TRUSTED_PROXY_NETWORKS
     """Networks whose `X-Forwarded-For` entries this service believes (§21.7, §6.4).
 
@@ -2373,6 +2502,33 @@ class AppSettings(BaseSettings):
     request's own peer address is the client, and the header is ignored entirely.
 
     Supplied as a JSON array, e.g. `["10.0.0.0/8", "2001:db8::/32"]`."""
+
+    @model_validator(mode="after")
+    def _cors_origin_pattern_is_narrow(self) -> AppSettings:
+        """Refuse an origin pattern that cannot compile or that admits an unrelated origin.
+
+        A pattern that does not compile would otherwise fail when the middleware is built,
+        after the settings were accepted; naming the variable here is the clearer failure.
+        The unrelated origins are the shapes a mistaken pattern lets through — `.*`,
+        `https://.*`, `https://[^/]+`, or one missing its fixed suffix — and the opaque
+        `null` origin a sandboxed page sends. They do not prove a pattern exact, which only
+        its own tests can; they refuse the permissive shape outright, as
+        `_trusted_proxies_do_not_trust_every_address` refuses `0.0.0.0/0`.
+        """
+        if self.cors_allowed_origin_regex is None:
+            return self
+        try:
+            pattern = re.compile(self.cors_allowed_origin_regex)
+        except re.error as exc:
+            raise ValueError(
+                f"CORS_ALLOWED_ORIGIN_REGEX is not a valid regular expression: {exc}"
+            ) from exc
+        if admitted := [origin for origin in _UNRELATED_ORIGINS if pattern.fullmatch(origin)]:
+            raise ValueError(
+                f"CORS_ALLOWED_ORIGIN_REGEX admits {', '.join(admitted)}; it must match only "
+                "the hostnames it was written for"
+            )
+        return self
 
     @model_validator(mode="after")
     def _trusted_proxies_do_not_trust_every_address(self) -> AppSettings:

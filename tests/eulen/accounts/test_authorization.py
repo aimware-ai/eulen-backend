@@ -37,9 +37,12 @@ from eulen.accounts.dependencies import (
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
+from eulen.agent.admin import require_signed_request as require_signed_picture_act
 from eulen.analytics.router import require_operator, require_track_a
 from eulen.billing.admin import require_signed_request
 from eulen.main import create_app
+from eulen.retention.admin import require_signed_request as require_signed_announcement
+from eulen.security.headers import ALLOWED_METHODS
 from tests.conftest import StubIdentityProvider, bearer
 
 PLACEHOLDER_PATH_VALUE = "00000000-0000-0000-0000-000000000000"
@@ -55,7 +58,13 @@ INTERNAL_PREFIX = "/internal/"
 """The machine-facing surface: operator tooling and Track A, never a student (§5.3, §23.4)."""
 
 INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
-    {require_signed_request, require_track_a, require_operator}
+    {
+        require_signed_request,
+        require_signed_announcement,
+        require_signed_picture_act,
+        require_track_a,
+        require_operator,
+    }
 )
 """Every authenticator the internal surface uses, each over its own secret.
 
@@ -159,6 +168,18 @@ def test_the_sweep_found_the_product_routes() -> None:
     assert {"/health", "/health/ready"} <= paths
     # And the machine surface, so the internal rules below cannot pass vacuously either.
     assert {"/internal/v1/admin/institutions", "/internal/v1/events"} <= paths
+
+
+def test_a_browser_may_send_every_method_a_product_route_accepts() -> None:
+    """CORS's method list against the routes themselves (§21.7). A method a `/v1` route accepts
+    but the list omits is a route a browser cannot reach: the preflight is refused and the
+    request never leaves the page. `PUT` was such a method, for sharing a thread with a study
+    group and for dismissing an announcement, until this was asserted."""
+    accepted = {
+        method for route in MOUNTED if route.path.startswith("/v1/") for method in route.methods
+    }
+
+    assert accepted <= set(ALLOWED_METHODS)
 
 
 def test_every_public_path_that_is_declared_is_mounted() -> None:

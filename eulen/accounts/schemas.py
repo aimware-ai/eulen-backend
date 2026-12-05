@@ -28,7 +28,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from eulen.accounts.models import Language, Role
+from eulen.accounts.models import Language, PictureSource, PresenceMode, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
 
 FreeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -67,6 +67,55 @@ class ReferenceEntityResponse(BaseModel):
     disclosed: a student is not told their university was unrecognised."""
 
 
+class PictureResponse(BaseModel):
+    """A person's profile picture, as every response that shows a person carries it (§16.6).
+
+    The bytes are served by `GET /v1/pictures/{id}?size=96|192|384`, with the same bearer token,
+    to the picture's owner and to the people who share a study group with them. The id names those
+    pixels for good — a replaced picture has a new id — so a client may cache what it fetched
+    under an id for as long as it keeps it, and needs nothing else to know when to fetch again.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+
+
+class OwnPictureResponse(PictureResponse):
+    """The account's own picture, with where it came from: what the student's settings need to say
+    what removing it will do — removing an upload shows the provider's picture where there is one,
+    removing the provider's shows initials."""
+
+    source: PictureSource
+
+
+class MyPictureResponse(BaseModel):
+    """`PUT` and `DELETE /v1/me/picture`: the picture the account shows now, or null where it shows
+    initials."""
+
+    model_config = ConfigDict(frozen=True)
+
+    picture: OwnPictureResponse | None
+
+
+class PictureCapabilities(BaseModel):
+    """`GET /v1/capabilities/pictures` (§16.6): what a picture upload may be, published so a client
+    checks a file before sending it and never compiles in a limit of its own."""
+
+    model_config = ConfigDict(frozen=True)
+
+    accepted_types: tuple[str, ...]
+    """The media types a picture may be: JPEG, PNG and WebP. Never SVG."""
+
+    max_bytes: int
+    min_side: int
+    """The shortest side, in pixels, a picture may have."""
+
+    sizes: tuple[int, ...]
+    """The square sizes, in pixels, `GET /v1/pictures/{id}` serves: the smallest one at least as
+    large as the avatar's drawn size in device pixels is the one to ask for."""
+
+
 class MeResponse(BaseModel):
     """`GET /v1/me`, and the body every profile or preference edit returns."""
 
@@ -80,6 +129,19 @@ class MeResponse(BaseModel):
 
     role: Role | None
     display_name: str | None
+    picture: OwnPictureResponse | None
+    """The picture the account shows (§16.6): the student's upload, else their identity
+    provider's, else null — and the client draws initials from `display_name`."""
+
+    picture_suspended: bool
+    """Whether an operator has suspended this account's ability to set a picture (§16.6): while
+    true, `PUT /v1/me/picture` is refused with `picture_suspended`, so a client says so in place
+    of offering an upload that cannot succeed. Removing the picture is still allowed."""
+
+    presence_mode: PresenceMode
+    """How the student's presence is shown to the people they share a study group with (§16.6),
+    as they last set it with `PUT /v1/me/presence`."""
+
     residence: str | None
     university: ReferenceEntityResponse | None
     major: ReferenceEntityResponse | None
@@ -92,6 +154,25 @@ class MeResponse(BaseModel):
     `GET /v1/capabilities`'s `budgets.web_search` — §18.2's separate pool, which a client
     shows as its own bar rather than folded into the general one, so a student who is out of
     web searches is never told they are out of messages.
+    """
+
+    sounds_enabled: bool
+    """Whether the client plays its interface sounds, as the student last set it — `true`
+    until they turn it off (founder decision D4).
+
+    The server stores it and never plays anything: the client applies it. Returned beside the
+    other preferences so the Sounds switch renders in its real position without a second
+    request, and so the choice follows the student to every browser they sign in from.
+    """
+
+    reduce_motion: bool
+    """Whether the student turned on Eulen's own "Reduce motion", as they last set it —
+    `false` until they turn it on (founder decision D10).
+
+    `false` means "follow the device", not "full motion": the client reduces motion when this
+    is on or the device asks for it. The server stores it and never acts on it. Returned beside
+    the other preferences so the switch renders in its real position without a second request,
+    and so the choice follows the student to every browser they sign in from.
     """
 
     reasoning_default: str
@@ -194,7 +275,9 @@ class PreferencesPatch(BaseModel):
     (§18.2): the capability is on every plan, and what differs is how much of it a window buys.
     `council_reasoning_default` is the dial a Council session is sized and run at
     (`agent.council.start`), so it ships now that Council does, under the Chat dial's gate and
-    Council's own entitlement.
+    Council's own entitlement. `sounds_enabled` has no gate: whether the client plays interface
+    sounds is a presentation preference on every plan (founder decision D4), and neither has
+    `reduce_motion`, the client's own "Reduce motion" setting (founder decision D10).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -217,6 +300,21 @@ class PreferencesPatch(BaseModel):
     A plain boolean rather than a mode: once enabled, invocation within it is agentic and
     per-turn, and **the student never fires individual queries** (§4.10.1). What they set is
     whether the router may reach the general web on their behalf at all, not when.
+    """
+
+    sounds_enabled: bool | None = Field(default=None)
+    """Whether the client plays its interface sounds (founder decision D4).
+
+    No gate: it is a presentation preference on every plan, applied by the client and never
+    by the server.
+    """
+
+    reduce_motion: bool | None = Field(default=None)
+    """Whether the client reduces motion even when the device does not ask it to (founder
+    decision D10).
+
+    No gate, for the reason `sounds_enabled` has none. `false` returns the client to following
+    the device; it never forces full motion on a device that asks for less.
     """
 
     timezone: str | None = Field(default=None, max_length=64)

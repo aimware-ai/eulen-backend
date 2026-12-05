@@ -704,6 +704,15 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
         )
 
 
+def test_a_revision_that_counts_tokens_at_import_can_still_be_scored() -> None:
+    """A recent tree counts its skills' tokens at import, so it needs the tokenizer's rank file;
+    with sources alone, no revision since could be scored, and no reconciliation proved against
+    a new measurement. HEAD is such a revision, and it sends what this checkout sends."""
+    path = "eulen/knowledge/external/boundary.py"
+
+    assert calibration.surface_at_revision(path, "HEAD") == calibration._model_facing_surface(path)
+
+
 def test_councils_surface_is_every_request_of_a_session() -> None:
     """Composed by the session's own methods, so a prompt that changes moves the digest."""
     sent = calibration._council_sends(importlib.import_module("eulen.agent.council"))
