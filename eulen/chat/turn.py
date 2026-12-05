@@ -647,6 +647,7 @@ class TurnRunner:
         idempotency_key: str | None,
         level: str,
         at_tip: bool = False,
+        through: MessageRow | None = None,
         reservation_id: uuid.UUID | None = None,
         attachment_ids: Sequence[uuid.UUID] = (),
         skills: Sequence[str] = (),
@@ -660,7 +661,9 @@ class TurnRunner:
         turn — the parent is the active path's last message *as it stands once the lock is
         held*, and `parent` is ignored — while an edit or an alternative passes the
         `parent` it stands beneath. Two participants starting turns at once therefore
-        extend the conversation one after the other instead of forking it.
+        extend the conversation one after the other instead of forking it. `through`, with
+        `at_tip`, is the visible message whose branch the student chose to continue (§7.3):
+        the tip is then that branch's, read under the same lock (`service.branch_tip`).
 
         The assistant message exists with `""`, which is a turn that has not answered yet —
         a state the schema can hold honestly because §9.3 makes the column non-null.
@@ -677,7 +680,9 @@ class TurnRunner:
         effort = self.effort(level)
         await service.hold(session, thread.id)
         if at_tip:
-            parent = service.tip(await service.active_path(session, thread.id))
+            parent = await service.branch_tip(
+                session, thread.id, through.id if through is not None else None
+            )
         user_message = await service.append(
             session,
             thread,

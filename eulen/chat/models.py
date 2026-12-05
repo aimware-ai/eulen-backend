@@ -692,7 +692,8 @@ class TurnRequestKind(StrEnum):
     """What a submission asks a thread to do (§7.3, §7.9)."""
 
     SEND = "send"
-    """A new turn, attached at the tip of the active path as it stands when it starts."""
+    """A new turn, attached at the tip of the active path — or of the branch it names — as it
+    stands when it starts."""
 
     EDIT = "edit"
     """§7.3's edit: new words beneath the edited message's own parent."""
@@ -809,7 +810,12 @@ class TurnRequest(Base):
 
     parent_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """Where an edit or a regeneration attaches: the source message's own parent, null at
-    a thread's root. Unused for a send, which attaches at the tip when it starts."""
+    a thread's root.
+
+    For a send, the message whose branch it continues (`TurnRequest.through_message_id` on the
+    wire, §7.3), or null for the active path. Either way a send attaches at its branch's tip *as
+    it stands when the turn starts*, never at this message itself — so two sends queued on one
+    branch follow each other rather than forking it."""
 
     scope: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     """§10.6's explicit scope as the request carried it — `{"kind", "ids"}` — or null."""

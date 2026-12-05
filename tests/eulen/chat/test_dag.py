@@ -214,18 +214,116 @@ async def test_the_branch_indicator_counts_siblings(database: Database, student:
 
     async with database.session() as session:
         second = await _beside(session, thread, messages[0], content="second try")
-        third = await _beside(session, thread, messages[0], content="third try")
-        first_branch = await service.branch_of(session, messages[0])
-        third_branch = await service.branch_of(session, third)
         session.expunge_all()
+    async with database.session() as session:
+        third = await _beside(session, thread, messages[0], content="third try")
+        session.expunge_all()
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        first_branch = tree.branch(messages[0])
+        second_branch = tree.branch(second)
+        third_branch = tree.branch(third)
 
-    assert first_branch.total == 3
-    assert first_branch.position == 1
-    assert third_branch.position == 3
-    assert second.id != third.id
+    assert first_branch == service.Branch(position=1, total=3, previous_id=None, next_id=second.id)
+    assert second_branch == service.Branch(
+        position=2, total=3, previous_id=messages[0].id, next_id=third.id
+    )
+    assert third_branch == service.Branch(position=3, total=3, previous_id=second.id, next_id=None)
 
 
 # --------------------------------------------- soft delete: §7.4, §4.6, §29.2 ---
+
+
+async def _forked(database: Database, thread: Thread) -> tuple[list[Message], Message, Message]:
+    """`q → a → q2 → a2`, then an edit of `q` answered by `a'` — the edit is the present."""
+    messages = await _exchange(database, thread, ("q", "a"), ("q2", "a2"))
+    async with database.session() as session:
+        edited = await _beside(session, thread, messages[0], content="q, edited")
+        session.expunge_all()
+    async with database.session() as session:
+        answered = await service.append(
+            session,
+            thread,
+            role=MessageRole.ASSISTANT,
+            content="a, again",
+            parent=edited,
+            author=thread.user_id,
+        )
+        session.expunge_all()
+    return messages, edited, answered
+
+
+async def test_a_reader_can_read_an_older_branch_without_changing_the_present(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.3: the arrows switch what one reader reads. Root → the chosen sibling → its newest
+    descendants; the thread's present is what it was."""
+    thread = await _thread(database, student)
+    messages, edited, _ = await _forked(database, thread)
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        older = tree.through(messages[0].id)
+        present = tree.active()
+
+    assert older is not None
+    assert [message.content for message in older] == ["q", "a", "q2", "a2"]
+    assert [message.content for message in present] == ["q, edited", "a, again"]
+    assert tree.branch(edited).previous_id == messages[0].id
+    assert tree.branch(messages[0]).next_id == edited.id
+    # A message in the middle of a branch names that branch just as its first message does.
+    middle = tree.through(messages[2].id)
+    assert middle is not None
+    assert [message.content for message in middle] == ["q", "a", "q2", "a2"]
+
+
+async def test_a_reply_on_an_older_branch_makes_it_the_present(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The newest message decides the present (§7.3): continuing the original branch after an
+    edit brings it back, which is what every forked chat does — and the newer branch is still
+    one arrow away."""
+    thread = await _thread(database, student)
+    messages, edited, _ = await _forked(database, thread)
+
+    async with database.session() as session:
+        tip = await service.branch_tip(session, thread.id, messages[0].id)
+        assert tip is not None
+        assert tip.id == messages[3].id
+        await service.append(
+            session, thread, role=MessageRole.USER, content="q3", parent=tip, author=student
+        )
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        path = tree.active()
+
+    assert [message.content for message in path] == ["q", "a", "q2", "a2", "q3"]
+    assert tree.branch(path[0]).next_id == edited.id
+
+
+async def test_a_hidden_message_is_neither_a_branch_nor_counted_as_one(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.4 hides a message from the view, so it is never offered as an alternative: the
+    arrows never lead to a branch whose first message is missing."""
+    thread = await _thread(database, student)
+    messages, edited, _ = await _forked(database, thread)
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        with pytest.raises(LookupError):
+            await service.branch_tip(session, thread.id, messages[0].id)
+
+    assert tree.through(messages[0].id) is None
+    assert tree.through(uuid.uuid4()) is None
+    assert tree.branch(edited) == service.Branch(
+        position=1, total=1, previous_id=None, next_id=None
+    )
 
 
 async def test_a_deleted_message_is_retained_but_hidden(

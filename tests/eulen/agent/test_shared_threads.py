@@ -46,6 +46,7 @@ from eulen.agent.models import DeepResearchRun, DeepResearchStatus, GroupRole
 from eulen.agent.runtime import AgentRuntime
 from eulen.chat import conductor
 from eulen.chat import jobs as chat_jobs
+from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import (
     Generation,
     Message,
@@ -74,6 +75,7 @@ from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_
 from tests.eulen.agent.conftest import install as install_agent
 from tests.eulen.chat.conftest import ANSWER, answering, paused
 from tests.eulen.chat.conftest import install as install_chat
+from tests.eulen.chat.test_turn_attachments import _file
 from tests.eulen.inference.conftest import (
     chunk_payload,
     completion_payload,
@@ -517,6 +519,133 @@ async def test_a_message_is_hidden_by_its_author_its_threads_creator_or_the_owne
     remaining = [message["id"] for message in await _messages(api, owners, READER)]
     assert in_owners[0] not in remaining and in_owners[2] not in remaining
     assert in_members not in [message["id"] for message in await _messages(api, members, OWNER)]
+
+
+async def test_reading_another_branch_is_one_readers_view_and_continuing_it_is_everyones(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """§7.3 in a group: a member reading an older branch moves nobody else's view — it is a
+    read, and nothing is stored. A member who *continues* it writes the thread's newest
+    message, so that branch is the present for every participant, as an edit's would be. A
+    reader may read any branch and continue none (`read_only`)."""
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER, "What is a spindle?")).status_code == 200
+    [asked, answered] = await _messages(api, thread_id, OWNER)
+    edited = await api.patch(
+        f"/v1/messages/{asked['id']}",
+        json={"content": "What is a centrosome?"},
+        headers=bearer(OWNER),
+    )
+    assert edited.status_code == status.HTTP_200_OK, edited.text
+    [rewritten, _] = await _messages(api, thread_id, OWNER)
+
+    older = await api.get(
+        f"/v1/threads/{thread_id}",
+        params={"through_message_id": rewritten["branch_previous_id"]},
+        headers=bearer(READER),
+    )
+    assert older.status_code == status.HTTP_200_OK, older.text
+    assert [message["id"] for message in older.json()["messages"]] == [asked["id"], answered["id"]]
+    for token in (OWNER, MEMBER):
+        assert (await _messages(api, thread_id, token))[0]["id"] == rewritten["id"]
+    by_reader = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "And the spindle?", "through_message_id": answered["id"]},
+        headers=bearer(READER),
+    )
+    assert by_reader.status_code == status.HTTP_403_FORBIDDEN
+    assert _code(by_reader) == "read_only"
+
+    continued = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "And the spindle?", "through_message_id": answered["id"]},
+        headers=bearer(MEMBER),
+    )
+
+    assert continued.status_code == status.HTTP_200_OK, continued.text
+    for token in (OWNER, READER):
+        present = await _messages(api, thread_id, token)
+        assert [message["content"] for message in present][:3] == [
+            "What is a spindle?",
+            answered["content"],
+            "And the spindle?",
+        ]
+        assert present[2]["author_user_id"] == str(circle.member_id)
+        assert present[0]["branch_next_id"] == rewritten["id"]
+
+
+async def test_every_participant_sees_what_a_file_is_and_only_its_owner_can_open_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """§16.5.1: a file a member attaches is something they brought to the group, so everyone
+    who reads the message sees its name, type and state — and the file stays theirs. Opening it
+    is the owner's alone (`not_found` to anyone else, §21.2), and why it failed, which can be
+    about the owner's account, is shown to the owner alone."""
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    failed = await _file(
+        chatting.database, circle.member_id, IngestStatus.FAILED, filename="notes.pdf"
+    )
+    async with chatting.database.session() as session:
+        stored = await session.get(Attachment, failed)
+        assert stored is not None
+        stored.error_reason = "insufficient_credits"
+
+    sent = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "Here are my notes", "attachment_ids": [str(failed)]},
+        headers=bearer(MEMBER),
+    )
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+
+    [own, _] = await _messages(api, thread_id, MEMBER)
+    for token in (OWNER, READER):
+        [theirs, _] = await _messages(api, thread_id, token)
+        assert theirs["attachments"] == [{**own["attachments"][0], "error_reason": None}]
+        opened = await api.get(f"/v1/attachments/{failed}", headers=bearer(token))
+        assert opened.status_code == status.HTTP_404_NOT_FOUND
+    assert own["attachments"][0]["filename"] == "notes.pdf"
+    assert own["attachments"][0]["ingest_status"] == "failed"
+    assert own["attachments"][0]["error_reason"] == "insufficient_credits"
+    assert (await api.get(f"/v1/attachments/{failed}", headers=bearer(MEMBER))).status_code == 200
+
+    # Their departure copy still shows the file on the message that carried it.
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    assert removed.status_code == status.HTTP_204_NO_CONTENT, removed.text
+    listed = (await api.get("/v1/threads", headers=bearer(MEMBER))).json()["threads"]
+    [copy] = [thread for thread in listed if thread["snapshot_of_thread_id"] == thread_id]
+    [kept, _] = await _messages(api, copy["id"], MEMBER)
+    assert kept["attachments"] == own["attachments"]
+
+
+async def test_only_a_shared_threads_creator_restores_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """Archiving and its undo are the creator's (§16.5): to a member, the restore route answers
+    as for a thread that does not exist."""
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    assert (await api.delete(f"/v1/threads/{thread_id}", headers=bearer(OWNER))).status_code == 204
+
+    by_member = await api.post(f"/v1/threads/{thread_id}/restore", headers=bearer(MEMBER))
+    by_creator = await api.post(f"/v1/threads/{thread_id}/restore", headers=bearer(OWNER))
+
+    assert by_member.status_code == status.HTTP_404_NOT_FOUND
+    assert by_creator.status_code == status.HTTP_200_OK, by_creator.text
+    assert by_creator.json()["archived_at"] is None
+    assert by_creator.json()["study_group_id"] == circle.group_id
 
 
 # ------------------------------------------------------------ sharing and unsharing ---
