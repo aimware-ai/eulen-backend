@@ -117,26 +117,6 @@ async def attached_ids(session: AsyncSession, message_id: uuid.UUID) -> list[uui
     return list(found.scalars())
 
 
-async def carried_by(
-    session: AsyncSession, message_ids: Sequence[uuid.UUID]
-) -> dict[uuid.UUID, tuple[Attachment, ...]]:
-    """The attachment rows each of these messages carries, in the order they were first
-    attached — one query for a whole thread's read, so showing every message's files costs one
-    round trip rather than one per message. A message that carries none is absent."""
-    if not message_ids:
-        return {}
-    found = await session.execute(
-        select(MessageAttachment.message_id, Attachment)
-        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
-        .where(MessageAttachment.message_id.in_(tuple(message_ids)))
-        .order_by(Attachment.created_at, Attachment.id)
-    )
-    grouped: dict[uuid.UUID, list[Attachment]] = {}
-    for message_id, attachment in found.all():
-        grouped.setdefault(message_id, []).append(attachment)
-    return {message_id: tuple(rows) for message_id, rows in grouped.items()}
-
-
 async def attach(
     session: AsyncSession, message_id: uuid.UUID, attachment_ids: Sequence[uuid.UUID]
 ) -> None:
@@ -296,7 +276,6 @@ __all__ = [
     "MAXIMUM_ATTACHMENTS_PER_MESSAGE",
     "attach",
     "attached_ids",
-    "carried_by",
     "owned",
     "pending_count",
     "reassemble",

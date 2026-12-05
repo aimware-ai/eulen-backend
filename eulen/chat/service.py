@@ -58,7 +58,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.chat.attachments import MessageAttachment
+from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -892,6 +892,27 @@ async def lineage(session: AsyncSession, message: Message) -> list[Message]:
         cursor = by_id.get(parent_id) if parent_id is not None else None
     chain.reverse()
     return chain
+
+
+async def attachments_on(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[Attachment, ...]]:
+    """The attachment rows each of these messages carries, in the order they were first
+    attached (§7.7) — what a thread read shows beside each message, never what a model reads
+    (that is `attachment_context`'s). One query for a whole path, for `citations_for`'s reason.
+    A message that carries none is absent."""
+    if not message_ids:
+        return {}
+    found = await session.execute(
+        select(MessageAttachment.message_id, Attachment)
+        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+        .where(MessageAttachment.message_id.in_(tuple(message_ids)))
+        .order_by(Attachment.created_at, Attachment.id)
+    )
+    grouped: dict[uuid.UUID, list[Attachment]] = {}
+    for message_id, attachment in found.all():
+        grouped.setdefault(message_id, []).append(attachment)
+    return {message_id: tuple(rows) for message_id, rows in grouped.items()}
 
 
 async def soft_delete(session: AsyncSession, message: Message, at: datetime) -> Message:

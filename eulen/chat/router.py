@@ -44,7 +44,7 @@ from sqlalchemy import select
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
-from eulen.chat import attachment_context, conductor, service, streaming
+from eulen.chat import conductor, service, streaming
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
     Generation,
@@ -265,7 +265,7 @@ async def read_thread(
         cited = await service.citations_for(session, ids)
         stopped = await service.stopped_by(session, ids)
         # A departure snapshot's message shows the files its original carried (§16.5.1).
-        carried = await attachment_context.carried_by(
+        carried = await service.attachments_on(
             session, list({service.origin(message) for message in path})
         )
         turns = await conductor.turns_of(session, thread.id)
