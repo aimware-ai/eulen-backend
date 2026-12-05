@@ -64,6 +64,7 @@ fuzzy match; widening it would be widening the guarantee.
 from __future__ import annotations
 
 import difflib
+import itertools
 import logging
 import re
 import uuid
@@ -576,6 +577,51 @@ def strip_bare(answer: str, passages: Sequence[Passage] = ()) -> str:
     return edited
 
 
+@dataclass(frozen=True, slots=True)
+class Marker:
+    """One citation marker as it stands in an answer: its bracket, and what it cites."""
+
+    start: int
+    end: int
+    """The bracket text alone, `[2, p. 14]` or the whole run `[2]–[5]`, as a half-open range of
+    code points into the answer. The quotation in front of it is not part of it."""
+
+    citations: tuple[Citation, ...]
+    """What `extract` read from this marker: one citation, or one per number of a run, in the
+    run's own order."""
+
+    in_code: bool
+    """Whether the bracket sits inside fenced or inline code (`_CODE`), where `strip_bare` leaves
+    a bracketed number alone because it is the code's. `extract` still reads it, so it may have
+    a stored row; a client shows it as code rather than as a source."""
+
+
+def markers(answer: str) -> tuple[Marker, ...]:
+    """Every citation marker in `answer`, in order, each with the citations it carries.
+
+    One `extract` pass, grouped by span: a run's citations share one span, and a single
+    citation's span runs from its quotation to its bracket. So the citations of the markers,
+    taken in order, are `extract(answer)` exactly, which is the order the writers number their
+    rows in (`MessageCitation.ordinal`). The bracket is found the way `strip` finds it: a run's
+    span starts at its first bracket, and a single citation's bracket is the last `[` in its
+    span, since nothing after that `[` may hold another.
+    """
+    code = [match.span() for match in _CODE.finditer(answer)]
+    found: list[Marker] = []
+    for span, grouped in itertools.groupby(extract(answer), key=lambda citation: citation.span):
+        start, end = span
+        bracket = start if answer.startswith("[", start) else answer.rfind("[", start, end)
+        found.append(
+            Marker(
+                start=bracket,
+                end=end,
+                citations=tuple(grouped),
+                in_code=any(first <= bracket < last for first, last in code),
+            )
+        )
+    return tuple(found)
+
+
 def withdrawn(citations: Sequence[Citation]) -> tuple[Citation, ...]:
     """What an answer released uncited (`strip_all`) keeps of its citations: the failures.
 
@@ -715,12 +761,14 @@ __all__ = [
     "QUOTE_IN_CORRECTION",
     "REFERENCE_LABEL",
     "Citation",
+    "Marker",
     "Verdict",
     "Verification",
     "closest",
     "corrective",
     "extract",
     "log_outcome",
+    "markers",
     "strip",
     "strip_all",
     "strip_bare",

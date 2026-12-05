@@ -662,3 +662,58 @@ def test_only_the_first_letter_may_differ_in_case() -> None:
         assert not citations.verify(
             f'"{quote}" [1]', [passage()], chunks(page=None, body=body)
         ).passed
+
+
+# ------------------------------------------------------------------------ markers ---
+
+
+def test_markers_are_the_brackets_extract_reads_grouped_by_span() -> None:
+    """A marker is its bracket only, never the quotation, and its citations taken in order are
+    `extract` exactly, which is the order the writers number their rows in."""
+    answer = (
+        'One "cell division" [2, p. 14], a run «تفصل بها» [1] - [3], and '
+        '"two nuclei" [4, pp. 14–15] then «الخلية» [1، ص 9].'
+    )
+
+    found = citations.markers(answer)
+
+    assert [answer[marker.start : marker.end] for marker in found] == [
+        "[2, p. 14]",
+        "[1] - [3]",
+        "[4, pp. 14–15]",
+        "[1، ص 9]",
+    ]
+    assert [[citation.index for citation in marker.citations] for marker in found] == [
+        [2],
+        [1, 2, 3],
+        [4],
+        [1],
+    ]
+    assert [c for marker in found for c in marker.citations] == list(citations.extract(answer))
+    assert not any(marker.in_code for marker in found)
+
+
+def test_a_quotation_holding_a_bracket_keeps_its_marker_at_the_end() -> None:
+    answer = 'It reads "see [the] figure" [1, p. 3].'
+
+    (marker,) = citations.markers(answer)
+
+    assert answer[marker.start : marker.end] == "[1, p. 3]"
+
+
+def test_a_marker_inside_code_is_flagged() -> None:
+    answer = 'Code `"x" [1]`, then\n```\n"y" [2]\n```\nand prose "z" [3].'
+
+    found = citations.markers(answer)
+
+    assert [(answer[m.start : m.end], m.in_code) for m in found] == [
+        ("[1]", True),
+        ("[2]", True),
+        ("[3]", False),
+    ]
+
+
+def test_an_answer_with_no_quoted_marker_has_none() -> None:
+    answer = 'A bare number [1], a reference label\n[1] "Cell division."\nand "scare quotes".'
+
+    assert citations.markers(answer) == ()
