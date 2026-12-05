@@ -58,6 +58,7 @@ from eulen.chat.runtime import ChatRuntime, runtime_of
 from eulen.chat.schemas import (
     MAX_PAGE_SIZE,
     THREAD_PAGE_SIZE,
+    CitationMarker,
     CitationResponse,
     GenerationResponse,
     MessagePatch,
@@ -116,6 +117,10 @@ def _message(
         branch_position=position,
         branch_total=total,
         citations=tuple(_citation(cited) for cited in citations),
+        citation_markers=tuple(
+            CitationMarker(start=marker.start, end=marker.end, citation_ids=marker.citation_ids)
+            for marker in service.citation_markers(message.content, citations)
+        ),
         diagrams=inline_diagrams(message.content, max_characters=diagram_max_characters)
         if message.role is MessageRole.ASSISTANT
         else (),

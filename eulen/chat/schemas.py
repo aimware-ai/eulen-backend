@@ -133,6 +133,30 @@ class CitationResponse(BaseModel):
     than the page."""
 
 
+class CitationMarker(BaseModel):
+    """Where one citation marker stands in an answer's `content`, and the sources it names.
+
+    What lets a client draw `"quote" [2, p. 14]` as a citation the student can open, without
+    reading Eulen's citation grammar itself: the backend reads the answer with the same parser
+    verification used (`knowledge.citations.markers`) and resolves each marker to the verified
+    rows in `MessageResponse.citations`.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    start: int
+    end: int
+    """The bracket text alone — `[2, p. 14]`, or a whole run `[2]–[5]`, never the quotation in
+    front of it — as a half-open range into `content`, counted in **UTF-16 code units**: the
+    units a JavaScript string is indexed in, so `content.slice(start, end)` is the bracket. A
+    character outside the Basic Multilingual Plane (an emoji) counts as two."""
+
+    citation_ids: tuple[uuid.UUID, ...]
+    """The `CitationResponse.id`s this marker cites, in the marker's own number order: one for a
+    single marker, one per number for a run. The same source quoted twice is one row, so two
+    markers may name the same id."""
+
+
 class PageImageResponse(BaseModel):
     """The rendered page a verified citation points at, as a short-lived read URL.
 
@@ -190,6 +214,16 @@ class MessageResponse(BaseModel):
     Empty on every user turn, and on an assistant turn that grounded nothing — which is a
     real state and not a missing one: §10.12 has Eulen say plainly when nothing grounds an
     answer, and an empty list is the machine-readable half of that sentence.
+    """
+
+    citation_markers: tuple[CitationMarker, ...] = ()
+    """Each citation marker in `content`, in order, with the `citations` it resolves to.
+
+    Read from `content` when the message is read, as `diagrams` is. Only a marker every number
+    of which resolves to a verified source is listed — a marker Eulen cannot tie to its source
+    for certain is left out rather than pointed at the wrong one — so a client shows any other
+    bracket as the text it is. A reference list's line-leading labels are not markers, nor is a
+    bracket inside code. Empty on user turns and on an answer released uncited.
     """
 
     diagrams: tuple[InlineDiagram, ...] = ()

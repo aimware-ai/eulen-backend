@@ -325,6 +325,93 @@ async def test_a_numbered_reference_list_keeps_only_the_labels_it_can_prove(
     ]
 
 
+def _utf16_slice(content: str, start: int, end: int) -> str:
+    """`content.slice(start, end)` as a JavaScript client computes it."""
+    return content.encode("utf-16-le")[start * 2 : end * 2].decode("utf-16-le")
+
+
+async def test_each_marker_in_the_answer_names_its_verified_source(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """`citation_markers` through the real route: the stored answer's markers, at UTF-16 offsets
+    into `content`, each naming the row beneath the answer. The same span quoted twice is one
+    row, so both markers name it; the reference list's label is not a marker."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                '🧬 It says "separates the chromosomes" [1, p. 41], into "identical sets" [1]; '
+                'again, "separates the chromosomes" [1, p. 41].\n\nReferences\n'
+                '[1] "Introduction to cell biology," p. 41.'
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("markers", email="markers@example.edu.jo")
+    thread = await _thread(api, "markers")
+
+    sent = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("markers"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("markers"))
+    messages = detail.json()["messages"]
+    question, answer = messages[-2], messages[-1]
+    assert question["role"] == "user"
+    assert question["citation_markers"] == []
+    assert answer["role"] == "assistant"
+    ids = [citation["id"] for citation in answer["citations"]]
+    assert [citation["quote"] for citation in answer["citations"]] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+    markers = answer["citation_markers"]
+    assert [
+        _utf16_slice(answer["content"], marker["start"], marker["end"]) for marker in markers
+    ] == ["[1, p. 41]", "[1]", "[1, p. 41]"]
+    assert [marker["citation_ids"] for marker in markers] == [[ids[0]], [ids[1]], [ids[0]]]
+    assert markers[0]["start"] == answer["content"].index("[1, p. 41]") + 1, (
+        "the emoji in front is two UTF-16 units and one code point"
+    )
+
+
+async def test_an_answer_released_uncited_has_no_markers(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A second failed verification releases the answer with every marker stripped and no
+    verified row, so nothing is left to point at."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "words the passage never held" [1, p. 41].',
+                'It still says "words the passage never held" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("uncited", email="uncited@example.edu.jo")
+    thread = await _thread(api, "uncited")
+
+    sent = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("uncited"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("uncited"))
+    answer = detail.json()["messages"][-1]
+    assert answer["content"] == 'It still says "words the passage never held".'
+    assert answer["citations"] == []
+    assert answer["citation_markers"] == []
+
+
 async def test_every_consulted_and_skipped_rung_is_recorded(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:
