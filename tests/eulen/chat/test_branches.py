@@ -143,7 +143,7 @@ async def test_a_branch_that_is_not_this_threads_or_is_hidden_is_not_found(
     other_thread = await _thread(api)
     assert (await _send(api, other_thread, "elsewhere")).status_code == status.HTTP_200_OK
     elsewhere = (await _messages(api, other_thread))[0]["id"]
-    original, _, _ = await _forked(api, thread_id)
+    original, answer, _ = await _forked(api, thread_id)
     hidden = await api.delete(f"/v1/messages/{original['id']}", headers=bearer(TOKEN))
     assert hidden.status_code == status.HTTP_204_NO_CONTENT
 
@@ -152,8 +152,11 @@ async def test_a_branch_that_is_not_this_threads_or_is_hidden_is_not_found(
         assert read.status_code == status.HTTP_404_NOT_FOUND
         assert read.json()["error"]["code"] == "not_found"
     edited = (await _messages(api, thread_id))[2]
-    assert (edited["branch_position"], edited["branch_total"]) == (1, 1), "never offered"
-    assert edited["branch_previous_id"] is None
+    # The hidden question is never offered; the answer it had stands at the fork in its place.
+    assert (edited["branch_position"], edited["branch_total"]) == (2, 2)
+    assert edited["branch_previous_id"] == answer["id"]
+    kept = await _messages(api, thread_id, through=answer["id"])
+    assert [message["id"] for message in kept][2] == answer["id"]
 
 
 # --------------------------------------------------------------- continuing a branch ---
@@ -449,3 +452,98 @@ async def test_an_archived_thread_is_restored_to_its_own_place_by_its_creator_al
     assert again.status_code == status.HTTP_200_OK
     assert again.json() == restored.json()
     assert [thread["id"] for thread in listed.json()["threads"]] == [newest, middle, oldest]
+
+
+# --------------------------------------------- the thread list, by last activity ---
+
+
+async def _listed(api: httpx2.AsyncClient, **params: Any) -> dict[str, Any]:
+    read = await api.get("/v1/threads", params=params, headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK, read.text
+    body: dict[str, Any] = read.json()
+    return body
+
+
+def _ids(page: dict[str, Any]) -> list[str]:
+    return [thread["id"] for thread in page["threads"]]
+
+
+async def test_a_message_moves_a_thread_to_the_head_and_nothing_else_does(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The list is ordered by each thread's last message (founder decision, 2026-12-05). A turn
+    — the student's message and its answer — moves a thread to the head; renaming it, archiving
+    it and restoring it do not, so a restored thread is back where its last message puts it."""
+    install(api_app, answering())
+    older, newer = await _thread(api), await _thread(api)
+    assert _ids(await _listed(api)) == [newer, older]
+
+    assert (await _send(api, older, "back to this one")).status_code == status.HTTP_200_OK
+    moved = await _listed(api)
+    assert _ids(moved) == [older, newer]
+    [active, _] = moved["threads"]
+    assert active["last_activity_at"] > active["created_at"]
+
+    renamed = await api.patch(
+        f"/v1/threads/{newer}", json={"title": "Renamed"}, headers=bearer(TOKEN)
+    )
+    assert renamed.status_code == status.HTTP_200_OK
+    archived = await api.delete(f"/v1/threads/{older}", headers=bearer(TOKEN))
+    assert archived.status_code == status.HTTP_204_NO_CONTENT
+    restored = await api.post(f"/v1/threads/{older}/restore", headers=bearer(TOKEN))
+    assert restored.json()["last_activity_at"] == active["last_activity_at"]
+    assert _ids(await _listed(api)) == [older, newer]
+
+
+async def test_paging_while_threads_become_active_never_repeats_one(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """§26.3 when the order itself moves: activity only carries a thread towards the head, so a
+    student paging forward meets each thread once. One that becomes active between two page
+    loads leaves the pages to come and is at the head of the list when it is next read."""
+    install(api_app, answering())
+    oldest, middle, newest = await _thread(api), await _thread(api), await _thread(api)
+
+    first = await _listed(api, limit=1)
+    assert _ids(first) == [newest]
+    assert (await _send(api, oldest, "later")).status_code == status.HTTP_200_OK
+    assert (await _send(api, newest, "again")).status_code == status.HTTP_200_OK
+    second = await _listed(api, limit=1, cursor=first["next_cursor"])
+
+    assert _ids(second) == [middle], "neither repeated nor reached past: both moved to the head"
+    assert second["next_cursor"] is None
+    assert _ids(await _listed(api)) == [newest, oldest, middle]
+
+
+async def test_a_cursor_this_list_did_not_issue_is_refused(
+    api: httpx2.AsyncClient, student: str
+) -> None:
+    """The cursor is opaque. The bare `created_at` the list used to page by is not one, and is
+    refused rather than read as "from the start", which would silently restart the list."""
+    await _thread(api)
+
+    for cursor in ("2026-12-05T10:00:00+00:00", "not-a-cursor"):
+        read = await api.get("/v1/threads", params={"cursor": cursor}, headers=bearer(TOKEN))
+        assert read.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, read.text
+
+
+async def test_a_message_still_waiting_in_the_queue_is_not_yet_activity(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """A queued submission is not a message (§7.9), so it moves nothing; it moves its thread
+    when its turn starts and its message is written."""
+    install(api_app, answering())
+    busy, other = await _thread(api), await _thread(api)
+    gate = asyncio.Event()
+    runtime = install(api_app, paused(gate, ["Mitosis is "]))
+    running = asyncio.create_task(_send(api, busy, "RUNNING"))
+    await _answering(runtime, "RUNNING")
+    assert (await _send(api, other, "meanwhile")).status_code == status.HTTP_200_OK
+    queued = asyncio.create_task(_send(api, busy, "WAITING"))
+    await _waiting(runtime, 1)
+
+    assert _ids(await _listed(api)) == [other, busy]
+
+    gate.set()
+    await asyncio.gather(running, queued)
+    assert _ids(await _listed(api)) == [busy, other]

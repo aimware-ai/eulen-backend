@@ -627,6 +627,29 @@ async def test_every_participant_sees_what_a_file_is_and_only_its_owner_can_open
     assert kept["attachments"] == own["attachments"]
 
 
+async def test_a_members_message_moves_the_shared_thread_up_its_creators_list(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """A shared thread is one conversation (§16.5.1): whoever speaks in it, it was just active,
+    so it rises in the list it appears in — its creator's. A member's own list is the threads
+    *they* opened, and is not changed by speaking in someone else's."""
+    circle = await _circle(api, identity, subscribe)
+    shared = await _shared_thread(api, circle)
+    later = await _thread(api, OWNER)
+    members_own = await _thread(api, MEMBER)
+
+    sent = await _send(api, shared, MEMBER)
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+
+    owners = (await api.get("/v1/threads", headers=bearer(OWNER))).json()["threads"]
+    members = (await api.get("/v1/threads", headers=bearer(MEMBER))).json()["threads"]
+    assert [thread["id"] for thread in owners] == [shared, later]
+    assert [thread["id"] for thread in members] == [members_own]
+
+
 async def test_only_a_shared_threads_creator_restores_it(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

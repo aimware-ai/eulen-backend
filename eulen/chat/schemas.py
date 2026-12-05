@@ -14,9 +14,10 @@ which is what keeps the two separable in a UI.
 are what the client's "2 / 3" arrows render from; the backend models no branch entity
 beyond `parent_message_id`, so these are counted per read rather than maintained.
 
-**Cursor pagination, never offset** (§26.3). `next_cursor` is the last row's `created_at`,
-because offset pagination over a list that grows at the head skips rows whenever something
-is created between two page loads.
+**Cursor pagination, never offset** (§26.3), because offset pagination over a list that grows
+at the head skips rows whenever something is created between two page loads. The student's own
+list pages by an opaque `(last_activity_at, id)` cursor (`ThreadPage`); a study group's list
+still by the last row's `created_at` (`GroupThreadPage`).
 """
 
 from __future__ import annotations
@@ -320,6 +321,11 @@ class ThreadResponse(BaseModel):
     archived_at: datetime | None
     created_at: datetime
 
+    last_activity_at: datetime
+    """When a message was last written into this thread — by anyone, an answer included — or
+    when it was opened, if none has been. What the student's thread list is ordered by. A rename,
+    an archive or a restore does not move it, nor does a message still waiting in the queue."""
+
     @classmethod
     def of(cls, thread: Thread) -> ThreadResponse:
         """The response for one thread row — one builder for every route that returns one,
@@ -333,6 +339,7 @@ class ThreadResponse(BaseModel):
             snapshot_at=thread.snapshot_at,
             archived_at=thread.archived_at,
             created_at=thread.created_at,
+            last_activity_at=thread.last_activity_at,
         )
 
 
@@ -341,7 +348,26 @@ MAX_PAGE_SIZE: Final = 100
 
 
 class ThreadPage(BaseModel):
-    """A cursor-paginated page of threads (§26.3)."""
+    """`GET /v1/threads`: a page of the student's threads, most recently active first (§26.2,
+    §26.3; founder decision, 2026-12-05)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    threads: tuple[ThreadResponse, ...]
+    next_cursor: str | None
+    """Where the next page starts — an opaque token, sent back unchanged as `?cursor=` — or null
+    on the last page.
+
+    It marks a position in `(last_activity_at, id)` order, a total order, so a page boundary
+    never falls between two threads active at the same instant. Activity only moves a thread
+    *towards* the head, so while a student pages, a thread is never repeated: one that becomes
+    active between two page loads leaves the pages still to come and is at the head of the list
+    the next time its first page is read. Any other value is `422`."""
+
+
+class GroupThreadPage(BaseModel):
+    """`GET /v1/study-groups/{id}/threads`: a page of a group's shared threads, newest first
+    (§16.5, §26.3)."""
 
     model_config = ConfigDict(frozen=True)
 

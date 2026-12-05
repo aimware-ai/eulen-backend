@@ -86,6 +86,7 @@ from eulen.chat.streaming import (
 )
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.diagrams import inline_diagrams
 from eulen.services.skills import Skill
@@ -212,25 +213,32 @@ async def create_thread(request: Request, principal: PrincipalDep) -> ThreadResp
     return ThreadResponse.of(thread)
 
 
-@router.get("/threads", summary="The student's threads, newest first")
+@router.get("/threads", summary="The student's threads, most recently active first")
 async def list_threads(
     request: Request,
     principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
-    cursor: datetime | None = None,
+    cursor: pagination.CursorParameter = None,
 ) -> ThreadPage:
-    """A cursor-paginated page (§26.3).
+    """A cursor-paginated page, ordered by each thread's last activity (§26.2, §26.3; founder
+    decision, 2026-12-05).
 
-    Offset pagination over a list that grows at the head skips rows whenever a thread is
-    created between two page loads, which on this surface means a student scrolling their
-    own history sees gaps.
+    `cursor` is the previous page's `next_cursor`, sent back unchanged; anything else is `422`.
+    Offset pagination over a list whose order changes between page loads would skip or repeat
+    threads, which on this surface means a student scrolling their own history sees gaps.
     """
+    after = pagination.parse(cursor)
     async with runtime_of(request).database.session() as session:
-        threads = await service.threads_for(session, principal.user_id, limit=limit, before=cursor)
+        threads = await service.threads_for(
+            session, principal.user_id, limit=limit + 1, after=after
+        )
         session.expunge_all()
+    page = pagination.paged(
+        threads, limit, lambda thread: pagination.Cursor(at=thread.last_activity_at, id=thread.id)
+    )
     return ThreadPage(
-        threads=tuple(ThreadResponse.of(thread) for thread in threads),
-        next_cursor=threads[-1].created_at if len(threads) == limit else None,
+        threads=tuple(ThreadResponse.of(thread) for thread in page.items),
+        next_cursor=page.next.encode() if page.next is not None else None,
     )
 
 
@@ -363,11 +371,13 @@ async def restore_thread(
 ) -> ThreadResponse:
     """Undo an archive: the thread returns to the student's list, in its own place.
 
-    Archiving hides and keeps (`DELETE /v1/threads/{id}`), so the undo is clearing the mark —
-    the list orders by when a thread was opened, never by when it was archived, so it comes
-    back exactly where it was. The thread's creator's alone, as archiving is; anyone else is
-    told it does not exist (§21.2). Idempotent: restoring a thread that is not archived
-    returns it as it is. Ungated by plan, as archiving is: it changes nothing anyone else sees.
+    Archiving hides and keeps (`DELETE /v1/threads/{id}`), so the undo is clearing the mark.
+    Neither moves `last_activity_at`, which the list orders by, so the thread comes back where
+    its last message places it — exactly where it was, unless something newer has happened
+    elsewhere since, in which case it is below that. The thread's creator's alone, as
+    archiving is; anyone else is told it does not exist (§21.2). Idempotent: restoring a thread
+    that is not archived returns it as it is. Ungated by plan, as archiving is: it changes
+    nothing anyone else sees.
     """
     async with runtime_of(request).database.session() as session:
         thread = await service.thread_for(session, thread_id, principal.user_id)

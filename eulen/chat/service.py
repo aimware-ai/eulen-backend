@@ -74,6 +74,7 @@ from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage
+from eulen.services import pagination
 
 logger = logging.getLogger(__name__)
 
@@ -88,9 +89,10 @@ class Branch:
     `branch_root_id`", so this is computed on read rather than stored — a stored count is
     a count that can disagree with the rows.
 
-    **Counted over the siblings a reader can be shown**: a hidden message (§7.4) is never
-    offered as an alternative, because switching to it would show a branch whose first
-    message is missing. Ordered oldest first, so position 1 is the original.
+    **Counted over the alternatives a reader can be shown**: a hidden message (§7.4) is never
+    offered, because switching to it would show a branch whose first message is missing — the
+    visible messages it had beneath it are offered in its place (`Tree`). Ordered oldest
+    first, so position 1 is the original.
     """
 
     position: int
@@ -474,6 +476,9 @@ async def snapshot(
         title_generated=thread.title_generated,
         snapshot_of_thread_id=thread.id,
         snapshot_at=at,
+        # The conversation was last active when its newest message was written, not when the
+        # copy was taken: the copy sits in `member`'s list where the conversation was.
+        last_activity_at=max((row.created_at for row in rows), default=at),
     )
     session.add(copy)
     await session.flush()
@@ -685,6 +690,14 @@ async def append(
     )
     session.add(message)
     await session.flush()
+    # A message is the thread's activity (`Thread.last_activity_at`): never moved backwards, so
+    # a transaction that began earlier and commits later cannot sink a thread below a newer one.
+    await session.execute(
+        sa.update(Thread)
+        .where(Thread.id == thread.id)
+        .values(last_activity_at=func.greatest(Thread.last_activity_at, func.now()))
+        .execution_options(synchronize_session="fetch")
+    )
     return message
 
 
@@ -727,27 +740,45 @@ class Tree:
     student continued it. Siblings whose subtrees are equally recent fall back to the newest
     sibling.
 
-    **Deleted messages are skipped, not walls** (§7.4): a student who deleted one message in
-    the middle of a conversation still has the rest of it, so a hidden row is dropped from
-    what is returned while the walk passes through it.
+    **A hidden message is spliced out of the tree, and its visible children take its place**
+    (§7.4; founder decision, 2026-12-05). Every walk and every count runs over the *visible*
+    tree, in which a visible message's parent is its nearest visible ancestor. So at a fork a
+    deleted sibling is passed over — an older visible branch beside it keeps its arrows instead
+    of becoming unreachable behind a message nobody can see — while nothing visible is lost:
+    whatever a hidden message had beneath it is still in the thread, an alternative at the fork
+    the hidden message stood at. A student who deleted one message in the middle of a
+    conversation still has the rest of it, exactly where it was. A hidden message's own
+    instant does not count as activity: what nobody can see does not decide what everyone sees.
     """
 
     def __init__(self, rows: Sequence[Message]) -> None:
-        self._by_id = {row.id: row for row in rows}
-        self._children: dict[uuid.UUID | None, list[Message]] = {}
-        for row in rows:
-            self._children.setdefault(row.parent_message_id, []).append(row)
-        # Newest instant anywhere beneath each message. `sequence` is depth (§7.1), so
-        # deepest-first visits every child before its parent.
-        self._latest = {row.id: row.created_at for row in rows}
-        for row in sorted(rows, key=lambda row: row.sequence, reverse=True):
+        by_id = {row.id: row for row in rows}
+        visible = [row for row in rows if row.deleted_at is None]
+        self._by_id = {row.id: row for row in visible}
+        self._parent: dict[uuid.UUID, uuid.UUID | None] = {}
+        for row in visible:
             parent = row.parent_message_id
-            if parent is not None and parent in self._latest:
+            while parent is not None and (above := by_id.get(parent)) is not None:
+                if above.deleted_at is None:
+                    break
+                parent = above.parent_message_id
+            self._parent[row.id] = parent
+        # Oldest first within each fork, as `rows` are.
+        self._children: dict[uuid.UUID | None, list[Message]] = {}
+        for row in visible:
+            self._children.setdefault(self._parent[row.id], []).append(row)
+        # Newest instant anywhere beneath each message. `sequence` is depth (§7.1) and a visible
+        # parent is always shallower than its child, so deepest-first visits every child before
+        # its parent.
+        self._latest = {row.id: row.created_at for row in visible}
+        for row in sorted(visible, key=lambda row: row.sequence, reverse=True):
+            parent = self._parent[row.id]
+            if parent is not None:
                 self._latest[parent] = max(self._latest[parent], self._latest[row.id])
 
     def active(self) -> list[Message]:
         """The thread's present: root to leaf along the most recent activity."""
-        return self._visible(self._descend(None))
+        return self._descend(None)
 
     def through(self, message_id: uuid.UUID) -> list[Message] | None:
         """The branch a reader chose: root → `message_id` → its most recent descendants.
@@ -756,25 +787,20 @@ class Tree:
         a path to something §7.4 removed from their view.
         """
         named = self._by_id.get(message_id)
-        if named is None or named.deleted_at is not None:
+        if named is None:
             return None
         ancestry: list[Message] = []
-        cursor: Message | None = named
+        cursor: uuid.UUID | None = named.id
         while cursor is not None:
-            ancestry.append(cursor)
-            parent = cursor.parent_message_id
-            cursor = self._by_id.get(parent) if parent is not None else None
+            ancestry.append(self._by_id[cursor])
+            cursor = self._parent[cursor]
         ancestry.reverse()
-        return self._visible(ancestry + self._descend(named.id))
+        return ancestry + self._descend(named.id)
 
     def branch(self, message: Message) -> Branch:
-        """Where `message` — a visible message of this thread — sits among its visible
-        siblings (§7.3)."""
-        siblings = [
-            row
-            for row in self._children.get(message.parent_message_id, [])
-            if row.deleted_at is None
-        ]
+        """Where `message` — a visible message of this thread — sits among the alternatives at
+        its fork (§7.3)."""
+        siblings = self._children[self._parent[message.id]]
         index = [sibling.id for sibling in siblings].index(message.id)
         return Branch(
             position=index + 1,
@@ -793,10 +819,6 @@ class Tree:
             chain.append(chosen)
             cursor = chosen.id
         return chain
-
-    @staticmethod
-    def _visible(chain: list[Message]) -> list[Message]:
-        return [row for row in chain if row.deleted_at is None]
 
 
 async def tree_of(session: AsyncSession, thread_id: uuid.UUID) -> Tree:
@@ -985,22 +1007,30 @@ async def threads_for(
     user_id: uuid.UUID,
     *,
     limit: int,
-    before: datetime | None = None,
+    after: pagination.Cursor | None = None,
 ) -> list[Thread]:
-    """A page of the student's threads, newest first (§26.2, §26.3), archived ones left out.
+    """A page of the student's threads, most recently active first (§26.2, §26.3; founder
+    decision, 2026-12-05), archived ones left out.
 
-    **Cursor-based, never offset** (§26.3). The cursor is the previous page's oldest
-    `created_at`: offset pagination over a list that grows at the head skips rows whenever
-    a thread is created between two page loads, which on this surface means a student
-    scrolling their own history sees gaps.
+    **Keyset on `(last_activity_at, id)`, never offset** (§26.3): the pair is a total order, so a
+    page boundary never falls between two threads active at the same instant. Activity only
+    ever moves a thread towards the head, so a reader paging forward never meets a thread twice;
+    one that becomes active while they page moves above their cursor, to the head.
 
     **An archived thread is not listed**: archiving is how a student hides a thread from this
-    list (`DELETE /v1/threads/{id}`). The row is retained, so it stays readable by id.
+    list (`DELETE /v1/threads/{id}`). The row is retained, so it stays readable by id, and
+    restoring it returns it to the place its last activity gives it.
     """
-    query = select(Thread).where(Thread.user_id == user_id, Thread.archived_at.is_(None))
-    if before is not None:
-        query = query.where(Thread.created_at < before)
-    found = await session.execute(query.order_by(Thread.created_at.desc()).limit(limit))
+    found = await session.execute(
+        select(Thread)
+        .where(
+            Thread.user_id == user_id,
+            Thread.archived_at.is_(None),
+            *pagination.after(Thread.last_activity_at, Thread.id, after),
+        )
+        .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
+        .limit(limit)
+    )
     return list(found.scalars().all())
 
 
