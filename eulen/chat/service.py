@@ -1067,14 +1067,14 @@ def _in_utf16(content: str, found: Sequence[CitedMarker]) -> tuple[CitedMarker, 
     agree until a character outside the Basic Multilingual Plane, which is two units. Arabic is
     inside it, an emoji is not. One pass over the text, because the markers are in order.
     """
-    if content.isascii() or max(content) <= "￿":
+    if content.isascii() or max(content) <= "\uffff":
         return tuple(found)
     converted: list[CitedMarker] = []
     astral, counted = 0, 0
     for marker in found:
         offsets: list[int] = []
         for offset in (marker.start, marker.end):
-            astral += sum(1 for character in content[counted:offset] if character > "￿")
+            astral += sum(1 for character in content[counted:offset] if character > "\uffff")
             counted = offset
             offsets.append(offset + astral)
         converted.append(
