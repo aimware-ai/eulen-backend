@@ -58,7 +58,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.runtime import AgentRuntime
 from eulen.chat import service as chat_service
-from eulen.chat.models import Message, MessageRole
+from eulen.chat.models import Message, MessageCitation, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
 from eulen.inference.client import (
@@ -68,13 +68,14 @@ from eulen.inference.client import (
 )
 from eulen.inference.context import CLOCK_CLOSE, CLOCK_OPEN
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.knowledge import passages, retrieval
+from eulen.knowledge import citations, corpus, passages, retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
+from eulen.knowledge.models import DocumentKind
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import queue_of
@@ -2150,6 +2151,156 @@ async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
     assert card_set.created_by is CardSetCreator.AGENT_TASK
     assert card_set.source_task_id == task_id
     assert card_set.kind is CardSetKind.FLASHCARDS
+
+
+# ------------------------------------------------------------ deadline-prep citations ---
+
+PREP_PASSAGE = (
+    "A hypothesis test compares an observed statistic with the distribution it would have "
+    "if the null hypothesis were true."
+)
+
+
+async def _grounded_on_one_chunk(agent: AgentRuntime, monkeypatch: pytest.MonkeyPatch) -> uuid.UUID:
+    """A real corpus chunk, and a retrieval that returns it as passage 1."""
+    async with agent.database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="Statistics for Students",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            document,
+            body=PREP_PASSAGE,
+            order_index=0,
+            page=12,
+            bbox={"x0": 72.0, "y0": 108.0, "x1": 523.0, "y1": 141.0},
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        chunk_id, document_id = chunk.id, document.id
+    found = passages.Passage(
+        chunk_id=chunk_id,
+        document_id=document_id,
+        document_title="Statistics for Students",
+        text=PREP_PASSAGE,
+        disclosure="a book",
+        score=1.0,
+        page=12,
+    )
+
+    async def descend(*_: object, **__: object) -> retrieval.Grounding:
+        return retrieval.Grounding(passages=(found,), needed=True)
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    return chunk_id
+
+
+async def _citations_of(agent: AgentRuntime, message_id: uuid.UUID) -> list[MessageCitation]:
+    async with agent.database.session() as session:
+        found = await session.execute(
+            select(MessageCitation)
+            .where(MessageCitation.message_id == message_id)
+            .order_by(MessageCitation.ordinal)
+        )
+        return list(found.scalars().all())
+
+
+async def test_a_deadline_prep_fabricated_citation_is_stripped_before_the_student_sees_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BLK-7: a quotation the passage does not hold, attributed `[1]`, reached the thread as
+    written with no verification and no citation row. It is now checked against the corpus;
+    the failed marker is removed — every marker, as a chat answer released uncited — and the
+    failure is recorded unverified for §25.3."""
+    await _student(api, identity, subscribe)
+    chunk_id = await _grounded_on_one_chunk(agent, monkeypatch)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(
+        AGENT_TASK,
+        answer(
+            'Remember "compares an observed statistic" [1]. The book also says '
+            '"p-values prove the null hypothesis false" [1].'
+        ),
+        CARDS,
+    )
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [message] = await _thread_messages(agent, thread_id)
+    assert "[1]" not in message.content
+    assert '"p-values prove the null hypothesis false"' in message.content
+    [row] = await _citations_of(agent, message.id)
+    assert row.chunk_id == chunk_id
+    assert row.verified is False
+    assert (row.char_start, row.char_end) == (-1, -1)
+
+
+async def test_a_deadline_prep_exact_quotation_keeps_its_marker_with_a_verified_row(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BLK-7: a quotation that is in the passage keeps `[1]`, and the message carries the
+    verified row the thread's sources, page jump and export read."""
+    await _student(api, identity, subscribe)
+    chunk_id = await _grounded_on_one_chunk(agent, monkeypatch)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer('Remember "compares an observed statistic" [1, p. 12].'), CARDS)
+    verified: list[str] = []
+    real_verify = citations.verify
+
+    def spying(text: str, *arguments: Any) -> Any:
+        verified.append(text)
+        return real_verify(text, *arguments)
+
+    monkeypatch.setattr(citations, "verify", spying)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [message] = await _thread_messages(agent, thread_id)
+    assert message.content == 'Remember "compares an observed statistic" [1, p. 12].'
+    [row] = await _citations_of(agent, message.id)
+    assert row.chunk_id == chunk_id
+    assert row.verified is True
+    assert row.page == 12
+    assert row.ordinal == 0
+    assert verified == [message.content]
+
+
+async def test_a_deadline_preps_card_source_omits_the_citation_instruction(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BLK-7: nothing verifies a card's text, so the card call is given the passages without
+    the `[n]` contract; the increment's own call still carries it."""
+    await _student(api, identity, subscribe)
+    await _grounded_on_one_chunk(agent, monkeypatch)
+    task_id, _ = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
+
+    await _run_next(agent, task_id, _collaborators(agent))
+
+    writing, cards = provider.bodies(AGENT_TASK)
+    assert passages.CITATION_INSTRUCTION in writing["messages"][-1]["content"]
+    card_prompt = json.dumps(cards["messages"])
+    assert json.dumps(passages.CITATION_INSTRUCTION)[1:-1] not in card_prompt
+    assert json.dumps(PREP_PASSAGE)[1:-1] in card_prompt
 
 
 async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(

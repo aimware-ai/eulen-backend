@@ -556,6 +556,32 @@ def _copied_citation(citation: MessageCitation, message_id: uuid.UUID) -> Messag
     )
 
 
+def record_citations(
+    session: AsyncSession, message_id: uuid.UUID, checked: Sequence[citation_rules.Citation]
+) -> None:
+    """Add a row for every span checked for `message_id`, verified or not (§10.12, §25.3).
+
+    `ordinal` is the span's position in `checked`, the order the answer reads its sources
+    back in. A span that cited a number in no passage has no chunk to reference, so it gets
+    no row and spends no ordinal — its failure is counted in the verification's log line,
+    and a row with a null chunk is one nothing could render or verify later.
+    """
+    written = [citation for citation in checked if citation.chunk_id is not None]
+    for ordinal, citation in enumerate(written):
+        session.add(
+            MessageCitation(
+                message_id=message_id,
+                chunk_id=citation.chunk_id,
+                quote=citation.quote,
+                char_start=citation.char_start,
+                char_end=citation.char_end,
+                page=citation.page,
+                verified=citation.verified,
+                ordinal=ordinal,
+            )
+        )
+
+
 async def complete_copies(session: AsyncSession, message: Message) -> None:
     """Finish a departed participant's copy of their own answer as the original finishes
     (§16.5.1): its words, its skills, its reasoning and its sources — or, for an answer that never

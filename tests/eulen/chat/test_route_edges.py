@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import uuid
 from dataclasses import replace
 from decimal import Decimal
@@ -42,6 +43,7 @@ from eulen.chat.models import (
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
 from eulen.chat.streaming import EventKind
 from eulen.chat.turn import TurnRunner
+from eulen.inference import context as assembly
 from eulen.knowledge.corpus import Embedded
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.chat.conftest import InlineQueue, answering, install, paused, summaries_of
@@ -342,6 +344,56 @@ async def test_a_message_beyond_the_ceiling_is_refused_at_the_schema_not_the_bud
     assert beyond.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert over_the_budget.status_code == status.HTTP_413_CONTENT_TOO_LARGE
     assert over_the_budget.json()["error"]["code"] == "context_too_large"
+
+
+async def test_a_multibyte_paste_at_the_ceiling_is_refused_typed_without_being_counted(
+    api: httpx2.AsyncClient, student: ChatRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLK-5: two million CJK characters took 4.78 seconds to count on the replica's loop.
+    The byte ceiling refuses them on their length, with the same typed `413`, and the
+    tokenizer is never reached — sending, and rewording a queued message, alike."""
+
+    def untokenised(*_: object, **__: object) -> int:
+        raise AssertionError("an over-ceiling message was tokenised")
+
+    monkeypatch.setattr("eulen.inference.context._tokens", untokenised)
+    thread_id = await _thread(api)
+
+    response = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "汉字测试文本" * (2_000_000 // 6)},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
+    assert response.json()["error"]["code"] == "context_too_large"
+
+
+async def test_the_fit_check_counts_off_the_event_loop(
+    api: httpx2.AsyncClient, student: ChatRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BLK-5: an exact count is linear in the message, so it runs on a worker thread and
+    never stalls the other requests the replica is serving."""
+
+    loop_thread = threading.get_ident()
+    counted_on: list[int] = []
+    exact = assembly.ensure_floor_fits
+
+    def recording(**arguments: Any) -> int:
+        counted_on.append(threading.get_ident())
+        return exact(**arguments)
+
+    monkeypatch.setattr(assembly, "ensure_floor_fits", recording)
+    thread_id = await _thread(api)
+
+    response = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "word " * 400_000},
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
+    assert counted_on and loop_thread not in counted_on
 
 
 async def test_a_refused_turn_writes_and_reserves_nothing(

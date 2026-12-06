@@ -83,7 +83,7 @@ from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import attachment_context, compaction, service, streaming
-from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
+from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
@@ -535,7 +535,7 @@ class TurnRunner:
 
     # ------------------------------------------------------------------ preparation ---
 
-    def ensure_fits(self, user: User, content: str) -> None:
+    async def ensure_fits(self, user: User, content: str) -> None:
         """§8.4's floor, against this runner's own budget: region A and `content` together.
 
         Asked before a submission is stored (`chat/conductor.py`), so a message too long to
@@ -544,8 +544,13 @@ class TurnRunner:
         pass the content with the most skill text it could still carry folded in
         (`services.skills.worst_case`), so a skill the router picks later can never be what
         tips a turn over.
+
+        **Counted on a worker thread**, because counting is linear in a message that may run
+        to megabytes, and doing it on the event loop stalled every other request the replica
+        was serving for as long as it took.
         """
-        assembly.ensure_floor_fits(
+        await asyncio.to_thread(
+            assembly.ensure_floor_fits,
             language=language_of(user),
             turn=assembly.Turn(content=content),
             budget=self._budget,
@@ -797,7 +802,7 @@ class TurnRunner:
         if label is not None and situation is not None and situation.asker is not None:
             effective_content = assembly.attributed(effective_content, situation.asker)
         language = language_of(user)
-        self.ensure_fits(
+        await self.ensure_fits(
             user, skill_library.fold(skill_library.worst_case(skills), effective_content)
         )
 
@@ -1674,26 +1679,8 @@ class TurnRunner:
         """
         if not checked:
             return
-        # The answer cited a number that was in no passage. There is no chunk to reference,
-        # so there is no row to write — the failure is counted in the log line `_enforce`
-        # already emitted, and a citation row with a null chunk would be a row nothing
-        # could render or verify later. It spends no ordinal, so the rows that are written
-        # are numbered contiguously in the answer's own order.
-        written = [citation for citation in checked if citation.chunk_id is not None]
         async with self._database.session() as session:
-            for ordinal, citation in enumerate(written):
-                session.add(
-                    MessageCitation(
-                        message_id=prepared.assistant_message_id,
-                        chunk_id=citation.chunk_id,
-                        quote=citation.quote,
-                        char_start=citation.char_start,
-                        char_end=citation.char_end,
-                        page=citation.page,
-                        verified=citation.verified,
-                        ordinal=ordinal,
-                    )
-                )
+            service.record_citations(session, prepared.assistant_message_id, checked)
             await session.flush()
 
     async def _finish(

@@ -479,7 +479,7 @@ async def submit(
         ):
             raise errors.queue_full()
         try:
-            runtime.runner.ensure_fits(
+            await runtime.runner.ensure_fits(
                 user, skill_library.fold(skill_library.worst_case(skills), content)
             )
         except assembly.ContextTooLargeError as too_large:
@@ -738,7 +738,7 @@ async def edit(
         if request.status is not TurnRequestStatus.PENDING:
             raise errors.turn_already_started()
         try:
-            runtime.runner.ensure_fits(
+            await runtime.runner.ensure_fits(
                 user,
                 skill_library.fold(
                     skill_library.worst_case(skill_library.recall(request.skills)), content

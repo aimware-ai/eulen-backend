@@ -50,6 +50,7 @@ everything here is one trailing user message, so the prefix is read from cache (
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Sequence
@@ -108,7 +109,8 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
-from eulen.knowledge import passages, retrieval
+from eulen.knowledge import citations as citation_rules
+from eulen.knowledge import corpus, passages, retrieval
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
@@ -358,12 +360,12 @@ async def create(
             # of the recurrence.
             deadline_at = scheduling.normalize_deadline(deadline_at, timezone_name=timezone_name)
         if rrule:
-            scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=moment)
-            next_run = scheduling.next_occurrence(
+            next_run = await asyncio.to_thread(
+                _recurrence_after,
                 rrule,
                 timezone_name=timezone_name,
+                created=moment,
                 after=moment,
-                anchor=moment,
                 deadline=deadline_at,
             )
         elif deadline_at is not None:
@@ -486,7 +488,7 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     if task.status is not TaskStatus.PAUSED:
         return
     try:
-        next_run = _next_for(task, after=now)
+        next_run = await _next_for(task, after=now)
     except (
         scheduling.InvalidRecurrenceError,
         scheduling.InvalidTimezoneError,
@@ -531,7 +533,27 @@ async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
     await session.flush()
 
 
-def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
+def _recurrence_after(
+    rrule: str,
+    *,
+    timezone_name: str,
+    created: datetime,
+    after: datetime,
+    deadline: datetime | None,
+) -> datetime | None:
+    """A rule's proof and its next occurrence after `after`, walked from `created` (§14.2).
+
+    Synchronous and free of the session, so callers run it on a worker thread: a walk is
+    bounded (`scheduling.HORIZON_YEARS`), but it is still CPU an event loop would otherwise
+    spend serving every other request on the replica.
+    """
+    scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=created)
+    return scheduling.next_occurrence(
+        rrule, timezone_name=timezone_name, after=after, anchor=created, deadline=deadline
+    )
+
+
+async def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     """The occurrence after `after`, by the same rule `create` scheduled the first one by.
 
     A rule where the task has one — bounded by its deadline where it has that too — and the
@@ -543,12 +565,12 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     schedules the first one by, so a resumed or advanced one-shot lands where it would have.
     """
     if task.rrule:
-        scheduling.validate_recurrence(task.rrule, timezone_name=task.timezone, now=task.created_at)
-        return scheduling.next_occurrence(
+        return await asyncio.to_thread(
+            _recurrence_after,
             task.rrule,
             timezone_name=task.timezone,
+            created=task.created_at,
             after=after,
-            anchor=task.created_at,
             deadline=task.deadline_at,
         )
     if task.deadline_at is None:
@@ -1282,6 +1304,43 @@ async def _phrase(turn: MeteredTurn, request: InferenceRequest) -> str | None:
         return None
 
 
+def _uncited(body: str) -> str:
+    """The passage block a card set is made from: the same block without the `[n]` contract.
+
+    Nothing verifies a card's text, so asking the card call for markers would put references
+    no one checked in front of a student (§10.12). `passages.block` joins its parts with a
+    blank line, so the instruction and the blank line after it are the whole of what goes;
+    the delimiters, the disclosure rule and the passages stay exactly as the increment's
+    call received them.
+    """
+    return body.replace(f"{passages.CITATION_INSTRUCTION}\n\n", "", 1)
+
+
+async def _verified(
+    database: Database, text: str, cited: Sequence[passages.Passage]
+) -> tuple[str, tuple[citation_rules.Citation, ...]]:
+    """§10.12 for a deadline-prep increment: the text a student may see, and every span checked.
+
+    Each `"quote" [n]` is checked against chunk `n` read back from the corpus, as a chat
+    answer's is (`chat.turn.TurnRunner._verify`). Where every span verifies, the markers stay
+    and each gets a verified row. Where any fails, the increment is released uncited — every
+    marker removed, as a chat answer is after its correction fails — and only the failures
+    are kept, for §25.3's rate. There is no corrective regeneration: a background increment
+    has no student waiting on a second attempt, and an honest uncited increment is §10.12's
+    defined end state.
+    """
+    if cited:
+        async with database.session() as session:
+            chunks = await corpus.chunk_texts(session, [passage.chunk_id for passage in cited])
+    else:
+        chunks = {}
+    verification = citation_rules.verify(text, cited, chunks)
+    citation_rules.log_outcome(verification, attempt=1)
+    if verification.passed:
+        return citation_rules.strip_bare(text, cited), verification.citations
+    return citation_rules.strip_all(text), citation_rules.withdrawn(verification.citations)
+
+
 async def _run_deadline_prep(
     collaborators: TaskCollaborators,
     *,
@@ -1432,6 +1491,10 @@ async def _run_deadline_prep(
             )
             logger.warning("Deadline-prep call failed", exc_info=True)
 
+        checked: tuple[citation_rules.Citation, ...] = ()
+        if text:
+            text, checked = await _verified(collaborators.database, text, grounding.passages)
+
         if text and thread_id is not None:
             async with collaborators.database.session() as session:
                 # Delivered, not extended: a thread shared since the task was created must not
@@ -1446,6 +1509,8 @@ async def _run_deadline_prep(
                     private=shared,
                     skills=skill_library.identifiers(applied),
                 )
+                chat_service.record_citations(session, message.id, checked)
+                await session.flush()
                 result_ref = str(message.id)
 
         if text and turn is not None:
@@ -1455,7 +1520,7 @@ async def _run_deadline_prep(
                 task_id=task_id,
                 run_id=run_id,
                 author=author,
-                source=body,
+                source=_uncited(body),
                 language=language,
                 skills=applied,
             )
@@ -1899,7 +1964,7 @@ async def _advance(
         return _Advanced(paused=True)
 
     try:
-        next_run = _next_for(task, after=max(moment, occurred))
+        next_run = await _next_for(task, after=max(moment, occurred))
     except (
         scheduling.InvalidRecurrenceError,
         scheduling.InvalidTimezoneError,
