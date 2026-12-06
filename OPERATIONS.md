@@ -213,12 +213,25 @@ curl -si -X OPTIONS "<presigned PUT url>" -H "Origin: https://eulen.ai" \
   -H "Access-Control-Request-Method: PUT" -H "Access-Control-Request-Headers: content-type"
 ```
 
-**Status, 2026-12-06: applied to no hosted bucket**, because none exists: the Railway workspace
-holds no Eulen project (Region, above). The one Eulen bucket that does exist, the development bucket
-`eulen-storage-dev`, does not have it either: the only credential available to the team's tooling
-is the backend's object-scoped token, and R2 refused it `GetBucketCors` (`AccessDenied`). Apply
-`--environment local` to it with an admin token, and the matching environment to each hosted bucket
-when it is provisioned, then replace this paragraph with what was applied and when.
+**Status, 2026-12-07: the development bucket `eulen-storage-dev` (R2, Eastern Europe) holds the
+`local` rule.** It was set from the Cloudflare dashboard (*R2 → bucket → Settings → CORS Policy*) as
+the JSON `tools/bucket_cors.py` gives for `local`, at the founder's instruction, rather than with an
+admin token, so no bucket-administration credential was created. It replaced a rule set by hand
+earlier that admitted `https://eulen.ai`, `https://staging.eulen.ai` and `http://localhost:5173`
+with a 3600-second cache; those origins belong to the production and staging buckets, which do not
+exist yet. It was verified from outside with URLs presigned by `ObjectStorage` using the backend's
+own object-scoped token, over HTTPS against R2: preflights for `PUT` from `http://localhost:5173`
+and `http://127.0.0.1:4180` answered `204` with `Access-Control-Allow-Origin` naming the origin and
+`Access-Control-Allow-Methods: PUT, GET`. Preflights from `https://evil.example` and
+`https://eulen.ai`, one asking for `DELETE`, and one asking for an extra header `x-extra` were each
+refused `403` with no CORS headers. A `PUT` with the signed headers from `http://localhost:5173`
+returned `200` with `Access-Control-Allow-Origin`. The presigned `GET` returned the same bytes with
+`Access-Control-Allow-Origin` for `http://localhost:5173` and none for `https://evil.example`. The
+test object under `tmp/` was deleted. `--check` could not be run against it: the only credential
+available is the object-scoped token, which R2 refuses `GetBucketCors` (`AccessDenied`, exit `2`).
+Still to do: no hosted bucket exists, because the Railway workspace holds no Eulen project (Region,
+above). Apply `--environment staging` or `--environment production` (or the dashboard JSON for that
+environment) to each hosted bucket when it is provisioned, and update this paragraph.
 
 **Observed on a store, not only stubbed.** `tests/tools/test_bucket_cors.py` proves the rule and the
 reconcile logic against `botocore`'s stubber. On 2026-12-06 the command was also run against
