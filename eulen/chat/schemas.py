@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Final
 
 from pydantic import (
@@ -35,6 +36,7 @@ from pydantic import (
 )
 
 from eulen.chat import titles
+from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachments import IngestStatus
 from eulen.chat.models import (
@@ -433,6 +435,38 @@ class TurnsSnapshot(BaseModel):
     queue: tuple[TurnRequestResponse, ...]
 
 
+# One Deep Research run (§12.3): `GET /v1/deep-research/{id}`, and each of the runs a thread's
+# read lists as still working in it (`ThreadDetail.research_runs`). Declared here rather than in
+# `agent.schemas`, which exports it, so the thread read — `chat`'s, beneath `agent` — carries
+# the same shape.
+class DeepResearchResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    thread_id: uuid.UUID
+
+    user_id: uuid.UUID
+    """The student who started the run and is paying for it (§16.5). Only they may cancel or
+    follow it, so in a shared thread this is who a client offers Cancel to."""
+
+    status: DeepResearchStatus
+    query: str
+    batches_completed: int
+    confidence: Decimal | None
+    stop_reason: DeepResearchStopReason | None
+    message_id: uuid.UUID | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    skills: tuple[str, ...] = ()
+    """The skills the run follows so far, by identifier (§15.6): the student's, the plan's and
+    any loaded since. The report follows all of them."""
+
+    cancel_requested: bool = False
+    """The student asked for this to stop and it has not finished stopping: the run is still
+    `running` until the worker that holds it closes it, which it does before its next provider
+    call."""
+
+
 class ThreadDetail(BaseModel):
     """A thread and one root-to-leaf path through it (§7.1, §7.3).
 
@@ -448,6 +482,13 @@ class ThreadDetail(BaseModel):
 
     turns: TurnsSnapshot
     """What is being answered now and what is waiting (§7.9)."""
+
+    research_runs: tuple[DeepResearchResponse, ...] = ()
+    """The thread's Deep Research runs that have not ended — `queued` or `running` — oldest
+    first, whoever started them (§12.3, §16.5). Every participant sees them, as every
+    participant already sees their progress on the thread's activity stream, so a reload, a
+    second tab or another member of a shared thread finds a working run without waiting for
+    its next round. A run that ended is not here: its report is a message on the thread."""
 
 
 class ThreadPatch(BaseModel):

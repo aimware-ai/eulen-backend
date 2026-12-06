@@ -14,8 +14,6 @@ from eulen.accounts.models import PresenceMode
 from eulen.accounts.schemas import PictureResponse
 from eulen.agent.models import (
     CouncilStatus,
-    DeepResearchStatus,
-    DeepResearchStopReason,
     GroupRole,
     ReportResolution,
     ScheduleKind,
@@ -24,7 +22,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.presence import PresenceState
 from eulen.agent.scheduling import MAX_RULE_CHARACTERS
-from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS, DeepResearchResponse
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillCategory, SkillChoice
 
@@ -56,29 +54,6 @@ class DeepResearchRequest(BaseModel):
     """Eulen's skills for this run, by identifier, at most one per category (§15.6). The plan may
     add one for a category left empty, and the research may load one while it runs; neither
     replaces one chosen here."""
-
-
-class DeepResearchResponse(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    id: uuid.UUID
-    thread_id: uuid.UUID
-    status: DeepResearchStatus
-    query: str
-    batches_completed: int
-    confidence: Decimal | None
-    stop_reason: DeepResearchStopReason | None
-    message_id: uuid.UUID | None
-    started_at: datetime | None
-    finished_at: datetime | None
-    skills: tuple[str, ...] = ()
-    """The skills the run follows so far, by identifier (§15.6): the student's, the plan's and
-    any loaded since. The report follows all of them."""
-
-    cancel_requested: bool = False
-    """The student asked for this to stop and it has not finished stopping: the run is still
-    `running` until the worker that holds it closes it, which it does before its next provider
-    call."""
 
 
 # ----------------------------------------------------------------------------- Council ---

@@ -1222,6 +1222,44 @@ async def test_a_plus_members_allowance_is_theirs_in_an_pro_owners_thread(
     assert (first.user_id, owners.user_id) == (circle.member_id, circle.owner_id)
 
 
+async def test_every_participant_reads_a_members_working_run_and_only_its_student_acts_on_it(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    researching: AgentRuntime,
+) -> None:
+    """A member's run working in the shared thread is on the thread's read for every
+    participant, as its progress already is on the thread's activity stream, and names whose
+    it is. Reading, cancelling and following it by id stay its student's alone (§16.5), and to
+    anyone outside the group the thread, and so the run, does not exist (§21.2)."""
+    install_chat(api_app, provider_for())
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
+    await _on(api, identity, subscribe, STRANGER, Tier.MAX)
+    shared = await _shared_thread(api, circle)
+    started = await api.post(
+        f"/v1/threads/{shared}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(MEMBER),
+    )
+    assert started.status_code == status.HTTP_200_OK, started.text
+    run = started.json()
+
+    for token in (OWNER, MEMBER, READER):
+        read = await _read(api, shared, token)
+        assert read.status_code == status.HTTP_200_OK, read.text
+        assert read.json()["research_runs"] == [run], token
+    assert run["user_id"] == str(circle.member_id)
+    assert run["status"] == DeepResearchStatus.QUEUED.value
+    assert (await _read(api, shared, STRANGER)).status_code == status.HTTP_404_NOT_FOUND
+    for request in (
+        api.get(f"/v1/deep-research/{run['id']}", headers=bearer(OWNER)),
+        api.post(f"/v1/deep-research/{run['id']}/cancel", headers=bearer(OWNER)),
+        api.get(f"/v1/deep-research/{run['id']}/stream", headers=bearer(OWNER)),
+    ):
+        assert (await request).status_code == status.HTTP_404_NOT_FOUND
+
+
 # --------------------------------------------------------- whose conversation it is ---
 
 

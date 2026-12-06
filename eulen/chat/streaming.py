@@ -884,9 +884,10 @@ def research_progress(
 
     `run_id` names the run when the event travels on a channel that is not the run's own — the
     thread's activity stream, where every participant of a shared thread sees it — and `status`
-    is `running` while it works, then `completed` (with the report's `message_id`), `cancelled`
-    or `failed` once it has ended, so a watcher that only follows the thread learns the outcome
-    too."""
+    is `queued` or `running` when the run is started (the thread's stream only), `running`
+    after each round, then `completed` (with the report's `message_id`), `cancelled` or
+    `failed` once it has ended, so a watcher that only follows the thread learns of the run and
+    its outcome too."""
     data: dict[str, Any] = {
         "batches_completed": batches_completed,
         "confidence": confidence,

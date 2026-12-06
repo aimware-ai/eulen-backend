@@ -286,6 +286,123 @@ async def test_another_students_run_is_not_found_to_read_or_to_cancel(
     assert (await _run(agent, uuid.UUID(run_id))).status is DeepResearchStatus.QUEUED
 
 
+async def _research_runs(api: httpx2.AsyncClient, thread_id: uuid.UUID) -> list[dict[str, object]]:
+    read = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK, read.text
+    runs: list[dict[str, object]] = read.json()["research_runs"]
+    return runs
+
+
+async def test_a_thread_read_lists_its_working_runs_as_each_is_read_alone(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A reload finds a queued or running run without waiting for its next round (§7.1, §12.3):
+    oldest first, each exactly as `GET /v1/deep-research/{id}` describes it — whose it is and
+    whether it was asked to stop included — and only this thread's."""
+    user_id = await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    elsewhere = await open_thread(api, TOKEN)
+    queued = (await _start(api, thread_id, confirmed=True)).json()["id"]
+    running = (await _start(api, thread_id, confirmed=True)).json()["id"]
+    await _start(api, elsewhere, confirmed=True)
+    await _running(agent, uuid.UUID(running), lease_seconds=60)
+    asked = await api.post(f"/v1/deep-research/{running}/cancel", headers=bearer(TOKEN))
+    assert asked.json()["status"] == DeepResearchStatus.RUNNING.value
+
+    listed = await _research_runs(api, thread_id)
+
+    described = [
+        (await api.get(f"/v1/deep-research/{run_id}", headers=bearer(TOKEN))).json()
+        for run_id in (queued, running)
+    ]
+    assert listed == described
+    assert [run["status"] for run in listed] == ["queued", "running"]
+    assert [run["user_id"] for run in listed] == [str(user_id)] * 2
+    assert [run["cancel_requested"] for run in listed] == [False, True]
+    assert [run["thread_id"] for run in listed] == [str(thread_id)] * 2
+
+
+@pytest.mark.parametrize(
+    "ended", [DeepResearchStatus.COMPLETED, DeepResearchStatus.CANCELLED, DeepResearchStatus.FAILED]
+)
+async def test_a_run_that_has_ended_leaves_the_thread_read(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    ended: DeepResearchStatus,
+) -> None:
+    """An ended run is not working in the thread any more: a completed one is its report, a
+    message on the thread, and a cancelled or failed one left nothing to show."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    assert await _research_runs(api, thread_id) == []
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    assert [run["id"] for run in await _research_runs(api, thread_id)] == [str(run_id)]
+
+    async with agent.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = ended
+        run.finished_at = datetime.now(UTC)
+
+    assert await _research_runs(api, thread_id) == []
+
+
+async def test_a_thread_read_shows_no_run_to_someone_who_cannot_read_the_thread(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The runs travel with the thread and only with it: a student who may not read the thread
+    is told it does not exist, never that something is working in it (§21.2)."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    await _start(api, thread_id, confirmed=True)
+    await signed_in(api, identity, OTHER)
+
+    read = await api.get(f"/v1/threads/{thread_id}", headers=bearer(OTHER))
+
+    assert read.status_code == status.HTTP_404_NOT_FOUND
+    assert read.json()["error"]["code"] == "not_found"
+    assert "research_runs" not in read.json()
+
+
+async def test_a_started_run_is_announced_on_its_threads_activity_at_once(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Everyone watching the thread learns of the run when it starts, not a round later: its
+    progress is published only when a round finishes, and nothing else said it existed."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+
+    run_id = (await _start(api, thread_id, confirmed=True)).json()["id"]
+
+    assert agent.hub is not None
+    events = agent.hub.follow(streaming.ThreadActivity.key(str(thread_id)), after=None)
+    try:
+        async with asyncio.timeout(10):
+            async for event in events:
+                if event is not None and event.kind is streaming.EventKind.RESEARCH_PROGRESS:
+                    break
+    finally:
+        await events.aclose()
+    assert event is not None
+    assert event.data == {
+        "run_id": run_id,
+        "status": DeepResearchStatus.QUEUED.value,
+        "batches_completed": 0,
+        "confidence": 0.0,
+    }
+
+
 async def test_cancelling_a_queued_run_returns_its_whole_reservation(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

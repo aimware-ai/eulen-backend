@@ -52,6 +52,7 @@ from eulen.agent.models import (
     TaskKind,
     TaskRun,
 )
+from eulen.agent.queries import describe_run
 from eulen.agent.runtime import AgentRuntime, runtime_of
 from eulen.agent.schemas import (
     PREPARATION_LEAD_MINUTES,
@@ -87,7 +88,6 @@ from eulen.agent.schemas import (
 )
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
-from eulen.chat.models import Message
 from eulen.chat.schemas import (
     MAX_PAGE_SIZE,
     THREAD_PAGE_SIZE,
@@ -105,6 +105,7 @@ from eulen.chat.streaming import (
     done,
     ended_when_unreadable,
     error,
+    research_progress,
     resume_cursor,
     stopped,
 )
@@ -162,7 +163,40 @@ async def start_deep_research(
     if not await _dispatch(runtime, RUN_DEEP_RESEARCH, run_id):
         await _abandon_deep_research(runtime, run_id, principal.entitlements.subscription)
         raise errors.provider_unavailable()
-    return await _deep_research_response(runtime.database, run_id, principal.user_id)
+    described = await _deep_research_response(runtime.database, run_id, principal.user_id)
+    await _announce_working(runtime, described)
+    return described
+
+
+async def _announce_working(runtime: AgentRuntime, run: DeepResearchResponse) -> None:
+    """Tell everyone watching the thread that a run is working in it, as soon as it is.
+
+    Its progress reaches the activity stream only when a round finishes, and its ending when
+    it ends (`deep_research.announce`), so without this a participant with the thread already
+    open would not see a run — or be able to tell whose it is — for a whole round. Only once
+    it is dispatched, because a run the broker never received is closed by this request, and
+    only while it is working: a retried request can name a run that has already ended. A
+    stale `queued` is the worst a lost race with the worker's first round can leave, and that
+    round's own event corrects it. A watcher that does not know the run reads it with the
+    thread (`ThreadDetail.research_runs`).
+
+    After the commit, and never able to fail the request: the row already says the same."""
+    if run.status not in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING):
+        return
+    event = research_progress(
+        batches_completed=run.batches_completed,
+        confidence=float(run.confidence or 0),
+        run_id=str(run.id),
+        status=run.status.value,
+    )
+    try:
+        await runtime.activity.publish(str(run.thread_id), event)
+    except Exception:
+        logger.warning(
+            "A run's start could not be announced; its row says it",
+            exc_info=True,
+            extra={"deep_research_run_id": str(run.id)},
+        )
 
 
 @router.get("/deep-research/{run_id}", summary="Read a Deep Research run")
@@ -180,24 +214,7 @@ async def _deep_research_response(
         run = await session.get(DeepResearchRun, run_id)
         if run is None or run.user_id != user_id:
             raise errors.not_found()
-        # Where the report is, which is where the run was asked for unless its student has
-        # since lost access to that thread — then it is their own copy (§16.5.1).
-        delivered = await session.get(Message, run.message_id) if run.message_id else None
-        return DeepResearchResponse(
-            id=run.id,
-            thread_id=delivered.thread_id if delivered is not None else run.thread_id,
-            status=run.status,
-            query=run.query,
-            batches_completed=run.batches_completed,
-            confidence=run.confidence,
-            stop_reason=run.stop_reason,
-            message_id=run.message_id,
-            started_at=run.started_at,
-            finished_at=run.finished_at,
-            skills=deep_research.skills_of(run),
-            cancel_requested=run.cancel_requested_at is not None
-            and run.status in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING),
-        )
+        return await describe_run(session, run)
 
 
 @router.post("/deep-research/{run_id}/cancel", summary="Cancel a Deep Research run")

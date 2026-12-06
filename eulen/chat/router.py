@@ -45,6 +45,7 @@ from sqlalchemy import select
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.chat import conductor, service, streaming
+from eulen.chat.agent_reads import agent_reads
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
     Generation,
@@ -258,7 +259,9 @@ async def read_thread(
     that is not this thread's, or is hidden, is `not_found`.
 
     Any participant may read: the creator, and — in a shared thread — every member of its
-    study group at any of §16.5's three roles, while their plan still admits them.
+    study group at any of §16.5's three roles, while their plan still admits them. Each of them
+    also gets the thread's Deep Research runs that are still working, whoever started them
+    (`ThreadDetail.research_runs`).
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -277,6 +280,7 @@ async def read_thread(
             session, list({service.origin(message) for message in path})
         )
         turns = await conductor.turns_of(session, thread.id)
+        research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
         session.expunge_all()
     return ThreadDetail(
         thread=ThreadResponse.of(thread),
@@ -294,6 +298,7 @@ async def read_thread(
             for message in path
         ),
         turns=turns,
+        research_runs=research_runs,
     )
 
 
