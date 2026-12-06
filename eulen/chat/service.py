@@ -30,10 +30,12 @@ participants sending at once would otherwise both read the same tip of the activ
 and fork the conversation silently — a hazard a thread with one author could only hit by
 racing themselves.
 
-**The active path resolves by most-recent sibling** (§7.1, §7.3). Where a parent has
-several children, the newest is the live branch — that is what makes an edit's subtree
-"become the active path" without a flag saying which branch is current, and it is why the
-client's "2 / 3" indicator is a count over siblings rather than a stored pointer.
+**The active path resolves by most-recent activity** (§7.1, §7.3). Where a parent has
+several children, the live branch is the one holding the thread's newest message — that is
+what makes an edit's subtree "become the active path" without a flag saying which branch is
+current, what makes a reply sent on an older branch bring that branch back, and why the
+client's "2 / 3" indicator is a count over siblings rather than a stored pointer. A reader
+may view any other branch (`Tree.through`); viewing one changes nothing anyone else sees.
 
 **Soft delete excludes a message from the client view *and* from context assembly**
 (§7.4, §4.6). `active_path` filters deleted rows out, so the exclusion happens once, in
@@ -56,6 +58,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -71,22 +74,34 @@ from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage
+from eulen.services import pagination
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
 class Branch:
-    """How many alternatives share this message's parent, and which one this is.
+    """How many alternatives share this message's parent, which one this is, and its
+    neighbours.
 
-    What the client's "2 / 3" indicator renders from. §7.3 is explicit that the backend
-    "does not model branch as a first-class entity beyond `parent_message_id` and
+    What the client's "2 / 3" indicator and its arrows render from. §7.3 is explicit that the
+    backend "does not model branch as a first-class entity beyond `parent_message_id` and
     `branch_root_id`", so this is computed on read rather than stored — a stored count is
     a count that can disagree with the rows.
+
+    **Counted over the alternatives a reader can be shown**: a hidden message (§7.4) is never
+    offered, because switching to it would show a branch whose first message is missing — the
+    visible messages it had beneath it are offered in its place (`Tree`). Ordered oldest
+    first, so position 1 is the original.
     """
 
     position: int
     total: int
+    previous_id: uuid.UUID | None
+    """The sibling one step older — what the "previous" arrow switches to — or null."""
+
+    next_id: uuid.UUID | None
+    """The sibling one step newer, or null."""
 
 
 async def create_thread(session: AsyncSession, user_id: uuid.UUID) -> Thread:
@@ -461,6 +476,9 @@ async def snapshot(
         title_generated=thread.title_generated,
         snapshot_of_thread_id=thread.id,
         snapshot_at=at,
+        # The conversation was last active when its newest message was written, not when the
+        # copy was taken: the copy sits in `member`'s list where the conversation was.
+        last_activity_at=max((row.created_at for row in rows), default=at),
     )
     session.add(copy)
     await session.flush()
@@ -505,6 +523,20 @@ async def snapshot(
     )
     for citation in cited.scalars().all():
         session.add(_copied_citation(citation, new_ids[citation.message_id]))
+    # `member`'s own files stay on their own messages, referenced and never copied (§4.3), so
+    # the copy is read to the model with them and an edit there still carries them (§7.3).
+    # Another participant's file is theirs: the copy shows what it was called (the read's
+    # `copied_from_message_id`), but its text never enters `member`'s private thread.
+    own = [row.id for row in rows if row.id in shown and author_of(row, thread) == member]
+    carried = await session.execute(
+        select(MessageAttachment).where(MessageAttachment.message_id.in_(own))
+    )
+    for attached in carried.scalars().all():
+        session.add(
+            MessageAttachment(
+                message_id=new_ids[attached.message_id], attachment_id=attached.attachment_id
+            )
+        )
     await session.flush()
     return copy
 
@@ -658,6 +690,14 @@ async def append(
     )
     session.add(message)
     await session.flush()
+    # A message is the thread's activity (`Thread.last_activity_at`): never moved backwards, so
+    # a transaction that began earlier and commits later cannot sink a thread below a newer one.
+    await session.execute(
+        sa.update(Thread)
+        .where(Thread.id == thread.id)
+        .values(last_activity_at=func.greatest(Thread.last_activity_at, func.now()))
+        .execution_options(synchronize_session="fetch")
+    )
     return message
 
 
@@ -685,37 +725,136 @@ async def _branch_root(
     return parent.branch_root_id
 
 
-async def active_path(session: AsyncSession, thread_id: uuid.UUID) -> list[Message]:
-    """The thread's current view: one root-to-leaf path, deleted messages excluded.
+class Tree:
+    """One thread's messages, read once, and every walk §7.1's view and §7.3's branches take.
 
-    Walks from the root taking the **newest** child at each step, which is how an edit's
-    subtree becomes active without a stored "current branch" pointer (§7.3).
+    **One query loads the thread and every walk happens in memory**, because a recursive CTE
+    would be a second place the branch rule lives — and because the thread read needs a path
+    *and* every message's siblings, which per-message queries would turn into a round trip per
+    message on the most-read endpoint in the product.
 
-    Deleted messages are dropped from the result rather than terminating the walk: a
-    student who deleted one message in the middle of a conversation still has the rest of
-    it, and §7.4 hides the message rather than everything after it. One query loads the
-    thread and the walk happens in memory, because a recursive CTE would be a second
-    place the branch rule lives.
+    **At a fork, the branch taken is the one holding the most recent message** (§7.3). An
+    edit, a resend or an alternative is the newest message there is, so its subtree wins — the
+    rule §7.3 states for them. A reply sent while viewing an older branch is newer still, so
+    that branch becomes the thread's present again: the conversation continues where the
+    student continued it. Siblings whose subtrees are equally recent fall back to the newest
+    sibling.
+
+    **A hidden message is spliced out of the tree, and its visible children take its place**
+    (§7.4; founder decision, 2026-12-05). Every walk and every count runs over the *visible*
+    tree, in which a visible message's parent is its nearest visible ancestor. So at a fork a
+    deleted sibling is passed over — an older visible branch beside it keeps its arrows instead
+    of becoming unreachable behind a message nobody can see — while nothing visible is lost:
+    whatever a hidden message had beneath it is still in the thread, an alternative at the fork
+    the hidden message stood at. A student who deleted one message in the middle of a
+    conversation still has the rest of it, exactly where it was. A hidden message's own
+    instant does not count as activity: what nobody can see does not decide what everyone sees.
     """
+
+    def __init__(self, rows: Sequence[Message]) -> None:
+        by_id = {row.id: row for row in rows}
+        visible = [row for row in rows if row.deleted_at is None]
+        self._by_id = {row.id: row for row in visible}
+        self._parent: dict[uuid.UUID, uuid.UUID | None] = {}
+        for row in visible:
+            parent = row.parent_message_id
+            while parent is not None and (above := by_id.get(parent)) is not None:
+                if above.deleted_at is None:
+                    break
+                parent = above.parent_message_id
+            self._parent[row.id] = parent
+        # Oldest first within each fork, as `rows` are.
+        self._children: dict[uuid.UUID | None, list[Message]] = {}
+        for row in visible:
+            self._children.setdefault(self._parent[row.id], []).append(row)
+        # Newest instant anywhere beneath each message. `sequence` is depth (§7.1) and a visible
+        # parent is always shallower than its child, so deepest-first visits every child before
+        # its parent.
+        self._latest = {row.id: row.created_at for row in visible}
+        for row in sorted(visible, key=lambda row: row.sequence, reverse=True):
+            parent = self._parent[row.id]
+            if parent is not None:
+                self._latest[parent] = max(self._latest[parent], self._latest[row.id])
+
+    def active(self) -> list[Message]:
+        """The thread's present: root to leaf along the most recent activity."""
+        return self._descend(None)
+
+    def through(self, message_id: uuid.UUID) -> list[Message] | None:
+        """The branch a reader chose: root → `message_id` → its most recent descendants.
+
+        `None` where the message is not in this thread or is hidden — a reader is never shown
+        a path to something §7.4 removed from their view.
+        """
+        named = self._by_id.get(message_id)
+        if named is None:
+            return None
+        ancestry: list[Message] = []
+        cursor: uuid.UUID | None = named.id
+        while cursor is not None:
+            ancestry.append(self._by_id[cursor])
+            cursor = self._parent[cursor]
+        ancestry.reverse()
+        return ancestry + self._descend(named.id)
+
+    def branch(self, message: Message) -> Branch:
+        """Where `message` — a visible message of this thread — sits among the alternatives at
+        its fork (§7.3)."""
+        siblings = self._children[self._parent[message.id]]
+        index = [sibling.id for sibling in siblings].index(message.id)
+        return Branch(
+            position=index + 1,
+            total=len(siblings),
+            previous_id=siblings[index - 1].id if index > 0 else None,
+            next_id=siblings[index + 1].id if index + 1 < len(siblings) else None,
+        )
+
+    def _descend(self, start: uuid.UUID | None) -> list[Message]:
+        chain: list[Message] = []
+        cursor = start
+        while options := self._children.get(cursor):
+            _, chosen = max(
+                enumerate(options), key=lambda option: (self._latest[option[1].id], option[0])
+            )
+            chain.append(chosen)
+            cursor = chosen.id
+        return chain
+
+
+async def tree_of(session: AsyncSession, thread_id: uuid.UUID) -> Tree:
+    """Every message of one thread, oldest first, as a `Tree`."""
     found = await session.execute(
         select(Message).where(Message.thread_id == thread_id).order_by(Message.created_at)
     )
-    rows = list(found.scalars().all())
-    children: dict[uuid.UUID | None, list[Message]] = {}
-    for row in rows:
-        children.setdefault(row.parent_message_id, []).append(row)
+    return Tree(list(found.scalars().all()))
 
-    path: list[Message] = []
-    cursor: uuid.UUID | None = None
-    while True:
-        options = children.get(cursor)
-        if not options:
-            break
-        chosen = options[-1]
-        if chosen.deleted_at is None:
-            path.append(chosen)
-        cursor = chosen.id
-    return path
+
+async def active_path(session: AsyncSession, thread_id: uuid.UUID) -> list[Message]:
+    """The thread's current view: one root-to-leaf path, deleted messages excluded (§7.1).
+
+    What context assembly, titles and every other reader of "the conversation" go through,
+    so §7.4's exclusion happens here once rather than at each call site that might forget.
+    """
+    return (await tree_of(session, thread_id)).active()
+
+
+async def branch_tip(
+    session: AsyncSession, thread_id: uuid.UUID, through: uuid.UUID | None
+) -> Message | None:
+    """Where a new turn attaches: the last visible message of the active path, or — where the
+    student continued another branch — of root → `through` → its newest descendants.
+
+    Read under the thread's lock when the turn starts, never when it was submitted, so two
+    messages queued on one branch extend it one after the other instead of forking it. The
+    caller has already established, under the same lock, that `through` is a visible message
+    of this thread; a turn attached anywhere else would be a fork nobody asked for, so that
+    precondition failing is an error rather than a fallback.
+    """
+    tree = await tree_of(session, thread_id)
+    path = tree.active() if through is None else tree.through(through)
+    if path is None:
+        raise LookupError("A turn was started on a branch that is not visible in its thread.")
+    return tip(path)
 
 
 def wire_history(
@@ -777,24 +916,25 @@ async def lineage(session: AsyncSession, message: Message) -> list[Message]:
     return chain
 
 
-async def branch_of(session: AsyncSession, message: Message) -> Branch:
-    """Where this message sits among its siblings (§7.3)."""
+async def attachments_on(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[Attachment, ...]]:
+    """The attachment rows each of these messages carries, in the order they were first
+    attached (§7.7) — what a thread read shows beside each message, never what a model reads
+    (that is `attachment_context`'s). One query for a whole path, for `citations_for`'s reason.
+    A message that carries none is absent."""
+    if not message_ids:
+        return {}
     found = await session.execute(
-        select(Message)
-        .where(
-            Message.thread_id == message.thread_id,
-            Message.parent_message_id.is_(message.parent_message_id)
-            if message.parent_message_id is None
-            else Message.parent_message_id == message.parent_message_id,
-        )
-        .order_by(Message.created_at)
+        select(MessageAttachment.message_id, Attachment)
+        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+        .where(MessageAttachment.message_id.in_(tuple(message_ids)))
+        .order_by(Attachment.created_at, Attachment.id)
     )
-    siblings = list(found.scalars().all())
-    position = next(
-        (index for index, sibling in enumerate(siblings, start=1) if sibling.id == message.id),
-        1,
-    )
-    return Branch(position=position, total=len(siblings))
+    grouped: dict[uuid.UUID, list[Attachment]] = {}
+    for message_id, attachment in found.all():
+        grouped.setdefault(message_id, []).append(attachment)
+    return {message_id: tuple(rows) for message_id, rows in grouped.items()}
 
 
 async def soft_delete(session: AsyncSession, message: Message, at: datetime) -> Message:
@@ -867,22 +1007,30 @@ async def threads_for(
     user_id: uuid.UUID,
     *,
     limit: int,
-    before: datetime | None = None,
+    after: pagination.Cursor | None = None,
 ) -> list[Thread]:
-    """A page of the student's threads, newest first (§26.2, §26.3), archived ones left out.
+    """A page of the student's threads, most recently active first (§26.2, §26.3; founder
+    decision, 2026-12-05), archived ones left out.
 
-    **Cursor-based, never offset** (§26.3). The cursor is the previous page's oldest
-    `created_at`: offset pagination over a list that grows at the head skips rows whenever
-    a thread is created between two page loads, which on this surface means a student
-    scrolling their own history sees gaps.
+    **Keyset on `(last_activity_at, id)`, never offset** (§26.3): the pair is a total order, so a
+    page boundary never falls between two threads active at the same instant. Activity only
+    ever moves a thread towards the head, so a reader paging forward never meets a thread twice;
+    one that becomes active while they page moves above their cursor, to the head.
 
     **An archived thread is not listed**: archiving is how a student hides a thread from this
-    list (`DELETE /v1/threads/{id}`). The row is retained, so it stays readable by id.
+    list (`DELETE /v1/threads/{id}`). The row is retained, so it stays readable by id, and
+    restoring it returns it to the place its last activity gives it.
     """
-    query = select(Thread).where(Thread.user_id == user_id, Thread.archived_at.is_(None))
-    if before is not None:
-        query = query.where(Thread.created_at < before)
-    found = await session.execute(query.order_by(Thread.created_at.desc()).limit(limit))
+    found = await session.execute(
+        select(Thread)
+        .where(
+            Thread.user_id == user_id,
+            Thread.archived_at.is_(None),
+            *pagination.after(Thread.last_activity_at, Thread.id, after),
+        )
+        .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
+        .limit(limit)
+    )
     return list(found.scalars().all())
 
 

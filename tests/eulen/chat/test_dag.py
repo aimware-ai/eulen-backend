@@ -14,7 +14,7 @@ Two of §29.2's non-optional tests land here in their Phase 6 form:
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -25,6 +25,7 @@ from eulen.chat import service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.chat.service import wire_history
 from eulen.data.engine import Database
+from eulen.services import pagination
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -214,18 +215,170 @@ async def test_the_branch_indicator_counts_siblings(database: Database, student:
 
     async with database.session() as session:
         second = await _beside(session, thread, messages[0], content="second try")
-        third = await _beside(session, thread, messages[0], content="third try")
-        first_branch = await service.branch_of(session, messages[0])
-        third_branch = await service.branch_of(session, third)
         session.expunge_all()
+    async with database.session() as session:
+        third = await _beside(session, thread, messages[0], content="third try")
+        session.expunge_all()
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        first_branch = tree.branch(messages[0])
+        second_branch = tree.branch(second)
+        third_branch = tree.branch(third)
 
-    assert first_branch.total == 3
-    assert first_branch.position == 1
-    assert third_branch.position == 3
-    assert second.id != third.id
+    assert first_branch == service.Branch(position=1, total=3, previous_id=None, next_id=second.id)
+    assert second_branch == service.Branch(
+        position=2, total=3, previous_id=messages[0].id, next_id=third.id
+    )
+    assert third_branch == service.Branch(position=3, total=3, previous_id=second.id, next_id=None)
 
 
 # --------------------------------------------- soft delete: §7.4, §4.6, §29.2 ---
+
+
+async def _forked(database: Database, thread: Thread) -> tuple[list[Message], Message, Message]:
+    """`q → a → q2 → a2`, then an edit of `q` answered by `a'` — the edit is the present."""
+    messages = await _exchange(database, thread, ("q", "a"), ("q2", "a2"))
+    async with database.session() as session:
+        edited = await _beside(session, thread, messages[0], content="q, edited")
+        session.expunge_all()
+    async with database.session() as session:
+        answered = await service.append(
+            session,
+            thread,
+            role=MessageRole.ASSISTANT,
+            content="a, again",
+            parent=edited,
+            author=thread.user_id,
+        )
+        session.expunge_all()
+    return messages, edited, answered
+
+
+async def test_a_reader_can_read_an_older_branch_without_changing_the_present(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.3: the arrows switch what one reader reads. Root → the chosen sibling → its newest
+    descendants; the thread's present is what it was."""
+    thread = await _thread(database, student)
+    messages, edited, _ = await _forked(database, thread)
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        older = tree.through(messages[0].id)
+        present = tree.active()
+
+    assert older is not None
+    assert [message.content for message in older] == ["q", "a", "q2", "a2"]
+    assert [message.content for message in present] == ["q, edited", "a, again"]
+    assert tree.branch(edited).previous_id == messages[0].id
+    assert tree.branch(messages[0]).next_id == edited.id
+    # A message in the middle of a branch names that branch just as its first message does.
+    middle = tree.through(messages[2].id)
+    assert middle is not None
+    assert [message.content for message in middle] == ["q", "a", "q2", "a2"]
+
+
+async def test_a_reply_on_an_older_branch_makes_it_the_present(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The newest message decides the present (§7.3): continuing the original branch after an
+    edit brings it back, which is what every forked chat does — and the newer branch is still
+    one arrow away."""
+    thread = await _thread(database, student)
+    messages, edited, _ = await _forked(database, thread)
+
+    async with database.session() as session:
+        tip = await service.branch_tip(session, thread.id, messages[0].id)
+        assert tip is not None
+        assert tip.id == messages[3].id
+        await service.append(
+            session, thread, role=MessageRole.USER, content="q3", parent=tip, author=student
+        )
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        path = tree.active()
+
+    assert [message.content for message in path] == ["q", "a", "q2", "a2", "q3"]
+    assert tree.branch(path[0]).next_id == edited.id
+
+
+async def test_a_hidden_message_is_never_a_branch_and_what_it_held_takes_its_place(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§7.4 hides a message from the view, so it is never offered as an alternative: the
+    arrows never lead to a branch whose first message is missing. Nothing visible is lost —
+    the answer beneath the hidden question stands at its fork in its place, one arrow away
+    (founder decision, 2026-12-05)."""
+    thread = await _thread(database, student)
+    messages, edited, _ = await _forked(database, thread)
+    async with database.session() as session:
+        stored = await session.get(Message, messages[0].id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+        with pytest.raises(LookupError):
+            await service.branch_tip(session, thread.id, messages[0].id)
+
+    assert tree.through(messages[0].id) is None
+    assert tree.through(uuid.uuid4()) is None
+    assert tree.branch(edited) == service.Branch(
+        position=2, total=2, previous_id=messages[1].id, next_id=None
+    )
+    kept = tree.through(messages[1].id)
+    assert kept is not None
+    assert [message.content for message in kept] == ["a", "q2", "a2"]
+
+
+async def test_a_hidden_newest_sibling_is_passed_over_and_the_older_branch_keeps_its_arrows(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The fork case the founders decided (2026-12-05): a student who hides the edit they made
+    — question and answer — gets the original branch back as the present, with no arrow to
+    what they hid. Before, the present stayed on the hidden branch and the original had no
+    arrow anywhere on it, so it could not be reached."""
+    thread = await _thread(database, student)
+    messages, edited, answered = await _forked(database, thread)
+    async with database.session() as session:
+        for identifier in (edited.id, answered.id):
+            stored = await session.get(Message, identifier)
+            assert stored is not None
+            await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+
+    assert [message.content for message in tree.active()] == ["q", "a", "q2", "a2"]
+    assert tree.branch(messages[0]) == service.Branch(
+        position=1, total=1, previous_id=None, next_id=None
+    )
+
+
+async def test_hiding_only_the_newest_question_keeps_its_answer_and_offers_the_original(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Hiding a message hides that message and nothing else (§7.4): its answer stays where it
+    was, now standing at the fork itself, and the original branch beside it is an arrow
+    away rather than unreachable."""
+    thread = await _thread(database, student)
+    messages, edited, answered = await _forked(database, thread)
+    async with database.session() as session:
+        stored = await session.get(Message, edited.id)
+        assert stored is not None
+        await service.soft_delete(session, stored, datetime.now(UTC))
+
+    async with database.session() as session:
+        tree = await service.tree_of(session, thread.id)
+
+    assert [message.content for message in tree.active()] == ["a, again"]
+    assert tree.branch(answered) == service.Branch(
+        position=2, total=2, previous_id=messages[0].id, next_id=None
+    )
+    original = tree.through(messages[0].id)
+    assert original is not None
+    assert [message.content for message in original] == ["q", "a", "q2", "a2"]
 
 
 async def test_a_deleted_message_is_retained_but_hidden(
@@ -341,7 +494,7 @@ async def test_a_private_message_is_only_reachable_through_its_owner(
         assert await service.message_for_participant(session, messages[0].id, uuid.uuid4()) is None
 
 
-async def test_threads_paginate_by_cursor_newest_first(
+async def test_threads_paginate_by_cursor_most_recently_active_first(
     database: Database, student: uuid.UUID
 ) -> None:
     """§26.3: cursor-based, because offset pagination over a head-growing list skips rows."""
@@ -351,7 +504,10 @@ async def test_threads_paginate_by_cursor_newest_first(
     async with database.session() as session:
         first_page = await service.threads_for(session, student, limit=2)
         second_page = await service.threads_for(
-            session, student, limit=2, before=first_page[-1].created_at
+            session,
+            student,
+            limit=2,
+            after=pagination.Cursor(at=first_page[-1].last_activity_at, id=first_page[-1].id),
         )
 
     assert len(first_page) == 2
@@ -494,3 +650,27 @@ async def test_a_continuation_starts_an_empty_thread(
         )
     assert first.parent_message_id is None
     assert first.sequence == 0
+
+
+async def test_a_message_is_a_threads_activity_and_never_moves_it_backwards(
+    database: Database, student: uuid.UUID
+) -> None:
+    """`Thread.last_activity_at` (founder decision, 2026-12-05): a thread is opened active, a
+    message written into it moves it to that instant, and a transaction that began earlier and
+    commits later cannot sink it again."""
+    thread = await _thread(database, student)
+    assert thread.last_activity_at == thread.created_at
+
+    await _exchange(database, thread, ("q", "a"))
+    async with database.session() as session:
+        moved = await session.get(Thread, thread.id)
+        assert moved is not None
+        assert moved.last_activity_at > thread.created_at
+        later = moved.last_activity_at + timedelta(hours=1)
+        moved.last_activity_at = later
+
+    await _exchange(database, thread, ("q2", "a2"))
+    async with database.session() as session:
+        kept = await session.get(Thread, thread.id)
+        assert kept is not None
+        assert kept.last_activity_at == later

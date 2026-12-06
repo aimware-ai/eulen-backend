@@ -14,9 +14,10 @@ which is what keeps the two separable in a UI.
 are what the client's "2 / 3" arrows render from; the backend models no branch entity
 beyond `parent_message_id`, so these are counted per read rather than maintained.
 
-**Cursor pagination, never offset** (§26.3). `next_cursor` is the last row's `created_at`,
-because offset pagination over a list that grows at the head skips rows whenever something
-is created between two page loads.
+**Cursor pagination, never offset** (§26.3), because offset pagination over a list that grows
+at the head skips rows whenever something is created between two page loads. The student's own
+list pages by an opaque `(last_activity_at, id)` cursor (`ThreadPage`); a study group's list
+still by the last row's `created_at` (`GroupThreadPage`).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from pydantic import (
 
 from eulen.chat import titles
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
+from eulen.chat.attachments import IngestStatus
 from eulen.chat.models import (
     GenerationStatus,
     MessageRole,
@@ -172,6 +174,41 @@ class PageImageResponse(BaseModel):
     height: int
 
 
+class MessageAttachmentResponse(BaseModel):
+    """One file a student's message carried, as the message's bubble shows it (§7.6, §7.7).
+
+    **What the file is, never how it is read** (§26.3): its name, type, size, where its reading
+    stands and how many pages it has. No storage key, digest, engine or URL — a client opens the
+    file through `GET /v1/attachments/{id}`, which serves its owner alone.
+
+    **In a shared thread every participant sees this summary** (§16.5.1): a file a student
+    attaches is something they brought to the group, so the group sees that it is there and what
+    it is called — the same thing the answer to it already shows them. The file itself stays its
+    owner's: `GET /v1/attachments/{id}` is `not_found` to anyone else (§21.2), and nothing here
+    is a way to read it. The owner is the message's author.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    filename: str
+    mime: str
+    """The type the file was established to be (§7.6)."""
+
+    bytes: int
+    ingest_status: IngestStatus
+    """`pending` or `processing` while it is being read, then `ready` or `failed` (§7.7). Read
+    when the message is read, so it is the file's state now rather than when it was sent."""
+
+    page_count: int | None
+    """How many pages the file has, once known; null for a file without pages."""
+
+    error_reason: str | None
+    """Why a `failed` file could not be read, as a stable code — **to its owner only**. Null in
+    every other state, and null to every other participant: why someone's upload failed can be
+    about their account (`insufficient_credits`), which is theirs alone."""
+
+
 class MessageResponse(BaseModel):
     """One message as a client sees it."""
 
@@ -206,7 +243,20 @@ class MessageResponse(BaseModel):
 
     branch_position: int
     branch_total: int
-    """§7.3's "2 / 3" indicator, counted over siblings at read time."""
+    """§7.3's "2 / 3" indicator, counted at read time over the siblings a reader can be shown —
+    the oldest is 1; a hidden message (§7.4) is never counted."""
+
+    branch_previous_id: uuid.UUID | None = None
+    branch_next_id: uuid.UUID | None = None
+    """The sibling the "previous" and "next" arrows switch to, or null at either end.
+
+    Switching is reading: `GET /v1/threads/{id}?through_message_id=<this id>` returns the thread
+    along that sibling's branch. Nothing is stored, and no other reader's view changes."""
+
+    attachments: tuple[MessageAttachmentResponse, ...] = ()
+    """The files this message carried, in the order they were attached (§7.6). On a student's
+    message only; an edit or a regenerated answer carries its source's files again, so they show
+    on the new message too. Empty where it carried none."""
 
     citations: tuple[CitationResponse, ...] = ()
     """The verified sources beneath this answer (§10.12, §6.2).
@@ -271,6 +321,11 @@ class ThreadResponse(BaseModel):
     archived_at: datetime | None
     created_at: datetime
 
+    last_activity_at: datetime
+    """When a message was last written into this thread — by anyone, an answer included — or
+    when it was opened, if none has been. What the student's thread list is ordered by. A rename,
+    an archive or a restore does not move it, nor does a message still waiting in the queue."""
+
     @classmethod
     def of(cls, thread: Thread) -> ThreadResponse:
         """The response for one thread row — one builder for every route that returns one,
@@ -284,6 +339,7 @@ class ThreadResponse(BaseModel):
             snapshot_at=thread.snapshot_at,
             archived_at=thread.archived_at,
             created_at=thread.created_at,
+            last_activity_at=thread.last_activity_at,
         )
 
 
@@ -292,7 +348,26 @@ MAX_PAGE_SIZE: Final = 100
 
 
 class ThreadPage(BaseModel):
-    """A cursor-paginated page of threads (§26.3)."""
+    """`GET /v1/threads`: a page of the student's threads, most recently active first (§26.2,
+    §26.3; founder decision, 2026-12-05)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    threads: tuple[ThreadResponse, ...]
+    next_cursor: str | None
+    """Where the next page starts — an opaque token, sent back unchanged as `?cursor=` — or null
+    on the last page.
+
+    It marks a position in `(last_activity_at, id)` order, a total order, so a page boundary
+    never falls between two threads active at the same instant. Activity only moves a thread
+    *towards* the head, so while a student pages, a thread is never repeated: one that becomes
+    active between two page loads leaves the pages still to come and is at the head of the list
+    the next time its first page is read. Any other value is `422`."""
+
+
+class GroupThreadPage(BaseModel):
+    """`GET /v1/study-groups/{id}/threads`: a page of a group's shared threads, newest first
+    (§16.5, §26.3)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -354,10 +429,11 @@ class TurnsSnapshot(BaseModel):
 
 
 class ThreadDetail(BaseModel):
-    """A thread and its active path (§7.1).
+    """A thread and one root-to-leaf path through it (§7.1, §7.3).
 
-    One root-to-leaf path, with soft-deleted messages already excluded (§7.4) — the client
-    is never handed a message it must know to hide.
+    The active path, or the branch the reader chose with `through_message_id`, with
+    soft-deleted messages already excluded (§7.4) — the client is never handed a message it
+    must know to hide.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -471,6 +547,18 @@ class TurnRequest(BaseModel):
     """§7.9: Queue — "do this next, after you finish", the default — or Steer — "stop and
     handle this now". Steering another participant's turn in a shared thread needs the
     group owner's permission (`members_may_steer_others`), which binds the owner too."""
+
+    through_message_id: uuid.UUID | None = None
+    """The branch this message continues (§7.3): a visible message of this thread, normally the
+    last one the student is looking at. Null continues the active path.
+
+    The message attaches at the end of root → this message → its newest descendants **as that
+    branch stands when its turn starts** (§7.9), so two messages queued on one branch follow one
+    another rather than forking it, and an answer that arrived on the branch while it waited is
+    one it follows. Once it is written, that branch holds the thread's newest message and so is
+    the active path for everyone (§7.3) — continuing an older branch is how a student returns to
+    it. A message that is not this thread's, or is hidden, is `not_found`; one hidden while the
+    submission waited refuses it as `not_found` when its turn comes, never charged."""
 
 
 class GenerationResponse(BaseModel):

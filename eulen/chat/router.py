@@ -45,6 +45,7 @@ from sqlalchemy import select
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.chat import conductor, service, streaming
+from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
     Generation,
     Message,
@@ -61,6 +62,7 @@ from eulen.chat.schemas import (
     CitationMarker,
     CitationResponse,
     GenerationResponse,
+    MessageAttachmentResponse,
     MessagePatch,
     MessageResponse,
     PageImageResponse,
@@ -84,6 +86,7 @@ from eulen.chat.streaming import (
 )
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.diagrams import inline_diagrams
 from eulen.services.skills import Skill
@@ -98,9 +101,9 @@ def _message(
     thread: Thread,
     *,
     viewer: uuid.UUID,
-    position: int,
-    total: int,
+    branch: service.Branch,
     citations: Sequence[service.CitedPassage] = (),
+    attachments: Sequence[Attachment] = (),
     stopped_by: uuid.UUID | None = None,
     diagram_max_characters: int,
 ) -> MessageResponse:
@@ -114,8 +117,11 @@ def _message(
         reasoning_content=message.reasoning_content
         if _sees_reasoning(thread, author, viewer)
         else None,
-        branch_position=position,
-        branch_total=total,
+        branch_position=branch.position,
+        branch_total=branch.total,
+        branch_previous_id=branch.previous_id,
+        branch_next_id=branch.next_id,
+        attachments=tuple(_attachment(attachment, viewer) for attachment in attachments),
         citations=tuple(_citation(cited) for cited in citations),
         citation_markers=tuple(
             CitationMarker(start=marker.start, end=marker.end, citation_ids=marker.citation_ids)
@@ -138,6 +144,20 @@ def _sees_reasoning(thread: Thread, author: uuid.UUID, viewer: uuid.UUID) -> boo
     the thinking behind it. In a private thread there is no one else to keep it from.
     """
     return thread.shared_thread_id is None or author == viewer
+
+
+def _attachment(attachment: Attachment, viewer: uuid.UUID) -> MessageAttachmentResponse:
+    """A file on a message, as any reader of the message sees it (§16.5.1) — with why it
+    failed, where it did, for its owner alone."""
+    return MessageAttachmentResponse(
+        id=attachment.id,
+        filename=attachment.filename,
+        mime=attachment.mime,
+        bytes=attachment.bytes,
+        ingest_status=attachment.ingest_status,
+        page_count=attachment.page_count,
+        error_reason=attachment.error_reason if attachment.owner_user_id == viewer else None,
+    )
 
 
 def _citation(cited: service.CitedPassage) -> CitationResponse:
@@ -193,33 +213,49 @@ async def create_thread(request: Request, principal: PrincipalDep) -> ThreadResp
     return ThreadResponse.of(thread)
 
 
-@router.get("/threads", summary="The student's threads, newest first")
+@router.get("/threads", summary="The student's threads, most recently active first")
 async def list_threads(
     request: Request,
     principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
-    cursor: datetime | None = None,
+    cursor: pagination.CursorParameter = None,
 ) -> ThreadPage:
-    """A cursor-paginated page (§26.3).
+    """A cursor-paginated page, ordered by each thread's last activity (§26.2, §26.3; founder
+    decision, 2026-12-05).
 
-    Offset pagination over a list that grows at the head skips rows whenever a thread is
-    created between two page loads, which on this surface means a student scrolling their
-    own history sees gaps.
+    `cursor` is the previous page's `next_cursor`, sent back unchanged; anything else is `422`.
+    Offset pagination over a list whose order changes between page loads would skip or repeat
+    threads, which on this surface means a student scrolling their own history sees gaps.
     """
+    after = pagination.parse(cursor)
     async with runtime_of(request).database.session() as session:
-        threads = await service.threads_for(session, principal.user_id, limit=limit, before=cursor)
+        threads = await service.threads_for(
+            session, principal.user_id, limit=limit + 1, after=after
+        )
         session.expunge_all()
+    page = pagination.paged(
+        threads, limit, lambda thread: pagination.Cursor(at=thread.last_activity_at, id=thread.id)
+    )
     return ThreadPage(
-        threads=tuple(ThreadResponse.of(thread) for thread in threads),
-        next_cursor=threads[-1].created_at if len(threads) == limit else None,
+        threads=tuple(ThreadResponse.of(thread) for thread in page.items),
+        next_cursor=page.next.encode() if page.next is not None else None,
     )
 
 
-@router.get("/threads/{thread_id}", summary="A thread and its active path")
+@router.get("/threads/{thread_id}", summary="A thread along its active path, or a chosen branch")
 async def read_thread(
-    request: Request, principal: PrincipalDep, thread_id: uuid.UUID
+    request: Request,
+    principal: PrincipalDep,
+    thread_id: uuid.UUID,
+    through_message_id: uuid.UUID | None = None,
 ) -> ThreadDetail:
     """One root-to-leaf path, with deleted messages already excluded (§7.1, §7.4).
+
+    The active path by default. `through_message_id` names a message on the branch the reader
+    wants instead — a sibling from a message's `branch_previous_id`/`branch_next_id` — and the
+    path is then root → that message → its newest descendants (§7.3). **Choosing a branch is
+    reading**: nothing is stored, and what every other participant sees is unchanged. A message
+    that is not this thread's, or is hidden, is `not_found`.
 
     Any participant may read: the creator, and — in a shared thread — every member of its
     study group at any of §16.5's three roles, while their plan still admits them.
@@ -229,10 +265,17 @@ async def read_thread(
         thread = await service.readable(
             session, thread_id, principal.user_id, entitled=_entitled(principal)
         )
-        path = await service.active_path(session, thread.id)
-        branches = [await service.branch_of(session, message) for message in path]
-        cited = await service.citations_for(session, [message.id for message in path])
-        stopped = await service.stopped_by(session, [message.id for message in path])
+        tree = await service.tree_of(session, thread.id)
+        path = tree.active() if through_message_id is None else tree.through(through_message_id)
+        if path is None:
+            raise errors.not_found()
+        ids = [message.id for message in path]
+        cited = await service.citations_for(session, ids)
+        stopped = await service.stopped_by(session, ids)
+        # A departure snapshot's message shows the files its original carried (§16.5.1).
+        carried = await service.attachments_on(
+            session, list({service.origin(message) for message in path})
+        )
         turns = await conductor.turns_of(session, thread.id)
         session.expunge_all()
     return ThreadDetail(
@@ -242,13 +285,13 @@ async def read_thread(
                 message,
                 thread,
                 viewer=principal.user_id,
-                position=branch.position,
-                total=branch.total,
+                branch=tree.branch(message),
                 citations=cited.get(message.id, ()),
+                attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
                 diagram_max_characters=runtime.settings.diagram_max_characters,
             )
-            for message, branch in zip(path, branches, strict=True)
+            for message in path
         ),
         turns=turns,
     )
@@ -322,6 +365,31 @@ async def archive_thread(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.post("/threads/{thread_id}/restore", summary="Restore an archived thread")
+async def restore_thread(
+    request: Request, principal: PrincipalDep, thread_id: uuid.UUID
+) -> ThreadResponse:
+    """Undo an archive: the thread returns to the student's list, in its own place.
+
+    Archiving hides and keeps (`DELETE /v1/threads/{id}`), so the undo is clearing the mark.
+    Neither moves `last_activity_at`, which the list orders by, so the thread comes back where
+    its last message places it — exactly where it was, unless something newer has happened
+    elsewhere since, in which case it is below that. The thread's creator's alone, as
+    archiving is; anyone else is told it does not exist (§21.2). Idempotent: restoring a thread
+    that is not archived returns it as it is. Ungated by plan, as archiving is: it changes
+    nothing anyone else sees.
+    """
+    async with runtime_of(request).database.session() as session:
+        thread = await service.thread_for(session, thread_id, principal.user_id)
+        if thread is None:
+            raise errors.not_found()
+        if thread.archived_at is not None:
+            thread.archived_at = None
+            await session.flush()
+        session.expunge_all()
+    return ThreadResponse.of(thread)
+
+
 # ------------------------------------------------------------------------ messages ---
 
 
@@ -343,6 +411,7 @@ async def _submitted(
     scope: Scope | None = None,
     skills: tuple[Skill, ...] = (),
     attachment_ids: tuple[uuid.UUID, ...] = (),
+    through: uuid.UUID | None = None,
     idempotency_key: str | None,
 ) -> StreamingResponse:
     """Submit, then follow the submission (§7.9). A refusal the submitter can act on —
@@ -360,6 +429,7 @@ async def _submitted(
         scope=scope,
         skills=skills,
         attachment_ids=attachment_ids,
+        through=through,
         idempotency_key=idempotency_key,
     )
     if submitted.refused is not None:
@@ -387,7 +457,8 @@ async def send_message(
     declared course context (§10.6). `skills` applies Eulen's skills to this answer, at most one
     per category (§15.6) — `422 unknown_skill` or `skill_conflict` before anything is stored. In
     a shared thread any `contributor` or the group's `owner` may send, and the turn is theirs:
-    metered against their own windows, with no pooling (§16.5).
+    metered against their own windows, with no pooling (§16.5). `through_message_id` continues
+    the branch the student is viewing rather than the active path (§7.3).
     """
     return await _submitted(
         request,
@@ -399,6 +470,7 @@ async def send_message(
         scope=_scope_of(body.scope),
         skills=skill_library.checked(body.skills),
         attachment_ids=body.attachment_ids,
+        through=body.through_message_id,
         idempotency_key=idempotency_key,
     )
 

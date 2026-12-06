@@ -127,9 +127,12 @@ class Thread(Base, UserScopedMixin):
     __tablename__ = "threads"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_threads_user_id_users"),
-        # The thread list is "mine, newest first" and nothing else (§26.2), and cursor
-        # pagination walks it in exactly that order (§26.3).
+        # "Mine, by when they were opened" — kept for every reader that still walks a student's
+        # threads in that order, and for the application version before 0067 (§30.4).
         Index("ix_threads_user_id_created_at", "user_id", "created_at"),
+        # The thread list: "mine, most recently active first" (§26.2), walked by cursor in
+        # exactly that order — `(last_activity_at, id)` — so a page is one index range (§26.3).
+        Index("ix_threads_user_id_last_activity_at_id", "user_id", "last_activity_at", "id"),
         # A study group's shared threads, newest first — the same walk for a group's list
         # (§16.5), and what unsharing a group's threads in bulk scans. Partial, because
         # nearly every thread is private and indexing the null side would cost a write on
@@ -163,6 +166,18 @@ class Thread(Base, UserScopedMixin):
     """
 
     archived_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    last_activity_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
+    """When a message was last written into this thread — what the student's thread list orders
+    by, newest first (§26.2; founder decision, 2026-12-05).
+
+    Activity is a message: a student's turn and the answer it opens, an edit, an alternative
+    answer, a Deep Research report or a task's result arriving — by any participant, so a
+    member's turn in a shared thread moves it in its creator's list (§16.5.1). Nothing else is:
+    a rename, archiving or restoring, a hidden message, or a submission still waiting in the
+    queue (§7.9 — not yet a message). Written by `service.append`, the one writer of a new
+    message, as the later of its current value and the transaction's instant, so it never moves
+    backwards. A thread with no messages yet was last active when it was opened."""
 
     shared_thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The study group this thread is shared through, or null for an ordinary private
@@ -692,7 +707,8 @@ class TurnRequestKind(StrEnum):
     """What a submission asks a thread to do (§7.3, §7.9)."""
 
     SEND = "send"
-    """A new turn, attached at the tip of the active path as it stands when it starts."""
+    """A new turn, attached at the tip of the active path — or of the branch it names — as it
+    stands when it starts."""
 
     EDIT = "edit"
     """§7.3's edit: new words beneath the edited message's own parent."""
@@ -809,7 +825,12 @@ class TurnRequest(Base):
 
     parent_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """Where an edit or a regeneration attaches: the source message's own parent, null at
-    a thread's root. Unused for a send, which attaches at the tip when it starts."""
+    a thread's root.
+
+    For a send, the message whose branch it continues (`TurnRequest.through_message_id` on the
+    wire, §7.3), or null for the active path. Either way a send attaches at its branch's tip *as
+    it stands when the turn starts*, never at this message itself — so two sends queued on one
+    branch follow each other rather than forking it."""
 
     scope: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     """§10.6's explicit scope as the request carried it — `{"kind", "ids"}` — or null."""

@@ -59,6 +59,7 @@ from eulen.accounts.dependencies import (
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
+from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachment_references import ReferenceFormat, attachment_references
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.runtime import runtime_of
@@ -124,6 +125,10 @@ class AttachmentCapabilities(BaseModel):
     tightly than a storage cap would, and a second mechanism enforcing a looser bound is a
     number to defend for no additional protection.
     """
+
+    max_per_message: int = MAXIMUM_ATTACHMENTS_PER_MESSAGE
+    """How many files one message may carry (§7.7) — published, as the caps are, so a composer
+    stops at the bound instead of discovering it as a refused send."""
 
 
 class AttachmentRequest(BaseModel):

@@ -403,6 +403,7 @@ async def submit(
     idempotency_key: str | None,
     attachment_ids: Sequence[uuid.UUID] = (),
     skills: Sequence[Skill] = (),
+    through: uuid.UUID | None = None,
 ) -> Submitted:
     """Record a submission, interrupt the running turn if it steers, and start whatever is
     next (§7.9).
@@ -418,6 +419,11 @@ async def submit(
 
     `skills` are already checked against the library (`services.skills.checked`, or carried
     from the message an edit or a regeneration stands beside) and stored as identifiers.
+
+    `through`, on a send, names a visible message of this thread whose branch the message
+    continues (§7.3); it is checked here, under the lock, and stored as the request's
+    `parent_message_id` — where the branch's tip is is read only when the turn starts. A message
+    not in this thread, or hidden, is `not_found`, the answer an absent one gets (§21.2).
 
     A retried submission with the same `Idempotency-Key` is the same submission (§26.3).
 
@@ -456,6 +462,8 @@ async def submit(
         if carried and not await attachment_context.owned(session, user.id, carried):
             # Another student's file, or none at all: the same answer for both (§21.2).
             raise errors.not_found()
+        if through is not None and not _continuable(await session.get(Message, through), thread):
+            raise errors.not_found()
         if unavailable := await scoping.unavailable_scope_ids(session, scope, user_id=user.id):
             raise errors.scope_unavailable(unavailable)
         running = await _running(session, thread.id)
@@ -485,7 +493,7 @@ async def submit(
             status=TurnRequestStatus.PENDING,
             content=content,
             source_message_id=source.id if source is not None else None,
-            parent_message_id=source.parent_message_id if source is not None else None,
+            parent_message_id=source.parent_message_id if source is not None else through,
             scope={"kind": scope.kind.value, "ids": [str(id_) for id_ in scope.ids]}
             if scope is not None
             else None,
@@ -573,6 +581,12 @@ async def _start(
         return refused
 
     parent: Message | None = None
+    through: Message | None = None
+    if request.kind is TurnRequestKind.SEND and request.parent_message_id is not None:
+        # The branch it continues may have been hidden while it waited (§7.4).
+        through = await session.get(Message, request.parent_message_id)
+        if not _continuable(through, thread):
+            return errors.not_found()
     if request.kind is not TurnRequestKind.SEND:
         source = (
             await session.get(Message, request.source_message_id)
@@ -608,6 +622,7 @@ async def _start(
             idempotency_key=None,
             level=level,
             at_tip=request.kind is TurnRequestKind.SEND,
+            through=through,
             reservation_id=admission.reservation.id,
             attachment_ids=await _attachments_of(session, request),
             skills=skill_library.identifiers(skill_library.recall(request.skills)),
@@ -644,6 +659,12 @@ async def _start(
     request.started_at = datetime.now(UTC)
     await session.flush()
     return None
+
+
+def _continuable(message: Message | None, thread: Thread) -> bool:
+    """Whether a send may continue the branch through `message` (§7.3): a message of this
+    thread that is not hidden. Anything else is `not_found` to the sender (§21.2)."""
+    return message is not None and message.thread_id == thread.id and message.deleted_at is None
 
 
 async def _attachments_of(session: AsyncSession, request: TurnRequest) -> list[uuid.UUID]:

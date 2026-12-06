@@ -36,8 +36,9 @@ from eulen.agent.models import (
     StudyGroupInvite,
     StudyGroupMember,
 )
-from eulen.chat import conductor
+from eulen.chat import attachment_context, conductor
 from eulen.chat import service as chat_service
+from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -475,9 +476,14 @@ async def test_a_departing_member_keeps_an_exact_copy_of_what_they_could_see(
         (row.role, row.author_user_id, row.content, row.reasoning_content) for row in copied
     ] == _as_seen_by(member, original)
     assert [row.copied_from_message_id for row in copied] == [row.id for row in original]
+    copied_tree = await chat_service.tree_of(session, copy.id)
+    original_tree = await chat_service.tree_of(session, thread.id)
     for mine, source in zip(copied, original, strict=True):
-        assert await chat_service.branch_of(session, mine) == await chat_service.branch_of(
-            session, source
+        copied_branch = copied_tree.branch(mine)
+        original_branch = original_tree.branch(source)
+        assert (copied_branch.position, copied_branch.total) == (
+            original_branch.position,
+            original_branch.total,
         )
         assert mine.created_at == source.created_at
     placeholders = {
@@ -492,6 +498,46 @@ async def test_a_departing_member_keeps_an_exact_copy_of_what_they_could_see(
     [(message_id, [passage])] = cited.items()
     assert message_id == copied[1].id
     assert passage.quote == "Mitosis separates chromosomes"
+
+
+async def _attachment(session: AsyncSession, owner: User) -> uuid.UUID:
+    digest = uuid.uuid4().hex * 2
+    attachment = Attachment(
+        owner_user_id=owner.id,
+        filename="notes.pdf",
+        storage_key=f"att/{digest}",
+        mime="application/pdf",
+        bytes=10,
+        sha256=digest,
+        ingest_status=IngestStatus.READY,
+    )
+    session.add(attachment)
+    await session.flush()
+    return attachment.id
+
+
+async def test_a_copy_keeps_the_departing_members_own_files_on_their_own_messages(
+    session: AsyncSession,
+) -> None:
+    """A member's files are theirs (§16.5.1): their copy's messages still carry them —
+    referenced, never copied (§4.3) — so the copy is answered with them and an edit there keeps
+    them. Another participant's file stays theirs: it is not attached to anything in the copy."""
+    owner, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    theirs = await talk.say(owner, "The owner's file", parent=None)
+    owner_file = await _attachment(session, owner)
+    await attachment_context.attach(session, theirs.id, [owner_file])
+    answered = await talk.answer(owner, "Read.", to=theirs)
+    mine = await talk.say(member, "My file", parent=answered)
+    member_file = await _attachment(session, member)
+    await attachment_context.attach(session, mine.id, [member_file])
+
+    copy = await chat_service.snapshot(session, thread, member.id, datetime.now(UTC))
+
+    [copied_theirs, _, copied_mine] = await chat_service.active_path(session, copy.id)
+    assert await attachment_context.attached_ids(session, copied_mine.id) == [member_file]
+    assert await attachment_context.attached_ids(session, copied_theirs.id) == []
 
 
 async def _citations_of(session: AsyncSession, message_id: uuid.UUID) -> list[MessageCitation]:

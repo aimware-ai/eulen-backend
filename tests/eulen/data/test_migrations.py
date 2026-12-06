@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from config import get_settings
 from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
-from eulen.chat.models import Generation, Thread
+from eulen.chat.models import Generation
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace.models import (
@@ -1188,17 +1188,20 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             )
             await session.flush()
 
-            thread = Thread(id=uuid.uuid4(), user_id=user_id, title=None)
-            session.add(thread)
-            await session.flush()
-            # By hand, as `_old_schema_user` is: `Message` describes head's columns, and the ORM
-            # reads back `skills` (0060), which this revision does not have.
+            # By hand, as `_old_schema_user` is: `Thread` and `Message` describe head's columns,
+            # and the ORM reads back `last_activity_at` (0067) and `skills` (0060), which this
+            # revision does not have.
+            thread_id = uuid.uuid4()
+            await session.execute(
+                text("INSERT INTO threads (id, user_id) VALUES (:id, :user)"),
+                {"id": thread_id, "user": user_id},
+            )
             await session.execute(
                 text(
                     "INSERT INTO messages (id, thread_id, role, content, branch_root_id, sequence) "
                     "VALUES (:id, :thread, 'user', 'here', :id, 0)"
                 ),
-                {"id": message_id, "thread": thread.id},
+                {"id": message_id, "thread": thread_id},
             )
             # The same dependency order as above: `message_attachments` names both a message and an
             # attachment, and the unit of work orders neither for it.
@@ -1854,3 +1857,67 @@ async def test_the_citation_ordinal_migration_numbers_each_answers_spans_and_rol
     assert "ordinal" in columns
     assert kept == len(spans) + len(later) + 1
     assert "ordinal" not in columns_after
+
+
+async def test_the_activity_migration_backfills_each_threads_newest_message(
+    unmigrated_url: str,
+) -> None:
+    """0067 on rows that predate it (founder decision, 2026-12-05): a thread is last active at its
+    newest message — a hidden one included, as the running code counts it — and a thread with none
+    at when it was opened. The rollback drops the column and the index and nothing else."""
+    engine = create_async_engine(unmigrated_url)
+    opened = datetime(2026, 9, 1, 9, 0, tzinfo=UTC)
+    talked = datetime(2026, 11, 2, 18, 30, tzinfo=UTC)
+    hidden = datetime(2026, 11, 3, 8, 15, tzinfo=UTC)
+    spoken, empty, message, deleted = (uuid.uuid4() for _ in range(4))
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0066")
+            user = await connection.run_sync(_old_schema_user)
+            for thread_id in (spoken, empty):
+                await connection.execute(
+                    text("INSERT INTO threads (id, user_id, created_at) VALUES (:id, :user, :at)"),
+                    {"id": thread_id, "user": user.id, "at": opened},
+                )
+            await connection.execute(
+                text(
+                    "INSERT INTO messages (id, thread_id, role, content, branch_root_id, "
+                    "sequence, created_at, deleted_at) "
+                    "VALUES (:id, :thread, 'user', 'here', :id, 0, :at, :gone), "
+                    "(:other, :thread, 'assistant', 'there', :other, 1, :later, :later)"
+                ),
+                {
+                    "id": message,
+                    "other": deleted,
+                    "thread": spoken,
+                    "at": talked,
+                    "later": hidden,
+                    "gone": None,
+                },
+            )
+            await connection.execute(
+                text("UPDATE messages SET parent_message_id = :parent WHERE id = :id"),
+                {"parent": message, "id": deleted},
+            )
+
+            await connection.run_sync(_run, "0067")
+            rows = await connection.execute(
+                text("SELECT id, last_activity_at FROM threads WHERE user_id = :user"),
+                {"user": user.id},
+            )
+            found = {row.id: row.last_activity_at for row in rows}
+            assert found == {spoken: hidden, empty: opened}
+
+            await connection.run_sync(_run, "0066", downgrade=True)
+            columns = await connection.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'threads' AND column_name = 'last_activity_at'"
+                )
+            )
+            assert columns.first() is None
+            assert (
+                await connection.execute(text("SELECT count(*) FROM threads"))
+            ).scalar_one() == 2
+    finally:
+        await engine.dispose()

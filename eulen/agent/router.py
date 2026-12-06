@@ -88,7 +88,12 @@ from eulen.agent.schemas import (
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
-from eulen.chat.schemas import MAX_PAGE_SIZE, THREAD_PAGE_SIZE, ThreadPage, ThreadResponse
+from eulen.chat.schemas import (
+    MAX_PAGE_SIZE,
+    THREAD_PAGE_SIZE,
+    GroupThreadPage,
+    ThreadResponse,
+)
 from eulen.chat.streaming import (
     KEEP_ALIVE,
     SSE_HEADERS,
@@ -1176,14 +1181,14 @@ async def list_group_threads(
     group_id: uuid.UUID,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
     cursor: datetime | None = None,
-) -> ThreadPage:
+) -> GroupThreadPage:
     """The threads shared through this group, newest first, cursor-paginated (§26.3)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         _participating(principal)
         threads = await chat_service.shared_threads(session, group.id, limit=limit, before=cursor)
-        return ThreadPage(
+        return GroupThreadPage(
             threads=tuple(ThreadResponse.of(thread) for thread in threads),
             next_cursor=threads[-1].created_at if len(threads) == limit else None,
         )

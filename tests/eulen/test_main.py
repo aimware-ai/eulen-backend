@@ -66,6 +66,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # Phase 6 — §26.2's Conversation and Memory areas (§7, §8, §11.4).
         "/v1/threads",
         "/v1/threads/{thread_id}",
+        # Archiving's undo (§26.2).
+        "/v1/threads/{thread_id}/restore",
         "/v1/threads/{thread_id}/messages",
         "/v1/messages/{message_id}",
         "/v1/messages/{message_id}/regenerate",
