@@ -215,9 +215,18 @@ class BudgetResponse(BaseModel):
     capacity_5h: Decimal
     capacity_5d: Decimal
     fraction_remaining: Decimal
-    """The tighter of the two windows as a fraction of its capacity — what the composer's
-    lighter signal is driven by once a window is more than roughly three-quarters spent
-    (§18.8)."""
+    """The tighter of the two windows as a fraction of its capacity, never below zero."""
+
+    near: bool
+    """Whether the composer's lighter signal is due: the window `fraction_remaining` describes
+    has fallen to `usage_near_fraction_remaining` of its capacity (a quarter by default —
+    "more than roughly three-quarters spent", `EULEN_UX_BLUEPRINT.md` §10.3) and something is
+    still left in it (§18.8).
+
+    The server's judgement, so no client compiles in a threshold of its own. **False once the
+    pool is empty** (`fraction_remaining` zero, a window without capacity included): that is
+    exhaustion, not nearness, and it has its own response — the next action is refused with
+    `window_exhausted`, naming the window that bound and when it refills."""
 
 
 class FreeAllowanceResponse(BaseModel):
@@ -269,7 +278,7 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
     )
 
 
-def _budget(budget: Budget) -> BudgetResponse:
+def _budget(budget: Budget, near_at: Decimal) -> BudgetResponse:
     return BudgetResponse(
         pool=budget.pool,
         remaining_5h=budget.remaining_5h,
@@ -277,13 +286,14 @@ def _budget(budget: Budget) -> BudgetResponse:
         capacity_5h=budget.capacity_5h,
         capacity_5d=budget.capacity_5d,
         fraction_remaining=budget.fraction_remaining,
+        near=budget.near(near_at),
     )
 
 
-def _usage(usage: Usage, allowance: FreeAllowance | None) -> UsageResponse:
+def _usage(usage: Usage, allowance: FreeAllowance | None, near_at: Decimal) -> UsageResponse:
     return UsageResponse(
-        general=_budget(usage.general),
-        web_search=_budget(usage.web_search),
+        general=_budget(usage.general, near_at),
+        web_search=_budget(usage.web_search, near_at),
         overage_credits=usage.overage_credits,
         free_allowance=None
         if allowance is None
@@ -304,7 +314,8 @@ async def usage_snapshot(
     """
     usage = await metering.usage(session, subscription, now)
     allowance = await metering.free_allowance(session, subscription, now)
-    return _usage(usage, allowance)
+    near_at = Decimal(str(metering.settings.usage_near_fraction_remaining))
+    return _usage(usage, allowance, near_at)
 
 
 @router.get("/capabilities", summary="Entitlements, caps and limits")

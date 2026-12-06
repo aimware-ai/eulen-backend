@@ -193,6 +193,29 @@ def test_settings_are_frozen() -> None:
         settings.log_level = LogLevel.ERROR
 
 
+def test_a_budget_is_near_once_a_quarter_of_its_window_is_left() -> None:
+    """`EULEN_UX_BLUEPRINT.md` §10.3: "more than roughly three-quarters spent"."""
+    assert load_settings(Environment.LOCAL).usage_near_fraction_remaining == 0.25
+
+
+@pytest.mark.parametrize("value", ["0", "1", "-0.1", "1.5"])
+def test_the_near_threshold_is_strictly_inside_a_window(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """At 0 no budget could ever be near, and at 1 a full one would be: either would make
+    `near` say nothing, so neither boots."""
+    monkeypatch.setenv("USAGE_NEAR_FRACTION_REMAINING", value)
+
+    with pytest.raises(ValidationError, match="usage_near_fraction_remaining"):
+        load_settings(Environment.LOCAL)
+
+
+def test_the_near_threshold_can_be_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USAGE_NEAR_FRACTION_REMAINING", "0.3")
+
+    assert load_settings(Environment.LOCAL).usage_near_fraction_remaining == 0.3
+
+
 # --------------------------------------------------- production refuses to boot ---
 
 

@@ -215,6 +215,18 @@ class Budget:
         ]
         return max(Decimal(0), min(fractions))
 
+    def near(self, threshold: Decimal) -> bool:
+        """Whether the tighter window has fallen to `threshold` of its capacity while something
+        is still left in it (§18.8, `usage_near_fraction_remaining`).
+
+        A pool with nothing left is not near: it is exhausted, which is its own state — the
+        next action is refused with the window that bound and its reset instant
+        (`Refusal.WINDOW_EXHAUSTED`) — and reporting both at once would give a client two
+        signals for one fact. A window with no capacity reads the same way, as
+        `fraction_remaining` already reads it.
+        """
+        return Decimal(0) < self.fraction_remaining <= threshold
+
 
 @dataclass(frozen=True, slots=True)
 class Usage:
