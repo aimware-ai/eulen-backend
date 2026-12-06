@@ -661,11 +661,19 @@ torchvision = [{ index = "pytorch-cpu" }]
 # `paddlex`'s exact pin and `rapidocr`'s and `easyocr`'s asks — rather than leaving them to
 # race. Nothing requires `opencv-python` itself any more; its pin stays so that the day
 # something does, it arrives at the same version as the other two instead of a third.
+#
+# **`filelock` at 4.3.0 or later** (CVE-2026-144395, fixed in 4.3.0; CVE-2026-144405, fixed in
+# 4.2.12). Nothing Eulen imports names it: `huggingface-hub`, `datasets`, `transformers`' stack
+# and `paddlex`/`modelscope` do, through the `ingest`, `dev` and `bakeoff` groups, and none caps
+# it — the lock simply still held 4.2.4. A floor here rather than a lock edit alone, so a later
+# re-lock cannot bring the vulnerable line back. Locked at 4.3.2, the newest release past the
+# seven-day cooldown on 2026-12-05 (see the note on `exclude-newer` below).
 [tool.uv]
 constraint-dependencies = [
     "opencv-python==4.10.0.84",
     "opencv-python-headless==4.10.0.84",
     "opencv-contrib-python==4.10.0.84",
+    "filelock>=4.3.0",
 ]
 # **`diskcache` is never installed** (GHSA-w8v5-vhqr-4h9v, CVE-2025-69872: through 5.6.3, the
 # latest release, it unpickles whatever is in its cache directory, so write access to that
