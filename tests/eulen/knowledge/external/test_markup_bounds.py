@@ -58,9 +58,16 @@ def response(body: str) -> boundary.RawResponse:
 
 
 def timed[R](work: Callable[[], R]) -> tuple[R, float]:
-    started = time.perf_counter()
+    """`work`'s result, and the CPU seconds the calling thread spent on it.
+
+    CPU time rather than wall time: every reading timed here runs synchronously in this thread,
+    so its cost is what this thread spent, and a quadratic walk shows in it exactly as it shows
+    on a clock. Wall time also counts the time the operating system gave other processes, and
+    on a CI runner shared by four test workers that took a 0.4-second reading past 2 seconds
+    (run 47591817671) while nothing about the reading had changed."""
+    started = time.thread_time()
     result = work()
-    return result, time.perf_counter() - started
+    return result, time.thread_time() - started
 
 
 # ------------------------------------------------------------------ the block gate ---
