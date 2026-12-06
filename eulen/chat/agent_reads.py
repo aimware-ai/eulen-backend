@@ -3,9 +3,10 @@
 **The contract sits here; the implementation sits in `agent`.** `agent | workspace |
 retention | billing | analytics` are one layer, so none of them may import another, and
 `chat` sits beneath them, so it may not import one either. A Dashboard widget, a recap
-line and an export title all read `agent`'s rows, and every one of those is a direction the
-layer contract forbids. This module is the vocabulary those reads are asked in — a
-`Protocol` and the records it answers with — and it deliberately imports nothing from
+line, an export title and a thread's read (the runs still working in it) all read `agent`'s
+rows, and every one of those is a direction the layer contract forbids. This module is the
+vocabulary those reads are asked in — a `Protocol`, the records it answers with and a Deep
+Research run's status and stop reason — and it deliberately imports nothing from
 `eulen.agent`. Skills are no longer among them: Eulen's library is code on the platform tier
 (`services.skills`), which every block reaches downward (§32.112).
 
@@ -27,18 +28,58 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from enum import StrEnum
+from typing import TYPE_CHECKING, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+if TYPE_CHECKING:
+    from eulen.chat.schemas import DeepResearchResponse
 
 __all__ = [
     "AgentReads",
     "CouncilDeliberation",
+    "DeepResearchStatus",
+    "DeepResearchStopReason",
     "TaskDeadline",
     "TaskResult",
     "agent_reads",
     "register_agent_reads",
 ]
+
+
+# A Deep Research run's status and stop reason are declared here rather than beside
+# `deep_research_runs` because a thread's read describes the runs still working in it (§7.1)
+# and `chat` may not import `agent`; `agent.models` stores and exports them.
+
+
+class DeepResearchStatus(StrEnum):
+    """A run's lifecycle (§12.3). Durable, resumable, cancellable — one status column
+    is the whole of what a client or a reattaching dispatcher needs to know."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class DeepResearchStopReason(StrEnum):
+    """Why a run stopped (§12.3, §32.47). Recorded so a saturating query and a
+    ceiling-bound one are distinguishable after the fact rather than both just "done"."""
+
+    SATURATED = "saturated"
+    """The confidence signal crossed the threshold — the ordinary, successful stop."""
+
+    BATCH_CEILING = "batch_ceiling"
+    CREDIT_CEILING = "credit_ceiling"
+    SEARCH_CEILING = "search_ceiling"
+    """The run's search allowance — its queries or its results — was spent. Distinct from
+    `SATURATED`: a run that could not search any more has not shown that there is nothing
+    more to find."""
+
+    CANCELLED = "cancelled"
+    FAILED = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +181,14 @@ class AgentReads(Protocol):
         self, session: AsyncSession, *, origin: uuid.UUID
     ) -> str | None:
         """The question a Deep Research run asked, where `origin` names its answer (§16.4)."""
+
+    async def open_research_runs(
+        self, session: AsyncSession, *, thread_id: uuid.UUID
+    ) -> tuple[DeepResearchResponse, ...]:
+        """The thread's Deep Research runs that have not ended — `queued` or `running` —
+        oldest first, each described exactly as `GET /v1/deep-research/{id}` describes it
+        (§7.1, §12.3). Whose run it is does not narrow the answer: the caller has already
+        decided the reader may read the thread."""
 
     async def task_instruction_for_result(
         self, session: AsyncSession, *, result_ref: str

@@ -23,11 +23,13 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.agent.deep_research import skills_of
 from eulen.agent.models import (
     CouncilSession,
     CouncilStage,
     CouncilTake,
     DeepResearchRun,
+    DeepResearchStatus,
     ScheduledTask,
     StudyGroupMember,
     TaskRun,
@@ -40,8 +42,36 @@ from eulen.chat.agent_reads import (
     TaskDeadline,
     TaskResult,
 )
+from eulen.chat.models import Message
+from eulen.chat.schemas import DeepResearchResponse
 
-__all__ = ["AgentQueries"]
+__all__ = ["AgentQueries", "describe_run"]
+
+_WORKING = (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING)
+
+
+async def describe_run(session: AsyncSession, run: DeepResearchRun) -> DeepResearchResponse:
+    """A run as a client sees it (§12.3): `GET /v1/deep-research/{id}` and a thread's read.
+
+    `thread_id` is where the report is, which is where the run was asked for unless its student
+    has since lost access to that thread — then it is their own copy (§16.5.1).
+    """
+    delivered = await session.get(Message, run.message_id) if run.message_id else None
+    return DeepResearchResponse(
+        id=run.id,
+        thread_id=delivered.thread_id if delivered is not None else run.thread_id,
+        user_id=run.user_id,
+        status=run.status,
+        query=run.query,
+        batches_completed=run.batches_completed,
+        confidence=run.confidence,
+        stop_reason=run.stop_reason,
+        message_id=run.message_id,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        skills=skills_of(run),
+        cancel_requested=run.cancel_requested_at is not None and run.status in _WORKING,
+    )
 
 
 class AgentQueries(AgentReads):
@@ -190,6 +220,22 @@ class AgentQueries(AgentReads):
                 select(DeepResearchRun.query).where(DeepResearchRun.message_id == origin).limit(1)
             )
         ).scalar_one_or_none()
+
+    async def open_research_runs(
+        self, session: AsyncSession, *, thread_id: uuid.UUID
+    ) -> tuple[DeepResearchResponse, ...]:
+        """The thread's runs still `queued` or `running`, oldest first (§7.1, §12.3).
+
+        By the thread alone, whoever started each run: the caller has decided the reader may
+        read the thread, and every participant already sees these runs' progress on its
+        activity stream (§16.5). `ix_deep_research_runs_thread_id_status` answers it.
+        """
+        rows = await session.execute(
+            select(DeepResearchRun)
+            .where(DeepResearchRun.thread_id == thread_id, DeepResearchRun.status.in_(_WORKING))
+            .order_by(DeepResearchRun.created_at, DeepResearchRun.id)
+        )
+        return tuple([await describe_run(session, run) for run in rows.scalars().all()])
 
     async def task_instruction_for_result(
         self, session: AsyncSession, *, result_ref: str

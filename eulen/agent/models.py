@@ -44,6 +44,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
@@ -55,35 +56,10 @@ def _credits() -> Numeric[Decimal]:
 
 
 # --------------------------------------------------------------------- Deep Research ---
-
-
-class DeepResearchStatus(StrEnum):
-    """A run's lifecycle (§12.3). Durable, resumable, cancellable — one status column
-    is the whole of what a client or a reattaching dispatcher needs to know."""
-
-    QUEUED = "queued"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-
-
-class DeepResearchStopReason(StrEnum):
-    """Why a run stopped (§12.3, §32.47). Recorded so a saturating query and a
-    ceiling-bound one are distinguishable after the fact rather than both just "done"."""
-
-    SATURATED = "saturated"
-    """The confidence signal crossed the threshold — the ordinary, successful stop."""
-
-    BATCH_CEILING = "batch_ceiling"
-    CREDIT_CEILING = "credit_ceiling"
-    SEARCH_CEILING = "search_ceiling"
-    """The run's search allowance — its queries or its results — was spent. Distinct from
-    `SATURATED`: a run that could not search any more has not shown that there is nothing
-    more to find."""
-
-    CANCELLED = "cancelled"
-    FAILED = "failed"
+#
+# A run's status and stop reason are declared beneath `chat` (`chat.agent_reads`), because a
+# thread's read describes the runs still working in it (§7.1) and `chat` may not import this
+# block. This table stores them, and this module exports them as its own vocabulary.
 
 
 class DeepResearchRun(Base, UserScopedMixin):
@@ -101,6 +77,9 @@ class DeepResearchRun(Base, UserScopedMixin):
         Index("ix_deep_research_runs_user_id_created_at", "user_id", "created_at"),
         # The recovery sweep's query: runs that are not finished.
         Index("ix_deep_research_runs_status", "status"),
+        # A thread's runs that are not finished: its read (§7.1) and a departure's payers
+        # (§16.5.1).
+        Index("ix_deep_research_runs_thread_id_status", "thread_id", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

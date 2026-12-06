@@ -87,7 +87,7 @@ Process-level, in-memory:
 | Health registry | `eulen.observability.health.registry` | `data.register_dependencies`, `inference.runtime.register_inference_dependency` | emptied between tests by `tests/conftest.py` |
 | Analytics sinks | `accounts.events.streams.register_streams` (module global; `analytics.streams` before B3) | `main` lifespan, worker `on_startup` | reached from requests, jobs and sweeps alike |
 | Account-departure hook | `accounts.service.register_departure` (module global) | `main` lifespan | lets `accounts` call study groups and reference managers without importing them |
-| Agent reads (Phase 1, B6) | `chat.agent_reads.register_agent_reads` (module global) | `main` lifespan, filled with `agent.queries.AgentQueries` | lets the Dashboard, the recap, the exports and a turn's skill catalogue read `agent` without importing it |
+| Agent reads (Phase 1, B6) | `chat.agent_reads.register_agent_reads` (module global) | `main` lifespan, filled with `agent.queries.AgentQueries` | lets the Dashboard, the recap, the exports, a turn's skill catalogue and a thread's read (its working Deep Research runs) read `agent` without importing it |
 | Attachment references (Phase 1, B5) | `chat.attachment_references.register_attachment_references` (module global) | `main` lifespan, filled with `workspace.reference_export.StoredReferences` | lets the attachment routes export a paper's reference list without importing `workspace` |
 | Per-process runtimes | `app.state.<name>` (API), the worker's `ctx` keys | lifespan, `on_startup` | the worker enumerates its keys in `APPLICATION_CONTEXT_KEYS` |
 | Function caches | `lru_cache` in `inference.tokens`, `agent.scheduling`, `knowledge.external.sanitize`; `ocr.register_heif` | first call | pure caches |
