@@ -14,3 +14,12 @@
 htmlcov
 out
 eval
+
+# A developer's local secrets. Git ignores them, but a build context is the working tree, not the
+# repository: an image built from a checkout (the frontend's end-to-end stack builds one with
+# `COPY . .`) would otherwise carry `.env` — every credential on that machine — in a layer. No
+# process reads it at runtime (settings come from the environment, `config/base.py`), and the
+# template stays, since it holds no value.
+.env
+.env.*
+!.env.example
