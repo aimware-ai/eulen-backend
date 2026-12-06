@@ -151,6 +151,90 @@ accounts — never real student data and never real credentials.** This is bindi
 operator. It is revisited if staging ever holds real users, or if the previews move to custom
 domains under `eulen.ai`.
 
+### The attachment bucket's CORS rule
+
+The web client uploads an attachment's bytes straight to the bucket with the presigned `PUT`
+`POST /v1/attachments` returns, and reads a ready one with the presigned `GET`
+`GET /v1/attachments/{id}` returns (`data/objects.py`). Both are cross-origin requests the
+**bucket** answers, so the variables above do nothing for them: without a CORS rule on the bucket,
+every upload from the web client fails at its preflight. The rule is `tools/bucket_cors.py`'s, and
+its docstring gives the reason for each part (founder decision, 2026-12-06: `PUT` and `GET` from
+Eulen's web origins, on the attachment bucket only — Eulen has one bucket, `OBJECT_STORAGE_BUCKET`,
+and a CORS rule belongs to a bucket, not a prefix):
+
+| Bucket serving | `AllowedOrigins` |
+|---|---|
+| `production` | `https://eulen.ai` |
+| `staging` | `https://eulen.ai`, `https://staging.eulen.ai`, `https://web-eulen-frontend-pr-*.up.railway.app` |
+| a development or test stack (`local`) | `http://localhost:5173`, `http://localhost:8080`, `http://127.0.0.1:4180` |
+
+Every bucket: `AllowedMethods` `PUT`, `GET`; `AllowedHeaders` `content-type`; no
+`ExposeHeaders`; `MaxAgeSeconds` 300. `Content-Length`, the other header the `PUT` is signed over,
+is a forbidden request-header the browser sets itself and never lists in a preflight
+(`fetch.spec.whatwg.org`, "forbidden request-header"), so naming it would allow nothing. A preflight
+is cached per URL, and every presigned URL is unique and dies after 300 seconds, so a longer cache
+could never be used.
+
+**The preview origin is wider than the API's pattern, and that is accepted.** The API matches
+previews with a regular expression; a bucket cannot. Cloudflare R2 takes at most one `*` per origin,
+and it may span dots (`developers.cloudflare.com/r2/buckets/cors/`, read 2026-12-06); S3 the same.
+`https://web-eulen-frontend-pr-*.up.railway.app` is the narrowest such pattern that admits every
+preview, and it also admits any other `web-eulen-frontend-pr-<anything>.up.railway.app` — a name
+another Railway user could claim (the accepted risk above). In CORS that is small: an admitted page
+could read a bucket response only with a presigned URL, which only the API issues, after a staging
+sign-in; the rule grants no access, the signature does. Staging holds only the team's test accounts
+(the decision above), and production admits no preview.
+
+**Applying it needs a token the backend does not run with.** The backend's own R2 token is scoped
+to reading and writing objects (`data/objects.py`), and R2 refuses it `GetBucketCors` and
+`PutBucketCors`. Create an R2 API token with **Admin Read & Write** on the one bucket, use it for
+this command only, and delete it afterwards — never set it on a service:
+
+```
+OBJECT_STORAGE_ENDPOINT=… OBJECT_STORAGE_REGION=auto OBJECT_STORAGE_BUCKET=… \
+OBJECT_STORAGE_ACCESS_KEY_ID=<admin token id> OBJECT_STORAGE_SECRET_ACCESS_KEY=<admin token secret> \
+uv run python -m tools.bucket_cors --environment production          # or staging, local
+uv run python -m tools.bucket_cors --environment production --check  # read only
+```
+
+It reads the bucket's rule first and writes only when it differs, then reads it back: `0` means the
+bucket holds the rule (`unchanged` or `applied`), `1` that it does not (`--check`, or a store that
+reported something else after the write), `2` that it never reached the question (storage not
+configured, or the credential refused). R2 can take up to 30 seconds to propagate a rule. The same
+rule can be set from the dashboard (*R2 → bucket → Settings → CORS Policy*) as the JSON the command
+prints under `wanted`.
+
+**Checking it from outside**, with a presigned `PUT` URL from `POST /v1/attachments`: a preflight
+from an allowed origin is `200` with `Access-Control-Allow-Origin` naming it, and from any other
+origin it is `403` with no CORS headers.
+
+```
+curl -si -X OPTIONS "<presigned PUT url>" -H "Origin: https://eulen.ai" \
+  -H "Access-Control-Request-Method: PUT" -H "Access-Control-Request-Headers: content-type"
+```
+
+**Status, 2026-12-06: applied to no hosted bucket**, because none exists: the Railway workspace
+holds no Eulen project (Region, above). The one Eulen bucket that does exist, the development bucket
+`eulen-storage-dev`, does not have it either: the only credential available to the team's tooling
+is the backend's object-scoped token, and R2 refused it `GetBucketCors` (`AccessDenied`). Apply
+`--environment local` to it with an admin token, and the matching environment to each hosted bucket
+when it is provisioned, then replace this paragraph with what was applied and when.
+
+**Observed on a store, not only stubbed.** `tests/tools/test_bucket_cors.py` proves the rule and the
+reconcile logic against `botocore`'s stubber. On 2026-12-06 the command was also run against
+VersityGW v1.11.0
+(`versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5`),
+an S3 gateway that enforces bucket CORS, with URLs presigned by `ObjectStorage` itself: `--check` on
+a bare bucket reported `differs` (exit 1), the first apply `applied`, the second `unchanged`. Under
+the `local` rule a preflight from `http://127.0.0.1:4180` passed, and one from an unlisted origin,
+one asking for another header and one asking for `DELETE` were each refused `403`; a `PUT` with the
+signed headers succeeded with `Access-Control-Allow-Origin`, one with a different `Content-Length`
+or `Content-Type` failed `SignatureDoesNotMatch`; the presigned `GET` carried
+`Access-Control-Allow-Origin` for the allowed origin and none for an unlisted one. Under the
+`staging` rule a preview hostname and `https://staging.eulen.ai` passed, and
+`https://web-eulen-frontend-pr-24.up.railway.app.example.com` and `http://127.0.0.1:4180` were
+refused.
+
 ### The diagram browser
 
 `diagram-browser` is the one service not built from `Procfile`: Playwright's official server
