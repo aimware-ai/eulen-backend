@@ -1207,6 +1207,21 @@ class AppSettings(BaseSettings):
     web_search_credits_max_5d: float = Field(default=181.0, ge=0.0)
     """Max's 5-day web-search capacity (§18.2)."""
 
+    # -- Disclosure before the block (§18.8) -------------------------------------------
+
+    usage_near_fraction_remaining: float = Field(default=0.25, gt=0.0, lt=1.0)
+    """How little of a pool's tighter window may remain before its budget reports `near`
+    (`eulen.accounts.capabilities.BudgetResponse.near`, §18.8).
+
+    `EULEN_UX_BLUEPRINT.md` §10.3: the composer shows a lighter version of the usage signal
+    "once a window is more than roughly three-quarters spent" — a quarter left. Published as
+    the server's judgement rather than left for each client to derive from
+    `fraction_remaining`, because a threshold a client hard-codes is a rule compiled into it.
+    Deliberately earlier than §17.4's notice (`eulen.services.notifications.APPROACHING_SHARE`,
+    a fifth): the quiet signal in place comes first, the notice that interrupts after it.
+    Strictly between 0 and 1: at 0 nothing could ever be near, and at 1 a full window would
+    be."""
+
     # -- What Eulen absorbs, and how much of it (§18.9) --------------------------------
 
     absorbed_budget_fraction: float = Field(default=0.05, ge=0.0, le=1.0)

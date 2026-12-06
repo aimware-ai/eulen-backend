@@ -149,6 +149,8 @@ async def test_a_turn_reports_the_budget_it_leaves_just_before_it_finishes(
     budget = events[-2][1]
     assert budget.keys() == usage.keys()
     general = budget["general"]
+    assert general.keys() == usage["general"].keys()
+    assert isinstance(general["near"], bool), "the composer's signal updates during a turn"
     assert general["capacity_5h"] == usage["general"]["capacity_5h"]
     assert Decimal(general["remaining_5h"]) < Decimal(general["capacity_5h"]), "this turn counted"
     # Read a moment later, the route has refilled by that moment and spent nothing since.

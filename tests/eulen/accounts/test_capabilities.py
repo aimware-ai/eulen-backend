@@ -33,6 +33,7 @@ from fastapi import FastAPI
 
 from config import Environment, load_settings
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
+from eulen.accounts.credits import Budget
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.entitlements import MATRIX, capacities_for, permitted_levels
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
@@ -342,7 +343,85 @@ async def test_a_fresh_account_has_spent_nothing_and_holds_no_overage(
     body = await _usage(api)
 
     assert Decimal(body["general"]["fraction_remaining"]) == Decimal(1)
+    assert body["general"]["near"] is False
+    assert body["web_search"]["near"] is False
     assert Decimal(body["overage_credits"]) == Decimal(0)
+
+
+def _budget(remaining_5h: str, remaining_5d: str, capacity: str = "100") -> Budget:
+    return Budget(
+        pool=Pool.GENERAL,
+        remaining_5h=Decimal(remaining_5h),
+        remaining_5d=Decimal(remaining_5d),
+        capacity_5h=Decimal(capacity),
+        capacity_5d=Decimal(capacity),
+    )
+
+
+QUARTER = Decimal("0.25")
+
+
+@pytest.mark.parametrize(
+    ("remaining_5h", "remaining_5d", "near"),
+    [
+        ("100", "100", False),  # full
+        ("26", "100", False),  # just above the line
+        ("25.01", "100", False),
+        ("25", "100", True),  # at it
+        ("24.99", "100", True),  # just below it
+        ("1", "100", True),
+        ("0.001", "100", True),  # nearly empty is still near
+        ("0", "100", False),  # empty is exhausted, not near
+        ("-3", "100", False),  # an overrun below zero is empty too
+        ("100", "20", True),  # the tighter window decides, whichever it is
+        ("20", "0", False),  # one empty window empties the pool
+    ],
+)
+def test_near_is_the_tighter_window_at_or_under_the_line_but_not_empty(
+    remaining_5h: str, remaining_5d: str, near: bool
+) -> None:
+    """§18.8, `EULEN_UX_BLUEPRINT.md` §10.3: the composer's lighter signal is due once a
+    window is more than three-quarters spent, and stops being the signal once it is empty —
+    exhaustion has its own response (`window_exhausted`, with the reset instant)."""
+    assert _budget(remaining_5h, remaining_5d).near(QUARTER) is near
+
+
+def test_a_window_without_capacity_is_never_near() -> None:
+    """A pool this tier does not have has nothing to run out of — read as `fraction_remaining`
+    reads it, as empty."""
+    assert _budget("0", "0", capacity="0").near(QUARTER) is False
+
+
+async def test_near_is_the_servers_judgement_of_each_pool_separately(
+    api: httpx2.AsyncClient, api_app: FastAPI, database: Database, student: uuid.UUID
+) -> None:
+    """Plus then Max: an upgrade raises the ceilings and carries the balance (above), which
+    leaves the general pool under a quarter of Max's windows and the web-search quota just over
+    it. One read, two pools, each judged on its own against the configured line (§18.2)."""
+
+    async def upgrade_and_read(tier: Tier) -> dict[str, Any]:
+        async with database.session() as session:
+            await transition(
+                session,
+                student,
+                tier=tier,
+                status=SubscriptionStatus.ACTIVE,
+                reason=TransitionReason.UPGRADE,
+                at=datetime.now(UTC),
+            )
+        # A read is what carries the balance into the new tier's windows.
+        return await _usage(api)
+
+    await upgrade_and_read(Tier.PLUS)
+    body = await upgrade_and_read(Tier.MAX)
+    line = Decimal(str(_accounts(api_app).settings.usage_near_fraction_remaining))
+
+    general = Decimal(body["general"]["fraction_remaining"])
+    web_search = Decimal(body["web_search"]["fraction_remaining"])
+    assert Decimal(0) < general <= line, "the carried general balance is under the line"
+    assert web_search > line, "the carried web-search balance is over it"
+    assert body["general"]["near"] is True
+    assert body["web_search"]["near"] is False
 
 
 async def test_reading_the_budget_spends_none_of_it(
