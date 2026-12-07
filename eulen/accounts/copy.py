@@ -332,7 +332,7 @@ def context_changed(
 
 WINDOW_EXHAUSTED_GENERAL: Final = LocalisedText(
     en="You're out of messages for now. Back when your window refills.",
-    ar="لقد استنفدت رسائلك في الوقت الحالي. سأعود حالما تتجدد حصتك.",
+    ar="لقد استنفدت رسائلك في الوقت الحالي. سأعود حالما يتجدد رصيدك.",
 )
 """§18.8's hard block on the general pool, where overage cannot be bought."""
 
@@ -342,7 +342,7 @@ WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE: Final = LocalisedText(
         "or add credits if you can't wait that long."
     ),
     ar=(
-        "لقد استنفدت رسائلك في الوقت الحالي. سأعود حالما تتجدد حصتك — "
+        "لقد استنفدت رسائلك في الوقت الحالي. سأعود حالما يتجدد رصيدك — "
         "أو يمكنك إضافة رصيد إن لم تستطع الانتظار."
     ),
 )
@@ -356,7 +356,7 @@ WINDOW_EXHAUSTED_WEB_SEARCH: Final = LocalisedText(
     ),
     ar=(
         "لقد استنفدت عمليات البحث في الويب في الوقت الحالي. كل شيء آخر ما زال يعمل — "
-        "لكنني لن أتمكن من البحث في الويب حتى تتجدد تلك الحصة."
+        "لكنني لن أتمكن من البحث في الويب حتى يتجدد ذلك الرصيد."
     ),
 )
 """§18.2's separate quota, exhausted.
@@ -373,7 +373,7 @@ WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE: Final = LocalisedText(
     ),
     ar=(
         "لقد استنفدت عمليات البحث في الويب في الوقت الحالي. كل شيء آخر ما زال يعمل — "
-        "لكنني لن أتمكن من البحث في الويب حتى تتجدد تلك الحصة أو تضيف رصيدًا."
+        "لكنني لن أتمكن من البحث في الويب حتى يتجدد ذلك الرصيد أو تضيف رصيدًا."
     ),
 )
 """The same, where overage is for sale."""
@@ -384,7 +384,7 @@ EXCEEDS_WINDOW: Final = LocalisedText(
         "make room for it. Everything else is still open to you."
     ),
     ar=(
-        "يحتاج هذا إلى أكثر مما تتسع له حصة خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
+        "يحتاج هذا إلى أكثر مما يتسع له رصيد خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
         "وكل ما عداه ما زال متاحًا لك."
     ),
 )
@@ -401,7 +401,7 @@ EXCEEDS_WINDOW_WITH_OVERAGE: Final = LocalisedText(
         "make room for it. Adding credits lets you run it."
     ),
     ar=(
-        "يحتاج هذا إلى أكثر مما تتسع له حصة خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
+        "يحتاج هذا إلى أكثر مما يتسع له رصيد خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
         "يمكنك تشغيله بإضافة رصيد."
     ),
 )
@@ -809,12 +809,15 @@ a limit rather than as a failure.
 """
 
 NO_BILLING_ACCOUNT: Final = LocalisedText(
-    en="There's nothing to manage yet — you're on the free plan and haven't been charged.",
-    ar="لا يوجد ما يمكن إدارته بعد — أنت على الخطة المجانية ولم يُخصم منك أي مبلغ.",
+    en="There's nothing to manage yet — you haven't been charged for anything.",
+    ar="لا يوجد ما يمكن إدارته بعد — لم يُخصم منك أي مبلغ.",
 )
 """A billing-portal request from an account that has never transacted.
 
-Not an error the student caused, and worded so it does not read like one.
+Not an error the student caused, and worded so it does not read like one. **It names no plan**:
+an account with no Stripe customer is on Idle, or on an institution's seat it never paid for,
+and "you're on the free plan" was untrue for the second. That nothing was charged is true of
+both.
 """
 
 ALREADY_SUBSCRIBED: Final = LocalisedText(

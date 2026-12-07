@@ -10,9 +10,10 @@ consequence).
 — subject, heading, body, the one action, and a footer that says why it arrived — and rendered by
 the same layout as the account emails (`eulen/accounts/email_layout.py`, the frontend's
 `docs/design/components/AuthEmail.md`): designed HTML beside a plain-text part with the same words,
-in the student's saved language (D23). The action is the client itself, `<client_origin>/`, from
-configuration and never from a notification's payload; a deployment with no client origin sends
-the same words without a button rather than a button that goes nowhere.
+in the student's saved language (D23). The action is the client itself, `<client_origin>/` —
+or, for billing, its plan page, `<client_origin>/plan` — from configuration and never from a
+notification's payload; a deployment with no client origin sends the same words without a button
+rather than a button that goes nowhere.
 
 **Voice** (`EULEN_VOICE.md` §4.4–§4.6, §5): plain, honest, humor-free, never blaming the student.
 First person singular for Eulen, second person for the student, never an institutional "we"
@@ -58,9 +59,19 @@ from eulen.accounts.models import Language
 from eulen.services.models import NotificationCategory
 
 CLIENT_HOME_PATH: Final = "/"
-"""Where every notification email's button leads: the client itself. The client's own routes
+"""Where a notification email's button leads: the client itself. The client's own routes
 decide what a signed-in student sees first, and a deep link into a route the client does not
 serve would be a button that goes nowhere."""
+
+CLIENT_PLAN_PATH: Final = "/plan"
+"""Where a billing email's button leads instead: the client's page for the student's own plan,
+which holds the billing settings the seat notice points to (eulen-frontend
+`docs/design/21-plans-usage-billing-architecture.md` §3, D3)."""
+
+ACTION_PATHS: Final[Mapping[NotificationCategory, str]] = {
+    NotificationCategory.BILLING: CLIENT_PLAN_PATH,
+}
+"""The categories whose button leads somewhere other than `CLIENT_HOME_PATH`."""
 
 OPEN_EULEN: Final = LocalisedText(en="Open Eulen", ar="فتح Eulen")
 """The one action every notification email offers (`EULEN_VOICE.md` §5: a verb describing what
@@ -297,7 +308,7 @@ USAGE_APPROACHING: Final[Mapping[Pool, tuple[LocalisedText, LocalisedText]]] = {
                 "You've used most of the messages in your current window. "
                 "I'll let you know when it's full again."
             ),
-            ar="استخدمت معظم الرسائل المتاحة في حصتك الحالية. سأخبرك حين تمتلئ من جديد.",
+            ar="استخدمت معظم الرسائل المتاحة في رصيدك الحالي. سأخبرك حين يمتلئ من جديد.",
         ),
     ),
     Pool.WEB_SEARCH: (
@@ -311,7 +322,7 @@ USAGE_APPROACHING: Final[Mapping[Pool, tuple[LocalisedText, LocalisedText]]] = {
                 "still works, and I'll let you know when they're back."
             ),
             ar=(
-                "استخدمت معظم عمليات البحث في الويب المتاحة في حصتك الحالية. كل شيء آخر ما زال "
+                "استخدمت معظم عمليات البحث في الويب المتاحة في رصيدك الحالي. كل شيء آخر ما زال "
                 "يعمل، وسأخبرك حين تتجدد."
             ),
         ),
@@ -331,14 +342,14 @@ USAGE_REFILLED: Final[Mapping[Pool, tuple[LocalisedText, LocalisedText]]] = {
         LocalisedText(en="Your messages have refilled", ar="تجددت رسائلك"),
         LocalisedText(
             en="Your window for messages is full again, so you can pick up where you left off.",
-            ar="امتلأت حصة رسائلك من جديد، ويمكنك المتابعة من حيث توقفت.",
+            ar="امتلأ رصيد رسائلك من جديد، ويمكنك المتابعة من حيث توقفت.",
         ),
     ),
     Pool.WEB_SEARCH: (
         LocalisedText(en="Your web searches have refilled", ar="تجددت عمليات البحث في الويب"),
         LocalisedText(
             en="Your window for web searches is full again, so I can search the web for you.",
-            ar="امتلأت حصة البحث في الويب من جديد، ويمكنني البحث في الويب من أجلك.",
+            ar="امتلأ رصيد البحث في الويب من جديد، ويمكنني البحث في الويب من أجلك.",
         ),
     ),
 }
@@ -426,7 +437,7 @@ CATEGORY_NAMES: Final[Mapping[NotificationCategory, LocalisedText]] = {
     NotificationCategory.AGENT_TASK_RESULT: LocalisedText(en="Task results", ar="نتائج المهام"),
     NotificationCategory.COUNCIL_READY: LocalisedText(en="Council sessions", ar="جلسات المجلس"),
     NotificationCategory.WEEKLY_RECAP: LocalisedText(en="Weekly recap", ar="الملخّص الأسبوعي"),
-    NotificationCategory.USAGE_WINDOW: LocalisedText(en="Usage window", ar="حصة الاستخدام"),
+    NotificationCategory.USAGE_WINDOW: LocalisedText(en="Usage window", ar="رصيد الاستخدام"),
     NotificationCategory.BILLING: LocalisedText(en="Billing", ar="الفوترة"),
 }
 """What each `notification_preferences` category is called wherever a student meets it by name:
@@ -474,7 +485,7 @@ FOOTERS: Final[Mapping[NotificationCategory, LocalisedText]] = {
             "You're getting this email because email for Usage window is on in Eulen's "
             "notification settings."
         ),
-        ar="وصلتك هذه الرسالة لأن رسائل حصة الاستخدام مفعّلة في إعدادات الإشعارات في Eulen.",
+        ar="وصلتك هذه الرسالة لأن رسائل رصيد الاستخدام مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
     NotificationCategory.BILLING: LocalisedText(
         en=(
@@ -624,7 +635,10 @@ def email(
         paragraphs=content.paragraphs,
         footer=Sentence(FOOTERS[category].resolve(language)),
         action=(
-            Action(OPEN_EULEN.resolve(language), f"{client_origin}{CLIENT_HOME_PATH}")
+            Action(
+                OPEN_EULEN.resolve(language),
+                f"{client_origin}{ACTION_PATHS.get(category, CLIENT_HOME_PATH)}",
+            )
             if client_origin is not None
             else None
         ),
@@ -637,6 +651,7 @@ def email(
 
 
 __all__ = [
+    "ACTION_PATHS",
     "AGENT_TASK_INCOMPLETE",
     "AGENT_TASK_INCOMPLETE_SUBJECT",
     "AGENT_TASK_NOW_PAUSED",
@@ -646,6 +661,7 @@ __all__ = [
     "AGENT_TASK_RESULT_SUBJECT",
     "CATEGORY_NAMES",
     "CLIENT_HOME_PATH",
+    "CLIENT_PLAN_PATH",
     "COUNCIL_READY",
     "COUNCIL_READY_SUBJECT",
     "FOOTERS",
