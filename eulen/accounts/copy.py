@@ -622,6 +622,16 @@ TURN_ALREADY_STARTED: Final = LocalisedText(
 )
 """§7.9: a queued message stops being editable the moment its turn begins."""
 
+ANSWER_IN_PROGRESS: Final = LocalisedText(
+    en=(
+        "This message still has an answer on the way. "
+        "Delete it once that answer has finished or been stopped."
+    ),
+    ar="لا تزال إجابة هذه الرسالة قيد الإعداد. احذفها بعد اكتمال الإجابة أو إيقافها.",
+)
+"""§7.4: deleting a student's message hides it with its answers, so it waits for an answer still
+being written or queued. Says when it will work, and that Stop is the way to make it work now."""
+
 CONTEXT_TOO_LARGE: Final = LocalisedText(
     en=(
         "That message is too long for me to work with, even on its own. "

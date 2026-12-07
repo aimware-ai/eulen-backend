@@ -415,7 +415,7 @@ class ObjectStorage:
             ExpiresIn=self._presigned_ttl,
         )
 
-    async def presigned_read_url(self, key: str) -> str:
+    async def presigned_read_url(self, key: str, *, content_disposition: str | None = None) -> str:
         """Issue a short-lived signed URL for one object (§4.3).
 
         The expiry is `OBJECT_STORAGE_PRESIGNED_TTL_SECONDS` and takes no per-call
@@ -423,15 +423,24 @@ class ObjectStorage:
         what makes "300 seconds" a property of the system rather than of whichever
         caller happened to issue the URL.
 
+        `content_disposition`, where given, is the `Content-Disposition` the store answers this
+        URL with — S3's `response-content-disposition` override, which R2 honours — signed into
+        the URL so it cannot be changed. What a download is saved as is a fact about the read,
+        not the object: an object is content-addressed or named by a row id, never by what the
+        student called it.
+
         **This function performs no ownership check and must never be called before
         one.** It signs whatever key it is given; the check that the requesting student
         owns the row referencing that key belongs to the endpoint, where the identity is
         known and where §32.21 puts every tenant filter.
         """
+        params = {"Bucket": self.bucket, "Key": key}
+        if content_disposition is not None:
+            params["ResponseContentDisposition"] = content_disposition
         return await asyncio.to_thread(
             self.client.generate_presigned_url,
             "get_object",
-            Params={"Bucket": self.bucket, "Key": key},
+            Params=params,
             ExpiresIn=self._presigned_ttl,
         )
 

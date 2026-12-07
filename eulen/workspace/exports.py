@@ -12,10 +12,13 @@ document, message or deliberation is refused exactly as an id that names nothing
 
 from __future__ import annotations
 
+import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
+from urllib.parse import quote
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +26,7 @@ from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
-from eulen.chat.agent_reads import agent_reads
+from eulen.chat.agent_reads import ReportKind, agent_reads
 from eulen.chat.models import Message, MessageRole
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.services.labels import label
@@ -241,9 +244,11 @@ async def report(
     report it copies (`chat.service.origin`). Access is read from the student's live plan
     here, because the render job re-checks it with no request to read it from.
 
-    The three reads of `agent`'s own rows — the deliberation, the Deep Research question,
-    the task behind a result — go through `agent_reads()` (B6), which is why this module
-    is no longer allowed to name the tables. The refusal and the report's shape stay here.
+    What makes a message a report is `chat.service.reports_among`'s rule — the same one a
+    thread's read marks messages with (`MessageResponse.report`), so a client offers Export
+    exactly where this accepts it. It and the deliberation read `agent`'s rows through
+    `agent_reads()` (B6), which is why this module is not allowed to name the tables. The
+    refusal and the report's shape stay here.
     """
     if subject_kind is ExportSubjectKind.COUNCIL_SESSION:
         council = await agent_reads().council_deliberation(
@@ -271,14 +276,109 @@ async def report(
     if message.role is not MessageRole.ASSISTANT:
         raise NotExportableError("only a report is exported, not a message a student sent")
 
-    origin = chat_service.origin(message)
-    research = await agent_reads().deep_research_question(session, origin=origin)
-    if research is not None:
-        return Report(title=research, text=message.content, message_id=message.id)
-    task = await agent_reads().task_instruction_for_result(session, result_ref=str(origin))
-    if task is not None:
-        return Report(title=label(task), text=message.content, message_id=message.id)
-    raise NotExportableError("a chat answer stays in the conversation and is not exported")
+    source = (await chat_service.reports_among(session, [message])).get(message.id)
+    if source is None:
+        raise NotExportableError("a chat answer stays in the conversation and is not exported")
+    title = source.title if source.kind is ReportKind.DEEP_RESEARCH else label(source.title)
+    return Report(title=title, text=message.content, message_id=message.id)
+
+
+DOWNLOAD_FALLBACK: Final = "Eulen export"
+"""What a download is called when its subject has no usable title, or no longer exists."""
+
+MAX_DOWNLOAD_NAME: Final = 80
+"""The most characters a download's name keeps, before its extension."""
+
+EXTENSIONS: Final[dict[ExportFormat, str]] = {
+    ExportFormat.DOCX: "docx",
+    ExportFormat.PDF: "pdf",
+    ExportFormat.XLSX: "xlsx",
+    ExportFormat.PPTX: "pptx",
+    ExportFormat.CSV: "csv",
+    ExportFormat.BIBTEX: "bib",
+    ExportFormat.RIS: "ris",
+}
+
+_UNSAFE: Final = re.compile(r"""[\\/"'`<>:|?*%;]""")
+"""Path separators, quotes, the characters Windows refuses in a file name, and the two a
+`Content-Disposition` parser could read as syntax."""
+
+
+def download_name(title: str | None) -> str:
+    """A subject's title as a file name, without its extension (§16.4).
+
+    Control and formatting characters go — a bidirectional override in a title must not make
+    `report.exe.pdf` look like something else — as do path separators, quotes and the characters
+    a file system refuses; whitespace collapses; leading and trailing dots and spaces go. At most
+    `MAX_DOWNLOAD_NAME` characters, never cut between a letter and a mark that sits on it, so an
+    Arabic title keeps its vowel marks whole. A title with nothing left is `DOWNLOAD_FALLBACK`.
+    """
+    if title is None:
+        return DOWNLOAD_FALLBACK
+    kept = "".join(
+        " " if unicodedata.category(character) in {"Cc", "Cf", "Zl", "Zp"} else character
+        for character in title
+    )
+    name = " ".join(_UNSAFE.sub(" ", kept).split()).strip(". ")
+    if len(name) > MAX_DOWNLOAD_NAME:
+        cut = MAX_DOWNLOAD_NAME
+        while cut > 0 and unicodedata.combining(name[cut]):
+            cut -= 1
+        name = name[:cut].rstrip(". ")
+    return name or DOWNLOAD_FALLBACK
+
+
+def content_disposition(title: str | None, export_format: ExportFormat) -> str:
+    """The `Content-Disposition` an export downloads with: saved, never opened in the tab, and
+    under its subject's title (RFC 6266).
+
+    `filename*` carries the title as written, Arabic included, percent-encoded as UTF-8
+    (RFC 8187); `filename` is the ASCII fallback for a client that reads only that, and is
+    `DOWNLOAD_FALLBACK` where nothing of the title is ASCII.
+    """
+    extension = EXTENSIONS[export_format]
+    name = download_name(title)
+    ascii_name = " ".join(
+        unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").split()
+    ).strip(". ")
+    fallback = ascii_name if any(character.isalnum() for character in ascii_name) else None
+    encoded = quote(f"{name}.{extension}", safe="")
+    return (
+        f'attachment; filename="{fallback or DOWNLOAD_FALLBACK}.{extension}"; '
+        f"filename*=UTF-8''{encoded}"
+    )
+
+
+async def title_of(
+    session: AsyncSession,
+    *,
+    owner_id: uuid.UUID,
+    subject_kind: ExportSubjectKind,
+    subject_id: uuid.UUID,
+) -> str | None:
+    """What the subject of an export is called now, or `None` where it is gone (§16.4).
+
+    A report's is the title its rendered document carries (`report`); a Writer document, a
+    Library item and a card set are called what the student called them. A subject deleted or no
+    longer the student's since the export rendered has no title — its export is still theirs to
+    download until it expires, under `DOWNLOAD_FALLBACK`.
+    """
+    if subject_kind is ExportSubjectKind.DOCUMENT:
+        document = await session.get(Document, subject_id)
+        return document.title if document is not None and document.user_id == owner_id else None
+    if subject_kind is ExportSubjectKind.LIBRARY_ITEM:
+        item = await session.get(LibraryItem, subject_id)
+        return item.title if item is not None and item.user_id == owner_id else None
+    if subject_kind is ExportSubjectKind.CARD_SET:
+        card_set = await session.get(CardSet, subject_id)
+        return card_set.title if card_set is not None and card_set.user_id == owner_id else None
+    try:
+        found = await report(
+            session, owner_id=owner_id, subject_kind=subject_kind, subject_id=subject_id
+        )
+    except (SubjectNotFoundError, NotExportableError):
+        return None
+    return found.title
 
 
 def _names(formats: frozenset[ExportFormat]) -> str:
@@ -287,8 +387,11 @@ def _names(formats: frozenset[ExportFormat]) -> str:
 
 __all__ = [
     "DOCUMENT_FORMATS",
+    "DOWNLOAD_FALLBACK",
     "EXPIRY_MARGIN",
+    "EXTENSIONS",
     "MAX_ATTEMPTS",
+    "MAX_DOWNLOAD_NAME",
     "PENDING_GRACE",
     "PROCESSING_LEASE",
     "SUBJECT_FORMATS",
@@ -296,10 +399,13 @@ __all__ = [
     "Report",
     "SubjectNotFoundError",
     "check",
+    "content_disposition",
+    "download_name",
     "expiry_of",
     "export_name",
     "is_expired",
     "regenerate",
     "report",
     "settle",
+    "title_of",
 ]

@@ -147,16 +147,14 @@ async def test_a_branch_that_is_not_this_threads_or_is_hidden_is_not_found(
     hidden = await api.delete(f"/v1/messages/{original['id']}", headers=bearer(TOKEN))
     assert hidden.status_code == status.HTTP_204_NO_CONTENT
 
-    for through in (elsewhere, original["id"], str(uuid.uuid4())):
+    for through in (elsewhere, original["id"], answer["id"], str(uuid.uuid4())):
         read = await _read(api, thread_id, through=through)
         assert read.status_code == status.HTTP_404_NOT_FOUND
         assert read.json()["error"]["code"] == "not_found"
     edited = (await _messages(api, thread_id))[2]
-    # The hidden question is never offered; the answer it had stands at the fork in its place.
-    assert (edited["branch_position"], edited["branch_total"]) == (2, 2)
-    assert edited["branch_previous_id"] == answer["id"]
-    kept = await _messages(api, thread_id, through=answer["id"])
-    assert [message["id"] for message in kept][2] == answer["id"]
+    # The hidden question went with its answer (§7.4), so neither is offered at the fork.
+    assert (edited["branch_position"], edited["branch_total"]) == (1, 1)
+    assert edited["branch_previous_id"] is None
 
 
 # --------------------------------------------------------------- continuing a branch ---
