@@ -35,7 +35,14 @@ from config import Environment, load_settings
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
 from eulen.accounts.credits import Budget
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
-from eulen.accounts.entitlements import MATRIX, capacities_for, permitted_levels
+from eulen.accounts.entitlements import (
+    MATRIX,
+    DeepResearchAccess,
+    capacities_for,
+    deep_research_run_cap,
+    permitted_levels,
+)
+from eulen.accounts.institutions import HeldSeat, cover, provision, redeem
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import (
@@ -52,6 +59,7 @@ from eulen.billing.stripe_gateway import PRICE_CACHE_SEGMENT
 from eulen.data.engine import Database
 from eulen.data.redis import Cache
 from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.accounts.institution_terms import contract
 
 TOKEN = "student-token"
 PLUS_YEAR = "price_plus_year_test"
@@ -212,6 +220,160 @@ async def test_both_pools_caps_are_published(
         capacities = capacities_for(settings, Tier.IDLE, pool)
         assert Decimal(limits[pool.value]["capacity_5h"]) == capacities.five_hour
         assert Decimal(limits[pool.value]["capacity_5d"]) == capacities.five_day
+
+
+async def test_every_tiers_caps_are_published_as_enforced(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """Plus and Pro share a matrix row, so what separates them is what they hold. Every tier's
+    capacities are published, read with the function the windows are enforced with, so a
+    comparison never has to know them itself — and the caller's own `limits` are its row."""
+    body = await _capabilities(api)
+    settings = _accounts(api_app).settings
+
+    assert set(body["tier_limits"]) == {tier.value for tier in Tier}
+    for tier in Tier:
+        published = {row["pool"]: row for row in body["tier_limits"][tier.value]}
+        assert set(published) == {Pool.GENERAL.value, Pool.WEB_SEARCH.value}
+        for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
+            capacities = capacities_for(settings, tier, pool)
+            assert Decimal(published[pool.value]["capacity_5h"]) == capacities.five_hour
+            assert Decimal(published[pool.value]["capacity_5d"]) == capacities.five_day
+    assert body["tier_limits"][Tier.IDLE.value] == body["limits"]
+
+
+async def test_limited_deep_research_publishes_its_run_cap(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """`limited` is given its number — the cap the start endpoint refuses past — and a tier
+    that has none or all of it gets null, never a number it does not have."""
+    body = await _capabilities(api)
+    settings = _accounts(api_app).settings
+
+    runs = body["deep_research_runs_per_5d"]
+    assert set(runs) == {tier.value for tier in Tier}
+    for tier, row in MATRIX.items():
+        if row.deep_research is DeepResearchAccess.LIMITED:
+            assert runs[tier.value] == deep_research_run_cap(settings, tier)
+        else:
+            assert runs[tier.value] is None
+    assert runs[Tier.PLUS.value] == settings.deep_research_plus_run_cap_per_5d
+    assert runs[Tier.PRO.value] == settings.deep_research_pro_run_cap_per_5d
+    assert runs[Tier.IDLE.value] is None
+    assert runs[Tier.MAX.value] is None
+
+
+async def test_an_idle_account_has_no_billing_facts(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """No row is Idle: nobody pays, nothing ends, and there is no billing account to open."""
+    body = await _capabilities(api)
+
+    assert body["account"] == {
+        "interval": None,
+        "current_period_end": None,
+        "ends_at_period_end": False,
+        "payer": "none",
+        "institution_name": None,
+        "has_billing_account": False,
+    }
+
+
+async def test_a_card_plan_set_to_end_says_so(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A cancellation in billing settings keeps the plan `active` to its period end: the plan
+    is paid by card, yearly, through that date, and set to end there rather than renew."""
+    period_end = datetime(2027, 3, 5, 12, 0, tzinfo=UTC)
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            billing_interval=BillingInterval.YEAR,
+            stripe_customer_id="cus_test_1",
+            stripe_subscription_id="sub_test_1",
+            current_period_end=period_end,
+            ends_at_period_end=True,
+        )
+
+    account = (await _capabilities(api))["account"]
+
+    assert account["interval"] == BillingInterval.YEAR
+    assert datetime.fromisoformat(account["current_period_end"]) == period_end
+    assert account["ends_at_period_end"] is True
+    assert account["payer"] == "card"
+    assert account["institution_name"] is None
+    assert account["has_billing_account"] is True
+
+
+async def test_a_paused_plan_keeps_its_interval_and_is_paid_by_nobody(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A resume is offered at the interval the plan had, so the interval outlives the pause;
+    nothing is being paid, and a paused plan is not "set to end" — it has ended."""
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PRO,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=now,
+            billing_interval=BillingInterval.MONTH,
+            stripe_customer_id="cus_test_1",
+            stripe_subscription_id="sub_test_1",
+            ends_at_period_end=True,
+        )
+    async with database.session() as session:
+        await pause(session, student, reason=TransitionReason.CANCELLED, at=now)
+
+    account = (await _capabilities(api))["account"]
+
+    assert account["interval"] == BillingInterval.MONTH
+    assert account["ends_at_period_end"] is False
+    assert account["payer"] == "none"
+    assert account["has_billing_account"] is True
+
+
+async def test_a_seat_names_its_institution_and_its_paid_through_date(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """§19.6: the plan is the institution's. Its name and the seat's own paid-through date are
+    what the plan surface states; the student has never paid, so there is no billing account."""
+    async with database.session() as session:
+        provisioned = await provision(
+            session, **contract(), name="University of Jordan", tier=Tier.PRO, seats=1
+        )
+        seat = await redeem(
+            session, key=provisioned.keys[0], user_id=student, now=datetime.now(UTC)
+        )
+        assert seat is not None
+        await cover(
+            session,
+            student,
+            HeldSeat(seat=seat, institution=provisioned.institution),
+            reason=TransitionReason.SEAT_REDEEMED,
+            at=datetime.now(UTC),
+        )
+        paid_through = seat.paid_through
+
+    body = await _capabilities(api)
+
+    assert body["tier"] == Tier.PRO
+    account = body["account"]
+    assert datetime.fromisoformat(account.pop("current_period_end")) == paid_through
+    assert account == {
+        "interval": provisioned.institution.billing_interval.value,
+        "ends_at_period_end": False,
+        "payer": "institution",
+        "institution_name": "University of Jordan",
+        "has_billing_account": False,
+    }
 
 
 async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
