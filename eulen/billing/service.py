@@ -62,6 +62,7 @@ from eulen.accounts.institutions import (
     institution_for_customer,
     record_signal,
 )
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.metering import CREDIT_SCALE
 from eulen.accounts.models import User
 from eulen.accounts.movements import Movements
@@ -557,6 +558,17 @@ class EventProcessor:
             if institution is not None:
                 await self._institution_event(session, institution, event, at)
                 return
+
+        # One account's events are applied one at a time. Each handler reads the plan and then
+        # writes it under `resolve(..., for_update=True)`, but an account with no plan row yet
+        # has nothing for that to lock: two of its events processed at once both read the
+        # default Idle plan, and the second wrote over what the first had just decided — an
+        # unpaid creation's expiry, recording a plan the student never had. The account's own
+        # row always exists, so it is what serialises them. Taken first, before any plan, seat
+        # or charge row, in the order a key redemption takes the same rows (`billing.router`).
+        user_id = _user_id(payload, report=False)
+        if user_id is not None:
+            await lock_account(session, user_id)
 
         if event.event_type == CHECKOUT_COMPLETED:
             await self._checkout_completed(session, payload, at)

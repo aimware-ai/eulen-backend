@@ -21,6 +21,8 @@ processor over real Postgres — with Stripe's API never reached.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -36,7 +38,11 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.models import StripeEvent
+from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.data.engine import Database
+from tests.conftest import stripe_signature
+from tests.eulen.billing.test_seat_fallback_routes import _until_a_query_waits_on_a_lock
 from tests.eulen.billing.test_seat_webhooks import _institution, _on_seat
 from tests.eulen.billing.test_subscription_identity import (
     _account,
@@ -45,7 +51,7 @@ from tests.eulen.billing.test_subscription_identity import (
     _reasons,
     _subscription,
 )
-from tests.eulen.billing.test_webhook import billing_app, student
+from tests.eulen.billing.test_webhook import _run, billing_app, envelope, post, student
 from tests.eulen.billing.test_webhook_edges import PRO_MONTHLY, two_plan_app
 
 __all__ = ["billing_app", "student", "two_plan_app"]  # fixtures this module requests
@@ -199,6 +205,40 @@ async def test_an_abandoned_unpaid_subscription_never_pauses_the_plan_paid_for_s
     tier, status, _, subscription_id, _ = await _account(database, student)
     assert (tier, status, subscription_id) == (Tier.PLUS, SubscriptionStatus.ACTIVE, "sub_second")
     assert await _reasons(database, student) == [TransitionReason.CHECKOUT]
+
+
+async def test_an_expiry_processed_alongside_the_unpaid_creation_does_not_pause_the_account(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """Two events for an account with no plan row, processed at the same moment by two
+    workers: the unpaid creation, and its subscription's expiry. With no row to lock, the
+    second used to read the default Idle plan while the first was still uncommitted, then
+    record a transition onto the row the first had inserted — "paused" on a plan the student
+    never had. The account itself is what serialises the two, so the expiry reads the
+    creation's note and changes nothing.
+
+    The interleaving is forced rather than raced for: the creation is applied in a transaction
+    held open until the expiry's worker is blocked on a lock, and only then committed."""
+    created = envelope(CREATED, _subscription(student, status="incomplete"))
+    expired = envelope(UPDATED, _subscription(student, status="incomplete_expired"))
+    for payload in (created, expired):
+        await post(api, payload, stripe_signature(payload))
+    processor = getattr(billing_app.state, BILLING_STATE).processor
+
+    async with database.session() as session:
+        event = await session.get(StripeEvent, json.loads(created)["id"], with_for_update=True)
+        assert event is not None
+        await processor.apply(session, event)
+        event.processed_at = datetime.now(UTC)
+        second = asyncio.create_task(_run(billing_app, database, json.loads(expired)["id"]))
+        await _until_a_query_waits_on_a_lock(database)
+
+    assert await second
+
+    tier, status, _, subscription_id, _ = await _account(database, student)
+    assert (tier, status, subscription_id) == (Tier.IDLE, SubscriptionStatus.ACTIVE, None)
+    assert await _reasons(database, student) == []
+    assert await _pending(database, student) == "sub_test_1"
 
 
 # --------------------------- G7: a seat holder whose own plan's first payment is incomplete ---
