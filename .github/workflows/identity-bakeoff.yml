@@ -4,10 +4,13 @@
 # touches the harness; a commit message carrying `[skip ci]` does not run it. It is not part of
 # the merge gate and nothing in `ci.yml` depends on it.
 #
-# Each candidate runs in its own job on its own `namespace-profile-eulen` runner, so one
-# candidate's load cannot disturb another's measurement, and the runner profile (and therefore the
-# CPU and memory ceiling) is the same for all three. Inside a job the candidate's container is
-# limited to 2 CPUs and 2 GiB and its Postgres to 1 CPU and 1 GiB, whatever the runner offers.
+# Each candidate runs in its own job on its own hosted `ubuntu-24.04` runner, so one candidate's
+# load cannot disturb another's measurement, and the runner type (and therefore the CPU and
+# memory ceiling) is the same for all three. Inside a job the candidate's container is limited to
+# 2 CPUs and 2 GiB and its Postgres to 1 CPU and 1 GiB. The published scoreboard was measured on
+# the 8-vCPU Namespace profile (`namespace-profile-eulen`), where those limits were the only
+# ceiling; the hosted runner has 2 vCPU, so the two containers share the whole machine and a run
+# there is comparable with other hosted runs, not with the scoreboard.
 #
 # `tools/identity_bakeoff/__init__.py` describes what is measured and what cannot be.
 #
@@ -40,7 +43,7 @@ env:
 jobs:
   candidate:
     name: ${{ matrix.candidate }}
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci # the secret scope — see ci.yml's header
     timeout-minutes: 60
     strategy:
@@ -92,7 +95,7 @@ jobs:
     name: Report
     needs: candidate
     if: always()
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci # the secret scope — see ci.yml's header
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

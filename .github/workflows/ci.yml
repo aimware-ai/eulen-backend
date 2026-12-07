@@ -23,18 +23,27 @@
 # that proves the dependency is present, before pytest, so "skipped" can only ever mean a
 # developer's machine that lacks it.
 #
-# **Every job runs on the organisation's Namespace runner profile**, `namespace-profile-eulen`.
-# It replaced the GitHub-hosted Ubuntu 24.04 image label on 2026-09-27: that label moves to a new
-# release on its own schedule, and a gate that changes under a relabelled image is not
-# deterministic.
+# **Every job runs on GitHub's hosted `ubuntu-24.04` runner** (founder decision, 2026-12-07).
+# From 2026-09-27 the jobs ran on the organisation's Namespace runner profile,
+# `namespace-profile-eulen`; no job started on it after 2026-12-06 (runs 47897858547 and
+# 47914954592 sat queued for hours), so the gate went back to hosted runners. The label is the
+# versioned one, not `ubuntu-latest`: `ubuntu-latest` moves to the next Ubuntu release on
+# GitHub's schedule, while `ubuntu-24.04` stays on 24.04 and takes only the image's routine
+# package updates.
 #
-# The profile is **Linux amd64 only**, and every job here is consistent with that: no matrix
+# **The machine is GitHub's standard runner for a private repository: 2 vCPU and about 7 GB of
+# memory**, against the Namespace profile's 8 vCPU. The two test jobs' worker count is sized to
+# that (their pytest step); nothing else here depends on the machine's size. Docker, `sudo
+# apt-get`, service containers and `setup-uv`'s cache (GitHub's own cache service) are all part
+# of the hosted image, and no step used a Namespace-specific action, cache or tool.
+#
+# The runner is **Linux amd64 only**, and every job here is consistent with that: no matrix
 # carries a second OS or architecture, nothing branches on `runner.os`, `runner.arch` or
 # `matrix.os`, and the two service images below are multi-arch manifests whose `linux/amd64`
-# variant is the one this profile pulls. Keep it that way — a step that pins another platform
+# variant is the one this runner pulls. Keep it that way — a step that pins another platform
 # narrows the gate to a machine the deployment does not use.
 #
-# The profile's image must stay on an Ubuntu base, because the PDF-export step installs
+# The runner's image must stay on an Ubuntu base, because the PDF-export step installs
 # `apt-get` packages by their Debian names.
 #
 # `--all-groups` includes the `ingest` group from Phase 9 onward, which is deliberate and
@@ -49,7 +58,7 @@
 # full, and pytest over only those paths — and skips the coverage floor, because one
 # aggregate percentage over a subset of the suite measures the subset, not the codebase.
 # It is how a change is verified against the tests it materially affects without paying
-# for the whole suite, which is 56–57 min in one process on this runner (runs 38787181826
+# for the whole suite, which was 56–57 min in one process on the Namespace profile (runs 38787181826
 # and 38808243851) and a fraction of that in the parallel test step below. It has never
 # been a substitute for the full gate on a merge, and a named selection does not become
 # one by being cheaper.
@@ -255,7 +264,7 @@ jobs:
     # 2026-10-18 migration off repository-level secrets); a job sees an environment's
     # secrets only when it names the environment.
     environment: ci
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: write # commit the collected stop evidence to the branch its runs develop
@@ -442,7 +451,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -536,7 +545,7 @@ jobs:
   # somebody has to remember — the same reasoning `audit` states above.
   workflow-security:
     name: Workflow security
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -560,7 +569,7 @@ jobs:
   # rather than a required-check configuration somebody has to remember.
   audit:
     name: Dependency audit
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -630,7 +639,7 @@ jobs:
   type-check:
     name: Type check
     needs: lint
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -660,7 +669,7 @@ jobs:
     # environment's secrets (the 2026-10-18 migration off repository-level secrets); a job
     # sees an environment's secrets only when it names the environment.
     environment: ci
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
     # failure; this bounds the job as a whole, so a hang the ceiling cannot interrupt ends
     # with its log kept rather than holding a runner for hours until it is lost. The bound
@@ -732,6 +741,14 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+
+      # The machine the pytest step's worker count is sized to (the header), printed so a run
+      # on a runner that differs from it says so in its own log.
+      - name: Runner facts
+        run: |
+          nproc
+          free -m
+          df -h / | tail -1
 
       - name: Install dependencies
         run: uv sync --frozen --all-groups
@@ -893,16 +910,19 @@ jobs:
       # interpolated expression, so a dispatch input is data to pytest and never script to
       # bash. Unquoted on purpose: several paths are several arguments.
       #
-      # **Four workers with work stealing, and coverage measured through `pytest-cov`.** One
-      # process took 56–57 min on this runner, which is what a 90-minute bound cancelled on a
-      # slow one; the same suite at `-n 4 --dist worksteal` measured 559 s against 2,082 s on
-      # four cores — 3.70x — with 0 outcome differences over the 6,951 collected test ids
-      # and a byte-identical `coverage report` (`docs/evaluations/mooring/harbor.md` F1). Four rather than
-      # `auto`: the runner profile is 8 vCPU (`eval/launch/capacity_sim/REPORT.md`), the two
-      # service containers share it, and no measurement exists above four workers against
-      # Postgres' connection ceiling. Every worker gets its own migrated database and
-      # namespaced Redis keys, which is why spreading the suite over processes is safe here
-      # at all (`tests/conftest.py`).
+      # **Two workers with work stealing, and coverage measured through `pytest-cov`.** One
+      # process took 56–57 min on the Namespace profile, which is what a 90-minute bound
+      # cancelled on a slow one; the same suite at `-n 4 --dist worksteal` measured 559 s
+      # against 2,082 s on four cores — 3.70x — with 0 outcome differences over the 6,951
+      # collected test ids and a byte-identical `coverage report`
+      # (`docs/evaluations/mooring/harbor.md` F1). Two, because the hosted runner has two
+      # vCPU (the header) and the two service containers and the diagram browser share them:
+      # a third or fourth worker only time-slices the same two cores and adds another
+      # process's resident models to the runner's memory. A fixed number rather than `auto`,
+      # so the worker count is a reviewed fact of this file rather than whatever a machine
+      # reports about itself. Every worker gets its own migrated
+      # database and namespaced Redis keys, which is why spreading the suite over processes
+      # is safe here at all (`tests/conftest.py`).
       #
       # `--cov-config` names this repository's own `[tool.coverage.run]` section, so
       # `branch = true` and the greenlet-aware `concurrency` apply inside every worker and the
@@ -944,7 +964,7 @@ jobs:
             excluded="--ignore=tests/eulen/services/test_diagrams.py"
           fi
           uv run --frozen pytest --cov --cov-config=pyproject.toml --cov-fail-under=0 \
-            -n 4 --dist worksteal --durations=25 -r s $excluded $SELECTED_TESTS
+            -n 2 --dist worksteal --durations=25 -r s $excluded $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
@@ -1013,7 +1033,7 @@ jobs:
     name: Test (pull request)
     if: ${{ github.event_name == 'pull_request' }}
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
 
     services:
@@ -1056,6 +1076,12 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
+
+      - name: Runner facts
+        run: |
+          nproc
+          free -m
+          df -h / | tail -1
 
       - name: Install dependencies
         run: uv sync --frozen --all-groups
@@ -1104,7 +1130,7 @@ jobs:
         id: pytest
         run: |
           uv run --frozen pytest --cov --cov-config=pyproject.toml --cov-fail-under=0 \
-            -n 4 --dist worksteal --durations=25 -r s \
+            -n 2 --dist worksteal --durations=25 -r s \
             --ignore=tests/eulen/analytics/test_account_export.py \
             --ignore=tests/eulen/chat/test_attachments.py \
             --ignore=tests/eulen/chat/test_citation_page.py \
@@ -1156,7 +1182,7 @@ jobs:
   account-email-e2e:
     name: Account email (end to end)
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     services:
@@ -1243,7 +1269,7 @@ jobs:
   image:
     name: Image install and startup
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -1352,7 +1378,7 @@ jobs:
     name: Hold calibration
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
     # does not declare it sees them expand to the empty string.
     environment: ci
@@ -1476,7 +1502,7 @@ jobs:
     name: Reservation probe
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.reservation_probe != '' }}
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci
     timeout-minutes: 120
     permissions:
@@ -1524,7 +1550,7 @@ jobs:
     name: Retrieval activation
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.retrieval_activation != 'none' }}
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci
     timeout-minutes: 240
     permissions:
@@ -1603,7 +1629,7 @@ jobs:
     name: Memory evaluation
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_eval != 'none' }}
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
     # does not declare it sees them expand to the empty string.
     environment: ci
@@ -1694,7 +1720,7 @@ jobs:
     name: Judge validation
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_validation }}
     needs: type-check
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
     # does not declare it sees them expand to the empty string.
     environment: ci
@@ -1789,7 +1815,7 @@ jobs:
     if: >-
       always() && github.event_name == 'workflow_dispatch' &&
       needs.test.result != 'failure' && needs.test-pull-request.result != 'failure'
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1882,7 +1908,7 @@ jobs:
       needs.audit.result != 'failure' && needs.audit.result != 'cancelled' &&
       needs.workflow-security.result != 'failure' &&
       needs.workflow-security.result != 'cancelled'
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     # No `environment: ci`: this job reads only the four `R2_CI_*` values, which sit at
     # repository scope rather than in that environment. Naming it was the reason the build
     # could not run on a pull request once the environment carried a branch policy, and it
@@ -1945,7 +1971,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       (inputs.stop_evaluation == 'workload' || inputs.stop_evaluation == 'visual')
     needs: [type-check, test]
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
     # does not declare it sees them expand to the empty string.
     environment: ci
