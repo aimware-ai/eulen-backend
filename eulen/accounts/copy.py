@@ -592,6 +592,14 @@ STUDY_GROUP_LIMIT: Final = LocalisedText(
 )
 """§16.5's cap on the groups one account owns, reached when it asks to create another."""
 
+ALREADY_MEMBER: Final = LocalisedText(
+    en="You're already a member of this group.",
+    ar="أنت عضو في هذه المجموعة بالفعل.",
+)
+"""§16.5: an invite redeemed by someone already in its group. States the fact and nothing
+else — the response names the group, so a client takes them there, and the invite stays
+unused for whoever it was meant for."""
+
 QUEUE_FULL: Final = LocalisedText(
     en=(
         "This conversation already has as many messages waiting as it can hold. "

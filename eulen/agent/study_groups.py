@@ -28,6 +28,9 @@ database row must not be a leaked invite, and a token is bound to the group and 
 role it admits at the moment it is redeemed, not before. Redeeming takes the group's row
 lock and re-reads the invite under it, so one invite admits one student however many
 requests carry it at once; an owner may withdraw an invite that has not been redeemed.
+Whoever holds a token may first see what it is an invite to (`preview_invite`), which reads
+and never writes, and a member who redeems one into their own group is told so and taken
+to it, with the invite left for whoever it was meant for.
 
 **A shared thread is one of a participant's own threads, shared through a group.** Its
 creator — a `contributor` or the `owner` — decides to share it, and may unshare it again;
@@ -54,7 +57,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -311,6 +314,29 @@ def _open(moment: datetime) -> tuple[ColumnElement[bool], ...]:
     )
 
 
+def _admits(invite: StudyGroupInvite, moment: datetime) -> bool:
+    """`_open`, for an invite already read: whether it may still admit someone at `moment`."""
+    return invite.redeemed_at is None and invite.revoked_at is None and invite.expires_at > moment
+
+
+async def _invite_into_live_group(
+    session: AsyncSession, token: str
+) -> tuple[StudyGroupInvite, StudyGroup]:
+    """The invite `token` names and its group — or `InviteInvalidError`, identically for a
+    token nobody minted and one whose group its owner has deleted (§21.2). Whether the invite
+    can still admit anyone is the caller's question, asked at the instant it acts."""
+    found = await session.execute(
+        select(StudyGroupInvite).where(StudyGroupInvite.token_hash == _hash(token))
+    )
+    invite = found.scalars().first()
+    if invite is None:
+        raise InviteInvalidError("This invite is not valid.")
+    group = await live_group(session, invite.group_id)
+    if group is None:
+        raise InviteInvalidError("This invite is not valid.")
+    return invite, group
+
+
 async def _seats(session: AsyncSession, group_id: uuid.UUID, moment: datetime) -> int:
     """How many seats a group has spoken for: its members and its open invites."""
     members = await session.scalar(
@@ -401,11 +427,17 @@ async def redeem_invite(
     silent redemption.
 
     Gated on `study_group_membership`, not on `study_groups`: the latter is the *create*
-    gate, Pro only, and reading it here refused every Plus student the founder
+    gate, Max only, and reading it here refused every Plus student the founder
     decision admits (§32.55).
 
     An invite into a group its owner has since deleted is as invalid as an expired one, and
     so is one the owner revoked.
+
+    **A member is told they are one, and the invite is left alone.** A student already in
+    the group is refused with `already_member`, naming the group, whatever state the invite
+    is in — the token they hold is most often the one they joined with — and nothing is
+    redeemed: a second invite sent to them is still a seat for whoever it was meant for.
+    Every way a token can be wrong is still `InviteInvalidError` to anyone else.
 
     **Single-use is decided under the group's lock.** The invite is found, the group is
     locked, and the invite is read again: two requests carrying one token both find it
@@ -417,26 +449,13 @@ async def redeem_invite(
     if not entitlements_for(subscription).study_group_membership:
         raise errors.not_entitled()
 
-    found = await session.execute(
-        select(StudyGroupInvite).where(StudyGroupInvite.token_hash == _hash(token))
-    )
-    invite = found.scalars().first()
-    if invite is None:
-        raise InviteInvalidError("This invite is not valid.")
-    group = await live_group(session, invite.group_id)
-    if group is None:
-        raise InviteInvalidError("This invite is not valid.")
-
+    invite, group = await _invite_into_live_group(session, token)
     await _locked(session, group)
     await session.refresh(invite)
-    if (
-        invite.redeemed_at is not None
-        or invite.revoked_at is not None
-        or invite.expires_at <= moment
-    ):
-        raise InviteInvalidError("This invite is not valid.")
     if await membership(session, group.id, user.id) is not None:
-        raise InviteInvalidError("Already a member of this group.")
+        raise errors.already_member(group.id)
+    if not _admits(invite, moment):
+        raise InviteInvalidError("This invite is not valid.")
 
     invite.redeemed_at = moment
     invite.redeemed_by = user.id
@@ -452,6 +471,63 @@ async def redeem_invite(
     )
     await session.flush()
     return member
+
+
+@dataclass(frozen=True, slots=True)
+class InvitePreview:
+    """What an invite is an invite to, as whoever holds the token sees it before joining."""
+
+    group: StudyGroup
+    owner_display_name: str | None
+    """The name the owner chose for themselves, or `None` where they set none (§5.4)."""
+
+    invite: StudyGroupInvite
+    member_count: int
+    """Who is in the group now, the owner included — counted as its member list shows them,
+    so a deleted account is not one (§4.6)."""
+
+    already_member: bool
+
+
+async def preview_invite(
+    session: AsyncSession, *, token: str, user_id: uuid.UUID, now: datetime | None = None
+) -> InvitePreview:
+    """What `token` would admit `user_id` into, without admitting them (§16.5).
+
+    **Reads, and nothing else.** No lock, no write, no event: looking at a token changes
+    nothing a redemption decides by, so it needs none of the ordering `redeem_invite` takes
+    the group's lock for. What it shows is the invite as of the instant it was asked.
+
+    **Not gated on the plan.** An Idle student holding an invite sees what it is and that
+    joining needs a plan — the refusal at `redeem_invite` is the one that names it. Only
+    the holder of a valid token learns anything, and a token is `TOKEN_BYTES` of entropy,
+    so the answer is no oracle a guess could reach.
+
+    Wrong in any way — unknown, expired, redeemed, revoked, or into a deleted group — it is
+    `InviteInvalidError`, exactly as `redeem_invite` refuses it, except to a member of the
+    group, who is shown it with `already_member` set: `redeem_invite` tells them the same.
+    """
+    moment = _now(now)
+    invite, group = await _invite_into_live_group(session, token)
+    already_member = await membership(session, group.id, user_id) is not None
+    if not already_member and not _admits(invite, moment):
+        raise InviteInvalidError("This invite is not valid.")
+    owner_display_name = await session.scalar(
+        select(User.display_name).where(User.id == group.owner_user_id)
+    )
+    members = await session.scalar(
+        select(func.count())
+        .select_from(StudyGroupMember)
+        .join(User, User.id == StudyGroupMember.user_id)
+        .where(StudyGroupMember.group_id == group.id, User.deleted_at.is_(None))
+    )
+    return InvitePreview(
+        group=group,
+        owner_display_name=owner_display_name,
+        invite=invite,
+        member_count=members or 0,
+        already_member=already_member,
+    )
 
 
 async def remove_member(
@@ -721,21 +797,31 @@ async def shares_a_group(session: AsyncSession, viewer: uuid.UUID, subject: uuid
     return found.scalar_one_or_none() is not None
 
 
-async def set_steering(
+async def update_group(
     session: AsyncSession,
     group: StudyGroup,
     *,
     requesting_user_id: uuid.UUID,
-    members_may_steer_others: bool,
+    name: str | None = None,
+    members_may_steer_others: bool | None = None,
 ) -> StudyGroup:
-    """The owner's §7.9 setting: whether participants may stop or steer each other's turns.
+    """The owner's settings: the group's name, and §7.9's whether participants may stop or
+    steer each other's turns. `None` leaves a setting as it is.
 
-    It binds the owner too — see `StudyGroup.members_may_steer_others`. Turning it off
-    takes effect for the next Stop or Steer; one already asked for has already happened.
+    The steering setting binds the owner too — see `StudyGroup.members_may_steer_others`.
+    Turning it off takes effect for the next Stop or Steer; one already asked for has
+    already happened.
+
+    **A rename writes no `StudyGroupEvent`.** The history records who is in a group and
+    what is shared into it (`StudyGroupEventKind`), for an abuse investigation to find; a
+    name is neither, and the steering setting is not recorded either.
     """
     if group.owner_user_id != requesting_user_id:
         raise NotGroupOwnerError
-    group.members_may_steer_others = members_may_steer_others
+    if name is not None:
+        group.name = name
+    if members_may_steer_others is not None:
+        group.members_may_steer_others = members_may_steer_others
     await session.flush()
     return group
 
@@ -813,6 +899,50 @@ class ReportListing:
     thread_id: uuid.UUID
     """Where the reported message is, so the owner can read it in context."""
 
+    message_text: str | None
+    """The reported message's words, as whoever is shown this report can read them now
+    through the thread routes, or `None` where they cannot: the message is hidden (§7.4),
+    or its thread is no longer one they may read — unshared, or their plan no longer admits
+    them (§16.5's live gate). Never more than the thread read would show them."""
+
+    thread_title: str | None
+    """The reported message's thread's title, on the same terms — and `None` while the
+    thread is still untitled, as the thread read shows it."""
+
+
+async def _listed(
+    session: AsyncSession,
+    found: Sequence[tuple[StudyGroupReport, uuid.UUID]],
+    *,
+    viewer: uuid.UUID,
+    entitled: bool,
+) -> list[ReportListing]:
+    """`found`'s reports, each with what `viewer` may read of its message right now.
+
+    `entitled` is the viewer's live `study_group_membership`: the thread read refuses a
+    suspended participant a shared thread, so a report does not show it to them either.
+    """
+    readable = await chat_service.readable_messages(
+        session, [stored.message_id for stored, _ in found], viewer, entitled=entitled
+    )
+    listings: list[ReportListing] = []
+    for stored, thread_id in found:
+        message_text: str | None = None
+        thread_title: str | None = None
+        if (seen := readable.get(stored.message_id)) is not None:
+            message, thread = seen
+            message_text = message.content if message.deleted_at is None else None
+            thread_title = thread.title
+        listings.append(
+            ReportListing(
+                report=stored,
+                thread_id=thread_id,
+                message_text=message_text,
+                thread_title=thread_title,
+            )
+        )
+    return listings
+
 
 async def report(
     session: AsyncSession,
@@ -821,6 +951,7 @@ async def report(
     reporter_user_id: uuid.UUID,
     message_id: uuid.UUID,
     note: str | None,
+    entitled: bool,
 ) -> ReportListing:
     """§16.5's report: a member flags a message in one of the group's shared threads to
     its owner.
@@ -829,6 +960,9 @@ async def report(
     not deleted — and somebody else's. A repeated report of the same message by the same
     member is the same report, returned rather than duplicated, so one member cannot flood
     the owner's list.
+
+    Returned to the reporter as the owner reads it, with the message's words and thread's
+    title as the *reporter* can read them: their own report of a message they can see.
     """
     found = await chat_service.message_for_participant(session, message_id, reporter_user_id)
     if found is None:
@@ -858,13 +992,23 @@ async def report(
             StudyGroupReport.reporter_user_id == reporter_user_id,
         )
     )
-    return ReportListing(report=stored.scalars().one(), thread_id=thread.id)
+    [listing] = await _listed(
+        session,
+        [(stored.scalars().one(), thread.id)],
+        viewer=reporter_user_id,
+        entitled=entitled,
+    )
+    return listing
 
 
 async def reports_of(
-    session: AsyncSession, group: StudyGroup, *, requesting_user_id: uuid.UUID
+    session: AsyncSession, group: StudyGroup, *, requesting_user_id: uuid.UUID, entitled: bool
 ) -> list[ReportListing]:
-    """The group's reports, newest first — the owner's alone to read (§16.5)."""
+    """The group's reports, newest first — the owner's alone to read (§16.5).
+
+    Each carries the reported message's words and its thread's title wherever the owner
+    may read them now (`ReportListing`), so a report can be judged where it is read.
+    """
     if group.owner_user_id != requesting_user_id:
         raise NotGroupOwnerError
     found = await session.execute(
@@ -873,7 +1017,9 @@ async def reports_of(
         .where(StudyGroupReport.group_id == group.id)
         .order_by(StudyGroupReport.created_at.desc(), StudyGroupReport.id)
     )
-    return [ReportListing(report=row, thread_id=thread_id) for row, thread_id in found.all()]
+    return await _listed(
+        session, found.tuples().all(), viewer=requesting_user_id, entitled=entitled
+    )
 
 
 async def dismiss_report(
@@ -882,6 +1028,7 @@ async def dismiss_report(
     report_id: uuid.UUID,
     *,
     requesting_user_id: uuid.UUID,
+    entitled: bool,
     now: datetime | None = None,
 ) -> ReportListing:
     """The owner keeps the member and closes the report. Idempotent: a report already
@@ -902,13 +1049,17 @@ async def dismiss_report(
         stored.resolution = ReportResolution.DISMISSED
         stored.resolved_at = _now(now)
         await session.flush()
-    return ReportListing(report=stored, thread_id=thread_id)
+    [listing] = await _listed(
+        session, [(stored, thread_id)], viewer=requesting_user_id, entitled=entitled
+    )
+    return listing
 
 
 __all__ = [
     "GroupConflictError",
     "GroupListing",
     "InviteInvalidError",
+    "InvitePreview",
     "NotGroupOwnerError",
     "ReadOnlyMemberError",
     "ReportListing",
@@ -923,12 +1074,13 @@ __all__ = [
     "members_of",
     "membership",
     "open_invites",
+    "preview_invite",
     "redeem_invite",
     "remove_member",
     "report",
     "reports_of",
     "revoke_invite",
-    "set_steering",
     "share_thread",
     "unshare_thread",
+    "update_group",
 ]

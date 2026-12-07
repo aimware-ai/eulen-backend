@@ -20,7 +20,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.errors import ApiError, ErrorCode
@@ -871,7 +871,8 @@ async def test_one_invite_admits_one_student_however_many_redeem_it_at_once(
 
 async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Database) -> None:
     """Two invites for one student, redeemed together, must not reach the unique
-    constraint and fail as a server error: the second is told the invite does not work."""
+    constraint and fail as a server error: the second is told they are already a member, and
+    its invite is left unredeemed."""
     async with database.session() as session:
         owner, _, group_id = await _shared(session)
         joiner = await _user(session)
@@ -879,7 +880,7 @@ async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Da
     first_token = await _invited(database, group_id, owner_id)
     second_token = await _invited(database, group_id, owner_id)
 
-    async def redeem_again() -> str:
+    async def redeem_again() -> ApiError | None:
         async with database.session() as session:
             user = await session.get(User, joiner_id)
             assert user is not None
@@ -887,9 +888,9 @@ async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Da
                 await study_groups.redeem_invite(
                     session, token=second_token, user=user, subscription=_plus(joiner_id)
                 )
-            except study_groups.InviteInvalidError as refused:
-                return str(refused)
-            return "joined"
+            except ApiError as refused:
+                return refused
+            return None
 
     async with database.session() as holding:
         user = await holding.get(User, joiner_id)
@@ -900,8 +901,17 @@ async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Da
         racing = asyncio.create_task(redeem_again())
         await until_waiting_on_a_lock(database)
 
-    assert await racing == "Already a member of this group."
+    refused = await racing
+    assert refused is not None and refused.code is ErrorCode.ALREADY_MEMBER
+    assert refused.details == {"group_id": str(group_id)}
     assert await _members_of(database, group_id) == {owner_id, joiner_id}
+    async with database.session() as session:
+        unredeemed = await session.scalar(
+            select(func.count())
+            .select_from(StudyGroupInvite)
+            .where(StudyGroupInvite.group_id == group_id, StudyGroupInvite.redeemed_at.is_(None))
+        )
+    assert unredeemed == 1
 
 
 async def test_a_group_holds_no_more_seats_than_it_is_allowed(session: AsyncSession) -> None:
@@ -997,6 +1007,70 @@ async def test_a_revoked_invite_stops_redeeming_and_gives_its_seat_back(
     with pytest.raises(ApiError) as unknown:
         await study_groups.revoke_invite(session, group, uuid.uuid4(), requesting_user_id=owner.id)
     assert unknown.value.code is ErrorCode.NOT_FOUND
+
+
+async def test_a_preview_reads_the_invite_at_the_instant_it_is_asked_and_writes_nothing(
+    session: AsyncSession,
+) -> None:
+    """`preview_invite` answers by `_admits`, the rule a redemption decides by, against the
+    same clock — so a preview never shows an invite joining would refuse — and counts the
+    members a member list shows, which a deleted account is not (§4.6). It takes no lock and
+    writes nothing: the session has nothing to flush after it."""
+    owner, _, group_id = await _shared(session)
+    group = await session.get(StudyGroup, group_id)
+    assert group is not None
+    await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    gone = await _member(session, group_id, GroupRole.READER)
+    gone.deleted_at = datetime(2026, 9, 1, tzinfo=UTC)
+    holder = await _user(session)
+    issued = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
+    token, expires_at = await study_groups.create_invite(
+        session,
+        group,
+        requesting_user_id=owner.id,
+        subscription=_plan(owner, Tier.MAX),
+        role=GroupRole.READER,
+        ttl_hours=24,
+        max_members=50,
+        now=issued,
+    )
+    await session.flush()
+
+    preview = await study_groups.preview_invite(
+        session, token=token, user_id=holder.id, now=expires_at - timedelta(microseconds=1)
+    )
+
+    assert preview.group.id == group_id
+    assert preview.invite.role is GroupRole.READER
+    assert preview.invite.expires_at == expires_at
+    assert preview.member_count == 2
+    assert preview.already_member is False
+    assert not session.dirty and not session.new
+    with pytest.raises(study_groups.InviteInvalidError):
+        await study_groups.preview_invite(session, token=token, user_id=holder.id, now=expires_at)
+    for_owner = await study_groups.preview_invite(
+        session, token=token, user_id=owner.id, now=expires_at
+    )
+    assert for_owner.already_member is True
+
+
+async def test_the_owner_changes_one_setting_and_leaves_the_other(session: AsyncSession) -> None:
+    owner, _, group_id = await _shared(session)
+    group = await session.get(StudyGroup, group_id)
+    assert group is not None
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+
+    await study_groups.update_group(
+        session, group, requesting_user_id=owner.id, members_may_steer_others=True
+    )
+    await study_groups.update_group(session, group, requesting_user_id=owner.id, name="Histology")
+
+    assert (group.name, group.members_may_steer_others) == ("Histology", True)
+    with pytest.raises(study_groups.NotGroupOwnerError):
+        await study_groups.update_group(
+            session, group, requesting_user_id=member.id, name="Taken over"
+        )
+    assert group.name == "Histology"
 
 
 async def test_an_account_owns_no_more_live_groups_than_the_limit(session: AsyncSession) -> None:

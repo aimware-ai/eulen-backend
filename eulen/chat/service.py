@@ -271,6 +271,34 @@ async def readable(
     return thread
 
 
+async def readable_messages(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID], user_id: uuid.UUID, *, entitled: bool
+) -> dict[uuid.UUID, tuple[Message, Thread]]:
+    """The messages among `message_ids` whose thread this participant may read right now, each
+    with its thread — `readable`'s rule, for many messages in one query, answering by absence
+    rather than by refusal.
+
+    A hidden message (§7.4) is returned like any other: whether its thread may be read and
+    whether its words are shown are two questions, and the second is the caller's.
+    """
+    if not message_ids:
+        return {}
+    found = await session.execute(
+        _participant(
+            select(Message, Thread)
+            .join(Thread, Thread.id == Message.thread_id)
+            .where(Message.id.in_(message_ids)),
+            user_id,
+            READER,
+        )
+    )
+    return {
+        message.id: (message, thread)
+        for message, thread in found.tuples().all()
+        if _admits(thread, user_id, entitled=entitled, acting=False)
+    }
+
+
 async def postable(
     session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID, *, entitled: bool
 ) -> Thread:
