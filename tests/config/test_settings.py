@@ -307,6 +307,25 @@ def test_a_gateway_in_production_must_name_both_retrieval_stages(
         load_settings(Environment.PRODUCTION)
 
 
+def test_production_refuses_a_stand_in_stripe_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`STRIPE_API_BASE` points the Stripe client at a test stand-in. A production process
+    carrying one would send its secret key and every payment there, so it does not start."""
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("STRIPE_API_BASE", "http://stripe-stand-in:12111")
+
+    with pytest.raises(ValidationError, match="STRIPE_API_BASE"):
+        load_settings(Environment.PRODUCTION)
+
+
+@pytest.mark.parametrize("profile", [Environment.LOCAL, Environment.TEST])
+def test_a_stand_in_stripe_address_is_accepted_outside_production(
+    monkeypatch: pytest.MonkeyPatch, profile: Environment
+) -> None:
+    monkeypatch.setenv("STRIPE_API_BASE", "http://stripe-stand-in:12111")
+
+    assert load_settings(profile).stripe_api_base == "http://stripe-stand-in:12111"
+
+
 def test_required_list_and_narrowed_fields_cannot_drift_apart() -> None:
     narrowed = {
         name for name, field in ProductionSettings.model_fields.items() if field.is_required()

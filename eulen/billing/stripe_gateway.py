@@ -310,6 +310,7 @@ class StripeGateway:
         *,
         secret_key: str | None,
         webhook_secret: str | None,
+        api_base: str | None = None,
         cache: Cache,
         cache_ttl: timedelta,
         prices: tuple[PriceRef, ...],
@@ -318,7 +319,16 @@ class StripeGateway:
         checkout_cancel_url: str | None,
         portal_return_url: str | None,
     ) -> None:
-        self._client = stripe.StripeClient(secret_key) if secret_key else None
+        # `api_base` replaces Stripe's own API address for a test stand-in only; production
+        # refuses to start with one (`config/production.py`).
+        self._client = (
+            stripe.StripeClient(
+                secret_key,
+                base_addresses={"api": api_base} if api_base is not None else None,
+            )
+            if secret_key
+            else None
+        )
         self._webhook_secret = webhook_secret
         self._cache = cache
         self._cache_ttl = cache_ttl
