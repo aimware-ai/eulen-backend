@@ -194,6 +194,11 @@ class SeatFallbackResponse(BaseModel):
     """The monthly price the fallback would charge, as the wording shows it — in the student's
     language, so the Arabic is in Arabic-Indic digits."""
 
+    card_on_file: bool | None = None
+    """Whether a card is saved for the fallback to charge — the student's Stripe default payment
+    method. Null when the fallback is not available, and when Stripe could not be asked: "no
+    card" is a different fact from "could not tell", and is never said for the second."""
+
 
 def _current_wording(value: str) -> str:
     """Only the wording in force can be agreed to: a client still showing an older one is
@@ -580,6 +585,16 @@ async def read_seat_fallback(
     async with runtime_of(request).database.session() as session:
         consent = await live_consent(session, principal.user_id)
     shown = display_price(price, principal.user.preferred_language)
+    card_on_file: bool | None = False
+    customer_id = principal.entitlements.subscription.stripe_customer_id
+    if customer_id is not None:
+        try:
+            card_on_file = (
+                await billing_runtime(request).gateway.default_payment_method(customer_id)
+                is not None
+            )
+        except StripeUnavailableError:
+            card_on_file = None
     content_language.mark(response.headers, [principal.user.preferred_language])
     return SeatFallbackResponse(
         available=True,
@@ -589,6 +604,7 @@ async def read_seat_fallback(
         ),
         wording_version=SEAT_FALLBACK_CONSENT_VERSION,
         price=shown,
+        card_on_file=card_on_file,
     )
 
 
