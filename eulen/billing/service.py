@@ -75,7 +75,6 @@ from eulen.accounts.subscriptions import (
     Tier,
     TransitionReason,
     pause,
-    personal_plan_in_force,
     record_identity,
     record_pending,
     resolve,
@@ -994,14 +993,14 @@ class EventProcessor:
             and not fallback
             and subscription_id is not None
             and subscription_id != on_file
-            and (pending or not personal_plan_in_force(current))
         ):
             # Stripe creates a subscription before its first invoice is paid (`incomplete`),
             # and one whose payment never completes ends `incomplete_expired`: neither entitles
             # anything, so neither may move the plan. Recording one as the plan left an Idle
-            # account "paused" on a plan it never had, and put a seat holder buying their own
-            # plan back on the seat, where the `active` update that followed was ignored. The
-            # subscription is noted instead, and its first entitled event applies it.
+            # account "paused" on a plan it never had, put a seat holder buying their own plan
+            # back on the seat, where the `active` update that followed was ignored, and paused
+            # a plan still paid for when a second checkout's subscription was created unpaid.
+            # The subscription is noted instead, and its first entitled event applies it.
             await record_pending(
                 session,
                 user_id,
@@ -1047,6 +1046,22 @@ class EventProcessor:
 
         if fallback:
             await self._settle_fallback(session, obj, subscription_id, status)
+        if subscription_id is not None and subscription_id == on_file:
+            applied_at = current.subscription_event_at
+            if creation or (applied_at is not None and at < applied_at):
+                # Stripe delivers in no particular order, and this event describes the
+                # subscription on file as it was before what has already been applied: a
+                # creation precedes everything else about its subscription, and an update
+                # Stripe created earlier than the last one applied is older than it. Applying
+                # either would walk the tier, the status or the set-to-end state backwards — an
+                # unpaid creation arriving after its own activation would pause the plan it
+                # became. Events created in the same second cannot be told apart, so they
+                # apply in the order they are processed.
+                logger.info(
+                    "A subscription event older than the state already applied; ignoring",
+                    extra={"user_id": str(user_id)},
+                )
+                return
         if status is SubscriptionStatus.PAUSED and await self._resume_seat(session, current, at):
             return
 
@@ -1083,9 +1098,10 @@ class EventProcessor:
             current_period_end=_subscription_period_end(obj),
             ends_at_period_end=_ends_at_period_end(obj),
         )
+        applied.subscription_event_at = at
         if pending:
             applied.pending_stripe_subscription_id = None
-            await session.flush()
+        await session.flush()
         await self._reopen_departure(session, payload, user_id, subscription_id, status)
 
     async def _reopen_departure(
@@ -1227,7 +1243,12 @@ class EventProcessor:
         current = await resolve(session, user_id, for_update=True)
         if await self._resume_seat(session, current, at):
             return
-        await pause(session, user_id, reason=TransitionReason.CANCELLED, at=at)
+        paused = await pause(session, user_id, reason=TransitionReason.CANCELLED, at=at)
+        # A deletion is its subscription's last event: whatever Stripe sent before it, and
+        # delivers after it, must not make the ended plan active again.
+        if paused.subscription_event_at is None or paused.subscription_event_at < at:
+            paused.subscription_event_at = at
+            await session.flush()
 
     async def _invoice_subject(
         self, session: AsyncSession, payload: dict[str, Any]

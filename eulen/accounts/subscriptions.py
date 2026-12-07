@@ -291,6 +291,16 @@ class Subscription(Base, UserScopedMixin):
     shown for a plan that ends on 5 March. Written from each subscription event that moves the
     plan, and false on every plan that is not a card plan (`transition`)."""
 
+    subscription_event_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the newest Stripe event applied to the subscription on file happened, as Stripe
+    reports it (the event's `created`), or null.
+
+    Stripe delivers at least once and in no particular order, so an update written before a
+    newer one can arrive after it. Each subscription event is judged against this: one that
+    happened earlier than what was already applied is ignored, rather than walking the plan's
+    tier, status or set-to-end state back to what it was (`billing.service`). Cleared whenever
+    the subscription on file changes, because it describes that subscription alone."""
+
     pending_stripe_subscription_id: Mapped[str | None] = mapped_column(default=None)
     """A Stripe subscription whose first payment had not completed when it was created, or
     null.
@@ -495,6 +505,7 @@ async def record_identity(
         # fact about the replaced subscription too.
         subscription.current_period_end = None
         subscription.ends_at_period_end = False
+        subscription.subscription_event_at = None
         await session.flush()
         logger.warning(
             "A second Stripe subscription replaced the one on file",
@@ -655,6 +666,7 @@ async def transition(
         # wins over a redelivered event that arrived carrying the old identifiers.
         subscription.stripe_subscription_id = None
         subscription.current_period_end = None
+        subscription.subscription_event_at = None
 
     await session.flush()
 

@@ -73,6 +73,27 @@ async def _ends(database: Database, user_id: uuid.UUID) -> bool:
         return (await resolve(session, user_id)).ends_at_period_end
 
 
+async def _deliver_at(
+    app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    event_type: str,
+    obj: dict[str, Any],
+    created: int,
+) -> None:
+    """Deliver and process one event whose `created` is `created` — the instant Stripe says it
+    happened, which is all a delivery that arrives out of order can be judged by."""
+    payload = json.loads(envelope(event_type, obj))
+    payload["created"] = created
+    body = json.dumps(payload).encode("utf-8")
+    await post(api, body, stripe_signature(body))
+    assert await _run(app, database, payload["id"])
+
+
+T0 = 1_800_000_000
+"""An instant to order events around; each test adds seconds to it."""
+
+
 def _ending(user_id: uuid.UUID, **fields: Any) -> dict[str, Any]:
     obj = _subscription(user_id)
     obj.update(fields)
@@ -381,3 +402,126 @@ async def test_a_plan_that_ends_is_no_longer_set_to_end(
     _, status, _, _, _ = await _account(database, student)
     assert status is SubscriptionStatus.PAUSED
     assert await _ends(database, student) is False
+
+
+# ------------------------------------------------- events delivered out of order ---
+
+
+async def test_an_older_update_does_not_undo_a_newer_set_to_end(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The student cancels in billing settings, then renews again; Stripe delivers the renewal
+    before the cancellation. What was set last is what holds: the plan renews."""
+    await _deliver_at(billing_app, api, database, CREATED, _subscription(student), T0)
+    await _deliver_at(
+        billing_app, api, database, UPDATED, _ending(student, cancel_at_period_end=False), T0 + 20
+    )
+    await _deliver_at(
+        billing_app, api, database, UPDATED, _ending(student, cancel_at_period_end=True), T0 + 10
+    )
+
+    assert await _ends(database, student) is False
+
+
+async def test_an_older_update_does_not_undo_a_newer_status(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The plan ended (`canceled`), and an update from while it was still active arrives
+    afterwards. The account stays paused; nothing is recorded for the stale event."""
+    await _deliver_at(billing_app, api, database, CREATED, _subscription(student), T0)
+    await _deliver_at(
+        billing_app, api, database, UPDATED, _subscription(student, status="canceled"), T0 + 20
+    )
+    await _deliver_at(billing_app, api, database, UPDATED, _subscription(student), T0 + 10)
+
+    _, status, _, _, _ = await _account(database, student)
+    assert status is SubscriptionStatus.PAUSED
+    assert await _reasons(database, student) == [
+        TransitionReason.CHECKOUT,
+        TransitionReason.CANCELLED,
+    ]
+
+
+async def test_an_older_update_does_not_undo_a_newer_tier(
+    two_plan_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """Plus, then Max from billing settings; the update still naming Plus arrives last."""
+    await _deliver_at(two_plan_app, api, database, CREATED, _subscription(student), T0)
+    await _deliver_at(
+        two_plan_app,
+        api,
+        database,
+        UPDATED,
+        _subscription(student, price_id=PRO_MONTHLY),
+        T0 + 20,
+    )
+    await _deliver_at(two_plan_app, api, database, UPDATED, _subscription(student), T0 + 10)
+
+    tier, status, _, _, _ = await _account(database, student)
+    assert (tier, status) == (Tier.MAX, SubscriptionStatus.ACTIVE)
+
+
+async def test_a_deleted_plan_is_not_revived_by_an_older_update(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A deletion is the subscription's last event. An update from before it, delivered after
+    it, must not make the ended plan active again."""
+    await _deliver_at(billing_app, api, database, CREATED, _subscription(student), T0)
+    await _deliver_at(
+        billing_app, api, database, DELETED, _subscription(student, status="canceled"), T0 + 20
+    )
+    await _deliver_at(billing_app, api, database, UPDATED, _subscription(student), T0 + 10)
+
+    _, status, _, _, _ = await _account(database, student)
+    assert status is SubscriptionStatus.PAUSED
+
+
+async def test_an_unpaid_creation_after_its_own_activation_changes_nothing(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The `active` update is delivered first and applies the plan; the creation, from when the
+    first payment had not completed yet, arrives after it. A creation precedes everything else
+    about its subscription, so it cannot move the plan it already became."""
+    await _deliver_at(billing_app, api, database, UPDATED, _subscription(student), T0 + 5)
+    await _deliver_at(
+        billing_app, api, database, CREATED, _subscription(student, status="incomplete"), T0
+    )
+
+    tier, status, _, subscription_id, _ = await _account(database, student)
+    assert (tier, status, subscription_id) == (Tier.PLUS, SubscriptionStatus.ACTIVE, "sub_test_1")
+    assert await _reasons(database, student) == [TransitionReason.CHECKOUT]
+
+
+async def test_a_second_unpaid_subscription_leaves_the_plan_in_force_alone(
+    two_plan_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """While Plus is paid for, a second checkout's subscription is created unpaid. Plus is not
+    paused; the new subscription is noted, and once it is paid it replaces Plus as any paid
+    second subscription does."""
+    await _deliver(two_plan_app, api, database, CREATED, _subscription(student))
+    await _deliver(
+        two_plan_app,
+        api,
+        database,
+        CREATED,
+        _subscription(
+            student, subscription_id="sub_second", price_id=PRO_MONTHLY, status="incomplete"
+        ),
+    )
+
+    tier, status, _, subscription_id, _ = await _account(database, student)
+    assert (tier, status, subscription_id) == (Tier.PLUS, SubscriptionStatus.ACTIVE, "sub_test_1")
+    assert await _reasons(database, student) == [TransitionReason.CHECKOUT]
+    assert await _pending(database, student) == "sub_second"
+
+    await _deliver(
+        two_plan_app,
+        api,
+        database,
+        UPDATED,
+        _subscription(student, subscription_id="sub_second", price_id=PRO_MONTHLY),
+    )
+
+    tier, status, _, subscription_id, _ = await _account(database, student)
+    assert (tier, status, subscription_id) == (Tier.MAX, SubscriptionStatus.ACTIVE, "sub_second")
+    assert await _pending(database, student) is None
