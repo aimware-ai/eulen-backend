@@ -292,7 +292,7 @@ async def test_a_render_that_keeps_killing_its_worker_is_failed_not_redispatched
     assert sent.ids == []
     row = await _state(database, doomed)
     assert row.status is ExportStatus.FAILED
-    assert row.error_reason == workspace_jobs.RENDER_FAILED
+    assert row.error_reason == "render_failed"
 
 
 async def test_an_export_past_its_time_is_expired_and_its_file_removed(database: Database) -> None:

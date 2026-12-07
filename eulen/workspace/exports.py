@@ -1,10 +1,10 @@
 """What may be exported, in which formats, and by whom (§16.4).
 
 **§16.4's table, as data, checked in two places.** The route checks before a row is written,
-so a request that can never be rendered is refused with the reason rather than accepted and
-failed a minute later on a worker; the job checks again when it renders, because the
-subject may have been deleted in between. One function answers both, so the two can never
-disagree about what is exportable.
+so a request that can never be rendered is refused with its code (`ExportErrorReason`) rather
+than accepted and failed a minute later on a worker; the job checks again when it renders,
+because the subject may have been deleted in between. One function answers both, so the two
+can never disagree about what is exportable.
 
 Every subject is the requester's own or it does not exist (§21.2): another student's
 document, message or deliberation is refused exactly as an id that names nothing.
@@ -15,6 +15,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,7 +77,38 @@ ceiling (`JOB_TIMEOUT_SECONDS`, 15 minutes) and a margin."""
 
 MAX_ATTEMPTS: Final = 5
 """How many times a worker may begin a render. A render that keeps killing its worker — an
-out-of-memory on a pathological document — is failed with a reason, not redispatched for ever."""
+out-of-memory on a pathological document — is failed with `render_failed`, not redispatched for
+ever."""
+
+
+class ExportErrorReason(StrEnum):
+    """Why an export failed, or was refused: the closed set of stable codes `error_reason` and a
+    `422 invalid_scope`'s `details.reason` carry on the export routes (§16.4, §26.3).
+
+    Codes rather than prose, for `IngestErrorReason`'s reasons: the client words each one in the
+    student's language (§22.1), and the English that explains a particular case — which formats a
+    subject comes in, which cell was given twice — is an operator's, so it is logged and never
+    returned. A failed export of any reason can be asked for again
+    (`POST /v1/exports/{id}/regenerate`); `subject_not_found` answers that with `404`.
+    """
+
+    SUBJECT_NOT_FOUND = "subject_not_found"
+    """The item the export was of was deleted, or stopped being the student's to export, between
+    the request and the render. The same code an account export fails with for the same fact."""
+
+    NOT_EXPORTABLE = "not_exportable"
+    """§16.4 offers no such export (`NotExportableError`): a format the subject does not come in,
+    a chat answer or a message the student sent, a deliberation with no synthesis yet, or a Writer
+    document whose citation could not be verified at render."""
+
+    LAYOUT_INVALID = "layout_invalid"
+    """A spreadsheet that cannot be laid out (`SheetExportError`): a cell address off the grid or
+    given twice, or a tab larger than a CSV export writes."""
+
+    RENDER_FAILED = "render_failed"
+    """Anything else: a renderer, the diagram browser or storage failed, or the render killed its
+    worker `MAX_ATTEMPTS` times and the recovery sweep stopped retrying it. What failed is logged;
+    the student learns only that this export did not work and can be asked for again (§26.3)."""
 
 
 def expiry_of(completed_at: datetime) -> datetime:
@@ -165,11 +197,15 @@ class SubjectNotFoundError(LookupError):
 
 
 class NotExportableError(ValueError):
-    """The subject exists and is the requester's, and §16.4 offers no such export of it."""
+    """The subject exists and is the requester's, and §16.4 offers no such export of it.
 
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-        super().__init__(reason)
+    Answered with `ExportErrorReason.NOT_EXPORTABLE`, whatever the case; `detail` says which case
+    in English, for the log alone.
+    """
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(detail)
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +328,7 @@ __all__ = [
     "PENDING_GRACE",
     "PROCESSING_LEASE",
     "SUBJECT_FORMATS",
+    "ExportErrorReason",
     "NotExportableError",
     "Report",
     "SubjectNotFoundError",

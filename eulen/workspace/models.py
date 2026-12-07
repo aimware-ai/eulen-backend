@@ -884,6 +884,8 @@ class Export(Base, UserScopedMixin):
     )
     storage_key: Mapped[str | None] = mapped_column(default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)
+    """Why a `failed` export failed: an `eulen.workspace.exports.ExportErrorReason` code, never
+    prose (migration 0069 converted the English this column held before)."""
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
     expires_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the rendered object stops being downloadable: set when it is stored, a little before
