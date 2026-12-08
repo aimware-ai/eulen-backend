@@ -36,6 +36,7 @@ from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
     ACTIVATION_KEY_INVALID,
+    ALREADY_MEMBER,
     ALREADY_SUBSCRIBED,
     ALREADY_SUBSCRIBED_REDEEM,
     ANSWER_IN_PROGRESS,
@@ -259,6 +260,15 @@ class ErrorCode(StrEnum):
     STUDY_GROUP_LIMIT = "study_group_limit"
     """§16.5: the account owns as many live groups as one account may and asked to create
     another. Distinct from `not_entitled`: the plan includes groups, the count is the limit."""
+
+    ALREADY_MEMBER = "already_member"
+    """§16.5: an invite redeemed by a student already in its group, carrying `group_id` in
+    `details` — the caller is a member, so the group is theirs to know, and a client takes them
+    to it. Nothing is redeemed: the invite stays open for whoever it was meant for.
+
+    **Distinct from `not_found` by decision.** Every way a token can be *wrong* is still one
+    `not_found` (§21.2); this one is a token that would have worked, held by someone it cannot
+    admit, and telling a member "this invite is not valid" sends them hunting for a new one."""
 
     TURN_ALREADY_STARTED = "turn_already_started"
     """§7.9: an edit or a withdrawal of a queued message that is no longer waiting — it
@@ -839,6 +849,17 @@ def study_group_full() -> ApiError:
 def study_group_limit() -> ApiError:
     """§16.5's cap on the groups one account owns. `409`, for `study_group_full`'s reason."""
     return ApiError(ErrorCode.STUDY_GROUP_LIMIT, status.HTTP_409_CONFLICT, copy=STUDY_GROUP_LIMIT)
+
+
+def already_member(group_id: uuid.UUID) -> ApiError:
+    """§16.5: the student redeeming an invite is already in its group. `409`, for
+    `study_group_full`'s reason, with the group named so a client can take them to it."""
+    return ApiError(
+        ErrorCode.ALREADY_MEMBER,
+        status.HTTP_409_CONFLICT,
+        copy=ALREADY_MEMBER,
+        details={"group_id": str(group_id)},
+    )
 
 
 def turn_already_started() -> ApiError:

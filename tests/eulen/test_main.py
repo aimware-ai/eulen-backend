@@ -110,6 +110,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/study-groups/{group_id}",
         "/v1/study-groups/{group_id}/invites",
         "/v1/study-groups/{group_id}/invites/{invite_id}",
+        # Seeing what an invite is to before joining — the token in the body, never the URL.
+        "/v1/study-groups/invites/preview",
         "/v1/study-groups/join",
         "/v1/study-groups/{group_id}/members",
         "/v1/study-groups/{group_id}/members/{user_id}",

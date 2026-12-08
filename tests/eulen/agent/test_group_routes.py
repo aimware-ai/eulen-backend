@@ -1,6 +1,6 @@
 """Study groups over the wire (§16.5, §32.55).
 
-The founder decisions are the assertions: **Pro creates; Plus and Pro join, by a
+The founder decisions are the assertions: **Max creates; Plus, Pro and Max join, by a
 single-use expiring invite; Idle is excluded**; ownership never transfers; the owner alone
 moderates. An invite is a secret returned once and stored only as its hash, and every way a
 token can be wrong is refused identically so a prober learns nothing (§21.2).
@@ -93,7 +93,7 @@ async def test_a_token_beyond_any_mint_is_refused_at_the_schema(
 # ----------------------------------------------------------------------- creating ---
 
 
-async def test_an_pro_student_creates_a_group_and_owns_it(
+async def test_a_max_student_creates_a_group_and_owns_it(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -118,8 +118,8 @@ async def test_an_pro_student_creates_a_group_and_owns_it(
     ]
 
 
-@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.PLUS])
-async def test_only_pro_creates_a_group(
+@pytest.mark.parametrize("tier", [Tier.IDLE, Tier.PLUS, Tier.PRO])
+async def test_only_max_creates_a_group(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -136,15 +136,15 @@ async def test_only_pro_creates_a_group(
 # ------------------------------------------------------------------------- joining ---
 
 
-@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.MAX])
-async def test_plus_and_pro_join_by_invite(
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO, Tier.MAX])
+async def test_plus_pro_and_max_join_by_invite(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     tier: Tier,
 ) -> None:
-    """The regression for Plus: redemption was gated on the *create* flag, which is Pro
+    """The regression for Plus: redemption was gated on the *create* flag, which is Max
     only, so every Plus student the founder decision admits was refused."""
     await _on(api, identity, subscribe, OWNER, Tier.MAX)
     group_id = await _group(api)
@@ -232,7 +232,130 @@ async def test_an_expired_or_unknown_invite_is_refused_identically(
     assert expired.json() == unknown.json()
 
 
-async def test_a_member_cannot_join_the_same_group_twice(
+async def test_a_member_joining_again_is_taken_to_the_group_and_the_invite_is_left_unused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The regression: a member redeeming a second invite was told the invite was not valid —
+    `not_found`, the answer for a forged token — and had nowhere to go. It is `already_member`
+    now, naming the group, and the invite stays a seat for whoever it was meant for."""
+    await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    group_id = await _group(api)
+    first, second = await _invite(api, group_id), await _invite(api, group_id)
+    await _on(api, identity, subscribe, JOINER, Tier.MAX)
+    await _on(api, identity, subscribe, "group-late", Tier.PLUS)
+
+    assert (await _join(api, first)).status_code == status.HTTP_200_OK
+    again = await _join(api, second)
+
+    assert again.status_code == status.HTTP_409_CONFLICT
+    assert again.json()["error"]["code"] == "already_member"
+    assert again.json()["error"]["details"] == {"group_id": group_id}
+    assert again.json()["error"]["message"]
+    async with agent.database.session() as session:
+        unused = (
+            await session.execute(
+                select(StudyGroupInvite).where(
+                    StudyGroupInvite.token_hash == hashlib.sha256(second.encode()).hexdigest()
+                )
+            )
+        ).scalar_one()
+        assert unused.redeemed_at is None and unused.redeemed_by is None
+        joins = (
+            await session.execute(
+                select(StudyGroupEvent).where(StudyGroupEvent.kind == StudyGroupEventKind.JOINED)
+            )
+        ).all()
+        assert len(joins) == 1
+    assert (await _join(api, second, who="group-late")).status_code == status.HTTP_200_OK
+
+
+async def test_the_invite_a_member_joined_with_takes_them_back_to_the_group(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The token a member most often holds is the one they already used. To anyone else a
+    spent invite is `not_found`; to its member it says where the group is."""
+    await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    group_id = await _group(api)
+    token = await _invite(api, group_id)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
+    await _on(api, identity, subscribe, "group-late", Tier.PLUS)
+    assert (await _join(api, token)).status_code == status.HTTP_200_OK
+
+    again = await _join(api, token)
+    stranger = await _join(api, token, who="group-late")
+
+    assert again.status_code == status.HTTP_409_CONFLICT
+    assert again.json()["error"]["details"] == {"group_id": group_id}
+    assert stranger.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------------------------------------------------ previewing ---
+
+
+async def _preview(api: httpx2.AsyncClient, token: str, who: str = JOINER) -> httpx2.Response:
+    return await api.post(
+        "/v1/study-groups/invites/preview", json={"token": token}, headers=bearer(who)
+    )
+
+
+async def test_an_invite_is_previewed_before_joining_on_any_plan_and_nothing_changes(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§16.5: whoever holds a token sees what it is an invite to — never the group's id — and
+    an Idle holder too, since joining is where they are told it needs a plan. Looking writes
+    nothing: the invite is as it was, no event is recorded, and it still admits them."""
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    group_id = await _group(api)
+    async with agent.database.session() as session:
+        owner = await session.get(User, owner_id)
+        assert owner is not None
+        owner.display_name = "Huda"
+    invite = await api.post(
+        f"/v1/study-groups/{group_id}/invites", json={"role": "reader"}, headers=bearer(OWNER)
+    )
+    token = str(invite.json()["token"])
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.IDLE)
+    async with agent.database.session() as session:
+        events_before = len((await session.execute(select(StudyGroupEvent))).all())
+
+    previewed = await _preview(api, token)
+
+    assert previewed.status_code == status.HTTP_200_OK, previewed.text
+    assert previewed.json() == {
+        "group_name": "Organic chemistry",
+        "owner_display_name": "Huda",
+        "role": GroupRole.READER.value,
+        "expires_at": invite.json()["expires_at"],
+        "member_count": 1,
+        "already_member": False,
+    }
+    assert group_id not in previewed.text
+    async with agent.database.session() as session:
+        stored = (await session.execute(select(StudyGroupInvite))).scalars().one()
+        assert stored.redeemed_at is None and stored.redeemed_by is None
+        assert len((await session.execute(select(StudyGroupEvent))).all()) == events_before
+    refused = await _join(api, token)
+    assert refused.json()["error"]["code"] == "not_entitled"
+
+    await subscribe(joiner_id, Tier.PLUS)
+    assert (await _join(api, token)).status_code == status.HTTP_200_OK
+    seen_by_member = await _preview(api, token)
+    assert seen_by_member.status_code == status.HTTP_200_OK
+    assert seen_by_member.json()["already_member"] is True
+    assert seen_by_member.json()["member_count"] == 2
+    assert seen_by_member.json()["owner_display_name"] == "Huda"
+
+
+async def test_an_owner_who_set_no_name_is_previewed_as_having_none(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -240,11 +363,56 @@ async def test_a_member_cannot_join_the_same_group_twice(
 ) -> None:
     await _on(api, identity, subscribe, OWNER, Tier.MAX)
     group_id = await _group(api)
-    first, second = await _invite(api, group_id), await _invite(api, group_id)
-    await _on(api, identity, subscribe, JOINER, Tier.MAX)
+    token = await _invite(api, group_id)
 
-    assert (await _join(api, first)).status_code == status.HTTP_200_OK
-    assert (await _join(api, second)).status_code == status.HTTP_404_NOT_FOUND
+    own = await _preview(api, token, who=OWNER)
+
+    assert own.status_code == status.HTTP_200_OK
+    assert own.json()["owner_display_name"] is None
+    assert own.json()["already_member"] is True
+    assert own.json()["role"] == GroupRole.CONTRIBUTOR.value
+
+
+async def test_every_wrong_invite_is_previewed_as_joining_refuses_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Unknown, expired, redeemed, revoked, or into a deleted group: one `not_found`, the
+    body joining answers with, so a preview tells a prober no more than a join does (§21.2)."""
+    await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    group_id = await _group(api)
+    expired, redeemed, revoked, orphaned = [await _invite(api, group_id) for _ in range(4)]
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
+    await _on(api, identity, subscribe, "group-first", Tier.PLUS)
+    assert (await _join(api, redeemed, who="group-first")).status_code == status.HTTP_200_OK
+    async with agent.database.session() as session:
+        by_hash = {
+            invite.token_hash: invite
+            for invite in (await session.execute(select(StudyGroupInvite))).scalars().all()
+        }
+        by_hash[hashlib.sha256(expired.encode()).hexdigest()].expires_at = datetime.now(
+            UTC
+        ) - timedelta(seconds=1)
+        revoked_id = by_hash[hashlib.sha256(revoked.encode()).hexdigest()].id
+    withdrawn = await api.delete(
+        f"/v1/study-groups/{group_id}/invites/{revoked_id}", headers=bearer(OWNER)
+    )
+    assert withdrawn.status_code == status.HTTP_204_NO_CONTENT
+    unknown = await _join(api, "not-a-real-invite")
+    answers = [await _preview(api, token) for token in ("not-a-real-invite", expired, redeemed)]
+    answers.append(await _preview(api, revoked))
+    assert (
+        await api.delete(f"/v1/study-groups/{group_id}", headers=bearer(OWNER))
+    ).status_code == status.HTTP_204_NO_CONTENT
+    answers.append(await _preview(api, orphaned))
+    answers.append(await _preview(api, redeemed, who="group-first"))
+
+    assert {answer.status_code for answer in answers} == {status.HTTP_404_NOT_FOUND}
+    assert all(answer.json() == unknown.json() for answer in answers)
+    oversized = await _preview(api, "x" * 129)
+    assert oversized.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 # ------------------------------------------------------------------ administration ---
@@ -634,3 +802,55 @@ async def test_only_the_owner_decides_whether_members_may_steer_each_other(
         headers=bearer(OWNER),
     )
     assert off.json()["members_may_steer_others"] is False
+    assert off.json()["name"] == "Organic chemistry"
+
+
+async def test_only_the_owner_renames_the_group_and_an_edit_names_something_to_change(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A rename is the owner's, under the constraints a name is created with, and leaves the
+    steering setting as it was; an edit naming nothing, or naming it blank, is refused as a
+    malformed request. Who is in the group is all its history records, so a rename writes
+    none."""
+    await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    group_id = await _group(api)
+    await _on(api, identity, subscribe, JOINER, Tier.PLUS)
+    assert (await _join(api, await _invite(api, group_id))).status_code == status.HTTP_200_OK
+    path = f"/v1/study-groups/{group_id}"
+    async with agent.database.session() as session:
+        events_before = len((await session.execute(select(StudyGroupEvent))).all())
+
+    by_member = await api.patch(path, json={"name": "Mine now"}, headers=bearer(JOINER))
+    refused = [
+        await api.patch(path, json=body, headers=bearer(OWNER))
+        for body in (
+            {},
+            {"name": None, "members_may_steer_others": None},
+            {"name": "   "},
+            {"name": "x" * 201},
+        )
+    ]
+    renamed = await api.patch(
+        path, json={"name": "  Organic chemistry II  "}, headers=bearer(OWNER)
+    )
+    both = await api.patch(
+        path,
+        json={"name": "Organic chemistry III", "members_may_steer_others": True},
+        headers=bearer(OWNER),
+    )
+
+    assert by_member.status_code == status.HTTP_403_FORBIDDEN
+    assert by_member.json()["error"]["code"] == "not_group_owner"
+    assert {response.status_code for response in refused} == {status.HTTP_422_UNPROCESSABLE_CONTENT}
+    assert renamed.status_code == status.HTTP_200_OK, renamed.text
+    assert renamed.json()["name"] == "Organic chemistry II"
+    assert renamed.json()["members_may_steer_others"] is False
+    assert both.json()["name"] == "Organic chemistry III"
+    assert both.json()["members_may_steer_others"] is True
+    [seen_by_member] = (await api.get("/v1/study-groups", headers=bearer(JOINER))).json()
+    assert seen_by_member["name"] == "Organic chemistry III"
+    async with agent.database.session() as session:
+        assert len((await session.execute(select(StudyGroupEvent))).all()) == events_before

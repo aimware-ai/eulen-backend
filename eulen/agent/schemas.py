@@ -8,7 +8,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Final
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from eulen.accounts.models import PresenceMode
 from eulen.accounts.schemas import PictureResponse
@@ -297,10 +297,14 @@ someone else reads — a student reporting a message to a group's owner (`Report
 # ---------------------------------------------------------------------- study groups ---
 
 
+GroupName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+"""A study group's name, as its owner gives it at creation and at a rename."""
+
+
 class StudyGroupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    name: GroupName
 
 
 class StudyGroupResponse(BaseModel):
@@ -323,11 +327,23 @@ class StudyGroupResponse(BaseModel):
 
 
 class StudyGroupPatch(BaseModel):
-    """`PATCH /v1/study-groups/{id}` — the owner's settings (§7.9)."""
+    """`PATCH /v1/study-groups/{id}` — the owner's settings: the group's name, and whether
+    participants may stop or steer each other's turns (§7.9). A field left out, or null, is
+    left as it is; at least one is required, because an edit that changes nothing is a request
+    that misunderstood the route."""
 
     model_config = ConfigDict(extra="forbid")
 
-    members_may_steer_others: bool
+    name: GroupName | None = None
+    members_may_steer_others: bool | None = None
+
+    @model_validator(mode="after")
+    def _names_something_to_change(self) -> StudyGroupPatch:
+        if self.name is None and self.members_may_steer_others is None:
+            raise ValueError(
+                "A group edit changes its name, whether members may steer each other, or both."
+            )
+        return self
 
 
 class InviteRequest(BaseModel):
@@ -366,6 +382,35 @@ class RedeemInviteRequest(BaseModel):
     `study_groups.TOKEN_BYTES` is 43 characters at the current 32 bytes. Nothing about
     parsing a token needs the bound; it is here so a redeem cannot hash and look up an
     unbounded string."""
+
+
+class InvitePreviewRequest(RedeemInviteRequest):
+    """`POST /v1/study-groups/invites/preview` — the token in a body, as a redeem carries it,
+    never in a URL, so it stays out of every access log between the client and here."""
+
+
+class InvitePreviewResponse(BaseModel):
+    """What an invite is an invite to, before joining (§16.5). Never the group's id: the
+    holder is not in it yet — and a member who joins with it is told the id by the
+    `already_member` refusal."""
+
+    model_config = ConfigDict(frozen=True)
+
+    group_name: str
+    owner_display_name: str | None
+    """The name the owner chose for themselves, or null where they set none (§5.4)."""
+
+    role: GroupRole
+    """The role the invite admits its holder at."""
+
+    expires_at: datetime
+    member_count: int
+    """How many people are in the group now, the owner included."""
+
+    already_member: bool
+    """Whether the caller is already in the group. A member is shown an invite into it in
+    whatever state the invite is in; joining with it answers `already_member`, naming the
+    group."""
 
 
 class PresenceResponse(BaseModel):
@@ -456,6 +501,17 @@ class ReportResponse(BaseModel):
     reporter_user_id: uuid.UUID
     reported_user_id: uuid.UUID
     note: str | None
+    message_text: str | None
+    """The reported message's words, as the reader of this response can read them now through
+    the thread routes — the owner, or on the reporter's own `POST`, the reporter — or null where
+    they cannot: the message has been hidden (§7.4), its thread is no longer one they may read
+    (unshared, or their plan no longer admits them to a shared thread), or both. The plain text
+    as written, exactly what `MessageResponse.content` carries."""
+
+    thread_title: str | None
+    """The title of the thread the message is in, on the same terms as `message_text`, and null
+    while the thread is untitled."""
+
     resolution: ReportResolution | None
     resolved_at: datetime | None
     created_at: datetime
@@ -469,6 +525,8 @@ __all__ = [
     "CouncilTakeResponse",
     "DeepResearchRequest",
     "DeepResearchResponse",
+    "InvitePreviewRequest",
+    "InvitePreviewResponse",
     "InviteRequest",
     "InviteResponse",
     "MemberResponse",
