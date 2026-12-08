@@ -52,12 +52,25 @@ class ExportResponse(BaseModel):
 
 
 async def _response(request: Request, export: Export) -> ExportResponse:
+    """The export as a client sees it. A `ready` export's `url` downloads the file — saved
+    rather than opened in the tab, under its subject's title as it is now (`exports.title_of`)
+    — because the object itself is named by the row's id."""
     runtime = runtime_of(request)
     url = None
     ready = export.status is ExportStatus.READY and export.storage_key is not None
     if ready and runtime.storage.is_configured():
         assert export.storage_key is not None
-        url = await runtime.storage.presigned_read_url(export.storage_key)
+        async with runtime.database.session() as session:
+            title = await exports.title_of(
+                session,
+                owner_id=export.user_id,
+                subject_kind=export.subject_kind,
+                subject_id=export.subject_id,
+            )
+        url = await runtime.storage.presigned_read_url(
+            export.storage_key,
+            content_disposition=exports.content_disposition(title, export.format),
+        )
     return ExportResponse(
         id=export.id,
         status=export.status,

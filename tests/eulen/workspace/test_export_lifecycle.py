@@ -40,6 +40,7 @@ from eulen.workspace.schedules import EXPORT_SWEEP_INTERVAL, SWEEP_EXPORTS
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
 from tests.eulen.workspace.conftest import ctx, jobs_for
+from tests.eulen.workspace.export.test_pdf import renders
 from tests.eulen.workspace.test_exports import DOC, TOKEN, _document, _export, _render, _row
 
 NOW = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
@@ -478,6 +479,7 @@ async def _ready_export(
     return export_id, document_id
 
 
+@renders
 async def test_a_rendered_export_is_named_for_its_row_and_expires_with_a_margin(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -497,6 +499,7 @@ async def test_a_rendered_export_is_named_for_its_row_and_expires_with_a_margin(
     assert read["status"] == "ready" and read["url"] and read["expires_at"]
 
 
+@renders
 async def test_two_exports_of_the_same_document_do_not_share_a_file(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -520,6 +523,7 @@ async def test_two_exports_of_the_same_document_do_not_share_a_file(
     assert await stored.storage.exists(two.storage_key)
 
 
+@renders
 async def test_an_export_past_its_time_reads_as_expired_and_stays_so(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -540,6 +544,7 @@ async def test_an_export_past_its_time_reads_as_expired_and_stays_so(
     assert (await _row(stored, export_id)).status is ExportStatus.EXPIRED
 
 
+@renders
 async def test_an_export_whose_file_has_gone_reads_as_expired_before_its_time(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -558,6 +563,7 @@ async def test_an_export_whose_file_has_gone_reads_as_expired_before_its_time(
     assert read["status"] == "expired" and read["url"] is None
 
 
+@renders
 async def test_an_expired_export_is_regenerated_under_the_same_id(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -625,6 +631,7 @@ async def test_an_export_still_in_flight_is_not_rendered_twice(
     assert queue.jobs == []
 
 
+@renders
 async def test_a_download_that_is_still_good_is_not_rendered_again(
     api: httpx2.AsyncClient,
     api_app: FastAPI,

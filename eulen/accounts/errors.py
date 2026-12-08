@@ -38,6 +38,7 @@ from eulen.accounts.copy import (
     ACTIVATION_KEY_INVALID,
     ALREADY_SUBSCRIBED,
     ALREADY_SUBSCRIBED_REDEEM,
+    ANSWER_IN_PROGRESS,
     ATTACHMENT_REJECTED,
     ATTACHMENT_TOO_LARGE,
     BILLING_UNAVAILABLE,
@@ -262,6 +263,15 @@ class ErrorCode(StrEnum):
     TURN_ALREADY_STARTED = "turn_already_started"
     """§7.9: an edit or a withdrawal of a queued message that is no longer waiting — it
     has begun, or it was already withdrawn or refused. Named for the common case."""
+
+    ANSWER_IN_PROGRESS = "answer_in_progress"
+    """§7.4: a student's message cannot be deleted while an answer to it is still being written
+    or waits in the queue — deleting it hides its answers with it (founder decision,
+    2026-12-07), and an answer still arriving would land in an exchange already gone.
+
+    Distinct from `turn_already_started`, which is about changing a queued message, and from
+    `not_editable`, which refuses the wrong target: this one clears by itself when the answer
+    ends, or at once when it is stopped. `409`, for `queue_full`'s reason."""
 
     NOT_GROUP_OWNER = "not_group_owner"
     """§16.5's owner-only permissions — inviting, removing another member, deleting the
@@ -837,6 +847,11 @@ def turn_already_started() -> ApiError:
     return ApiError(
         ErrorCode.TURN_ALREADY_STARTED, status.HTTP_409_CONFLICT, copy=TURN_ALREADY_STARTED
     )
+
+
+def answer_in_progress() -> ApiError:
+    """§7.4: an answer to this message is still being written or waiting its turn."""
+    return ApiError(ErrorCode.ANSWER_IN_PROGRESS, status.HTTP_409_CONFLICT, copy=ANSWER_IN_PROGRESS)
 
 
 def invalid_scope(reason: str) -> ApiError:

@@ -18,6 +18,7 @@ where the card is built.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 
 from sqlalchemy import select
@@ -39,6 +40,8 @@ from eulen.agent.models import (
 from eulen.chat.agent_reads import (
     AgentReads,
     CouncilDeliberation,
+    ReportKind,
+    ReportSource,
     TaskDeadline,
     TaskResult,
 )
@@ -207,19 +210,46 @@ class AgentQueries(AgentReads):
         ).scalar_one_or_none()
         return CouncilDeliberation(question=council.question, synthesis=synthesis)
 
-    async def deep_research_question(
-        self, session: AsyncSession, *, origin: uuid.UUID
-    ) -> str | None:
-        """The question a Deep Research run asked, where `origin` names its answer.
+    async def reports(
+        self, session: AsyncSession, *, origins: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, ReportSource]:
+        """Which of `origins` are reports (§16.4): two queries, however many are asked about.
 
-        The run is found by the message the run wrote, not by the message being exported:
-        §7.3's copy of a report must still recognise the report it copies.
+        The run is found by the message it wrote, not by the message being read or exported:
+        §7.3's copy of a report must still recognise the report it copies — which is why the
+        caller asks with `chat.service.origin`. A task's result is named by its run's
+        `result_ref`, which holds the posted message's id as text. A Deep Research report is
+        recognised first, as the export always recognised it. Where two rows name one message —
+        which nothing writes — the oldest decides, so the answer never depends on scan order.
+        `ix_deep_research_runs_message_id` and `ix_task_runs_result_ref` answer both.
         """
-        return (
-            await session.execute(
-                select(DeepResearchRun.query).where(DeepResearchRun.message_id == origin).limit(1)
-            )
-        ).scalar_one_or_none()
+        wanted = set(origins)
+        if not wanted:
+            return {}
+        found: dict[uuid.UUID, ReportSource] = {}
+        research = await session.execute(
+            select(DeepResearchRun.message_id, DeepResearchRun.query)
+            .where(DeepResearchRun.message_id.in_(wanted))
+            .order_by(DeepResearchRun.created_at, DeepResearchRun.id)
+        )
+        for message_id, question in research.all():
+            if message_id is not None:
+                found.setdefault(message_id, ReportSource(ReportKind.DEEP_RESEARCH, question))
+        remaining = {str(origin): origin for origin in wanted - found.keys()}
+        if not remaining:
+            return found
+        tasks = await session.execute(
+            select(TaskRun.result_ref, ScheduledTask.instruction)
+            .join(ScheduledTask, ScheduledTask.id == TaskRun.task_id)
+            .where(TaskRun.result_ref.in_(remaining))
+            .order_by(TaskRun.created_at, TaskRun.id)
+        )
+        for result_ref, instruction in tasks.all():
+            if result_ref is not None:
+                found.setdefault(
+                    remaining[result_ref], ReportSource(ReportKind.TASK_RESULT, instruction)
+                )
+        return found
 
     async def open_research_runs(
         self, session: AsyncSession, *, thread_id: uuid.UUID
@@ -236,16 +266,3 @@ class AgentQueries(AgentReads):
             .order_by(DeepResearchRun.created_at, DeepResearchRun.id)
         )
         return tuple([await describe_run(session, run) for run in rows.scalars().all()])
-
-    async def task_instruction_for_result(
-        self, session: AsyncSession, *, result_ref: str
-    ) -> str | None:
-        """The instruction of the task whose run produced `result_ref`, where one did."""
-        return (
-            await session.execute(
-                select(ScheduledTask.instruction)
-                .join(TaskRun, TaskRun.task_id == ScheduledTask.id)
-                .where(TaskRun.result_ref == result_ref)
-                .limit(1)
-            )
-        ).scalar_one_or_none()
