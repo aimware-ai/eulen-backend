@@ -30,7 +30,7 @@ from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import signed_in
+from tests.eulen.agent.conftest import signed_in_fresh
 from tests.eulen.workspace.export.test_pdf import renders
 from tests.eulen.workspace.test_exports import TOKEN, _document, _export, _render, _row
 
@@ -44,7 +44,7 @@ SLIDES = {"slides": [{"title": "Cell division", "bullets": ["Prophase", "Metapha
 async def plus(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
     return user_id
 
