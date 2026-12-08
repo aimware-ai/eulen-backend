@@ -1404,7 +1404,7 @@ class InferenceClient:
         with neither has no total bound at all. The resolution lives here rather than at
         each call site so that every streamed call is bounded by one rule (§20.5), and so
         that the deadline a call carries is the one its own output cap was sized against
-        (`config.base.inference_stream_deadline_seconds_*`).
+        (`config.base.inference_stream_deadline_seconds_by_level`).
         """
         return self._stream_deadlines.get(request.effort, self._stream_deadline)
 
@@ -1495,7 +1495,7 @@ class InferenceClient:
 
         **The deadline bounds the provider's reads, and nothing else** (`stream_deadline`),
         because the transport timeout is a between-bytes gap and bounds nothing here. The
-        bound is the request's own rung's (`stream_deadline(request)`), so a High turn is
+        bound is the request's own rung's (`stream_deadline(request)`), so a `max` turn is
         allowed the time its 128,000-token cap needs rather than the fallback's; see
         `config.base.inference_stream_deadline_seconds` for the derivation.
 

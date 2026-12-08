@@ -178,6 +178,12 @@ class ProviderAdapter(Protocol):
 
 The effort actually sent is recorded as `effort_served` on every attempt (§13.1).
 
+This table was written against the 2026-08-25 ladder, which mapped Eulen's dial one step above
+its namesakes. Since 2026-11-07 the wire effort is the configured level itself — today `none`,
+`low`, `high` and `max` — and `EULEN_BACKEND_ARCHITECTURE.md` §9.5 rules out sending one level as
+another (§32.103). So the `medium` row is no longer a level Eulen sends, and an adapter that runs a
+level as its neighbour is the aliasing §9.5 forbids; both are open with this proposal.
+
 ### 4.2 Structured output
 
 | `structured_mode` | Path |

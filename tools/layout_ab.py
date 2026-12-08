@@ -354,7 +354,7 @@ async def sweep(
                     await tier1.load_corpus(session, gold)
                 students = await thinking_effort._students(database, scenarios)
 
-                # The wire effort the production default resolves to through `LADDER`,
+                # The production default level (`inference_default_reasoning_level`),
                 # so both arms sit at the setting students actually get (§9.5).
                 production_arm = ArmEffort(thinking_effort.DIAL)
 

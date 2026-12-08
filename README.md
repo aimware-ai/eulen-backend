@@ -77,12 +77,14 @@ wire-correct:
   name the entry point rather than the key, capability checks precede any
   credential or payload work, and accumulated attachment payload degrades
   oldest-first behind an explicit placeholder instead of hard-failing.
-- **Reasoning temperature** (§9.5, §32.34) — Low/Medium/High persisted per user
-  on a four-rung ladder whose fourth rung is internal and never exposed. Each
-  rung maps **one step above the wire state of the same name** — internal→`low`,
-  Low→`medium`, Medium→`high`, High→`max` — so Eulen has no reasoning level at
-  which the model does not think, and the internal rung stays strictly cheaper
-  than anything a student can select. Tier-gated with a server-side refusal, and
+- **Reasoning temperature** (§9.5, §32.103) — a per-user default over exactly
+  the levels the served model offers, configured by `INFERENCE_REASONING_LEVELS`
+  and checked against the provider's catalogue at readiness: today `none`,
+  `low`, `high` and `max`, with `high` the default and `low` the level Eulen's
+  own calls run at. Each level goes on the wire under its own name, with no
+  aliasing; the Low/Medium/High ladder that mapped one step above its namesakes
+  (§32.34) was superseded on 2026-11-07. Tier-gated with a server-side refusal
+  (Idle gets every level but the most intensive), and
   **structurally decoupled from tools**: the tool-selection function cannot
   receive the reasoning parameter, held by a test against the source tree.
 - **Structured output** (§9.6, §32.10) — `instructor` in native `json_schema`

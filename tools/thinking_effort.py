@@ -5,11 +5,12 @@ uv run --env-file .env python -m tools.thinking_effort --split primary
 uv run --env-file .env python -m tools.thinking_effort --split holdout --arm high --arm max
 ```
 
-**The question this answers.** `eulen/inference/reasoning.py`'s `LADDER` maps Eulen's four
-rungs onto the route's wire vocabulary, and `DEFAULT_REASONING_TEMPERATURE` decides which
-rung a student starts on. Nothing in this repository has ever measured what the levels are
-worth. This harness runs the same conversations through the same production turn path at
-every effort the route accepts, and `tools/thinking_judge.py` scores what comes back.
+**The question this answered (2026-09-20).** `eulen/inference/reasoning.py`'s `LADDER` then
+mapped Eulen's four rungs onto the route's wire vocabulary, and `DEFAULT_REASONING_TEMPERATURE`
+decided which rung a student started on; since 2026-11-07 the levels are the served model's own,
+each sent under its own name (§9.5, §32.103). Nothing in this repository had measured what the
+levels were worth. This harness runs the same conversations through the same production turn
+path at every effort the route accepts, and `tools/thinking_judge.py` scores what comes back.
 `eval/thinking/PREREGISTRATION.md` fixed the design before any arm was run.
 
 **It drives the shipping turn path rather than reimplementing it**, exactly as
@@ -143,9 +144,10 @@ DIAL: Final = "high"
 """The dial position every arm's account sits at.
 
 Held constant for the same reason everything else is: the arm pins the wire effort
-directly, so a varying dial would be a second manipulation. Medium is
-`DEFAULT_REASONING_TEMPERATURE`, so the metered action — and therefore the credit weight
-each turn is charged — is the one a new account would actually incur.
+directly, so a varying dial would be a second manipulation. `high` is the default level
+(`inference_default_reasoning_level`; when this ran, the default dial Medium, whose wire effort
+was `high`), so the metered action — and therefore what each turn is charged — is the one a new
+account would actually incur.
 """
 
 LANGUAGES: Final[tuple[str, ...]] = ("en", "ar")

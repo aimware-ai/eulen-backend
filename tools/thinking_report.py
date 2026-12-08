@@ -58,8 +58,9 @@ LADDER_ORDER: Final[tuple[str, ...]] = (
     "max",
 )
 INELIGIBLE: Final[frozenset[str]] = frozenset({"none"})
-"""Excluded from selection by founder decision (§9.5): Eulen never sends `none`. Measured
-and reported; never selected. Reopening it is a founder decision, not this module's."""
+"""Excluded from selection by the founder decision then in force (§32.34, 2026-08-25) that
+Eulen never sends `none`, since superseded: `none` is a level a student can pick (§9.5,
+§32.103). Measured and reported; never selected, so the preregistered analysis stays as run."""
 
 DECIDING_JUDGES: Final[tuple[str, ...]] = ("A", "B")
 """The two judges that scored **every** item, and therefore the ones the composite uses.
@@ -76,8 +77,9 @@ had no part in making it. Both are reported; neither is folded in.
 THIRD_JUDGE: Final = "C"
 
 INCUMBENT: Final = "high"
-"""What `DEFAULT_REASONING_TEMPERATURE = MEDIUM` resolves to through `LADDER` today. Every
-arm is tested against it, which is half the preregistered multiplicity family."""
+"""The default's wire effort: `DEFAULT_REASONING_TEMPERATURE = MEDIUM` through `LADDER` when
+this ran, and the default level itself since 2026-11-07 (§9.5). Every arm is tested against it,
+which is half the preregistered multiplicity family."""
 
 DELTA_MATERIAL: Final = 0.15
 """The materiality threshold on the 0-4 composite scale (§10). 3.75% of the range."""

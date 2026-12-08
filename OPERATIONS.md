@@ -1845,7 +1845,7 @@ with its evidence, cannot be the whole gate:
   `calibration.env` and its `modules` against the current tree, and fails naming the record to
   re-measure. **This is the gate that fires on an ordinary pull request**: change a model-visible
   module, the registry (`[tool.eulen.model_experience]`), the context budget, an output cap, the
-  reasoning ladder or a retrieval model, and re-measure or the suite stays red — unless a declared
+  reasoning levels or a retrieval model, and re-measure or the suite stays red — unless a declared
   deferral covers exactly this staleness, below.
 - The startup comparison above covers a *deployment* that differs from the record, which no test can
   reach.

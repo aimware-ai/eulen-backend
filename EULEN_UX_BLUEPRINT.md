@@ -62,7 +62,7 @@ what class you're in.
 |---|---|---|
 | Who it's built for | Researchers, with students as a secondary/awkward-fit audience | Students, specifically — university coursework is the primary case, not an edge case |
 | Trust mechanism | Citation grounding as a bolted-on feature | Citation grounding as a personality trait — Eulen *shows its work* because that's who it is, not because a feature checklist required it |
-| Reasoning control | None found anywhere in the category (`EULEN_COMPETITIVE_LANDSCAPE.md` §"What the whole category has already converged on," point 3) | A real, user-facing Low/Medium/High dial, decoupled from every other capability |
+| Reasoning control | None found anywhere in the category (`EULEN_COMPETITIVE_LANDSCAPE.md` §"What the whole category has already converged on," point 3) | A real, user-facing reasoning dial over the levels the served model offers, decoupled from every other capability |
 | Language | Output translation layered on an English-first UI (every competitor researched) | Bilingual by design, full RTL at MVP, dialect-mirroring in Arabic — not a translation pass |
 | Relationship | A tool you open for a task and close | A character with memory, a visible sense of your history, and a streak that reflects real use |
 | Pricing shape | Credit systems with undisclosed cliffs (SciSpace's "Coffee Break") or audience-incoherent tiers (Paperguide) | Three flat, disclosed tiers; limits shown before they're hit; hard-block is honest, never a surprise |
@@ -305,7 +305,7 @@ at all.
 ### 4.7 Council
 
 **Per the founder's decision: an independent, top-level surface, not a mode inside
-Chat or a behavior folded into High reasoning.** Max-exclusive. Where Chat is
+Chat or a behavior folded into the highest reasoning level.** Max-exclusive. Where Chat is
 Eulen answering directly, Council is Eulen answering by first deliberating with
 itself — inspired by the mechanism in `karpathy/llm-council` (independent parallel
 takes → cross-review → a synthesized final answer), rebuilt around Eulen-native
@@ -569,11 +569,13 @@ composer, not discovered on rejection.
 
 ### 6.5 Reasoning temperature
 
-A visible Low/Medium/High control, persisted as a per-user default
-(`AIMWARE_CONCEPT.md` §4.2.4), placed near the composer rather than buried in
-settings-only — it's a per-conversation-relevant choice, not a rare account
+A visible reasoning control, persisted as a per-user default
+(`AIMWARE_CONCEPT.md` §4.2.4, which named it Low/Medium/High). Its options are exactly the
+levels the served model offers, each sent under its own name (architecture §9.5; today
+`none`, `low`, `high` and `max`, starting at `high`). It is placed near the composer rather
+than buried in settings-only — it's a per-conversation-relevant choice, not a rare account
 preference. Copy is strictly experience-only (`EULEN_VOICE.md` §2.7): something
-like "How much should I think about this?" with Low/Medium/High as the options,
+like "How much should I think about this?" with one option per level the backend reports,
 never implying the setting touches tool availability. Range is tier-gated
 (`AIMWARE_CONCEPT.md` §4.9.2; architecture §9.5: Idle gets every level the served model
 offers except the most intensive, and Plus, Pro and Max get them all) — on Idle, the most
@@ -718,7 +720,7 @@ details and never weakens the checkable-citation guarantee (§6.2).
 
 **Per the founder's decision: an independent feature with its own interface (§4.7),
 Max-exclusive, and its own reasoning-temperature control, separate from the
-main Low/Medium/High dial used everywhere else (§6.5).** Concept and base mechanism
+main reasoning dial used everywhere else (§6.5).** Concept and base mechanism
 are drawn from `karpathy/llm-council` — independent parallel takes on the same
 question, cross-reviewed, then synthesized into one final answer — rebuilt around
 Eulen-native **agents** in place of swapping in different third-party models, and
@@ -746,11 +748,11 @@ explained — no model identity, no architecture — only the outcome (multiple 
 reviewed, then combined) is visible, the same boundary the citation-grounding UX
 already draws for sources (§6.2).
 
-**Reasoning temperature:** Council's own Low/Medium/High dial governs how much each
-participating pass reasons before cross-review — independent from, and settable
-differently than, the dial governing ordinary Chat turns. A student might run
-everyday Chat at Medium but push Council to High for a question that specifically
-warrants it.
+**Reasoning temperature:** Council's own reasoning dial, over the same levels as the
+main one (§6.5), governs how much each participating pass reasons before cross-review —
+independent from, and settable differently than, the dial governing ordinary Chat turns.
+A student might run everyday Chat at `high` but push Council to `max` for a question that
+specifically warrants it.
 
 **Tier gate and quota:** Max-exclusive (§7.3, §10.2). Council draws against the
 **same general usage pool** as everything else, not a separate dedicated
