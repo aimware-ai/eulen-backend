@@ -40,7 +40,7 @@ Phase 4 added what a student may do, what it costs, and who pays — the layer
 that had to exist before anything called a model (§0.3):
 
 - **Subscriptions and billing** (§19) — Stripe as sole processor, Idle/Plus/
-  Pro, annual and monthly with annual defaulted, prices read from Stripe
+  Pro/Max, annual and monthly with annual defaulted, prices read from Stripe
   rather than configured, and a webhook receiver that verifies, persists the
   raw envelope, answers 200 and only then dispatches.
 - **Two credit pools over four token buckets** (§18.2, §18.4) — the general
@@ -342,7 +342,7 @@ opposite latency, quality and cost profiles:
   with an empty corpus**: a run against no manifest ingests nothing and exits
   zero, which is §10.1.1 making the scanning operation genuinely non-blocking.
 
-Phase 10 added the Pro-tier agentic layer — Deep Research with its
+Phase 10 added the Max-tier agentic layer — Deep Research with its
 statistical stop condition, Council with panelists that differ by a trailing
 role message rather than by a system prompt (§32.32), agent tasks over §14.2's
 five scheduling semantics, skills with structurally capped privilege (§32.50),

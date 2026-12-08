@@ -733,7 +733,7 @@ async def test_a_valid_key_becomes_a_full_subscription(
     student: uuid.UUID,
     keys: tuple[uuid.UUID, tuple[str, ...]],
 ) -> None:
-    """§19.6: the seat is "a full annual Plus or Pro subscription", with exactly the
+    """§19.6: the seat is "a full annual Plus, Pro or Max subscription", with exactly the
     entitlements any other student on that tier has — and the status records who is
     paying without changing what the student may do."""
     _, minted = keys

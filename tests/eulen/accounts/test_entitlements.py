@@ -170,7 +170,7 @@ def test_past_due_is_still_entitled() -> None:
 
 
 def test_an_institutional_seat_is_entitled_exactly_like_any_other_student() -> None:
-    """§19.6: a seat *is* a full Plus or Pro subscription, and every entitlement in
+    """§19.6: a seat *is* a full Plus, Pro or Max subscription, and every entitlement in
     §18 applies to an institutional student exactly as it does to anyone else on that
     tier. There is no institutional row in the matrix, and that absence is the rule."""
     seat = subscription(Tier.MAX, SubscriptionStatus.INSTITUTIONAL)

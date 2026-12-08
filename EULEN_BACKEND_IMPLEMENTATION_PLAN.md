@@ -22,7 +22,7 @@
 
 ### 0.2 Launch scope
 
-**Everything in the tier matrix ships before launch.** **[DECIDED — founder, 2026-08-21]** There is no staged feature rollout, no Idle-and-Plus-first release, and no closed beta phase in this plan. Every capability in `AIMWARE_CONCEPT.md` §4.9.2 and `EULEN_UX_BLUEPRINT.md` §10.2 — including the Max-tier agentic layer, Council, study groups and user-created skills — is in scope for the first shippable release.
+**Everything in the tier matrix ships before launch.** **[DECIDED — founder, 2026-08-21]** There is no staged feature rollout, no Idle-and-Plus-first release, and no closed beta phase in this plan. Every capability in `AIMWARE_CONCEPT.md` §4.9.2 and `EULEN_UX_BLUEPRINT.md` §10.2 — including the Max-tier agentic layer, Council, study groups and Eulen's own skill library (§32.112: Eulen writes every skill, every plan has them all, and no student creates one) — is in scope for the first shippable release.
 
 The direct consequence, stated once: **Phases 10 and 11 are not deferrable.** Under a core-first launch they would be, which is why the scope decision is recorded here rather than assumed.
 
