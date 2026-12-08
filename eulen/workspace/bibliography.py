@@ -138,7 +138,7 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
     degrades to a title-only citation, honestly rather than by inventing an author.
     """
     if record is not None:
-        authors = tuple(_author_name(author) for author in record.authors)
+        authors = tuple(author_name(author) for author in record.authors)
         item_type = canonical_type(record.item_type)
         degree, level = _thesis_degree(record) if item_type is ItemType.THESIS else (None, None)
         return Citable(
@@ -190,7 +190,9 @@ def _thesis_degree(record: ReferenceImportRecord) -> tuple[str | None, str | Non
     return degree, None
 
 
-def _author_name(author: dict[str, object]) -> str:
+def author_name(author: dict[str, object]) -> str:
+    """One stored author as the name a reader sees: the literal form where the source gave one,
+    else given and family names together."""
     literal = author.get("literal")
     if literal:
         return str(literal).strip()
@@ -282,6 +284,7 @@ def bibliography_ris(citables: tuple[Citable, ...]) -> str:
 
 __all__ = [
     "Citable",
+    "author_name",
     "bibliography_bibtex",
     "bibliography_ris",
     "citable_from",

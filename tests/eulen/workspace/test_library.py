@@ -109,9 +109,11 @@ async def test_bookmarking_an_unowned_document_points_at_it_without_copying(
     user = await _user(session)
     chunk = await _book_document_with_chunk(session)
 
-    item = await library.create_bookmark(
-        session, user.id, document_id=chunk.document_id, tags=("algorithms",)
-    )
+    item = (
+        await library.create_bookmark(
+            session, user.id, document_id=chunk.document_id, tags=("algorithms",)
+        )
+    ).item
 
     assert item.kind is LibraryItemKind.BOOKMARK
     assert item.bookmarked_document_id == chunk.document_id
@@ -157,13 +159,15 @@ async def test_pinning_a_passage_creates_a_new_personal_document(session: AsyncS
     chunk = await _book_document_with_chunk(session)
     citation = await _thread_message_and_citation(session, user.id, chunk)
 
-    item = await library.pin_passage(
-        session,
-        user.id,
-        message_citation_id=citation.id,
-        english_configuration="english",
-        arabic_configuration="arabic",
-    )
+    item = (
+        await library.pin_passage(
+            session,
+            user.id,
+            message_citation_id=citation.id,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+    ).item
 
     assert item.kind is LibraryItemKind.PINNED_PASSAGE
     assert item.source_chunk_id == chunk.id
@@ -215,7 +219,7 @@ async def test_removing_a_bookmark_leaves_the_shared_document_untouched(
     (§16.1)."""
     user = await _user(session)
     chunk = await _book_document_with_chunk(session)
-    item = await library.create_bookmark(session, user.id, document_id=chunk.document_id)
+    item = (await library.create_bookmark(session, user.id, document_id=chunk.document_id)).item
 
     await library.remove_item(session, user.id, item.id)
 
@@ -382,13 +386,15 @@ async def test_a_member_pins_a_source_cited_in_a_thread_shared_with_them(
     citation = await _thread_message_and_citation(session, owner.id, chunk)
     await _share(session, citation, group_id)
 
-    item = await library.pin_passage(
-        session,
-        member.id,
-        message_citation_id=citation.id,
-        english_configuration="english",
-        arabic_configuration="arabic",
-    )
+    item = (
+        await library.pin_passage(
+            session,
+            member.id,
+            message_citation_id=citation.id,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+    ).item
 
     assert item.user_id == member.id
 
@@ -428,11 +434,13 @@ async def test_a_member_cannot_pin_a_passage_from_another_students_own_upload(
             english_configuration="english",
             arabic_configuration="arabic",
         )
-    pinned_by_owner = await library.pin_passage(
-        session,
-        owner.id,
-        message_citation_id=citation.id,
-        english_configuration="english",
-        arabic_configuration="arabic",
-    )
+    pinned_by_owner = (
+        await library.pin_passage(
+            session,
+            owner.id,
+            message_citation_id=citation.id,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+    ).item
     assert pinned_by_owner.user_id == owner.id

@@ -310,6 +310,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "presence_mode",
         "picture_source",
         "picture_moderation_action",
+        # 0072 — §16.1: where one EndNote file import stands.
+        "reference_file_import_status",
     }
     assert after_types == set()
 
@@ -464,6 +466,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # operators did to them.
         "profile_pictures",
         "picture_moderations",
+        # 0072 — §16.1: each EndNote file import, and how it ended.
+        "reference_file_imports",
     }
 
 
@@ -1129,15 +1133,19 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                         bookmarked_document_id=duplicate_id,
                         created_at=newer,
                     ),
-                    Export(
-                        id=export_id,
-                        user_id=user_id,
-                        subject_kind=ExportSubjectKind.LIBRARY_ITEM,
-                        subject_id=duplicate_id,
-                        format=ExportFormat.BIBTEX,
-                        status=ExportStatus.READY,
-                    ),
                 ]
+            )
+            # Core, naming only these columns: `Export` describes head's, and `subject_ids` does
+            # not exist at this revision.
+            await session.execute(
+                insert(cast("Table", Export.__table__)).values(
+                    id=export_id,
+                    user_id=user_id,
+                    subject_kind=ExportSubjectKind.LIBRARY_ITEM,
+                    subject_id=duplicate_id,
+                    format=ExportFormat.BIBTEX,
+                    status=ExportStatus.READY,
+                )
             )
             # One document per upload row, at both doors: an upload's document id *is* its row's id
             # (`library_items.id`, `attachments.id`), which is what makes the hidden-document half
@@ -1983,5 +1991,76 @@ async def test_the_export_reason_migration_turns_every_english_reason_into_its_c
             await connection.run_sync(_run, "0070", downgrade=True)
             after = await connection.execute(text("SELECT id, error_reason FROM exports"))
             assert {row.id: row.error_reason for row in after} == found
+    finally:
+        await engine.dispose()
+
+
+async def test_the_library_contract_migration_keeps_every_export_and_rolls_back(
+    unmigrated_url: str,
+) -> None:
+    """0072: an export written before it still names its one subject and passes the new check;
+    a row naming both or neither is refused; and the rollback removes only the multi-item exports
+    the previous release cannot read, with the file-import table and its type."""
+    engine = create_async_engine(unmigrated_url)
+    before, after = "0071", "0072"
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, before)
+            user = await connection.run_sync(_old_schema_user)
+            kept = uuid.uuid4()
+            await connection.execute(
+                text(
+                    "INSERT INTO exports (id, user_id, subject_kind, subject_id, format, status) "
+                    "VALUES (:id, :user, 'library_item', :subject, 'ris', 'ready')"
+                ),
+                {"id": kept, "user": user.id, "subject": uuid.uuid4()},
+            )
+            await connection.run_sync(_run, after)
+            assert "reference_file_imports" in await connection.run_sync(_tables)
+            assert "reference_file_import_status" in await connection.run_sync(_types)
+
+        # A separate transaction: Postgres refuses an enum value in the one that added it.
+        async with engine.begin() as connection:
+            several = uuid.uuid4()
+            await connection.execute(
+                text(
+                    "INSERT INTO exports (id, user_id, subject_kind, subject_ids, format, status) "
+                    "VALUES (:id, :user, 'library_items', :subjects, 'bibtex', 'pending')"
+                ),
+                {"id": several, "user": user.id, "subjects": [uuid.uuid4(), uuid.uuid4()]},
+            )
+            for subject_id, subject_ids in ((uuid.uuid4(), [uuid.uuid4()]), (None, None)):
+                refused = await connection.begin_nested()
+                with pytest.raises(Exception, match="ck_exports_one_subject_reference"):
+                    await connection.execute(
+                        text(
+                            "INSERT INTO exports "
+                            "(id, user_id, subject_kind, subject_id, subject_ids, format, status) "
+                            "VALUES (:id, :user, 'library_items', :subject, :subjects, 'ris', "
+                            "'pending')"
+                        ),
+                        {
+                            "id": uuid.uuid4(),
+                            "user": user.id,
+                            "subject": subject_id,
+                            "subjects": subject_ids,
+                        },
+                    )
+                await refused.rollback()
+
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, before, downgrade=True)
+            remaining = await connection.execute(text("SELECT id FROM exports"))
+            assert [row.id for row in remaining] == [kept]
+            assert "reference_file_imports" not in await connection.run_sync(_tables)
+            assert "reference_file_import_status" not in await connection.run_sync(_types)
+            nullable = await connection.execute(
+                text(
+                    "SELECT is_nullable FROM information_schema.columns "
+                    "WHERE table_name = 'exports' AND column_name = 'subject_id'"
+                )
+            )
+            assert nullable.scalar_one() == "NO"
+            await connection.run_sync(_run, after)
     finally:
         await engine.dispose()

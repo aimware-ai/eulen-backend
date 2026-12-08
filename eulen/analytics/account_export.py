@@ -562,6 +562,7 @@ def extracts(
         ),
         contributed.take("reference_import_records"),
         contributed.take("reference_manager_connections"),
+        contributed.take("reference_file_imports"),
         contributed.take("documents"),
         contributed.take("document_revisions"),
         contributed.take("document_citations"),

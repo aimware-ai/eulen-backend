@@ -38,11 +38,15 @@ from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.jobs import WorkspaceJobs
 from eulen.workspace.models import (
+    ReferenceFileImport,
+    ReferenceFileImportReason,
+    ReferenceFileImportStatus,
     ReferenceImportRecord,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
 )
 from eulen.workspace.reference_manager import connections, zotero
+from eulen.workspace.reference_manager.entries import ImportedEntry
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.eulen.workspace.conftest import RecordingArq, ctx, jobs_for
 from tests.eulen.workspace.reference_manager.test_file_import import RIS_SAMPLE
@@ -632,7 +636,17 @@ class TestAFileBeyondOneRun:
         assert result == "imported=2 skipped=0 continues_at=2"
         assert await stored.storage.exists(key)
         [(args, kwargs)] = _queued(first)
-        assert args == ("import_reference_file", str(owner), "library.ris", key, digest, 2, 2, 0)
+        assert args == (
+            "import_reference_file",
+            str(owner),
+            "library.ris",
+            key,
+            digest,
+            2,
+            2,
+            0,
+            None,
+        )
         assert kwargs["_queue_name"] == jobs.queue_name
         assert kwargs["_job_id"] == f"import_reference_file:{key}:2"
 
@@ -640,6 +654,162 @@ class TestAFileBeyondOneRun:
 
         assert last == "imported=3 skipped=0"
         assert not await stored.storage.exists(key)
+
+
+async def _opened(runtime: WorkspaceRuntime, owner: uuid.UUID) -> str:
+    """A file import's record as the route writes it, before its job has run."""
+    async with runtime.database.session() as session:
+        row = ReferenceFileImport(
+            user_id=owner, filename="library.ris", status=ReferenceFileImportStatus.PENDING
+        )
+        session.add(row)
+        await session.flush()
+        return str(row.id)
+
+
+async def _record(runtime: WorkspaceRuntime, import_id: str) -> ReferenceFileImport:
+    async with runtime.database.session() as session:
+        row = await session.get(ReferenceFileImport, uuid.UUID(import_id))
+        assert row is not None
+        session.expunge(row)
+        return row
+
+
+class TestAFileImportsRecord:
+    """§16.1: how a file import ended is written where the client can read it, from each of the
+    job's terminal paths and from none of the others."""
+
+    async def test_an_import_across_runs_is_recorded_once_with_its_totals(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        data = "".join(
+            f"TY  - JOUR\nTI  - Entry {index} {uuid.uuid4()}\nER  - \n" for index in range(3)
+        ).encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+        jobs = replace(jobs_for(api_app, stored), reference_manager_import_max_entries=2)
+        import_id = await _opened(stored, owner)
+        first = ctx(jobs)
+
+        await workspace_jobs.import_reference_file(
+            first, str(owner), "library.ris", key, sha256_digest(data), 0, 0, 0, import_id
+        )
+        assert (await _record(stored, import_id)).status is ReferenceFileImportStatus.PENDING
+        [(args, _)] = _queued(first)
+        assert args[-1] == import_id
+        await workspace_jobs.import_reference_file(ctx(jobs), *cast("tuple[Any, ...]", args[1:]))
+
+        row = await _record(stored, import_id)
+        assert (row.status, row.reason, row.imported, row.skipped) == (
+            ReferenceFileImportStatus.IMPORTED,
+            None,
+            3,
+            0,
+        )
+        assert row.finished_at is not None
+
+    @pytest.mark.parametrize(
+        ("filename", "declared", "reason"),
+        [
+            ("library.doc", None, ReferenceFileImportReason.UNRECOGNISED_FILE),
+            (
+                "library.ris",
+                sha256_digest(b"another file"),
+                ReferenceFileImportReason.DIGEST_MISMATCH,
+            ),
+        ],
+    )
+    async def test_a_file_that_cannot_be_imported_is_recorded_with_its_reason(
+        self,
+        api_app: FastAPI,
+        stored: WorkspaceRuntime,
+        owner: uuid.UUID,
+        filename: str,
+        declared: str | None,
+        reason: ReferenceFileImportReason,
+    ) -> None:
+        data = f"not a bibliography {uuid.uuid4()}".encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+        import_id = await _opened(stored, owner)
+
+        result = await workspace_jobs.import_reference_file(
+            ctx(jobs_for(api_app, stored)), str(owner), filename, key, declared, 0, 0, 0, import_id
+        )
+
+        assert result == reason.value
+        row = await _record(stored, import_id)
+        assert (row.status, row.reason) == (ReferenceFileImportStatus.FAILED, reason.value)
+
+    async def test_an_upload_that_never_arrives_is_recorded_on_the_last_attempt_only(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        key = content_addressed_key(StoragePrefix.TEMPORARY, sha256_digest(uuid.uuid4().bytes))
+        jobs = jobs_for(api_app, stored)
+        import_id = await _opened(stored, owner)
+        arguments = (str(owner), "l.ris", key, None, 0, 0, 0, import_id)
+
+        with pytest.raises(workspace_jobs.ReferenceFileNotUploadedError):
+            await workspace_jobs.import_reference_file(ctx(jobs), *arguments)
+        assert (await _record(stored, import_id)).status is ReferenceFileImportStatus.PENDING
+        await workspace_jobs.import_reference_file(ctx(jobs, attempt=jobs.max_tries), *arguments)
+
+        row = await _record(stored, import_id)
+        assert (row.status, row.reason) == (
+            ReferenceFileImportStatus.FAILED,
+            ReferenceFileImportReason.UPLOAD_NOT_RECEIVED.value,
+        )
+
+    async def test_an_unforeseen_failure_is_recorded_once_no_attempt_is_left(
+        self,
+        api_app: FastAPI,
+        stored: WorkspaceRuntime,
+        owner: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+        jobs = jobs_for(api_app, stored)
+        import_id = await _opened(stored, owner)
+
+        def broken(filename: str, data: bytes) -> tuple[ImportedEntry, ...]:
+            raise RuntimeError("a parser defect")
+
+        monkeypatch.setattr("eulen.workspace.reference_manager.file_import.parse", broken)
+        arguments = (str(owner), "library.ris", key, None, 0, 0, 0, import_id)
+        with pytest.raises(RuntimeError):
+            await workspace_jobs.import_reference_file(ctx(jobs), *arguments)
+        assert (await _record(stored, import_id)).status is ReferenceFileImportStatus.PENDING
+        with pytest.raises(RuntimeError):
+            await workspace_jobs.import_reference_file(
+                ctx(jobs, attempt=jobs.max_tries), *arguments
+            )
+
+        row = await _record(stored, import_id)
+        assert (row.status, row.reason) == (
+            ReferenceFileImportStatus.FAILED,
+            ReferenceFileImportReason.IMPORT_FAILED.value,
+        )
+
+    async def test_a_finished_import_is_not_rewritten_by_a_late_run(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        data = f"not a bibliography {uuid.uuid4()}".encode()
+        import_id = await _opened(stored, owner)
+        for name in ("library.doc", "library.ris"):
+            key = await stored.storage.put_named(
+                StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+            )
+            await workspace_jobs.import_reference_file(
+                ctx(jobs_for(api_app, stored)), str(owner), name, key, None, 0, 0, 0, import_id
+            )
+
+        row = await _record(stored, import_id)
+        assert row.reason == ReferenceFileImportReason.UNRECOGNISED_FILE.value
 
 
 class TestAnUploadThatIsNotWhatWasDeclared:

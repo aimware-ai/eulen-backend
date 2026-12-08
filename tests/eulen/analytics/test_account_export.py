@@ -114,6 +114,7 @@ EXPECTED_TABLES = {
     "corpus_document_references",
     "reference_import_records",
     "reference_manager_connections",
+    "reference_file_imports",
     # What it wrote.
     "documents",
     "document_revisions",

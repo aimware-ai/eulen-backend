@@ -27,6 +27,7 @@ from fastapi import FastAPI, status
 
 from eulen.chat.models import MessageCitation
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
 from eulen.knowledge import corpus
 from eulen.knowledge.models import CorpusChunk, DocumentKind, RetrievalEvent
 from eulen.knowledge.routing import RoutingDecision
@@ -1120,6 +1121,32 @@ async def test_a_scope_with_no_ids_is_refused(
     )
 
     assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_scope_naming_more_objects_than_the_bound_is_refused(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """`ScopeRequest.ids` is bounded: an unbounded list was a request-sized query nothing
+    judged. The bound itself is accepted; one past it is a validation error."""
+    install(
+        api_app,
+        responding(routing=RoutingDecision(needs_retrieval=False), answers=["Fine."]),
+    )
+    identity.issue("scoped-many", email="scoped-many@example.edu.jo")
+    thread = await _thread(api, "scoped-many")
+    too_many = [str(uuid.uuid4()) for _ in range(MAX_SCOPE_IDS + 1)]
+
+    refused = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("scoped-many"),
+        json={"content": "anything", "scope": {"kind": "library_item", "ids": too_many}},
+    )
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    at_the_bound = ScopeRequest.model_validate(
+        {"kind": "library_item", "ids": too_many[:MAX_SCOPE_IDS]}
+    )
+    assert len(at_the_bound.ids) == MAX_SCOPE_IDS
 
 
 async def test_course_context_scope_is_accepted(

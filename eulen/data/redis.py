@@ -255,6 +255,16 @@ class Cache:
             raise MissingTtlError(key)
         await self._connection.client.set(key, value, ex=ttl)
 
+    async def take(self, *parts: str) -> str | None:
+        """Read a cached value and drop it in one step, or `None` if it is absent or expired.
+
+        `GETDEL`, so two callers racing for one value cannot both have it: what a one-time value
+        (an OAuth `state`, a completion handle) needs, and what a `get` then `delete` cannot give.
+        """
+        key = namespaced_key(KeyRole.CACHE, *parts)
+        value = await self._connection.client.getdel(key)
+        return None if value is None else str(value)
+
     async def delete(self, *parts: str) -> None:
         """Drop a cached value ahead of its expiry."""
         key = namespaced_key(KeyRole.CACHE, *parts)
