@@ -99,8 +99,9 @@ def test_what_was_measured_is_predicted_far_below_its_cap(purpose: str, level: s
 
 
 def test_a_whole_measured_session_is_predicted_at_its_own_percentile() -> None:
-    """Six Council sessions were measured, so the 95th percentile is the costliest of them, and
-    it is well below what adding each call's own 95th percentile comes to."""
+    """24 Council sessions were measured at `high`, fewer than the 66 at which the held quantile
+    stops being the costliest, so the hold is the costliest of them, and it is well below what
+    adding each call's own held quantile comes to."""
     session = policy().predicted_session(price(), "council:4", "high")
 
     assert session is not None

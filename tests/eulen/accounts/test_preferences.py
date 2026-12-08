@@ -190,7 +190,7 @@ async def test_a_new_account_starts_councils_dial_at_the_decided_default(
 async def test_a_council_plan_sets_councils_dial_apart_from_the_chat_dial(
     api: httpx2.AsyncClient, student: uuid.UUID, subscribe: Subscribe
 ) -> None:
-    """§13.4: "a student might run everyday Chat at Medium and push Council to High" — two
+    """§13.4: "a student might run everyday Chat at `high` and push Council to `max`" — two
     settings that vary independently, each stored and returned as itself."""
     await subscribe(student, Tier.MAX)
 

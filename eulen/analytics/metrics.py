@@ -84,8 +84,9 @@ like a prompt or retrieval regression.
 OVERRUN_CEILING: Final = 0.10
 """The share of settled actions charged beyond their hold above which it alerts (§18.5).
 
-Holds are the 95th percentile of measured cost (`eulen.accounts.pricing.holds`), so about one action
-in twenty overrunning is the design, not a fault. Twice that means the measured distribution
+Holds are drawn at the 97th percentile of measured cost (`eulen.accounts.pricing.holds`), sized so
+that no more than one action in twenty overruns (§32.109): that is the design, not a fault. Twice
+that means the measured distribution
 no longer describes the traffic — a model whose answers grew, a calibration gone stale — and
 holds should be re-derived (`tools.economics_calibration derive`).
 """

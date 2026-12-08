@@ -1,8 +1,8 @@
 """§29.2's reasoning/tool decoupling test, which is not optional (§9.5, §32.33).
 
-**The rule:** the set of tools offered for a turn is identical across Low, Medium and
-High, holding every other input fixed. §4.2.4 states it as a hard architectural
-requirement precisely so that a future engineer cannot couple "High reasoning" to "web
+**The rule:** the set of tools offered for a turn is identical across every reasoning
+level the served model offers, holding every other input fixed. §4.2.4 states it as a hard
+architectural requirement precisely so that a future engineer cannot couple "High reasoning" to "web
 search enabled", and §32.33 records why the enforcement is a *signature* rather than a
 convention — a convention would not survive that change.
 

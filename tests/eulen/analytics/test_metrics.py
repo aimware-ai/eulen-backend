@@ -264,8 +264,8 @@ async def test_a_citation_with_no_question_behind_it_counts_overall_only(
 async def test_the_overrun_rate_counts_actions_charged_beyond_their_hold(
     session: AsyncSession,
 ) -> None:
-    """§18.5: holds are the 95th percentile, so one action in twenty overrunning is the
-    design. Two in ten means the calibration no longer describes the traffic."""
+    """§18.5: holds are drawn so that no more than one action in twenty overruns, which is
+    the design. Two in ten means the calibration no longer describes the traffic."""
     user = await account(session)
     for charged in (Decimal("2"), Decimal("5"), Decimal("2.5"), Decimal("1")):
         session.add(settled_row(user, Action.REASONING_MESSAGE, Decimal(3), charged))

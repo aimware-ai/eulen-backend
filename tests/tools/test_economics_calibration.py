@@ -127,7 +127,7 @@ def test_the_report_states_every_measured_levels_hold_at_todays_prices() -> None
     for figures in report["dials"].values():
         hold = float(figures["hold_credits"])
         assert hold == int(hold) > 0
-        # A hold covers the 95th percentile, not the costliest turn: the few above it are
+        # A hold covers the 97th percentile, not the costliest turn: the few above it are
         # charged the difference at settlement (§18.6), and the report counts them.
         assert float(figures["typical_credits"]) <= hold <= float(figures["max_credits"]) + 1
         assert figures["turns_over_hold"] <= 0.05 * figures["turns"] + 1

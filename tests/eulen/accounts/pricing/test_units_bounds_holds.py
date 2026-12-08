@@ -6,8 +6,8 @@ up to a whole credit — always in the company's favour, always negligible.
 **Every call has a hard bound** — its input estimate inflated by the measured tolerance, plus
 its full output cap — so a stepped action can hold exactly what its next step could cost.
 
-**A hold is the 95th percentile of measured turns at current prices**, so it moves with the
-catalog, and a model with no calibration is held at the sum of its calls' bounds instead.
+**A hold is the 97th percentile of measured turns at current prices** (`HOLD_QUANTILE`), so it moves
+with the catalog, and a model with no calibration is held at the sum of its calls' bounds instead.
 """
 
 from __future__ import annotations

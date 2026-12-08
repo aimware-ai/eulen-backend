@@ -495,5 +495,5 @@ async def test_the_structured_call_carries_the_same_purpose_header_as_any_other(
     await StructuredOutput(client).parse(router_request(), GroundingDecision)
 
     assert recorder.header("X-Eulen-Purpose") == Purpose.ROUTER.value
-    # The internal rung, one step above the route's floor; see `reasoning.py`.
+    # The internal level (`inference_internal_reasoning_level`); see `accounts/reasoning.py`.
     assert recorder.body()["reasoning_effort"] == "low"

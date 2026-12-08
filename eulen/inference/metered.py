@@ -277,8 +277,9 @@ def predicted_cost(
     at: datetime,
     max_output_tokens: int | None = None,
 ) -> Decimal:
-    """What a call is predicted to cost, in credits: its prompt uncached and the 95th
-    percentile of what calls like it have written, never above what it may write (§32.108).
+    """What a call is predicted to cost, in credits: its prompt uncached and the held
+    quantile (`HOLD_QUANTILE`) of what calls like it have written, never above what it may
+    write (§32.108).
 
     **A hold is a prediction and a bound is a limit, and this is the prediction.** What an
     action holds decides only whether it may start, and is refunded down to what it cost;

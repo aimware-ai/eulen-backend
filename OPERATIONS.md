@@ -1261,8 +1261,8 @@ Idle is one free session per account, one chat turn with its files, then the pay
    a later `effective_from`, run `python -m eulen.accounts.pricing --lock`, and deploy
    *before* it takes effect. Readiness reports a model whose price is about to lapse, and a
    process whose configured model has no price refuses to start.
-2. **Balances may go briefly negative.** A hold is the 95th percentile of a turn, not its
-   worst case; an action that overruns it is debited the difference. At most three actions
+2. **Balances may go briefly negative.** A hold is the 97th percentile of a turn
+   (`HOLD_QUANTILE`, §32.109), not its worst case; an action that overruns it is debited the difference. At most three actions
    are in flight per student, so the overrun is bounded. A negative balance is not a bug.
 3. **Overage needs four more Stripe webhook events** — `checkout.session.async_payment_succeeded`,
    `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed` — enabled on the
@@ -1845,7 +1845,7 @@ with its evidence, cannot be the whole gate:
   `calibration.env` and its `modules` against the current tree, and fails naming the record to
   re-measure. **This is the gate that fires on an ordinary pull request**: change a model-visible
   module, the registry (`[tool.eulen.model_experience]`), the context budget, an output cap, the
-  reasoning ladder or a retrieval model, and re-measure or the suite stays red — unless a declared
+  reasoning levels or a retrieval model, and re-measure or the suite stays red — unless a declared
   deferral covers exactly this staleness, below.
 - The startup comparison above covers a *deployment* that differs from the record, which no test can
   reach.

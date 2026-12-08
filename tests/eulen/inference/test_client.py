@@ -335,8 +335,9 @@ async def test_a_stream_that_never_answers_fails_instead_of_running_forever() ->
 async def test_a_stream_inside_the_deadline_is_untouched() -> None:
     """The guard must bound the pathological case and nothing else.
 
-    The deadline is sized to the rung's own output cap (`inference_stream_deadline_seconds_*`
-    — 1,600 s at the Low dial, 2,400 at Medium, 3,200 at High), which is above the worst turn
+    The deadline is sized to the level's own output cap
+    (`inference_stream_deadline_seconds_by_level` — 2,400 s at `high` and 3,200 at `max`, with
+    `none` and `low` on the 1,800 s fallback), which is above the worst turn
     every rung was measured to take (`eval/thinking/REPORT.md` §3.5: 657 s at wire `high`,
     874 s at wire `max`). A deadline that clipped ordinary turns would be trading a rare
     silent stall for a common honest failure, which is a worse bargain.

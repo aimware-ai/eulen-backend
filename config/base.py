@@ -1329,9 +1329,9 @@ class AppSettings(BaseSettings):
     auxiliary_retention_seconds: int = Field(default=1800, gt=0)
     """How long a settled turn keeps credits back for its post-turn work (§11.3, §18.6).
 
-    The memory judge and the title run after the answer. A turn keeps back the 95th
-    percentile of their measured cost, charges them exactly as they report, and returns
-    what is left when they finish or when this elapses, whichever is first."""
+    The memory judge and the title run after the answer. A turn keeps back the 97th percentile of
+    their measured cost (`pricing.holds.HOLD_QUANTILE`), charges them exactly as they report, and
+    returns what is left when they finish or when this elapses, whichever is first."""
 
     # --------------------------------------------------------- billing (§19) — P4 ---
 

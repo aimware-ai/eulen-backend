@@ -111,13 +111,14 @@ def default_action_assumptions() -> ActionAssumptions:
     # at each wire effort through the production path, in both languages, with uncached,
     # cached and output tokens per call, so each is priced at the rate in force -- a
     # cached token at the cached rate. The turns ran on an earlier checkpoint of the served
-    # model's family (`measured.py`), the best evidence until calibration resumes.
+    # model's family (`measured.py`); the served model's 2026-11-10 measurement (§32.109)
+    # has not been read into this model yet.
     #
     # `high` and `max` are measured directly. `low` and `none` were never sent for a
     # student's answer, so they take the least intensive measured shape (`medium` on the
     # wire, the old Low dial) as an UPPER BOUND: a lighter level does not think longer.
-    # They are opt-in levels below the default, so the bound moves little; re-measure
-    # them when calibration resumes.
+    # They are opt-in levels below the default, so the bound moves little; the 2026-11-10
+    # measurement (§32.109) measured them, and is not read here yet.
     #
     # Every message also carries the auxiliary work charged to it -- router, memory
     # lifecycle and title -- which this model omitted until 2026-11-07 although the
