@@ -311,7 +311,7 @@ async def test_any_other_event_for_the_institution_is_acknowledged_and_ignored(
 async def test_a_personal_plan_that_ends_hands_the_student_back_to_their_seat(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
-    """The student redeemed a key while paying for Plus; the seat — Pro, still paid for
+    """The student redeemed a key while paying for Plus; the seat — Max, still paid for
     — waited behind the plan. The plan ends, and the seat covers them instead of a pause,
     dated to the seat's own term (§32.101)."""
     _, keys = await _institution(database, tier=Tier.MAX)

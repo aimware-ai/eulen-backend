@@ -217,9 +217,9 @@ Scope = tuple[str | None, str | None]
 
 
 async def _students(database: Database, gold: GoldSet) -> dict[Scope, uuid.UUID]:
-    """One account per distinct silo the pairs name, each on Pro.
+    """One account per distinct silo the pairs name, each on Max.
 
-    **Pro rather than Idle**, because Idle's 5-hour window holds fewer credits than
+    **Max rather than Idle**, because Idle's 5-hour window holds fewer credits than
     this run spends and a bucket that hard-blocks halfway through would leave the evidence
     half-written. That is the entitlement a student running these turns would need, not a
     bypass: the reservation, the settlement and the ledger row are the ordinary ones.

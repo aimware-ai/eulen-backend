@@ -28,7 +28,7 @@ The ladder preserves these, unchanged:
 |---|---|---|
 | V1 | Load beyond available capacity queues; it is never refused because the system is busy. | §20.1 |
 | V2 | A queued request emits exactly one bare `queued` event; no ETA, no position. | §20.3 |
-| V3 | Priority (Escape > Mach > Idle, with aging) changes queue position only. | §20.2, §32.59 |
+| V3 | Priority (Max > Plus and Pro > Idle, with aging) changes queue position only. | §20.2, §32.59 |
 | V4 | A provider failure ends the turn with `provider_unavailable`; the reservation is released; the student is charged nothing for the failed work. | §20.5, §18.5 |
 | V5 | Every attempt the provider billed is recorded at its real price against the action that caused it. | §18.6, §18.9 |
 | V6 | The §9.3 wire rules hold on every lane. | §9.3 |

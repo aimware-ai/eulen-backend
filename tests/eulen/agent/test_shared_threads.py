@@ -147,7 +147,7 @@ def chatting(api_app: FastAPI, agent: AgentRuntime) -> ChatRuntime:
 
 @dataclass(frozen=True, slots=True)
 class Circle:
-    """A group with one of each role: its Pro owner, a Plus contributor, a Plus reader."""
+    """A group with one of each role: its Max owner, a Plus contributor, a Plus reader."""
 
     group_id: str
     owner_id: uuid.UUID
@@ -1320,7 +1320,7 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
         assert exported.status_code == status.HTTP_202_ACCEPTED, (token, exported.text)
 
 
-async def test_a_plus_members_allowance_is_theirs_in_an_pro_owners_thread(
+async def test_a_plus_members_allowance_is_theirs_in_a_max_owners_thread(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     identity: StubIdentityProvider,
@@ -1329,8 +1329,8 @@ async def test_a_plus_members_allowance_is_theirs_in_an_pro_owners_thread(
     provider: Provider,
 ) -> None:
     """The acting participant's entitlements govern, never the thread's owner's. Plus's one
-    Deep Research run per rolling five days is the member's in the owner's Pro thread —
-    a second is refused — while the owner, on Pro's full allowance, is not limited by it."""
+    Deep Research run per rolling five days is the member's in the owner's Max thread —
+    a second is refused — while the owner, on Max's full allowance, is not limited by it."""
     install_chat(api_app, provider_for())
     circle = await _circle(api, identity, subscribe)
     await _book(researching)

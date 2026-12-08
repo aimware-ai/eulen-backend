@@ -57,7 +57,7 @@ from eulen.workspace.models import (
 )
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import RecordingQueue, signed_in
+from tests.eulen.agent.conftest import RecordingQueue, signed_in_fresh
 from tests.eulen.workspace.conftest import ctx, jobs_for
 from tests.eulen.workspace.export.test_pdf import renders
 
@@ -122,7 +122,7 @@ async def test_an_offered_export_is_accepted_and_dispatched(
     workspace: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
 
     response = await _export(api, "document", document_id, "docx")
@@ -156,7 +156,7 @@ async def test_a_format_not_offered_for_the_document_is_refused_up_front(
     detail: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
     contents: dict[str, dict[str, Any]] = {
         "doc": DOC,
@@ -184,7 +184,7 @@ async def test_another_students_subject_is_not_found_and_their_export_unreadable
     workspace: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    await signed_in(api, identity, OTHER)
+    await signed_in_fresh(api, identity, OTHER)
     created = await api.post(
         "/v1/documents",
         json={"kind": "doc", "title": "Theirs", "content": DOC},
@@ -196,7 +196,7 @@ async def test_another_students_subject_is_not_found_and_their_export_unreadable
         json={"subject_kind": "document", "subject_id": theirs, "format": "pdf"},
         headers=bearer(OTHER),
     )
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
 
     for kind in ("document", "library_item", "card_set", "message", "council_session"):
         response = await _export(api, kind, theirs if kind == "document" else uuid.uuid4(), "pdf")
@@ -216,7 +216,7 @@ async def test_an_ordinary_chat_answer_stays_in_the_conversation(
     workspace: WorkspaceRuntime,
 ) -> None:
     """§16.4's table: a grounded chat answer is "— (in-conversation)"."""
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     message_id, _ = await _message(workspace, user_id, report=False)
 
     response = await _export(api, "message", message_id, "docx")
@@ -244,7 +244,7 @@ async def test_a_flood_of_export_requests_is_rate_limited_with_retry_after(
             settings=accounts.settings.model_copy(update={"export_rate_limit_per_hour": 1}),
         ),
     )
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
 
     first = await _export(api, "document", document_id, "docx")
@@ -350,7 +350,7 @@ async def test_a_deleted_source_is_named_and_marked_removed_never_leaked(
     """§16.2/§16.4: a citation whose source the student removed keeps its snapshot, so the
     bibliography still names the source — marked as removed, never a bare quotation, and never
     an internal id."""
-    student = await signed_in(api, identity, TOKEN)
+    student = await signed_in_fresh(api, identity, TOKEN)
     document_id, source_id, chunk_id = await _cited_document(api, stored, owner=student)
     await _remove_source(stored, source_id, owner=student)
 
@@ -375,7 +375,7 @@ async def test_a_document_renders_to_a_downloadable_docx(
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
 
@@ -467,7 +467,7 @@ async def test_a_deep_research_report_renders_with_its_sources_named(
     """§16.4's report row, implemented: the run's question as the title, the report's
     structure kept, its verified citation numbered, and its source named in the reader's
     language — never a row id."""
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     async with stored.database.session() as session:
         user = await session.get(User, user_id)
         assert user is not None
@@ -498,7 +498,7 @@ async def test_a_council_deliberation_exports_its_synthesis_only(
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     async with stored.database.session() as session:
         council = CouncilSession(
             user_id=user_id,
@@ -534,7 +534,7 @@ async def test_a_council_deliberation_exports_its_synthesis_only(
 async def test_a_deliberation_with_no_synthesis_yet_is_refused(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
 ) -> None:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     async with workspace.database.session() as session:
         council = CouncilSession(
             user_id=user_id, question="Why?", status=CouncilStatus.RUNNING, reasoning_effort="high"
@@ -558,7 +558,7 @@ async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formu
 ) -> None:
     """A card's text can come from a model reading retrieved pages, so a card opening with
     `=` must not become a live formula in the spreadsheet a student opens (CSV injection)."""
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     created = await api.post(
         "/v1/card-sets",
         json={
@@ -598,7 +598,7 @@ async def test_a_subject_deleted_after_the_request_fails_the_export_with_its_cod
     identity: StubIdentityProvider,
     stored: WorkspaceRuntime,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     export_id = (await _export(api, "document", document_id, "pdf")).json()["id"]
     await api.delete(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
@@ -621,7 +621,7 @@ async def test_a_render_that_breaks_fails_the_export_instead_of_leaving_it_proce
     """The regression: only the job's own refusal was caught. Here storage refuses the
     write — the `test` profile has no bucket — which used to escape and leave the row
     `processing` for good."""
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
 
@@ -648,7 +648,7 @@ async def test_a_spreadsheet_that_cannot_be_laid_out_fails_as_layout_invalid(
 ) -> None:
     """Content stored before the write gate's rules: `A1` and `a1` are one cell given twice. The
     row says `layout_invalid`; which cell, in English, is the log's alone (§22.1)."""
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
     document_id = await _document(
         api, "sheet", {"sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}}}]}
@@ -681,7 +681,7 @@ async def test_a_reason_that_is_not_a_code_is_read_as_render_failed(
 ) -> None:
     """English a worker of the previous release wrote after migration 0071 ran: answered as
     `render_failed`, true of any failed export, never as a `500`."""
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     export_id = (await _export(api, "document", document_id, "pdf")).json()["id"]
     async with workspace.database.session() as session:
@@ -756,7 +756,7 @@ async def test_a_ready_export_downloads_as_an_attachment_named_by_its_title(
     """The presigned URL carries the disposition, signed, and the store answers with it — so a
     browser saves `<title>.docx` rather than the object's id, and does not open a PDF in place.
     Against the real bucket (§29.3)."""
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     message_id, _ = await _message(stored, user_id, report=True)
     async with stored.database.session() as session:
         research = (

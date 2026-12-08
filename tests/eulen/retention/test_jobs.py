@@ -574,10 +574,10 @@ async def test_a_failed_phrasing_call_produces_no_recap_and_no_notification(
 async def test_an_idle_student_gets_no_recap_even_after_studying(
     database: Database, session: AsyncSession
 ) -> None:
-    """§10.2's matrix puts the weekly recap on Plus and Pro.
+    """§10.2's matrix puts the weekly recap on Plus, Pro and Max.
 
     The tier is re-derived through `entitlements_for` at generation time rather than
-    filtered on `subscriptions.tier`, because a paused subscriber's row still says Pro
+    filtered on `subscriptions.tier`, because a paused subscriber's row still says its plan
     and only the resolver knows that means Idle today (§32.58).
     """
     user = await account(session, tier=Tier.IDLE)

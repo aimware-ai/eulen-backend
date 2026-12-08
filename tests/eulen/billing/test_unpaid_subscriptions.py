@@ -52,7 +52,7 @@ from tests.eulen.billing.test_subscription_identity import (
     _subscription,
 )
 from tests.eulen.billing.test_webhook import _run, billing_app, envelope, post, student
-from tests.eulen.billing.test_webhook_edges import PRO_MONTHLY, two_plan_app
+from tests.eulen.billing.test_webhook_edges import MAX_MONTHLY, two_plan_app
 
 __all__ = ["billing_app", "student", "two_plan_app"]  # fixtures this module requests
 
@@ -280,7 +280,7 @@ async def test_a_seat_holders_unpaid_plan_leaves_the_seat_alone_until_it_is_paid
         api,
         database,
         CREATED,
-        _subscription(student, price_id=PRO_MONTHLY, status="incomplete"),
+        _subscription(student, price_id=MAX_MONTHLY, status="incomplete"),
     )
 
     tier, status, _, subscription_id, _ = await _account(database, student)
@@ -288,7 +288,7 @@ async def test_a_seat_holders_unpaid_plan_leaves_the_seat_alone_until_it_is_paid
     assert await _reasons(database, student) == before
 
     await _deliver(
-        two_plan_app, api, database, UPDATED, _subscription(student, price_id=PRO_MONTHLY)
+        two_plan_app, api, database, UPDATED, _subscription(student, price_id=MAX_MONTHLY)
     )
 
     tier, status, customer, subscription_id, _ = await _account(database, student)
@@ -314,7 +314,7 @@ async def test_a_seat_holders_plan_that_never_completes_leaves_them_on_the_seat(
             api,
             database,
             CREATED if status == "incomplete" else UPDATED,
-            _subscription(student, price_id=PRO_MONTHLY, status=status),
+            _subscription(student, price_id=MAX_MONTHLY, status=status),
         )
 
     tier, status_now, _, subscription_id, _ = await _account(database, student)
@@ -339,7 +339,7 @@ async def test_an_update_for_a_subscription_a_seat_holder_is_not_on_is_still_ign
         api,
         database,
         CREATED,
-        _subscription(student, price_id=PRO_MONTHLY, status="incomplete"),
+        _subscription(student, price_id=MAX_MONTHLY, status="incomplete"),
     )
 
     await _deliver(
@@ -347,7 +347,7 @@ async def test_an_update_for_a_subscription_a_seat_holder_is_not_on_is_still_ign
         api,
         database,
         UPDATED,
-        _subscription(student, subscription_id="sub_other", price_id=PRO_MONTHLY),
+        _subscription(student, subscription_id="sub_other", price_id=MAX_MONTHLY),
     )
 
     tier, status, _, subscription_id, _ = await _account(database, student)
@@ -452,7 +452,7 @@ async def test_an_older_update_does_not_undo_a_newer_tier(
         api,
         database,
         UPDATED,
-        _subscription(student, price_id=PRO_MONTHLY),
+        _subscription(student, price_id=MAX_MONTHLY),
         T0 + 20,
     )
     await _deliver_at(two_plan_app, api, database, UPDATED, _subscription(student), T0 + 10)
@@ -505,7 +505,7 @@ async def test_a_second_unpaid_subscription_leaves_the_plan_in_force_alone(
         database,
         CREATED,
         _subscription(
-            student, subscription_id="sub_second", price_id=PRO_MONTHLY, status="incomplete"
+            student, subscription_id="sub_second", price_id=MAX_MONTHLY, status="incomplete"
         ),
     )
 
@@ -519,7 +519,7 @@ async def test_a_second_unpaid_subscription_leaves_the_plan_in_force_alone(
         api,
         database,
         UPDATED,
-        _subscription(student, subscription_id="sub_second", price_id=PRO_MONTHLY),
+        _subscription(student, subscription_id="sub_second", price_id=MAX_MONTHLY),
     )
 
     tier, status, _, subscription_id, _ = await _account(database, student)

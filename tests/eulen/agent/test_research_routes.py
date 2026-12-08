@@ -640,7 +640,7 @@ async def test_a_council_session_runs_at_the_dial_the_student_set_for_council(
         assert row.reasoning_effort == "low"
 
 
-async def test_council_is_pro_only(
+async def test_council_is_max_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,

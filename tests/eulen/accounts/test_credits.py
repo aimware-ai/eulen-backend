@@ -366,7 +366,7 @@ async def test_an_idle_account_is_not_entitled_to_deep_research_and_spends_nothi
     assert await _remaining_5h(metering, database, subscription, now) == before
 
 
-async def test_council_is_pro_only(
+async def test_council_is_max_only(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)

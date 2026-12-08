@@ -135,7 +135,7 @@ async def test_provisioning_creates_an_institution_and_its_keys(database: Databa
     assert provisioned.institution.seat_count == 25
     assert provisioned.institution.discount == Decimal("0.10")
     assert provisioned.institution.status is InstitutionStatus.ACTIVE
-    # §19.6: a seat is a full **annual** Plus or Pro subscription.
+    # §19.6: a seat is a full **annual** Plus, Pro or Max subscription.
     assert provisioned.institution.billing_interval is BillingInterval.YEAR
 
     async with database.session() as session:
@@ -171,7 +171,7 @@ async def test_only_the_hash_is_stored(database: Database) -> None:
 
 
 async def test_an_idle_institution_is_refused(database: Database) -> None:
-    """§19.6: a seat is a Plus or Pro subscription. A free seat is not a licence."""
+    """§19.6: a seat is a Plus, Pro or Max subscription. A free seat is not a licence."""
     async with database.session() as session:
         with pytest.raises(ValueError, match="Plus, Pro or Max"):
             await provision(session, **contract(), name="Free U", tier=Tier.IDLE, seats=5)

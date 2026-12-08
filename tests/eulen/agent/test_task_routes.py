@@ -306,7 +306,7 @@ async def test_a_deadline_the_clocks_skip_is_refused_and_one_they_repeat_takes_t
     assert [entry["id"] for entry in listed.json()] == [repeated.json()["id"]]
 
 
-async def test_agent_tasks_are_pro_only(
+async def test_agent_tasks_are_max_only(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,

@@ -180,7 +180,7 @@ async def test_a_paused_subscriber_is_described_rather_than_emptied(
     """§19.5 and §32.58: dormancy is computed at use time, never materialised.
 
     The two tiers differ and `dormant` says why — which is what lets a client say "your
-    tasks are paused, not gone" instead of showing a Pro subscriber an empty room.
+    tasks are paused, not gone" instead of showing a Max subscriber an empty room.
     """
     now = datetime.now(UTC)
     async with database.session() as session:
@@ -631,14 +631,14 @@ async def test_an_upgrade_raises_the_ceiling_without_re_granting_the_balance(
             at=datetime.now(UTC),
         )
 
-    escape = await _usage(api)
-    assert Decimal(escape["general"]["capacity_5h"]) > Decimal(idle["general"]["capacity_5h"])
-    assert Decimal(escape["general"]["capacity_5d"]) > Decimal(idle["general"]["capacity_5d"])
+    max_plan = await _usage(api)
+    assert Decimal(max_plan["general"]["capacity_5h"]) > Decimal(idle["general"]["capacity_5h"])
+    assert Decimal(max_plan["general"]["capacity_5d"]) > Decimal(idle["general"]["capacity_5d"])
 
-    carried = Decimal(escape["general"]["remaining_5h"])
+    carried = Decimal(max_plan["general"]["remaining_5h"])
     assert carried >= Decimal(idle["general"]["remaining_5h"])
-    assert carried < Decimal(escape["general"]["capacity_5h"]) / 2
-    assert Decimal(escape["general"]["fraction_remaining"]) < Decimal(1)
+    assert carried < Decimal(max_plan["general"]["capacity_5h"]) / 2
+    assert Decimal(max_plan["general"]["fraction_remaining"]) < Decimal(1)
 
 
 async def test_usage_needs_authentication(api: httpx2.AsyncClient) -> None:

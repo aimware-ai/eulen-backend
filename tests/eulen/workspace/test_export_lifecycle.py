@@ -38,7 +38,7 @@ from eulen.workspace.models import (
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from eulen.workspace.schedules import EXPORT_SWEEP_INTERVAL, SWEEP_EXPORTS
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
-from tests.eulen.agent.conftest import RecordingQueue, signed_in
+from tests.eulen.agent.conftest import RecordingQueue, signed_in_fresh
 from tests.eulen.workspace.conftest import ctx, jobs_for
 from tests.eulen.workspace.export.test_pdf import renders
 from tests.eulen.workspace.test_exports import DOC, TOKEN, _document, _export, _render, _row
@@ -486,7 +486,7 @@ async def test_a_rendered_export_is_named_for_its_row_and_expires_with_a_margin(
     identity: StubIdentityProvider,
     stored: WorkspaceRuntime,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
 
     export_id, _ = await _ready_export(api, api_app, stored)
 
@@ -508,7 +508,7 @@ async def test_two_exports_of_the_same_document_do_not_share_a_file(
 ) -> None:
     """Content addressing gave identical bytes one object, so the second export inherited the
     first's age and deleting either broke both."""
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     first = (await _export(api, "document", document_id, "docx")).json()["id"]
     second = (await _export(api, "document", document_id, "docx")).json()["id"]
@@ -530,7 +530,7 @@ async def test_an_export_past_its_time_reads_as_expired_and_stays_so(
     identity: StubIdentityProvider,
     stored: WorkspaceRuntime,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     export_id, _ = await _ready_export(api, api_app, stored)
     async with stored.database.session() as session:
         row = await session.get(Export, uuid.UUID(export_id))
@@ -552,7 +552,7 @@ async def test_an_export_whose_file_has_gone_reads_as_expired_before_its_time(
     stored: WorkspaceRuntime,
 ) -> None:
     """The defect: `ready`, a presigned URL, and a 404 from the bucket."""
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     export_id, _ = await _ready_export(api, api_app, stored)
     key = (await _row(stored, export_id)).storage_key
     assert key is not None
@@ -571,7 +571,7 @@ async def test_an_expired_export_is_regenerated_under_the_same_id(
     stored: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     export_id, _ = await _ready_export(api, api_app, stored)
     key = (await _row(stored, export_id)).storage_key
     assert key is not None
@@ -600,7 +600,7 @@ async def test_a_failed_export_is_regenerated_too(
     workspace: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
     assert await _render(api_app, workspace, export_id) == "failed"  # no bucket in this profile
@@ -621,7 +621,7 @@ async def test_an_export_still_in_flight_is_not_rendered_twice(
     queue: RecordingQueue,
     state: ExportStatus,
 ) -> None:
-    user_id = await signed_in(api, identity, TOKEN)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     row = await _row_in(workspace.database, user_id, state, changed=datetime.now(UTC))
 
     again = await api.post(f"/v1/exports/{row}/regenerate", headers=bearer(TOKEN))
@@ -639,7 +639,7 @@ async def test_a_download_that_is_still_good_is_not_rendered_again(
     stored: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     export_id, _ = await _ready_export(api, api_app, stored)
     queue.jobs.clear()
 
@@ -655,7 +655,7 @@ async def test_regenerating_an_export_of_a_deleted_subject_is_not_found(
     identity: StubIdentityProvider,
     workspace: WorkspaceRuntime,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
     export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
     assert await _render(api_app, workspace, export_id) == "failed"
@@ -672,8 +672,8 @@ async def test_another_students_export_cannot_be_regenerated(
     workspace: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    await signed_in(api, identity, TOKEN)
-    await signed_in(api, identity, "intruder")
+    await signed_in_fresh(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, "intruder")
     owner = await _student(workspace.database)
     row = await _row_in(workspace.database, owner, ExportStatus.EXPIRED, changed=LONG_AGO)
 
@@ -693,7 +693,7 @@ async def test_an_export_asked_for_with_no_broker_waits_for_the_sweep(
     """Still `202` and still `pending` — the row exists and the sweep dispatches it — but it is
     no longer a row nothing will ever look at."""
     setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=None))
-    await signed_in(api, identity, TOKEN)
+    await signed_in_fresh(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)
 
     created = await _export(api, "document", document_id, "docx")
