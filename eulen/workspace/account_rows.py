@@ -27,6 +27,7 @@ from eulen.workspace.models import (
     DocumentRevision,
     Export,
     LibraryItem,
+    ReferenceFileImport,
     ReferenceImportRecord,
     ReferenceManagerConnection,
 )
@@ -58,6 +59,10 @@ class WorkspaceAccountRows:
             # refreshed.
             "reference_manager_connections": select(ReferenceManagerConnection).where(
                 ReferenceManagerConnection.user_id == subject_user_id
+            ),
+            # Each EndNote file it imported, and how the import ended.
+            "reference_file_imports": select(ReferenceFileImport).where(
+                ReferenceFileImport.user_id == subject_user_id
             ),
             "documents": select(Document).where(Document.user_id == subject_user_id),
             "document_revisions": select(DocumentRevision).where(

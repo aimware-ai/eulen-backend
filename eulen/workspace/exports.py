@@ -15,12 +15,14 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Final
 from urllib.parse import quote
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
@@ -51,11 +53,16 @@ DOCUMENT_FORMATS: Final[dict[EditorKind, frozenset[ExportFormat]]] = {
 
 SUBJECT_FORMATS: Final[dict[ExportSubjectKind, frozenset[ExportFormat]]] = {
     ExportSubjectKind.LIBRARY_ITEM: frozenset({ExportFormat.BIBTEX, ExportFormat.RIS}),
+    ExportSubjectKind.LIBRARY_ITEMS: frozenset({ExportFormat.BIBTEX, ExportFormat.RIS}),
     ExportSubjectKind.CARD_SET: frozenset({ExportFormat.CSV}),
     ExportSubjectKind.MESSAGE: frozenset({ExportFormat.DOCX, ExportFormat.PDF}),
     ExportSubjectKind.COUNCIL_SESSION: frozenset({ExportFormat.DOCX, ExportFormat.PDF}),
 }
 """§16.4's other rows. A document's formats depend on its editor, so it is not listed here."""
+
+MAX_EXPORT_ITEMS: Final = 500
+"""The most Library items one bibliography export names (`library_items`): a whole reading list,
+and a bound on a render the request alone decides the size of."""
 
 
 _configured_retention = RETENTION[StoragePrefix.EXPORT]
@@ -183,6 +190,7 @@ async def regenerate(
         owner_id=owner_id,
         subject_kind=export.subject_kind,
         subject_id=export.subject_id,
+        subject_ids=export.subject_ids,
         export_format=export.format,
     )
     export.status = ExportStatus.PENDING
@@ -226,10 +234,26 @@ async def check(
     *,
     owner_id: uuid.UUID,
     subject_kind: ExportSubjectKind,
-    subject_id: uuid.UUID,
+    subject_id: uuid.UUID | None,
     export_format: ExportFormat,
+    subject_ids: Sequence[uuid.UUID] | None = None,
 ) -> None:
-    """Refuse an export §16.4 does not offer, or of a subject that is not the requester's."""
+    """Refuse an export §16.4 does not offer, or of a subject that is not the requester's.
+
+    `library_items` names its subject by `subject_ids` and every other kind by `subject_id`; a
+    subject named the other way names nothing (the request model refuses that shape first, so
+    this is the render job's guard against a row no route writes)."""
+    if subject_kind is ExportSubjectKind.LIBRARY_ITEMS:
+        if subject_ids is None or not subject_ids:
+            raise SubjectNotFoundError
+        await live_library_items(session, owner_id=owner_id, item_ids=subject_ids)
+        if export_format not in SUBJECT_FORMATS[subject_kind]:
+            raise NotExportableError(
+                f"Library items are exported as {_names(SUBJECT_FORMATS[subject_kind])}"
+            )
+        return
+    if subject_id is None:
+        raise SubjectNotFoundError
     if subject_kind is ExportSubjectKind.DOCUMENT:
         document = await session.get(Document, subject_id)
         if document is None or document.user_id != owner_id or document.deleted_at is not None:
@@ -243,9 +267,7 @@ async def check(
 
     offered = SUBJECT_FORMATS[subject_kind]
     if subject_kind is ExportSubjectKind.LIBRARY_ITEM:
-        item = await session.get(LibraryItem, subject_id)
-        if item is None or item.user_id != owner_id:
-            raise SubjectNotFoundError
+        await live_library_items(session, owner_id=owner_id, item_ids=(subject_id,))
     elif subject_kind is ExportSubjectKind.CARD_SET:
         card_set = await session.get(CardSet, subject_id)
         if card_set is None or card_set.user_id != owner_id:
@@ -256,6 +278,28 @@ async def check(
         raise NotExportableError(
             f"a {subject_kind.value.replace('_', ' ')} is exported as {_names(offered)}"
         )
+
+
+async def live_library_items(
+    session: AsyncSession, *, owner_id: uuid.UUID, item_ids: Sequence[uuid.UUID]
+) -> list[LibraryItem]:
+    """The requester's live Library items named by `item_ids`, in that order — or
+    `SubjectNotFoundError` if any one is not: another student's, removed, or never existed.
+
+    **A removed item is not exportable** (§16.1): removal takes an item out of the Library, and
+    an export of it would hand back what the student asked to put away. One query for the whole
+    list, since a bibliography export names up to `MAX_EXPORT_ITEMS`."""
+    found = await session.execute(
+        select(LibraryItem).where(
+            LibraryItem.id.in_(tuple(item_ids)),
+            LibraryItem.user_id == owner_id,
+            LibraryItem.deleted_at.is_(None),
+        )
+    )
+    by_id = {item.id: item for item in found.scalars()}
+    if any(item_id not in by_id for item_id in item_ids):
+        raise SubjectNotFoundError
+    return [by_id[item_id] for item_id in item_ids]
 
 
 async def report(
@@ -390,15 +434,24 @@ async def title_of(
     *,
     owner_id: uuid.UUID,
     subject_kind: ExportSubjectKind,
-    subject_id: uuid.UUID,
+    subject_id: uuid.UUID | None,
+    subject_ids: Sequence[uuid.UUID] | None = None,
 ) -> str | None:
     """What the subject of an export is called now, or `None` where it is gone (§16.4).
 
     A report's is the title its rendered document carries (`report`); a Writer document, a
-    Library item and a card set are called what the student called them. A subject deleted or no
+    Library item and a card set are called what the student called them. A bibliography of
+    several Library items (`library_items`) has no one title, so it downloads under
+    `DOWNLOAD_FALLBACK`; one of a single item is called what that item is. A subject deleted or no
     longer the student's since the export rendered has no title — its export is still theirs to
     download until it expires, under `DOWNLOAD_FALLBACK`.
     """
+    if subject_kind is ExportSubjectKind.LIBRARY_ITEMS:
+        if subject_ids is None or len(subject_ids) != 1:
+            return None
+        subject_kind, subject_id = ExportSubjectKind.LIBRARY_ITEM, subject_ids[0]
+    if subject_id is None:
+        return None
     if subject_kind is ExportSubjectKind.DOCUMENT:
         document = await session.get(Document, subject_id)
         return document.title if document is not None and document.user_id == owner_id else None
@@ -428,6 +481,7 @@ __all__ = [
     "EXTENSIONS",
     "MAX_ATTEMPTS",
     "MAX_DOWNLOAD_NAME",
+    "MAX_EXPORT_ITEMS",
     "PENDING_GRACE",
     "PROCESSING_LEASE",
     "SUBJECT_FORMATS",
@@ -441,6 +495,7 @@ __all__ = [
     "expiry_of",
     "export_name",
     "is_expired",
+    "live_library_items",
     "regenerate",
     "report",
     "settle",

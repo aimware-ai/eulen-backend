@@ -424,7 +424,9 @@ class AppSettings(BaseSettings):
     of every link an email carries: an account email's, which is always `<client_origin>/verify`
     (§32.115, `FRONTEND_TECH_STACK.md` §3.15), and a notification email's button, which is
     `<client_origin>/` (§32.116). Read by `api` and by every worker that sends notification
-    email; a process without it sends notification email without a button.
+    email; a process without it sends notification email without a button. Also where a
+    reference manager's OAuth callback sends the student back, `<client_origin>/library/import`
+    (§32.53); without it the callback answers in JSON.
 
     Configuration rather than anything the request carries: the identity provider's own
     `redirect_to` is a caller's value, and a link built from it would let a caller choose

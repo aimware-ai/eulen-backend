@@ -59,6 +59,9 @@ from eulen.workspace.models import (
     ExportStatus,
     ExportSubjectKind,
     LibraryItem,
+    ReferenceFileImport,
+    ReferenceFileImportReason,
+    ReferenceFileImportStatus,
     ReferenceImportRecord,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
@@ -618,6 +621,7 @@ async def import_reference_file(
     start: int = 0,
     imported: int = 0,
     skipped: int = 0,
+    import_id: str | None = None,
 ) -> str:
     """§16.1's EndNote import — a `.ris`/`.bib`/`.xml` file uploaded the same presigned
     way an attachment is, parsed and deduplicated the same way a vendor's own API
@@ -630,10 +634,49 @@ async def import_reference_file(
     **A file larger than one run writes is written across several** (`_continue`), each from
     the entry the last one stopped at; the ceiling bounds a run, and nothing past it is dropped.
 
+    **Every way it ends is recorded on the import's own row** (`reference_file_imports`, named by
+    `import_id`), which is what `GET /v1/reference-managers/endnote/imports/{id}` reads: imported
+    with its counts, or failed with a `ReferenceFileImportReason` — including a failure this job
+    did not anticipate, once its last attempt has run. A job dispatched before the row existed has
+    `None` here and records nothing, as before.
+
     The temporary object is removed once the last run has read it — or once it is found to be
     no reference file, or not the file declared — since nothing else ever needs it again and
     `tmp/`'s own lifecycle rule would only remove it a day later (§4.3)."""
     jobs = _jobs(ctx)
+    record = uuid.UUID(import_id) if import_id is not None else None
+    try:
+        outcome, total = await _import_reference_file(
+            ctx, jobs, user_id, filename, storage_key, sha256, start, imported, skipped, import_id
+        )
+    except ReferenceFileNotUploadedError:
+        raise
+    except Exception:
+        if record is not None and _last_attempt(ctx, jobs):
+            await _finish_file_import(jobs, record, failed=ReferenceFileImportReason.IMPORT_FAILED)
+        raise
+    if record is not None:
+        if isinstance(outcome, ReferenceFileImportReason):
+            await _finish_file_import(jobs, record, failed=outcome)
+        elif total is not None:
+            await _finish_file_import(jobs, record, total=total)
+    return outcome.value if isinstance(outcome, ReferenceFileImportReason) else outcome
+
+
+async def _import_reference_file(
+    ctx: dict[str, Any],
+    jobs: WorkspaceJobs,
+    user_id: str,
+    filename: str,
+    storage_key: str,
+    sha256: str | None,
+    start: int,
+    imported: int,
+    skipped: int,
+    import_id: str | None,
+) -> tuple[str | ReferenceFileImportReason, reference_service.ImportResult | None]:
+    """One run of `import_reference_file`: how it ended, and the whole import's counts where this
+    run was its last — `None` where a later run carries on."""
     owner_id = uuid.UUID(user_id)
 
     if not await jobs.storage.exists(storage_key):
@@ -641,17 +684,17 @@ async def import_reference_file(
             raise ReferenceFileNotUploadedError(storage_key)
         # Nothing to import and nothing reserved: the upload never arrived, and saying so is
         # the whole of the terminal state (§24.3) — raising here would record nothing more.
-        return "upload_not_received"
+        return ReferenceFileImportReason.UPLOAD_NOT_RECEIVED, None
     data = await jobs.storage.get(storage_key)
     if sha256 is not None and sha256_digest(data) != sha256:
         await jobs.storage.delete(storage_key)
-        return "digest_mismatch"
+        return ReferenceFileImportReason.DIGEST_MISMATCH, None
 
     try:
         entries = file_import.parse(filename, data)
     except file_import.UnrecognisedReferenceFileError:
         await jobs.storage.delete(storage_key)
-        return "unrecognised_file"
+        return ReferenceFileImportReason.UNRECOGNISED_FILE, None
     ceiling = jobs.reference_manager_import_max_entries
     result = await _write_entries(
         jobs, owner_id, ReferenceManagerVendor.ENDNOTE, entries[start : start + ceiling]
@@ -672,14 +715,39 @@ async def import_reference_file(
             start + ceiling,
             total.imported,
             total.skipped_duplicates,
+            import_id,
             # The key is this upload's own (`named_key`), so it names the import exactly.
             chain=storage_key,
             position=start + ceiling,
             defer_seconds=0.0,
         )
-        return f"{_summary(total)} continues_at={start + ceiling}"
+        return f"{_summary(total)} continues_at={start + ceiling}", None
     await jobs.storage.delete(storage_key)
-    return _summary(total)
+    return _summary(total), total
+
+
+async def _finish_file_import(
+    jobs: WorkspaceJobs,
+    import_id: uuid.UUID,
+    *,
+    failed: ReferenceFileImportReason | None = None,
+    total: reference_service.ImportResult | None = None,
+) -> None:
+    """Write a file import's terminal state, once: a row already finished is left as it is, so a
+    retried run cannot turn an import that ended into a different ending."""
+    async with jobs.database.session() as session:
+        row = await session.get(ReferenceFileImport, import_id, with_for_update=True)
+        if row is None or row.status is not ReferenceFileImportStatus.PENDING:
+            return
+        row.finished_at = datetime.now(UTC)
+        if failed is not None:
+            row.status = ReferenceFileImportStatus.FAILED
+            row.reason = failed.value
+            return
+        assert total is not None
+        row.status = ReferenceFileImportStatus.IMPORTED
+        row.imported = total.imported
+        row.skipped = total.skipped_duplicates
 
 
 async def _one_import_at_a_time(session: AsyncSession, owner_id: uuid.UUID) -> None:
@@ -911,11 +979,14 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
         export.attempts += 1
         subject_kind = export.subject_kind
         subject_id = export.subject_id
+        subject_ids = tuple(export.subject_ids or ())
         export_format = export.format
         owner_id = export.user_id
 
     try:
-        data, content_type = await _render(jobs, subject_kind, subject_id, export_format, owner_id)
+        data, content_type = await _render(
+            jobs, subject_kind, subject_id, subject_ids, export_format, owner_id
+        )
         key = await jobs.storage.put_named(
             StoragePrefix.EXPORT,
             exports.export_name(identifier),
@@ -1115,7 +1186,8 @@ _CONTENT_TYPES: Final[dict[ExportFormat, str]] = {
 async def _render(
     jobs: WorkspaceJobs,
     subject_kind: ExportSubjectKind,
-    subject_id: uuid.UUID,
+    subject_id: uuid.UUID | None,
+    subject_ids: tuple[uuid.UUID, ...],
     export_format: ExportFormat,
     owner_id: uuid.UUID,
 ) -> tuple[bytes, str]:
@@ -1125,9 +1197,15 @@ async def _render(
             owner_id=owner_id,
             subject_kind=subject_kind,
             subject_id=subject_id,
+            subject_ids=subject_ids or None,
             export_format=export_format,
         )
     content_type = _CONTENT_TYPES[export_format]
+    if subject_kind is ExportSubjectKind.LIBRARY_ITEMS:
+        rendered = await _render_library_items(jobs, subject_ids, owner_id, export_format)
+        return rendered, content_type
+    if subject_id is None:  # pragma: no cover — exports.check has just refused it
+        raise exports.SubjectNotFoundError
     if subject_kind is ExportSubjectKind.DOCUMENT:
         return await _render_document(jobs, subject_id, owner_id, export_format), content_type
     if subject_kind is ExportSubjectKind.LIBRARY_ITEM:
@@ -1395,6 +1473,35 @@ async def _render_library_item(
     if export_format is ExportFormat.BIBTEX:
         return bibliography.to_bibtex(citable).encode("utf-8")
     return bibliography.to_ris(citable).encode("utf-8")
+
+
+async def _render_library_items(
+    jobs: WorkspaceJobs,
+    item_ids: tuple[uuid.UUID, ...],
+    owner_id: uuid.UUID,
+    export_format: ExportFormat,
+) -> bytes:
+    """Several Library items as one bibliography file, one entry each in the order asked for —
+    each entry exactly what the item would export as on its own (`bibliography.citable_from`).
+    """
+    async with jobs.database.session() as session:
+        items = await exports.live_library_items(session, owner_id=owner_id, item_ids=item_ids)
+        record_ids = [item.source_record_id for item in items if item.source_record_id]
+        found = await session.execute(
+            select(ReferenceImportRecord).where(ReferenceImportRecord.id.in_(record_ids))
+        )
+        records = {record.id: record for record in found.scalars()}
+        citables = tuple(
+            bibliography.citable_from(
+                item,
+                records.get(item.source_record_id) if item.source_record_id else None,
+            )
+            for item in items
+        )
+
+    if export_format is ExportFormat.BIBTEX:
+        return bibliography.bibliography_bibtex(citables).encode("utf-8")
+    return bibliography.bibliography_ris(citables).encode("utf-8")
 
 
 async def _render_card_set(

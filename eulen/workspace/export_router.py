@@ -20,7 +20,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
@@ -38,11 +38,29 @@ RENDER_EXPORT_JOB = "render_export"
 
 
 class ExportRequest(BaseModel):
+    """What to export. `subject_kind: library_items` names its items by `subject_ids` — one to
+    `exports.MAX_EXPORT_ITEMS`, rendered as one bibliography file in the order given, a repeated id
+    once — and every other kind names its one subject by `subject_id`; the other field is absent.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     subject_kind: ExportSubjectKind
-    subject_id: uuid.UUID
+    subject_id: uuid.UUID | None = None
+    subject_ids: tuple[uuid.UUID, ...] | None = Field(
+        default=None, min_length=1, max_length=exports.MAX_EXPORT_ITEMS
+    )
     format: ExportFormat
+
+    @model_validator(mode="after")
+    def _one_way_of_naming_the_subject(self) -> ExportRequest:
+        if self.subject_kind is ExportSubjectKind.LIBRARY_ITEMS:
+            if self.subject_ids is None or self.subject_id is not None:
+                raise ValueError("library_items is named by subject_ids, and only by them")
+            self.subject_ids = tuple(dict.fromkeys(self.subject_ids))
+        elif self.subject_id is None or self.subject_ids is not None:
+            raise ValueError(f"{self.subject_kind.value} is named by subject_id, and only by it")
+        return self
 
 
 class ExportResponse(BaseModel):
@@ -72,6 +90,7 @@ async def _response(request: Request, export: Export) -> ExportResponse:
                 owner_id=export.user_id,
                 subject_kind=export.subject_kind,
                 subject_id=export.subject_id,
+                subject_ids=export.subject_ids,
             )
         url = await runtime.storage.presigned_read_url(
             export.storage_key,
@@ -156,6 +175,7 @@ async def create_export(
                 owner_id=principal.user_id,
                 subject_kind=body.subject_kind,
                 subject_id=body.subject_id,
+                subject_ids=body.subject_ids,
                 export_format=body.format,
             )
         except exports.SubjectNotFoundError as error:
@@ -167,6 +187,7 @@ async def create_export(
             user_id=principal.user_id,
             subject_kind=body.subject_kind,
             subject_id=body.subject_id,
+            subject_ids=list(body.subject_ids) if body.subject_ids is not None else None,
             format=body.format,
             status=ExportStatus.PENDING,
         )

@@ -1,6 +1,6 @@
 """§26.2's Library routes (§16.1): a flat, searchable, taggable list; a presigned upload
 exactly like an attachment's; bookmarking a source without copying it; pinning a passage
-out of a chat answer.
+out of a chat answer; putting back what was removed; and the limits all of these enforce.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import Annotated, Final
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,7 @@ from eulen.accounts.dependencies import (
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
-from eulen.accounts.storage import require_room
+from eulen.accounts.storage import require_room, stored_bytes
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
@@ -43,6 +43,7 @@ from eulen.workspace.reference_export import (
     render,
     stored_references,
 )
+from eulen.workspace.reference_manager import file_import
 from eulen.workspace.runtime import runtime_of
 
 logger = logging.getLogger(__name__)
@@ -83,12 +84,50 @@ The trim keeps `" bio "` and `"bio"` one tag rather than two rows nothing can fi
 floor refuses the blank tag that would render as an unnamed chip. The whole set is replaced
 on every write (`library.update`), so these bounds apply to the set as sent."""
 
+MAX_TITLE_CHARACTERS: Final = 200
+"""A Library item's title ceiling — the bound an upload's file name is already cut to when it
+becomes the title (`create_upload`), so a renamed item and an uploaded one obey one rule."""
+
+MAX_QUERY_CHARACTERS: Final = 200
+"""The search parameter's ceiling: as long as the longest title it could be typed to find."""
+
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NOTE_CHARACTERS)]
 """One note: trimmed and bounded, with no floor.
 
-On the edit door, absence means "leave the note as it is" — so the empty string stays the way
-a client clears one, and stays accepted. On the two creation doors it is simply a note that
-is not there."""
+On the edit door, `null` or the empty string clears the note and an absent field leaves it as
+it is (`LibraryItemUpdate`). On the two creation doors it is simply a note that is not there."""
+
+Title = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TITLE_CHARACTERS)
+]
+"""A title as a student renames an item: trimmed, non-empty, bounded."""
+
+
+class PassageResponse(BaseModel):
+    """A pinned passage's own words and where they came from."""
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    """The passage as it was saved."""
+    page: int | None
+    """The page of the source it starts on, as a citation of it names; null where the source
+    has none."""
+    source_title: str
+
+
+class ReferenceResponse(BaseModel):
+    """An imported entry's bibliographic record."""
+
+    model_config = ConfigDict(frozen=True)
+
+    authors: tuple[str, ...]
+    year: int | None
+    venue: str | None
+    doi: str | None
+    url: str | None
+    item_type: str | None
+    """The reference manager's own type name (`journalArticle`, `book`, ...)."""
 
 
 class LibraryItemResponse(BaseModel):
@@ -99,24 +138,86 @@ class LibraryItemResponse(BaseModel):
     title: str
     tags: tuple[str, ...]
     note: str | None = None
+    created_at: datetime
     ingest_status: str | None = None
     error_reason: str | None = None
     bookmarked_document_id: uuid.UUID | None = None
+    mime: str | None = None
+    bytes: int | None = None
+    page_count: int | None = None
+    """The file's type, size and page count, for an upload; null for every other kind, and the
+    page count also until it is known or for a file without pages."""
+    passage: PassageResponse | None = None
+    """For a `pinned_passage` only."""
+    reference: ReferenceResponse | None = None
+    """For a `reference_import` only."""
+    has_references: bool = False
+    """Whether `GET /v1/library/items/{id}/references` has a reference list to give."""
+    existing: bool = False
+    """On the three doors that save something — upload, bookmark, pin — whether the answer is an
+    item that was already in the Library rather than one this call created or put back. False on
+    every other route."""
     upload: dict[str, str] | None = None
+    url: str | None = None
+    """A short-lived read URL for a `ready` upload's file, on `GET /v1/library/items/{id}` only;
+    null everywhere else."""
 
 
-def _response(item: LibraryItem, *, upload: dict[str, str] | None = None) -> LibraryItemResponse:
+def _response(
+    item: LibraryItem,
+    details: library.Details,
+    *,
+    upload: dict[str, str] | None = None,
+    url: str | None = None,
+    existing: bool = False,
+) -> LibraryItemResponse:
+    passage = details.passage
+    reference = details.reference
+    is_upload = item.kind is LibraryItemKind.UPLOAD
     return LibraryItemResponse(
         id=item.id,
         kind=item.kind,
         title=item.title,
         tags=tuple(item.tags),
         note=item.note,
+        created_at=item.created_at,
         ingest_status=item.ingest_status.value if item.ingest_status is not None else None,
         error_reason=item.error_reason,
         bookmarked_document_id=item.bookmarked_document_id,
+        mime=item.mime if is_upload else None,
+        bytes=item.bytes if is_upload else None,
+        page_count=item.page_count if is_upload else None,
+        passage=None
+        if passage is None
+        else PassageResponse(
+            text=passage.text, page=passage.page, source_title=passage.source_title
+        ),
+        reference=None
+        if reference is None
+        else ReferenceResponse(
+            authors=reference.authors,
+            year=reference.year,
+            venue=reference.venue,
+            doi=reference.doi,
+            url=reference.url,
+            item_type=reference.item_type,
+        ),
+        has_references=details.has_references,
+        existing=existing,
         upload=upload,
+        url=url,
     )
+
+
+async def _detailed(session: AsyncSession, item: LibraryItem) -> library.Details:
+    """One item's `Details`, read in the caller's transaction, with its `created_at` loaded.
+
+    A row this transaction inserted has its database-assigned `created_at` expired by the flush;
+    reading it here, inside the session, is what lets the response carry it once the session is
+    gone."""
+    if "created_at" in inspect(item).unloaded:
+        await session.refresh(item, attribute_names=["created_at"])
+    return (await library.details(session, (item,)))[item.id]
 
 
 @router.get("/library/items", summary="Search the Library")
@@ -124,22 +225,113 @@ async def list_library_items(
     request: Request,
     response: Response,
     principal: PrincipalDep,
-    query: Annotated[str | None, Query()] = None,
+    query: Annotated[str | None, Query(max_length=MAX_QUERY_CHARACTERS)] = None,
     tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARACTERS)] = None,
+    kind: Annotated[list[LibraryItemKind] | None, Query()] = None,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
     """A page of the Library, newest first. The next page, if there is one, is announced on
-    the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
+    the `Link` and `X-Next-Cursor` headers (`services/pagination.py`).
+
+    `query` finds items whose title, note or any tag contains it, ignoring case; `tag` keeps
+    items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds. All three
+    narrow together."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         page = await library.list_items(
-            session, principal.user_id, query=query, tag=tag, limit=limit, cursor=position
+            session,
+            principal.user_id,
+            query=query,
+            tag=tag,
+            kinds=kind or (),
+            limit=limit,
+            cursor=position,
         )
+        found = await library.details(session, page.items)
         session.expunge_all()
     pagination.announce(request, response, page.next)
-    return [_response(item) for item in page.items]
+    return [_response(item, found[item.id]) for item in page.items]
+
+
+class TagCount(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    count: int
+    """How many of the student's items carry it."""
+
+
+class TagList(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    tags: tuple[TagCount, ...]
+
+
+@router.get("/library/tags", summary="The tags in the Library")
+async def list_library_tags(request: Request, principal: PrincipalDep) -> TagList:
+    """Every tag on the student's items, most used first and then by name — at most
+    `library.MAX_LISTED_TAGS` — for a filter a student picks from rather than types (§16.1)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        counted = await library.tag_counts(session, principal.user_id)
+    return TagList(tags=tuple(TagCount(name=name, count=uses) for name, uses in counted))
+
+
+class StorageUse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    allowance_bytes: int
+    used_bytes: int
+    """Counted as an upload is checked against the allowance: each distinct file once, across the
+    Library and chat attachments (`accounts.storage`)."""
+
+
+class ReferenceFileLimits(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    max_bytes: int
+    extensions: tuple[str, ...]
+
+
+class LibraryCapabilities(BaseModel):
+    """The bounds the Library's routes enforce, so a client refuses before it sends."""
+
+    model_config = ConfigDict(frozen=True)
+
+    max_tags: int
+    max_tag_length: int
+    max_note_length: int
+    max_title_length: int
+    max_query_length: int
+    endnote: ReferenceFileLimits
+    storage: StorageUse
+
+
+@router.get("/capabilities/library", summary="What the Library accepts")
+async def read_library_capabilities(
+    request: Request, principal: PrincipalDep
+) -> LibraryCapabilities:
+    """§16.1's limits, read from the very constants and settings the routes check, and how much
+    of the student's storage allowance is in use."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        used, _ = await stored_bytes(session, principal.user_id)
+    return LibraryCapabilities(
+        max_tags=MAX_TAGS,
+        max_tag_length=MAX_TAG_CHARACTERS,
+        max_note_length=MAX_NOTE_CHARACTERS,
+        max_title_length=MAX_TITLE_CHARACTERS,
+        max_query_length=MAX_QUERY_CHARACTERS,
+        endnote=ReferenceFileLimits(
+            max_bytes=file_import.MAX_FILE_BYTES, extensions=file_import.EXTENSIONS
+        ),
+        storage=StorageUse(
+            allowance_bytes=accounts_runtime_of(request).settings.storage_allowance_bytes,
+            used_bytes=used,
+        ),
+    )
 
 
 class UploadRequest(BaseModel):
@@ -242,7 +434,7 @@ async def create_upload(
                     id=uuid.uuid4(),
                     user_id=principal.user_id,
                     kind=LibraryItemKind.UPLOAD,
-                    title=body.filename.strip()[:200] or "Untitled upload",
+                    title=body.filename.strip()[:MAX_TITLE_CHARACTERS] or "Untitled upload",
                     tags=list(body.tags),
                     mime=entry.mime,
                     bytes=body.bytes,
@@ -258,7 +450,7 @@ async def create_upload(
                 item.error_reason = None
             await session.flush()
             upload = None if already_stored else await _upload_for(request, item)
-            created = _response(item, upload=upload)
+            created = _response(item, await _detailed(session, item), upload=upload)
     except IntegrityError:
         # The unique index is the invariant, and this is its one legitimate refusal: a writer that
         # did not take the lock above — another process, an older deploy mid-rollout — inserted
@@ -288,7 +480,9 @@ async def create_upload(
     )
 
 
-async def _answered(request: Request, item: LibraryItem) -> LibraryItemResponse:
+async def _answered(
+    request: Request, item: LibraryItem, details: library.Details, *, existing: bool
+) -> LibraryItemResponse:
     """The answer for an entry this student already holds (§32.22).
 
     The row itself, and an upload URL **only** where the object is still missing: a re-`POST` after
@@ -301,7 +495,12 @@ async def _answered(request: Request, item: LibraryItem) -> LibraryItemResponse:
         if runtime.storage.is_configured() and item.storage_key is not None
         else False
     )
-    return _response(item, upload=None if stored else await _upload_for(request, item))
+    return _response(
+        item,
+        details,
+        upload=None if stored else await _upload_for(request, item),
+        existing=existing,
+    )
 
 
 async def _settle_existing(
@@ -321,17 +520,22 @@ async def _settle_existing(
       makes every transient failure permanent (`POST /v1/attachments` makes the same call);
     - anything else is answered exactly as a repeat `POST` of the same file would be.
 
+    The answer says `existing: true` only for an entry that was already in the Library — not for
+    one this call put back, which the student sees return, nor for a failed one it retries.
+
     `(None, None)` means there is no entry, and the caller creates one.
     """
     existing = await _existing_upload(session, principal.user_id, digest)
     if existing is None:
         return None, None
-    if existing.deleted_at is not None:
+    was_live = existing.deleted_at is None
+    if not was_live:
         existing = await library.restore_item(session, principal.user_id, existing.id)
     if existing.ingest_status is LibraryIngestStatus.FAILED:
         return None, existing.id
+    details = await _detailed(session, existing)
     session.expunge_all()
-    return await _answered(request, existing), None
+    return await _answered(request, existing, details, existing=was_live), None
 
 
 async def _after_duplicate(
@@ -434,31 +638,58 @@ async def _enqueue(
 async def read_library_item(
     request: Request, principal: PrincipalDep, item_id: uuid.UUID
 ) -> LibraryItemResponse:
+    """One live item, and — for an upload whose file is ready — a short-lived URL to read it by,
+    exactly as `GET /v1/attachments/{id}` hands out one (§4.3). The ownership check is the read's
+    own predicate, so the URL is signed only for the item's owner; another student's item, or a
+    removed one, is `not_found`."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         item = await library.get_item(session, principal.user_id, item_id)
+        details = await _detailed(session, item)
         session.expunge_all()
-    return _response(item)
+
+    url = None
+    if (
+        item.kind is LibraryItemKind.UPLOAD
+        and item.ingest_status is LibraryIngestStatus.READY
+        and item.storage_key is not None
+        and runtime.storage.is_configured()
+    ):
+        url = await runtime.storage.presigned_read_url(item.storage_key)
+    return _response(item, details, url=url)
 
 
 class LibraryItemUpdate(BaseModel):
+    """`PATCH /v1/library/items/{id}`: each field present is changed, each absent one kept.
+
+    `note: null` (or `""`) clears the note; leaving `note` out leaves it as it is. `tags` and
+    `title` cannot be null — there is nothing to clear a title to, and an empty tag list is how
+    the tags are cleared."""
+
     model_config = ConfigDict(extra="forbid")
 
     tags: tuple[Tag, ...] | None = Field(default=None, max_length=MAX_TAGS)
+    title: Title | None = None
     note: Note | None = None
 
 
-@router.patch("/library/items/{item_id}", summary="Edit a Library item's tags or note")
+@router.patch("/library/items/{item_id}", summary="Edit a Library item's title, tags or note")
 async def update_library_item(
     request: Request, principal: PrincipalDep, item_id: uuid.UUID, body: LibraryItemUpdate
 ) -> LibraryItemResponse:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         item = await library.update(
-            session, principal.user_id, item_id, tags=body.tags, note=body.note
+            session,
+            principal.user_id,
+            item_id,
+            tags=body.tags,
+            title=body.title,
+            note=body.note if "note" in body.model_fields_set else library.UNCHANGED,
         )
+        details = await _detailed(session, item)
         session.expunge_all()
-    return _response(item)
+    return _response(item, details)
 
 
 @router.delete(
@@ -481,6 +712,25 @@ async def remove_library_item(
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         await library.remove_item(session, principal.user_id, item_id)
+
+
+@router.post("/library/items/{item_id}/restore", summary="Put a removed Library item back")
+async def restore_library_item(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> LibraryItemResponse:
+    """Undo a removal: the same item, with the same id, tags, note and citations, back in the
+    Library, in retrieval and readable again (§16.1). Exactly what `DELETE` did is reversed — the
+    item's `deleted_at`, and its own document's where it has one — so nothing is re-ingested or
+    charged.
+
+    Idempotent: an item that is not removed is answered as it is. Another student's item, an id
+    that names nothing and an item an operator erased are all `not_found`."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        item = await library.restore_item(session, principal.user_id, item_id)
+        details = await _detailed(session, item)
+        session.expunge_all()
+    return _response(item, details)
 
 
 @router.get(
@@ -519,22 +769,35 @@ class BookmarkRequest(BaseModel):
     "/library/items/bookmark", status_code=status.HTTP_201_CREATED, summary="Bookmark a source"
 )
 async def create_bookmark_route(
-    request: Request, principal: PrincipalDep, body: BookmarkRequest
+    request: Request, response: Response, principal: PrincipalDep, body: BookmarkRequest
 ) -> LibraryItemResponse:
+    """Bookmark a source: `201` for a new item; `200` with the student's own item where the
+    document is already bookmarked (`existing: true`) or was and has been removed (then put back,
+    `existing: false`). An existing item's tags and note are kept, not replaced."""
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
-            item = await library.create_bookmark(
+            saved = await library.create_bookmark(
                 session,
                 principal.user_id,
                 document_id=body.document_id,
                 tags=body.tags,
                 note=body.note,
             )
+            details = await _detailed(session, saved.item)
             session.expunge_all()
     except library.NotBookmarkableError as error:
         raise errors.not_found() from error
-    return _response(item)
+    return _saved(response, saved, details)
+
+
+def _saved(
+    response: Response, saved: library.Saved, details: library.Details
+) -> LibraryItemResponse:
+    """A bookmark or pin's answer: `201` only where this call wrote the item."""
+    if saved.outcome != "created":
+        response.status_code = status.HTTP_200_OK
+    return _response(saved.item, details, existing=saved.outcome == "existing")
 
 
 class PinRequest(BaseModel):
@@ -549,19 +812,23 @@ class PinRequest(BaseModel):
     "/library/items/pin", status_code=status.HTTP_201_CREATED, summary="Pin a cited passage"
 )
 async def create_pin(
-    request: Request, principal: PrincipalDep, body: PinRequest
+    request: Request, response: Response, principal: PrincipalDep, body: PinRequest
 ) -> LibraryItemResponse:
     """Pin one cited passage into the Library (§16.1).
 
     Pinning is free; the passage's embedding is the student's cost, charged through one
     indexing action (`eulen.workspace.indexing`). An account that may not consume credits
     (§6.2) still pins, and its passage is lexically rankable only.
+
+    `201` for a new pin. A passage the student has already pinned is answered `200` with that
+    item (`existing: true`), or put back if they had removed it (`existing: false`); neither
+    writes or embeds anything, so neither is charged.
     """
     runtime = runtime_of(request)
     try:
         if not principal.entitlements.may_consume_credits:
             async with runtime.database.session() as session:
-                item = await library.pin_passage(
+                saved = await library.pin_passage(
                     session,
                     principal.user_id,
                     message_citation_id=body.message_citation_id,
@@ -570,15 +837,16 @@ async def create_pin(
                     english_configuration=runtime.ingestor.english_configuration,
                     arabic_configuration=runtime.ingestor.arabic_configuration,
                 )
+                details = await _detailed(session, saved.item)
                 session.expunge_all()
-            return _response(item)
+            return _saved(response, saved, details)
         # The session commits before the indexing action closes, so the student is charged
         # only for a vector that was kept.
         async with (
             runtime.indexer.charging(principal.entitlements.subscription) as indexing,
             runtime.database.session() as session,
         ):
-            item = await library.pin_passage(
+            saved = await library.pin_passage(
                 session,
                 principal.user_id,
                 message_citation_id=body.message_citation_id,
@@ -588,10 +856,11 @@ async def create_pin(
                 arabic_configuration=runtime.ingestor.arabic_configuration,
                 indexing=indexing,
             )
+            details = await _detailed(session, saved.item)
             session.expunge_all()
     except library.CitationNotOwnedError as error:
         raise errors.not_found() from error
-    return _response(item)
+    return _saved(response, saved, details)
 
 
 __all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]
