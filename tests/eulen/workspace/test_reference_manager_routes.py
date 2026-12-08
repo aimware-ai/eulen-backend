@@ -1,8 +1,9 @@
 """§16.1's reference-manager routes over the wire: connecting, syncing, and a file import.
 
-The OAuth legs run for real — the state cookie, the Redis-held state, the signed Zotero
-request and the Mendeley code exchange — against the vendors' own endpoints answered
-in-process with their documented response shapes (§29.3). The connection row, the import
+The OAuth legs run for real — the Redis-held state, the signed Zotero request, the Mendeley code
+exchange, the redirect back to the app and the claim that binds a grant to its student —
+against the vendors' own endpoints answered in-process with their documented response shapes
+(§29.3). The connection row, the import
 dispatch and every refusal are the application's own.
 """
 
@@ -22,7 +23,11 @@ from eulen.accounts.models import User
 from eulen.security import secretbox
 from eulen.security.secretbox import SecretBox
 from eulen.workspace import reference_manager_router as routes
-from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
+from eulen.workspace.models import (
+    ReferenceFileImport,
+    ReferenceManagerConnection,
+    ReferenceManagerVendor,
+)
 from eulen.workspace.reference_manager import connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
@@ -87,109 +92,264 @@ async def _connections(runtime: WorkspaceRuntime) -> list[ReferenceManagerConnec
         return list((await session.execute(select(ReferenceManagerConnection))).scalars())
 
 
-def _state(response: httpx2.Response, cookie: str) -> str:
-    """The state the route set, read from its `Set-Cookie` (the cookie is `Secure`, so the
-    test client over plain HTTP does not replay it by itself)."""
-    header = next(value for key, value in response.headers.multi_items() if key == "set-cookie")
-    assert header.startswith(f"{cookie}=")
-    assert "HttpOnly" in header and "Secure" in header
-    return header.split(";", 1)[0].split("=", 1)[1]
+APP = "https://app.eulen.test"
 
 
-async def test_zotero_connects_and_its_first_import_is_dispatched(
+@pytest.fixture
+def from_the_app(api_app: FastAPI, configured: WorkspaceRuntime) -> WorkspaceRuntime:
+    """The configured runtime with the app's origin set, as a deployment serving the web app has
+    it: the callbacks answer by sending the browser back to the app."""
+    runtime = replace(configured, client_origin=APP)
+    setattr(api_app.state, STATE_ATTRIBUTE, runtime)
+    return runtime
+
+
+def _zotero_callback_state() -> str:
+    """The state Zotero was told to come back with — inside `oauth_callback` itself."""
+    [asked] = [request for request in ASKED if request.url.path == "/oauth/request"]
+    callback = urlsplit(asked.url.params["oauth_callback"])
+    assert callback.path == "/v1/reference-managers/zotero/callback"
+    [state] = parse_qs(callback.query)["state"]
+    return str(state)
+
+
+def _mendeley_state(started: httpx2.Response) -> str:
+    [state] = parse_qs(urlsplit(started.json()["authorize_url"]).query)["state"]
+    return str(state)
+
+
+def _back_in_the_app(response: httpx2.Response, vendor: str) -> dict[str, str]:
+    """Where a callback sent the browser: a `303` into the app's import screen, and its query."""
+    assert response.status_code == status.HTTP_303_SEE_OTHER, response.text
+    location = urlsplit(response.headers["location"])
+    assert f"{location.scheme}://{location.netloc}" == APP
+    assert location.path == "/library/import"
+    query = {key: value for key, [value] in parse_qs(location.query).items()}
+    assert query.pop("vendor") == vendor
+    return query
+
+
+async def _zotero_authorized(api: httpx2.AsyncClient, token: str = TOKEN) -> httpx2.Response:
+    started = await api.post("/v1/reference-managers/zotero/connect", headers=bearer(token))
+    assert started.status_code == status.HTTP_200_OK, started.text
+    return await api.get(
+        "/v1/reference-managers/zotero/callback",
+        params={
+            "oauth_token": "req-token",
+            "oauth_verifier": "verifier-1",
+            "state": _zotero_callback_state(),
+        },
+    )
+
+
+async def test_zotero_connects_through_the_app_and_its_first_import_is_dispatched(
     api: httpx2.AsyncClient,
     student: uuid.UUID,
-    configured: WorkspaceRuntime,
+    from_the_app: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
     started = await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
 
     assert started.status_code == status.HTTP_200_OK, started.text
-    state = _state(started, routes._ZOTERO_STATE_COOKIE)
-    authorize = urlsplit(started.json()["authorize_url"])
-    assert parse_qs(authorize.query) == {"oauth_token": ["req-token"], "state": [state]}
-    # The request-token secret waits in Redis sealed, never as the vendor sent it.
-    waiting = await configured.oauth_state.get("zotero-request-token", state)
-    assert waiting is not None and waiting.startswith(secretbox.PREFIX)
+    assert "set-cookie" not in started.headers  # nothing a cross-origin fetch could not keep
+    assert parse_qs(urlsplit(started.json()["authorize_url"]).query) == {
+        "oauth_token": ["req-token"]
+    }
+    state = _zotero_callback_state()
+    # The request-token secret waits sealed, never as the vendor sent it.
+    waiting = await from_the_app.oauth_state.get(routes._PENDING, "zotero", state)
+    assert waiting is not None and secretbox.PREFIX in waiting
     assert "req-secret" not in waiting
 
     callback = await api.get(
         "/v1/reference-managers/zotero/callback",
-        params={"oauth_verifier": "verifier-1", "state": state},
-        headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
+        params={"oauth_token": "req-token", "oauth_verifier": "verifier-1", "state": state},
     )
 
-    assert callback.json() == {"status": "connected"}
-    [connection] = await _connections(configured)
+    query = _back_in_the_app(callback, "zotero")
+    assert query["result"] == "authorized"
+    completion = query["completion"]
+    location = callback.headers["location"]
+    assert "acc-token" not in location and "acc-secret" not in location
+    # Nothing is connected until the student who asked claims it.
+    assert await _connections(from_the_app) == []
+    assert queue.jobs == []
+
+    claimed = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": completion},
+        headers=bearer(TOKEN),
+    )
+
+    assert claimed.status_code == status.HTTP_200_OK, claimed.text
+    assert claimed.json() == {"status": "connected"}
+    [connection] = await _connections(from_the_app)
+    assert connection.user_id == student
     assert connection.vendor is ReferenceManagerVendor.ZOTERO
     assert connection.external_account_id == "4242"
     # Stored encrypted: the column holds an envelope, and only the service can open it.
     assert connection.access_token.startswith(secretbox.PREFIX)
     assert "acc-token" not in connection.access_token
-    assert connection.access_token_secret is not None
-    assert "acc-secret" not in connection.access_token_secret
     opened = connections.open_tokens(BOX, connection)
     assert (opened.access_token, opened.access_token_secret) == ("acc-token", "acc-secret")
     assert queue.jobs == [("import_zotero", (str(student),))]
 
-    # The state is single-use: replaying the callback finds nothing.
+    # Both halves are single-use.
     replayed = await api.get(
         "/v1/reference-managers/zotero/callback",
-        params={"oauth_verifier": "verifier-1", "state": state},
-        headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
+        params={"oauth_token": "req-token", "oauth_verifier": "verifier-1", "state": state},
     )
-    assert replayed.status_code == status.HTTP_404_NOT_FOUND
+    assert _back_in_the_app(replayed, "zotero") == {"result": "failed", "reason": "expired"}
+    again = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": completion},
+        headers=bearer(TOKEN),
+    )
+    assert again.status_code == status.HTTP_404_NOT_FOUND
 
 
-async def test_a_request_token_sealed_for_another_state_is_refused(
+async def test_a_zotero_callback_that_lost_its_state_is_known_by_its_request_token(
+    api: httpx2.AsyncClient, student: uuid.UUID, from_the_app: WorkspaceRuntime
+) -> None:
+    """OAuth 1.0a always returns the request token, so the flow survives a provider that drops
+    the callback URL's own query."""
+    await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
+
+    callback = await api.get(
+        "/v1/reference-managers/zotero/callback",
+        params={"oauth_token": "req-token", "oauth_verifier": "verifier-1"},
+    )
+
+    assert _back_in_the_app(callback, "zotero")["result"] == "authorized"
+
+
+async def test_declining_at_zotero_says_denied_and_connects_nothing(
+    api: httpx2.AsyncClient, student: uuid.UUID, from_the_app: WorkspaceRuntime
+) -> None:
+    await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
+
+    callback = await api.get(
+        "/v1/reference-managers/zotero/callback",
+        params={"oauth_token": "req-token", "state": _zotero_callback_state()},
+    )
+
+    assert _back_in_the_app(callback, "zotero") == {"result": "failed", "reason": "denied"}
+    assert await _connections(from_the_app) == []
+
+
+async def test_a_request_token_sealed_for_another_state_is_expired(
     api: httpx2.AsyncClient,
     student: uuid.UUID,
-    configured: WorkspaceRuntime,
+    from_the_app: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
-    started = await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
-    state = _state(started, routes._ZOTERO_STATE_COOKIE)
+    await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
+    state = _zotero_callback_state()
     # The same envelope, moved under a different state: it opens for nothing but its own.
     moved = BOX.seal("req-token:req-secret", context="zotero-request-token:another-state")
-    await configured.oauth_state.set(
-        "zotero-request-token", state, value=moved, ttl=timedelta(seconds=60)
+    await from_the_app.oauth_state.set(
+        routes._PENDING,
+        "zotero",
+        state,
+        value=routes._Pending(owner=str(student), request_token=moved).dump(),
+        ttl=timedelta(seconds=60),
     )
 
     callback = await api.get(
         "/v1/reference-managers/zotero/callback",
-        params={"oauth_verifier": "verifier-1", "state": state},
-        headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
+        params={"oauth_token": "req-token", "oauth_verifier": "verifier-1", "state": state},
     )
 
-    assert callback.status_code == status.HTTP_404_NOT_FOUND
-    assert await _connections(configured) == []
+    assert _back_in_the_app(callback, "zotero") == {"result": "failed", "reason": "expired"}
+    assert await _connections(from_the_app) == []
     assert queue.jobs == []
+
+
+async def test_a_grant_claimed_by_another_account_is_discarded_and_revoked(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    from_the_app: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """The account-linking CSRF this flow exists to stop: the attacker starts a connection and
+    sends the authorize link to a victim, who approves with their own Zotero. The victim's browser
+    lands in the app, which claims the grant with the *victim's* token — not the account that
+    started it — so nothing is connected to either, and the key Zotero issued is revoked."""
+    victim = await signed_in(api, identity, "the-victim")
+    authorized = await _zotero_authorized(api, token=TOKEN)  # the attacker's `/connect`
+    completion = _back_in_the_app(authorized, "zotero")["completion"]
+    ASKED.clear()
+
+    claimed = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": completion},
+        headers=bearer("the-victim"),
+    )
+
+    assert claimed.status_code == status.HTTP_404_NOT_FOUND
+    assert await _connections(from_the_app) == []
+    assert [(request.method, request.url.path) for request in ASKED] == [
+        ("DELETE", "/keys/acc-token")
+    ]
+    assert queue.jobs == []
+    # Gone for the account that started it, too: a handle is claimed once, whoever claims it.
+    late = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": completion},
+        headers=bearer(TOKEN),
+    )
+    assert late.status_code == status.HTTP_404_NOT_FOUND
+    assert victim != student
+
+
+async def test_a_handle_is_claimed_only_for_its_own_vendor(
+    api: httpx2.AsyncClient, student: uuid.UUID, from_the_app: WorkspaceRuntime
+) -> None:
+    completion = _back_in_the_app(await _zotero_authorized(api), "zotero")["completion"]
+
+    for vendor in ("mendeley", "endnote"):
+        wrong = await api.post(
+            f"/v1/reference-managers/{vendor}/complete",
+            json={"completion": completion},
+            headers=bearer(TOKEN),
+        )
+        assert wrong.status_code == status.HTTP_404_NOT_FOUND
+    malformed = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": "not a handle"},
+        headers=bearer(TOKEN),
+    )
+    assert malformed.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert await _connections(from_the_app) == []
 
 
 async def test_mendeley_connects_twice_into_one_connection(
     api: httpx2.AsyncClient,
     student: uuid.UUID,
-    configured: WorkspaceRuntime,
+    from_the_app: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
     for _ in range(2):
         started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
-        state = _state(started, routes._MENDELEY_STATE_COOKIE)
-        assert f"state={state}" in started.json()["authorize_url"]
         callback = await api.get(
             "/v1/reference-managers/mendeley/callback",
-            params={"code": "c-1", "state": state},
-            headers={"Cookie": f"{routes._MENDELEY_STATE_COOKIE}={state}"},
+            params={"code": "c-1", "state": _mendeley_state(started)},
         )
-        assert callback.json() == {"status": "connected"}
+        query = _back_in_the_app(callback, "mendeley")
+        assert query["result"] == "authorized"
+        assert "m-access" not in callback.headers["location"]
+        claimed = await api.post(
+            "/v1/reference-managers/mendeley/complete",
+            json={"completion": query["completion"]},
+            headers=bearer(TOKEN),
+        )
+        assert claimed.json() == {"status": "connected"}
 
-    [connection] = await _connections(configured)
+    [connection] = await _connections(from_the_app)
     opened = connections.open_tokens(BOX, connection)
     assert (opened.access_token, opened.refresh_token) == ("m-access", "m-refresh")
     assert connection.access_token.startswith(secretbox.PREFIX)
-    assert connection.refresh_token is not None and connection.refresh_token.startswith(
-        secretbox.PREFIX
-    )
     # Mendeley's token lives an hour; the connection knows when, so the job refreshes in time.
     assert connection.token_expires_at is not None
     assert (
@@ -200,29 +360,112 @@ async def test_mendeley_connects_twice_into_one_connection(
     assert [name for name, _ in queue.jobs] == ["import_mendeley", "import_mendeley"]
 
 
-@pytest.mark.parametrize("vendor", ["zotero", "mendeley"])
-async def test_a_callback_without_its_cookie_is_refused(
-    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime, vendor: str
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [("access_denied", "denied"), (None, "denied"), ("server_error", "unavailable")],
+)
+async def test_a_mendeley_callback_without_a_code_says_why(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    from_the_app: WorkspaceRuntime,
+    error: str | None,
+    reason: str,
 ) -> None:
-    started = await api.post(f"/v1/reference-managers/{vendor}/connect", headers=bearer(TOKEN))
-    cookie = routes._ZOTERO_STATE_COOKIE if vendor == "zotero" else routes._MENDELEY_STATE_COOKIE
-    state = _state(started, cookie)
-    params = {"state": state, "oauth_verifier": "v", "code": "c"}
+    started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
+    params = {"state": _mendeley_state(started)}
+    if error is not None:
+        params["error"] = error
 
-    forged = await api.get(
-        f"/v1/reference-managers/{vendor}/callback",
-        params=params,
-        headers={"Cookie": f"{cookie}=someone-elses-state"},
-    )
-    unknown = await api.get(
-        f"/v1/reference-managers/{vendor}/callback",
-        params={**params, "state": "never-issued"},
-        headers={"Cookie": f"{cookie}=never-issued"},
-    )
+    callback = await api.get("/v1/reference-managers/mendeley/callback", params=params)
 
-    assert forged.status_code == status.HTTP_404_NOT_FOUND
-    assert unknown.status_code == status.HTTP_404_NOT_FOUND
-    assert await _connections(configured) == []
+    assert _back_in_the_app(callback, "mendeley") == {"result": "failed", "reason": reason}
+    assert await _connections(from_the_app) == []
+
+
+@pytest.mark.parametrize("vendor", ["zotero", "mendeley"])
+async def test_a_callback_for_a_flow_never_started_is_expired(
+    api: httpx2.AsyncClient, student: uuid.UUID, from_the_app: WorkspaceRuntime, vendor: str
+) -> None:
+    for params in (
+        {"state": "never-issued", "oauth_verifier": "v", "oauth_token": "t", "code": "c"},
+        {"code": "c", "oauth_verifier": "v"},
+    ):
+        callback = await api.get(f"/v1/reference-managers/{vendor}/callback", params=params)
+        assert _back_in_the_app(callback, vendor) == {"result": "failed", "reason": "expired"}
+    assert await _connections(from_the_app) == []
+
+
+async def test_a_vendor_failing_the_exchange_is_unavailable(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    from_the_app: WorkspaceRuntime,
+) -> None:
+    def down(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/oauth/request":
+            return _vendors(request)
+        return httpx2.Response(500)
+
+    # The routes reach the vendor through the process's shared client (`runtime.http`).
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(from_the_app, http=httpx2.AsyncClient(transport=httpx2.MockTransport(down))),
+    )
+    started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
+    mendeley_back = await api.get(
+        "/v1/reference-managers/mendeley/callback",
+        params={"code": "c", "state": _mendeley_state(started)},
+    )
+    zotero_back = await _zotero_authorized(api)
+
+    assert _back_in_the_app(mendeley_back, "mendeley") == {
+        "result": "failed",
+        "reason": "unavailable",
+    }
+    assert _back_in_the_app(zotero_back, "zotero") == {"result": "failed", "reason": "unavailable"}
+    assert await _connections(from_the_app) == []
+
+
+async def test_without_an_app_origin_the_callbacks_answer_in_json(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """No `client_origin`: the callback answers the request itself, with the same handle, and the
+    errors this route has always answered."""
+    authorized = await _zotero_authorized(api)
+    assert authorized.status_code == status.HTTP_200_OK, authorized.text
+    body = authorized.json()
+    assert body["status"] == "authorized"
+    claimed = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": body["completion"]},
+        headers=bearer(TOKEN),
+    )
+    assert claimed.json() == {"status": "connected"}
+
+    expired = await api.get(
+        "/v1/reference-managers/mendeley/callback", params={"code": "c", "state": "never-issued"}
+    )
+    assert expired.status_code == status.HTTP_404_NOT_FOUND
+
+    def down(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500)
+
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(configured, http=httpx2.AsyncClient(transport=httpx2.MockTransport(down))),
+    )
+    started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
+    unavailable = await api.get(
+        "/v1/reference-managers/mendeley/callback",
+        params={"code": "c", "state": _mendeley_state(started)},
+    )
+    assert unavailable.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
 
 
 @pytest.mark.parametrize(
@@ -238,6 +481,17 @@ async def test_an_unconfigured_vendor_is_not_offered(
     api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime, method: str, path: str
 ) -> None:
     response = await getattr(api, method)(path, headers=bearer(TOKEN))
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_completing_without_an_encryption_key_is_not_offered(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    response = await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": "a" * 43},
+        headers=bearer(TOKEN),
+    )
     assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
@@ -321,7 +575,13 @@ async def test_the_list_shows_what_is_offered_and_how_each_connection_is_doing(
         zotero_entry["connection"]["last_sync_imported"],
         zotero_entry["connection"]["last_sync_skipped"],
     ) == (5, 2)
-    assert by_vendor["mendeley"] == {"vendor": "mendeley", "available": True, "connection": None}
+    assert by_vendor["mendeley"] == {
+        "vendor": "mendeley",
+        "available": True,
+        "connection": None,
+        "last_import": None,
+    }
+    assert by_vendor["zotero"]["last_import"] is None
     # A token, or anything derived from one, is never in the body.
     assert "the-z-key" not in listed.text and "the-z-secret" not in listed.text
     assert secretbox.PREFIX not in listed.text
@@ -484,34 +744,6 @@ async def test_syncing_a_vendor_that_is_not_connected_is_not_found(
     assert queue.jobs == []
 
 
-async def test_a_vendor_failing_during_authorization_is_unavailable_not_a_500(
-    api: httpx2.AsyncClient,
-    api_app: FastAPI,
-    student: uuid.UUID,
-    configured: WorkspaceRuntime,
-) -> None:
-    def down(_request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(500)
-
-    # The routes reach the vendor through the process's shared client (`runtime.http`).
-    setattr(
-        api_app.state,
-        STATE_ATTRIBUTE,
-        replace(configured, http=httpx2.AsyncClient(transport=httpx2.MockTransport(down))),
-    )
-    started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
-    state = _state(started, routes._MENDELEY_STATE_COOKIE)
-
-    callback = await api.get(
-        "/v1/reference-managers/mendeley/callback",
-        params={"code": "c", "state": state},
-        headers={"Cookie": f"{routes._MENDELEY_STATE_COOKIE}={state}"},
-    )
-
-    assert callback.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-    assert await _connections(configured) == []
-
-
 async def test_deleting_an_account_removes_its_reference_manager_connections(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -546,11 +778,60 @@ class TestAFileImport:
 
         assert response.status_code == status.HTTP_201_CREATED, response.text
         assert response.json()["method"] == "PUT"
-        [(name, (owner, filename, key, digest))] = queue.jobs
+        [(name, (owner, filename, key, digest, *resume, import_id))] = queue.jobs
         assert (name, owner, filename) == ("import_reference_file", str(student), "library.ris")
         assert digest == DIGEST.casefold()
+        assert [int(position) for position in resume] == [0, 0, 0]
         assert key.startswith("tmp/")
         uuid.UUID(key.removeprefix("tmp/"))
+        # The import has a record from the moment it is opened, named in the response.
+        assert response.json()["import_id"] == import_id
+        read = await api.get(
+            f"/v1/reference-managers/endnote/imports/{import_id}", headers=bearer(TOKEN)
+        )
+        assert read.status_code == status.HTTP_200_OK, read.text
+        assert read.json() | {"created_at": None} == {
+            "id": import_id,
+            "filename": "library.ris",
+            "status": "pending",
+            "reason": None,
+            "imported": None,
+            "skipped": None,
+            "created_at": None,
+            "finished_at": None,
+        }
+        listed = await api.get("/v1/reference-managers", headers=bearer(TOKEN))
+        [endnote] = [entry for entry in listed.json() if entry["vendor"] == "endnote"]
+        assert endnote["last_import"]["id"] == import_id
+
+    async def test_another_students_import_is_not_found(
+        self,
+        api: httpx2.AsyncClient,
+        identity: StubIdentityProvider,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        opened = await api.post(
+            "/v1/reference-managers/endnote/import",
+            json={"filename": "library.ris", "bytes": 2048, "sha256": DIGEST},
+            headers=bearer(TOKEN),
+        )
+        import_id = opened.json()["import_id"]
+        await signed_in(api, identity, "someone-else")
+
+        theirs = await api.get(
+            f"/v1/reference-managers/endnote/imports/{import_id}", headers=bearer("someone-else")
+        )
+        nothing = await api.get(
+            f"/v1/reference-managers/endnote/imports/{uuid.uuid4()}", headers=bearer(TOKEN)
+        )
+        listed = await api.get("/v1/reference-managers", headers=bearer("someone-else"))
+
+        assert theirs.status_code == status.HTTP_404_NOT_FOUND
+        assert nothing.status_code == status.HTTP_404_NOT_FOUND
+        [endnote] = [entry for entry in listed.json() if entry["vendor"] == "endnote"]
+        assert endnote["last_import"] is None
 
     async def test_two_uploads_of_one_file_are_never_given_one_object(
         self,
@@ -631,3 +912,6 @@ class TestAFileImport:
             )
             assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
             assert "url" not in response.json()
+        # An import nothing will ever run is not left behind as one that is waiting.
+        async with stored.database.session() as session:
+            assert (await session.execute(select(ReferenceFileImport))).scalars().all() == []

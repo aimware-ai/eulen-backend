@@ -51,6 +51,11 @@ from eulen.knowledge.scope import ScopeKind
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillChoice
 
+MAX_SCOPE_IDS: Final = 50
+"""The most objects one turn may be narrowed to (`ScopeRequest.ids`). A scope is a handful of
+sources a student picked; fifty is far past any real selection, and an unbounded list was a
+request-sized query nothing judged."""
+
 MAX_MESSAGE_CHARACTERS: Final = 2_000_000
 """The hard ceiling on one message's text, held deliberately above anything §8.4's budget
 can admit.
@@ -556,8 +561,8 @@ class ScopeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: ScopeKind
-    ids: tuple[uuid.UUID, ...] = ()
-    """The objects this turn is narrowed to.
+    ids: tuple[uuid.UUID, ...] = Field(default=(), max_length=MAX_SCOPE_IDS)
+    """The objects this turn is narrowed to — at most `MAX_SCOPE_IDS`, `422` beyond.
 
     Required for `library_item` and `attachment`, and refused for `course_context`, which
     names the student's own declared university and major rather than an object. The two

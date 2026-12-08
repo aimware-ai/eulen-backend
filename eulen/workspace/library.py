@@ -17,11 +17,16 @@ which `_bookmarkable` refuses before a row is written.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
+from typing import Final, Literal
 
-from sqlalchemy import delete, literal, select
+from sqlalchemy import delete, func, literal, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
@@ -29,13 +34,16 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import Message, MessageCitation
+from eulen.data.locks import lock_content_address
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
+    CorpusDocumentReferences,
     DocumentKind,
 )
 from eulen.services import pagination
+from eulen.workspace.bibliography import author_name
 from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     DocumentCitation,
@@ -43,6 +51,19 @@ from eulen.workspace.models import (
     LibraryItemKind,
     ReferenceImportRecord,
 )
+
+MAX_LISTED_TAGS: Final = 200
+"""The most tags `tag_counts` returns: enough for every tag a real Library carries (one item
+holds at most twenty), and a bound on a response whose size would otherwise be the student's to
+choose."""
+
+
+class _Unchanged(Enum):
+    UNCHANGED = "unchanged"
+
+
+UNCHANGED: Final = _Unchanged.UNCHANGED
+"""`update`'s "leave this field as it is" — distinct from `None`, which clears a note."""
 
 
 def _like_pattern(query: str) -> str:
@@ -63,14 +84,17 @@ async def list_items(
     *,
     query: str | None = None,
     tag: str | None = None,
+    kinds: Collection[LibraryItemKind] = (),
     limit: int = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.Cursor | None = None,
 ) -> pagination.Page[LibraryItem]:
     """A flat, newest-first page of this student's Library (§16.1), and where the next starts.
 
-    `query` matches the denormalised `title` alone — a Library item's title is what a
-    student searches by, and the corpus text behind it is retrieval's own concern, not
-    a second search surface duplicating it — and its `%`/`_` are literal, not wildcards.
+    `query` matches, case-insensitively and as a substring, what the student wrote or sees on
+    the item: its title, its note, or any one of its tags — each tag on its own, so a query never
+    matches across the boundary between two tags. The corpus text behind an item is retrieval's
+    own concern, not a second search surface duplicating it. Its `%`/`_` are literal, not
+    wildcards. `tag` is one exact tag, and `kinds`, where given, the kinds an item may be.
     Ordered `(created_at, id)` descending so a page boundary never falls through the rows an
     import wrote in one instant (`services/pagination.py`); the filters apply to every page
     alike.
@@ -84,9 +108,22 @@ async def list_items(
         *pagination.after(LibraryItem.created_at, LibraryItem.id, cursor),
     )
     if query:
-        statement = statement.where(LibraryItem.title.ilike(_like_pattern(query), escape="\\"))
+        pattern = _like_pattern(query)
+        one_tag = func.unnest(LibraryItem.tags).table_valued("value").render_derived()
+        statement = statement.where(
+            or_(
+                LibraryItem.title.ilike(pattern, escape="\\"),
+                LibraryItem.note.ilike(pattern, escape="\\"),
+                select(literal(1))
+                .select_from(one_tag)
+                .where(one_tag.c.value.ilike(pattern, escape="\\"))
+                .exists(),
+            )
+        )
     if tag:
         statement = statement.where(LibraryItem.tags.contains([tag]))
+    if kinds:
+        statement = statement.where(LibraryItem.kind.in_(tuple(kinds)))
     statement = statement.order_by(LibraryItem.created_at.desc(), LibraryItem.id.desc()).limit(
         limit + 1
     )
@@ -126,16 +163,48 @@ async def update(
     item_id: uuid.UUID,
     *,
     tags: tuple[str, ...] | None = None,
-    note: str | None = None,
+    title: str | None = None,
+    note: str | Literal[_Unchanged.UNCHANGED] | None = UNCHANGED,
 ) -> LibraryItem:
-    """Edit a Library item's own metadata — never the document behind it."""
+    """Edit a Library item's own metadata — never the document behind it.
+
+    `tags` and `title` change where given. `note` changes where it is anything but
+    `UNCHANGED`: a note, or `None` (or an empty one) to clear it, stored as `None` either way so a
+    cleared note reads one way.
+
+    **The title is the item's, not its document's.** Retrieval, a citation and a pinned passage's
+    `source_title` keep naming the document by its own title; this is what the student's Library
+    list shows and searches by (§16.1)."""
     item = await get_item(session, owner_user_id, item_id)
     if tags is not None:
         item.tags = list(tags)
-    if note is not None:
-        item.note = note
+    if title is not None:
+        item.title = title
+    if note is not UNCHANGED:
+        item.note = note or None
     await session.flush()
     return item
+
+
+async def tag_counts(session: AsyncSession, owner_user_id: uuid.UUID) -> list[tuple[str, int]]:
+    """Every tag on this student's live items, with how many items carry it (§16.1).
+
+    Most-used first, then by name, so the order is total and stable; at most `MAX_LISTED_TAGS`.
+    A removed item's tags are not counted — it is not in the Library."""
+    one_tag = func.unnest(LibraryItem.tags).label("name")
+    tagged = (
+        select(one_tag)
+        .where(LibraryItem.user_id == owner_user_id, LibraryItem.deleted_at.is_(None))
+        .subquery()
+    )
+    uses = func.count().label("uses")
+    found = await session.execute(
+        select(tagged.c.name, uses)
+        .group_by(tagged.c.name)
+        .order_by(uses.desc(), tagged.c.name.asc())
+        .limit(MAX_LISTED_TAGS)
+    )
+    return [(str(row.name), int(row.uses)) for row in found]
 
 
 async def _locked_item(
@@ -343,6 +412,60 @@ async def _bookmarkable(
     return document
 
 
+SaveOutcome = Literal["created", "existing", "restored"]
+"""What saving a source or a passage did: wrote a new item, found the student's live one, or
+put back the one they had removed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Saved:
+    """One bookmark or pin, and whether it is new."""
+
+    item: LibraryItem
+    outcome: SaveOutcome
+
+
+async def _already_saved(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    kind: LibraryItemKind,
+    target: uuid.UUID,
+) -> Saved | None:
+    """The student's item of `kind` for `target` — live, or else removed and now restored.
+
+    **Serialised on `(student, kind, target)` before the read** (`data/locks.py`), in the
+    transaction that will insert where nothing is found: two simultaneous saves of one source both
+    reading "not saved" is the race this closes, and the second instead finds the first's row. A
+    lock rather than a unique index because the rows this predates may already hold duplicates —
+    neither door deduplicated before — and an index could not be built over them without deleting
+    a student's own items; where there are several, the live one, then the newest, is the answer.
+
+    Taken with the row's write lock, so a concurrent removal or restoration of the same item waits
+    for this to decide.
+    """
+    await lock_content_address(session, str(owner_user_id), kind.value, str(target))
+    column = (
+        LibraryItem.bookmarked_document_id
+        if kind is LibraryItemKind.BOOKMARK
+        else LibraryItem.source_chunk_id
+    )
+    found = await session.execute(
+        select(LibraryItem)
+        .where(LibraryItem.user_id == owner_user_id, LibraryItem.kind == kind, column == target)
+        .order_by(
+            LibraryItem.deleted_at.is_not(None), LibraryItem.created_at.desc(), LibraryItem.id
+        )
+        .limit(1)
+        .with_for_update()
+    )
+    item = found.scalars().first()
+    if item is None:
+        return None
+    if item.deleted_at is None:
+        return Saved(item=item, outcome="existing")
+    return Saved(item=await restore_item(session, owner_user_id, item.id), outcome="restored")
+
+
 async def create_bookmark(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -350,9 +473,16 @@ async def create_bookmark(
     document_id: uuid.UUID,
     tags: tuple[str, ...] = (),
     note: str | None = None,
-) -> LibraryItem:
-    """Point at an existing corpus document, never a copy of it (§16.1)."""
+) -> Saved:
+    """Point at an existing corpus document, never a copy of it (§16.1).
+
+    **One bookmark per document per student.** Bookmarking a document the student already has
+    bookmarked answers with that item, unchanged — its tags and note are the student's own and a
+    second tap is not an edit — and one they removed is put back (`_already_saved`)."""
     document = await _bookmarkable(session, owner_user_id, document_id)
+    saved = await _already_saved(session, owner_user_id, LibraryItemKind.BOOKMARK, document.id)
+    if saved is not None:
+        return saved
     item = LibraryItem(
         id=uuid.uuid4(),
         user_id=owner_user_id,
@@ -364,7 +494,7 @@ async def create_bookmark(
     )
     session.add(item)
     await session.flush()
-    return item
+    return Saved(item=item, outcome="created")
 
 
 class CitationNotOwnedError(ValueError):
@@ -423,9 +553,14 @@ async def pin_passage(
     english_configuration: str,
     arabic_configuration: str,
     indexing: Indexing | None = None,
-) -> LibraryItem:
+) -> Saved:
     """Save one cited passage as a new, personal document — never the whole source
     (§16.1).
+
+    **One pin per passage per student.** A citation whose chunk the student already has pinned
+    answers with that item, unchanged, and one they removed is put back (`_already_saved`) — keyed
+    on the source chunk rather than the citation, because two answers quoting one passage are one
+    passage. Nothing is written or embedded on either path, so nothing is charged.
 
     Copies the chunk's own text and **neither its page nor its `bbox`**: a highlight
     rectangle addresses a rendered page image of the *original* document, and this new
@@ -442,6 +577,9 @@ async def pin_passage(
     (`eulen.workspace.indexing`); without it the passage is lexically rankable only.
     """
     chunk, source_document = await _owned_citation(session, owner_user_id, message_citation_id)
+    saved = await _already_saved(session, owner_user_id, LibraryItemKind.PINNED_PASSAGE, chunk.id)
+    if saved is not None:
+        return saved
 
     document_id = uuid.uuid4()
     document = await corpus.add_document(
@@ -476,18 +614,140 @@ async def pin_passage(
     )
     session.add(item)
     await session.flush()
-    return item
+    return Saved(item=item, outcome="created")
+
+
+# ------------------------------------------------------------- what an item carries ---
+
+
+@dataclass(frozen=True, slots=True)
+class Passage:
+    """A pinned passage's words, and where they came from."""
+
+    text: str
+    page: int | None
+    """The 1-based page the source chunk starts on — the page a chat citation of that passage
+    names — or null where the source has no pages or the chunk is gone."""
+    source_title: str
+
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    """An imported entry's bibliographic record, as the student's reference manager gave it."""
+
+    authors: tuple[str, ...]
+    year: int | None
+    venue: str | None
+    doi: str | None
+    url: str | None
+    item_type: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Details:
+    """What an item's Library entry shows beyond its own row (§16.1)."""
+
+    passage: Passage | None = None
+    reference: Reference | None = None
+    has_references: bool = False
+    """Whether a reference list is stored for the item's document, i.e. whether
+    `GET /v1/library/items/{id}/references` has one to give."""
+
+
+async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[uuid.UUID, Details]:
+    """`Details` for every item in `items`, in three queries whatever their number.
+
+    A page of the Library is rendered at once, so this reads by the page — one query for the
+    pinned passages, one for the imported records, one for the stored reference lists — rather
+    than per item, which would be a page of round trips on the Library's busiest read.
+
+    **Nothing here reaches past what the student already has.** A pinned passage's text and title
+    are its own document's (the copy made when it was pinned, `pin_passage`); the source chunk is
+    read for its page number alone.
+    """
+    if not items:
+        return {}
+    pinned = [item.id for item in items if item.kind is LibraryItemKind.PINNED_PASSAGE]
+    records = [
+        item.source_record_id
+        for item in items
+        if item.kind is LibraryItemKind.REFERENCE_IMPORT and item.source_record_id is not None
+    ]
+    owning = [item.id for item in items if item.kind is not LibraryItemKind.BOOKMARK]
+
+    passages: dict[uuid.UUID, Passage] = {}
+    if pinned:
+        source = aliased(CorpusChunk)
+        found = await session.execute(
+            select(CorpusChunk.document_id, CorpusChunk.text, CorpusDocument.title, source.page)
+            .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+            .join(LibraryItem, LibraryItem.id == CorpusChunk.document_id)
+            .outerjoin(source, source.id == LibraryItem.source_chunk_id)
+            .where(CorpusChunk.document_id.in_(pinned))
+            .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+        )
+        for row in found:
+            passages.setdefault(
+                row.document_id,
+                Passage(text=row.text, page=row.page, source_title=row.title),
+            )
+
+    references: dict[uuid.UUID, Reference] = {}
+    if records:
+        found_records = await session.execute(
+            select(ReferenceImportRecord).where(ReferenceImportRecord.id.in_(records))
+        )
+        for record in found_records.scalars():
+            names = (author_name(author) for author in record.authors)
+            references[record.id] = Reference(
+                authors=tuple(name for name in names if name),
+                year=record.year,
+                venue=record.venue,
+                doi=record.doi,
+                url=record.url,
+                item_type=record.item_type,
+            )
+
+    with_references: set[uuid.UUID] = set()
+    if owning:
+        found_lists = await session.execute(
+            select(CorpusDocumentReferences.document_id).where(
+                CorpusDocumentReferences.document_id.in_(owning),
+                func.jsonb_array_length(CorpusDocumentReferences.entries) > 0,
+            )
+        )
+        with_references = set(found_lists.scalars())
+
+    return {
+        item.id: Details(
+            passage=passages.get(item.id),
+            reference=references.get(item.source_record_id)
+            if item.source_record_id is not None
+            else None,
+            has_references=item.id in with_references,
+        )
+        for item in items
+    }
 
 
 __all__ = [
+    "MAX_LISTED_TAGS",
+    "UNCHANGED",
     "CitationNotOwnedError",
+    "Details",
     "NotBookmarkableError",
+    "Passage",
+    "Reference",
+    "SaveOutcome",
+    "Saved",
     "create_bookmark",
+    "details",
     "erase_item",
     "get_item",
     "list_items",
     "pin_passage",
     "remove_item",
     "restore_item",
+    "tag_counts",
     "update",
 ]

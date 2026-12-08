@@ -1,6 +1,6 @@
 """The workspace schema of §4.2: `library_items`, `reference_import_records`,
-`reference_manager_connections`, `documents`, `document_revisions`, `document_citations`,
-`card_sets`, `cards`, `exports` (§16.1–§16.4).
+`reference_manager_connections`, `reference_file_imports`, `documents`, `document_revisions`,
+`document_citations`, `card_sets`, `cards`, `exports` (§16.1–§16.4).
 
 **`reference_import_records`, not `source_records`.** `eulen/knowledge/external/models.py`
 already owns a `source_records` table — a shared, DOI-keyed cache of credibility and
@@ -67,6 +67,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -75,6 +76,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -382,6 +384,68 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
     last_sync_imported: Mapped[int | None] = mapped_column(Integer, default=None)
     last_sync_skipped: Mapped[int | None] = mapped_column(Integer, default=None)
     """What the last successful sync wrote and what it found already there."""
+
+
+class ReferenceFileImportStatus(StrEnum):
+    """Where one EndNote file import stands (§16.1)."""
+
+    PENDING = "pending"
+    """Opened, and its job has not finished: the file may not have been uploaded yet."""
+
+    IMPORTED = "imported"
+    """Read to its end; `imported` and `skipped` say what it wrote and what was already there."""
+
+    FAILED = "failed"
+    """Ended without importing, for the `reason` recorded."""
+
+
+class ReferenceFileImportReason(StrEnum):
+    """Why a file import failed, as a stable code a client words itself (§26.3)."""
+
+    UNRECOGNISED_FILE = "unrecognised_file"
+    """Not a `.ris`, `.bib` or EndNote `.xml` export this backend can read."""
+
+    DIGEST_MISMATCH = "digest_mismatch"
+    """The bytes that arrived are not the file the import was opened for."""
+
+    UPLOAD_NOT_RECEIVED = "upload_not_received"
+    """The file never arrived."""
+
+    IMPORT_FAILED = "import_failed"
+    """The import itself failed on every attempt it was given; the file was readable."""
+
+
+class ReferenceFileImport(Base, UserScopedMixin):
+    """One EndNote file import and how it ended (§16.1).
+
+    A file import runs on a worker after the client has uploaded the file, so without a row its
+    outcome reached nobody: the job's return value is read by no one, and a student who uploaded
+    the wrong file was shown nothing at all. `POST /v1/reference-managers/endnote/import` writes
+    this row `pending`; the job writes the terminal state, and `GET
+    /v1/reference-managers/endnote/imports/{id}` reads it. Zotero and Mendeley need none: their
+    sync outcome lives on the connection (`ReferenceManagerConnection.last_sync_outcome`)."""
+
+    __tablename__ = "reference_file_imports"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_reference_file_imports_user_id_users"
+        ),
+        Index("ix_reference_file_imports_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    filename: Mapped[str] = mapped_column(nullable=False)
+    status: Mapped[ReferenceFileImportStatus] = mapped_column(
+        native_enum(ReferenceFileImportStatus, "reference_file_import_status"), nullable=False
+    )
+    reason: Mapped[str | None] = mapped_column(default=None)
+    """A `ReferenceFileImportReason` where `failed`; null otherwise. Text rather than a native
+    enum, as every other failure reason in this schema is, so a reason can be added without an
+    `ALTER TYPE`."""
+    imported: Mapped[int | None] = mapped_column(Integer, default=None)
+    skipped: Mapped[int | None] = mapped_column(Integer, default=None)
+    """What an `imported` file wrote, and what it found already in the Library; null until then."""
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 # ---------------------------------------------------------------------------- Writer ---
@@ -807,6 +871,10 @@ class ExportSubjectKind(StrEnum):
     LIBRARY_ITEM = "library_item"
     """A saved source or passage — BibTeX/RIS (§16.1, §16.4)."""
 
+    LIBRARY_ITEMS = "library_items"
+    """Several saved sources at once, as one bibliography file — BibTeX/RIS (§16.1, §16.4). The
+    one kind whose subject is a list (`Export.subject_ids`) rather than one id."""
+
     CARD_SET = "card_set"
     """Flashcards or a quiz — CSV question/answer pairs (§16.3, §16.4)."""
 
@@ -869,13 +937,23 @@ class Export(Base, UserScopedMixin):
         # What the recovery sweep reads: the non-terminal rows that have sat too long, and the
         # ready ones past their retention (`workspace/jobs.sweep_exports`).
         Index("ix_exports_status_status_changed_at", "status", "status_changed_at"),
+        # Exactly one way of naming the subject: one id, or — for `library_items` — a list.
+        CheckConstraint(
+            "(subject_id IS NULL) <> (subject_ids IS NULL)", name="one_subject_reference"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     subject_kind: Mapped[ExportSubjectKind] = mapped_column(
         native_enum(ExportSubjectKind, "export_subject_kind"), nullable=False
     )
-    subject_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The one object exported, for every kind but `library_items`; null for that one."""
+    subject_ids: Mapped[list[uuid.UUID] | None] = mapped_column(
+        ARRAY(PG_UUID(as_uuid=True)), default=None
+    )
+    """The Library items a `library_items` export renders, in the order asked for; null for
+    every other kind."""
     format: Mapped[ExportFormat] = mapped_column(
         native_enum(ExportFormat, "export_format"), nullable=False
     )
@@ -922,6 +1000,9 @@ __all__ = [
     "LibraryIngestStatus",
     "LibraryItem",
     "LibraryItemKind",
+    "ReferenceFileImport",
+    "ReferenceFileImportReason",
+    "ReferenceFileImportStatus",
     "ReferenceImportRecord",
     "ReferenceManagerConnection",
     "ReferenceManagerVendor",

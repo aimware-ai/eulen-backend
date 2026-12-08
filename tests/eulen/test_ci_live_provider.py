@@ -198,6 +198,7 @@ CREDENTIAL_MODULES = {
     "tests/eulen/workspace/test_export_formats.py",
     "tests/eulen/workspace/test_export_lifecycle.py",
     "tests/eulen/workspace/test_exports.py",
+    "tests/eulen/workspace/test_library_contract.py",
     "tests/eulen/workspace/test_library_ingestion.py",
     "tests/eulen/workspace/test_library_routes.py",
     "tests/eulen/workspace/test_reference_import_jobs.py",
@@ -205,9 +206,9 @@ CREDENTIAL_MODULES = {
 }
 """Every module that cannot run without a real bucket or the live provider.
 
-Seventeen of them reach a fixture that skips when the four variables are absent — not only the
+Eighteen of them reach a fixture that skips when the four variables are absent — not only the
 eleven that name one directly, since `bucket`, `stored`, `with_storage` and `written` are built
-on `object_storage_environment` and inherit its skip. The eighteenth,
+on `object_storage_environment` and inherit its skip. The nineteenth,
 `test_live_provider.py`, is §32.10's reproduction against the real route. A pull request
 reaches none of them; the `test` job reaches all of them with the credentials present.
 
