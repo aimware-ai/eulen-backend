@@ -288,7 +288,7 @@ MAX_MONTHLY = "price_max_month_test"
 
 @pytest.fixture
 def two_plan_app(billing_app: FastAPI) -> FastAPI:
-    """The billing application with Pro priced as well, so a move between two paid
+    """The billing application with Max priced as well, so a move between two paid
     plans has a direction."""
     from dataclasses import replace
     from decimal import Decimal

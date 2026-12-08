@@ -178,7 +178,7 @@ def recording_gateway(
 ) -> RecordingGateway:
     """A gateway configured the way a deployment that can sell things is.
 
-    Pro has **no** configured price, deliberately: §19.3's catalogue is whatever price
+    Pro and Max have **no** configured price, deliberately: §19.3's catalogue is whatever price
     ids exist, so a tier that has none must be refused honestly rather than sent to a
     checkout with `None` in it. Stripe holds each configured price as its plan; a test that
     needs Stripe to say otherwise names its own ids, because §19.3's cache is keyed on the
@@ -507,7 +507,7 @@ async def test_a_plan_with_no_configured_price_refuses_honestly(
     api: httpx2.AsyncClient, gateway: RecordingGateway, student: uuid.UUID
 ) -> None:
     """§19.3 and §32.44: the catalogue is whatever price ids exist. A deployment that has
-    not created a Pro price cannot sell one, and says so rather than opening a
+    not created a Max price cannot sell one, and says so rather than opening a
     session against a missing price."""
     response = await api.post(
         "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MAX.value}

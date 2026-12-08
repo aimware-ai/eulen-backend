@@ -118,12 +118,12 @@ async def test_idle_receives_no_dashboard_payload_at_all(
     assert built is None
 
 
-async def test_a_paused_pro_subscriber_resolves_to_idle_and_gets_none(
+async def test_a_paused_max_subscriber_resolves_to_idle_and_gets_none(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§32.58's computed dormancy showing through.
 
-    Nothing was rewritten on downgrade — the row still says Pro — and the dashboard is
+    Nothing was rewritten on downgrade — the row still says Max — and the dashboard is
     absent because the *resolver* answers Idle today.
     """
     user = await account(session, Tier.MAX, status=SubscriptionStatus.PAUSED)

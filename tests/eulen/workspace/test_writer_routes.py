@@ -1,6 +1,6 @@
 """§16.2's Writer over the wire: the document lifecycle, and the gates every write passes.
 
-Idle gets the document canvas only; a spreadsheet or deck is Plus's and Pro's, and one
+Idle gets the document canvas only; a spreadsheet or deck is Plus's, Pro's and Max's, and one
 left behind by a downgrade is dormant — readable, never editable (§10.8). The size bound and
 content validation apply to an edit exactly as to a creation. Against the real application
 on real Postgres and Redis.

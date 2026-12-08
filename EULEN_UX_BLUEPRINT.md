@@ -143,7 +143,8 @@ every tier, including free — it's core to the product being an academically-gr
 assistant at all, not a premium add-on. Idle gets:
 
 - Full conversational access with baseline grounding always on.
-- Reasoning temperature at Low/Medium (`AIMWARE_CONCEPT.md` §4.9.2 tier matrix).
+- Every reasoning level the served model offers except the most intensive, which is
+  shown locked (`AIMWARE_CONCEPT.md` §4.9.2 tier matrix; architecture §9.5).
 - The memory panel, visible and editable.
 - Web search, capped.
 - Every one of Eulen's skills (§7.5) — every plan has them all.
@@ -155,7 +156,7 @@ assistant at all, not a premium add-on. Idle gets:
 
 Elevated usage multiplier, priority queue, higher attachment/web-search caps,
 limited deep-research escalation, document/spreadsheet/slide working support in the
-Writer surface, Low/Medium/High reasoning, a basic Dashboard.
+Writer surface, every reasoning level, a basic Dashboard.
 The step from Idle to Plus is "the same Eulen, with more room" — not new
 capabilities gated for their own sake.
 
@@ -574,8 +575,9 @@ settings-only — it's a per-conversation-relevant choice, not a rare account
 preference. Copy is strictly experience-only (`EULEN_VOICE.md` §2.7): something
 like "How much should I think about this?" with Low/Medium/High as the options,
 never implying the setting touches tool availability. Range is tier-gated
-(`AIMWARE_CONCEPT.md` §4.9.2: Idle gets Low/Medium, Plus, Pro and Max get the full range)
-— on Idle, High is visible but shown as a paid-plan unlock, not hidden entirely,
+(`AIMWARE_CONCEPT.md` §4.9.2; architecture §9.5: Idle gets every level the served model
+offers except the most intensive, and Plus, Pro and Max get them all) — on Idle, the most
+intensive level is visible but shown as a paid-plan unlock, not hidden entirely,
 consistent with the "disclose limits, don't hide them" principle running through
 `CLAUDE.md` §6.
 
@@ -625,7 +627,7 @@ doesn't explicitly scope.
 Conversational chat with always-on grounded retrieval (`AIMWARE_CONCEPT.md`
 §4.4.2), memory panel, Library (personal uploads + saved sources + reference-manager
 import), Writer (document canvas only — prose and academic writing, per §4.3's tier
-gate), reasoning Low/Medium, capped web search, all of Eulen's skills, standard
+gate), every reasoning level but the most intensive, capped web search, all of Eulen's skills, standard
 queue.
 
 ### 7.2 Plus adds
@@ -633,7 +635,7 @@ queue.
 Elevated usage multiplier and priority queue, higher attachment/web-search caps,
 *limited* deep-research escalation access, the spreadsheet and slide sub-editors in
 Writer (full document/spreadsheet/slide throughput),
-Low/Medium/High reasoning, basic Dashboard, and joining a study group by invite (§7.7).
+every reasoning level, basic Dashboard, and joining a study group by invite (§7.7).
 
 ### 7.3 Pro and Max add
 
@@ -941,7 +943,7 @@ tier-comparison view described above.
 | Agent tasks (§7.4) | Not included | Not included | Not included | Included |
 | Dashboard | Not included | Basic | Basic | Full |
 | Scheduled/recurring tasks | Not included | Not included | Not included | Included |
-| Reasoning range | Low/Medium | Low/Medium/High | Low/Medium/High | Low/Medium/High, prioritized |
+| Reasoning range | Every level but the most intensive | Every level | Every level | Every level, prioritized |
 | Skills (§7.5) | All of Eulen's skills | All of Eulen's skills | All of Eulen's skills | All of Eulen's skills |
 | Council (§7.6) | Not included | Not included | Not included | Included |
 | Study groups (§7.7) | Not included | Join by invite | Join by invite | Create, and join by invite |
