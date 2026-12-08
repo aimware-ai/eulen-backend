@@ -58,7 +58,7 @@ from eulen.billing.models import SeatFallbackCharge, SeatFallbackConsent, SeatFa
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import METADATA_PURPOSE, METADATA_USER_ID, PURPOSE_SEAT_FALLBACK
-from eulen.billing.stripe_gateway import Cadence, Price, PriceRef
+from eulen.billing.stripe_gateway import Cadence, Price, PriceRef, StripeUnavailableError
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
@@ -532,6 +532,7 @@ async def test_nothing_is_offered_while_the_fallback_is_switched_off(
         "wording": None,
         "wording_version": None,
         "price": None,
+        "card_on_file": None,
     }
     # No wording, no price: nothing in the body is in a language.
     assert "content-language" not in response.headers
@@ -579,9 +580,69 @@ async def test_the_offer_carries_the_exact_wording_and_price(
         "wording": SEAT_FALLBACK_CONSENT.en.format(price="$10.00"),
         "wording_version": SEAT_FALLBACK_CONSENT_VERSION,
         "price": "$10.00",
+        "card_on_file": False,
     }
     assert before.headers["content-language"] == "en"
     assert after.json()["consented"] is True
+
+
+async def test_the_offer_says_whether_a_card_is_saved(
+    api: httpx2.AsyncClient,
+    database: Database,
+    gateway: FallbackGateway,
+    switch: Callable[[bool], None],
+    student: uuid.UUID,
+    keys: Keys,
+) -> None:
+    """Agreeing creates the student's billing account; until a card is saved on it there is no
+    card on file, and once Stripe reports a default payment method there is — the confirmation
+    a client waits for after the card-saving page."""
+    switch(True)
+    await _hold(database, (await keys())[0], student)
+    await api.post(
+        "/v1/billing/seat-fallback",
+        headers=bearer(TOKEN),
+        json={"wording_version": SEAT_FALLBACK_CONSENT_VERSION},
+    )
+
+    unsaved = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+    gateway.card = "pm_saved"
+    saved = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+
+    assert unsaved.json()["card_on_file"] is False
+    assert saved.json()["card_on_file"] is True
+
+
+async def test_a_card_that_cannot_be_checked_is_reported_as_unknown(
+    api: httpx2.AsyncClient,
+    database: Database,
+    gateway: FallbackGateway,
+    switch: Callable[[bool], None],
+    student: uuid.UUID,
+    keys: Keys,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stripe is unreachable: whether a card is saved cannot be said, so it is null — never
+    "no card", which would ask a student who saved one to save it again. The rest of the offer
+    is unchanged."""
+    switch(True)
+    await _hold(database, (await keys())[0], student)
+    await api.post(
+        "/v1/billing/seat-fallback",
+        headers=bearer(TOKEN),
+        json={"wording_version": SEAT_FALLBACK_CONSENT_VERSION},
+    )
+
+    async def unreachable(customer_id: str) -> str | None:
+        raise StripeUnavailableError("APIConnectionError")
+
+    monkeypatch.setattr(gateway, "default_payment_method", unreachable)
+    response = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+
+    assert response.status_code == 200
+    assert response.json()["available"] is True
+    assert response.json()["consented"] is True
+    assert response.json()["card_on_file"] is None
 
 
 @pytest.mark.parametrize("earlier", ["2026-10-22", "2026-11-21"])

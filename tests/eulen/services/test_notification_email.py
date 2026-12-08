@@ -266,16 +266,19 @@ def test_the_one_link_is_the_configured_client_and_nothing_is_remote(
 ) -> None:
     rendered = _rendered(name, language)
     structure = _structure(rendered.html)
+    # A billing email leads to the student's own plan page, where its billing settings are;
+    # every other email leads to the client itself.
+    link = f"{ORIGIN}/plan" if VARIANTS[name][0] is NotificationCategory.BILLING else f"{ORIGIN}/"
 
     anchors = [attributes["href"] for tag, attributes in structure.tags if tag == "a"]
-    assert anchors == [f"{ORIGIN}/", f"{ORIGIN}/"], "the button and the link written out"
+    assert anchors == [link, link], "the button and the link written out"
     images = [attributes for tag, attributes in structure.tags if tag == "img"]
     assert [image["src"] for image in images] == [f"cid:{APP_ICON.content_id}"]
     assert images[0]["alt"] == PRODUCT_NAME
-    assert re.findall(r"https?://[^\s\"<]+", rendered.html) == [f"{ORIGIN}/"] * 3, (
+    assert re.findall(r"https?://[^\s\"<]+", rendered.html) == [link] * 3, (
         "the button's link, the written-out link's, and its text"
     )
-    assert re.findall(r"https?://\S+", rendered.text) == [f"{ORIGIN}/"]
+    assert re.findall(r"https?://\S+", rendered.text) == [link]
     for forbidden in ("@import", "@font-face", "url(", "<link", "<script", "<iframe", "<form"):
         assert forbidden not in rendered.html
 
@@ -605,7 +608,9 @@ def test_usage_emails_name_the_pool_and_no_plan_price_or_time(
     }[(language, "messages" if name.endswith("messages") else "web-search")]
 
     assert pool_word in text
-    for forbidden in ("Idle", "Plus", "Pro", "Max", "$", "credit", "رصيد", "exactly", "تحديدًا"):
+    # «رصيد» is the allowance itself in Arabic, as the app calls it; bought credits are
+    # «أرصدة إضافية», and those are what a disclosure must never offer.
+    for forbidden in ("Idle", "Plus", "Pro", "Max", "$", "credit", "أرصدة", "exactly", "تحديدًا"):
         assert forbidden not in text
     assert not re.search(r"[0-9٠-٩]", text.replace(f"{ORIGIN}/", ""))
 

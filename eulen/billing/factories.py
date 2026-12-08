@@ -64,6 +64,7 @@ def build_stripe_gateway(settings: AppSettings, redis: RedisConnection) -> Strip
     return StripeGateway(
         secret_key=settings.stripe_secret_key,
         webhook_secret=settings.stripe_webhook_secret,
+        api_base=settings.stripe_api_base,
         cache=Cache(redis),
         cache_ttl=timedelta(seconds=settings.billing_price_cache_seconds),
         prices=tuple(

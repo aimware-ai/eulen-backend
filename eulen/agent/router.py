@@ -62,6 +62,8 @@ from eulen.agent.schemas import (
     CouncilTakeResponse,
     DeepResearchRequest,
     DeepResearchResponse,
+    InvitePreviewRequest,
+    InvitePreviewResponse,
     InviteRequest,
     InviteResponse,
     MemberResponse,
@@ -929,6 +931,8 @@ def _report_response(listing: study_groups.ReportListing) -> ReportResponse:
         reporter_user_id=report.reporter_user_id,
         reported_user_id=report.reported_user_id,
         note=report.note,
+        message_text=listing.message_text,
+        thread_title=listing.thread_title,
         resolution=report.resolution,
         resolved_at=report.resolved_at,
         created_at=report.created_at,
@@ -965,16 +969,18 @@ async def _publish_turns(runtime: AgentRuntime, thread_ids: list[uuid.UUID]) -> 
 async def update_group(
     request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, body: StudyGroupPatch
 ) -> StudyGroupResponse:
-    """The owner's settings (§7.9): whether participants may stop or steer each other's
-    running turns. Off by default, and it binds the owner too."""
+    """The owner's settings: the group's name, and whether participants may stop or steer
+    each other's running turns (§7.9) — off by default, and binding the owner too. Either or
+    both; a field left out is left as it is."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         try:
-            await study_groups.set_steering(
+            await study_groups.update_group(
                 session,
                 group,
                 requesting_user_id=principal.user_id,
+                name=body.name,
                 members_may_steer_others=body.members_may_steer_others,
             )
         except study_groups.NotGroupOwnerError as error:
@@ -1110,10 +1116,51 @@ async def revoke_invite(
             raise errors.invalid_scope(str(error)) from error
 
 
+@router.post("/study-groups/invites/preview", summary="See what an invite is to, before joining")
+async def preview_invite(
+    request: Request, principal: PrincipalDep, body: InvitePreviewRequest
+) -> InvitePreviewResponse:
+    """The group an invite admits its holder into — its name, its owner's name, how many
+    are in it — at which role and until when, and whether the caller is in it already
+    (§16.5). Nothing is redeemed, locked or written.
+
+    **Not gated on the plan, and not on a verified email**: an Idle student holding an
+    invite sees what it is, and joining is where they are told it needs a plan. Every way a
+    token can be wrong answers `not_found`, exactly as joining does.
+
+    **Limited as every `/v1` read is, and no further.** §19.6's activation key carries a
+    limiter of its own because it is typed by hand from a short alphabet; an invite token is
+    `study_groups.TOKEN_BYTES` of randomness that nobody types, so the per-account limit every
+    authenticated request already passes is the whole of what guessing one would face, and is
+    more than enough. The token travels in the body, never the URL, so it stays out of logs.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        try:
+            preview = await study_groups.preview_invite(
+                session, token=body.token, user_id=principal.user_id
+            )
+        except study_groups.InviteInvalidError as error:
+            raise errors.not_found() from error
+        return InvitePreviewResponse(
+            group_name=preview.group.name,
+            owner_display_name=preview.owner_display_name,
+            role=preview.invite.role,
+            expires_at=preview.invite.expires_at,
+            member_count=preview.member_count,
+            already_member=preview.already_member,
+        )
+
+
 @router.post("/study-groups/join", summary="Redeem an invite")
 async def join_group(
     request: Request, principal: ConsumingPrincipalDep, body: RedeemInviteRequest
 ) -> MemberResponse:
+    """Join the group an invite admits the caller into, at the invite's role (§16.5).
+
+    `not_found` for every way the token can be wrong; `not_entitled` for an Idle student;
+    `already_member` (`409`), naming the group, for a student already in it — and then
+    nothing is redeemed."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         try:
@@ -1279,6 +1326,7 @@ async def report_message(
                 reporter_user_id=principal.user_id,
                 message_id=body.message_id,
                 note=body.note or None,
+                entitled=principal.entitlements.capabilities.study_group_membership,
             )
         except study_groups.GroupConflictError as error:
             raise errors.invalid_scope(str(error)) from error
@@ -1289,12 +1337,19 @@ async def report_message(
 async def list_reports(
     request: Request, principal: PrincipalDep, group_id: uuid.UUID
 ) -> list[ReportResponse]:
+    """Every report filed in the group, newest first, each with the reported message's words
+    and its thread's title where the owner may read them now — so a report is judged where
+    it is read. Not gated on the plan: a suspended owner still moderates (§16.5), and is
+    shown no more of a shared thread here than the thread read would show them."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         try:
             listings = await study_groups.reports_of(
-                session, group, requesting_user_id=principal.user_id
+                session,
+                group,
+                requesting_user_id=principal.user_id,
+                entitled=principal.entitlements.capabilities.study_group_membership,
             )
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
@@ -1315,7 +1370,11 @@ async def dismiss_report(
         group = await _group_of(session, group_id, principal)
         try:
             listing = await study_groups.dismiss_report(
-                session, group, report_id, requesting_user_id=principal.user_id
+                session,
+                group,
+                report_id,
+                requesting_user_id=principal.user_id,
+                entitled=principal.entitlements.capabilities.study_group_membership,
             )
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error

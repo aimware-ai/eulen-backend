@@ -88,6 +88,18 @@ class ProductionSettings(AppSettings):
         return self
 
     @model_validator(mode="after")
+    def _stripe_is_reached_at_its_own_address(self) -> Self:
+        """A production deployment talks to Stripe itself, never to a stand-in.
+
+        `STRIPE_API_BASE` exists for the test stack's stand-in at the payment boundary. Set in
+        production, it would send the secret key and every checkout to whatever answers at that
+        address, so it is refused at boot rather than honoured.
+        """
+        if self.stripe_api_base is not None:
+            raise ValueError("STRIPE_API_BASE must not be set in production")
+        return self
+
+    @model_validator(mode="after")
     def _a_gateway_carries_its_credential(self) -> Self:
         """A production deployment that names the model gateway must hold its key.
 

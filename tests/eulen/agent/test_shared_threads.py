@@ -521,6 +521,56 @@ async def test_a_message_is_hidden_by_its_author_its_threads_creator_or_the_owne
     assert in_members not in [message["id"] for message in await _messages(api, members, OWNER)]
 
 
+async def test_an_exchange_is_deleted_and_restored_by_its_author_its_creator_or_the_owner(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """§7.4's exchange delete and its undo, under §16.5's moderation: the question's author, the
+    thread's creator and the group's owner may each delete a question with its answer and
+    restore it; any other member is told it is not theirs, and an outsider that it does not
+    exist. Every participant sees the exchange leave and come back."""
+    circle = await _circle(api, identity, subscribe)
+    await _on(api, identity, subscribe, STRANGER, Tier.PLUS)
+    owners = await _shared_thread(api, circle)
+    members = await _shared_thread(api, circle, MEMBER)
+    for thread_id, token in ((owners, MEMBER), (owners, MEMBER), (members, OWNER)):
+        assert (await _send(api, thread_id, token)).status_code == status.HTTP_200_OK
+    by_member = [message["id"] for message in await _messages(api, owners, READER)]
+    [by_owner, owners_answer] = [message["id"] for message in await _messages(api, members, READER)]
+
+    def ids(messages: list[dict[str, Any]]) -> list[str]:
+        return [message["id"] for message in messages]
+
+    for path in (f"/v1/messages/{by_member[0]}", f"/v1/messages/{by_member[0]}/restore"):
+        method = api.delete if not path.endswith("restore") else api.post
+        refused = await method(path, headers=bearer(READER))
+        assert refused.status_code == status.HTTP_409_CONFLICT
+        assert _code(refused) == "not_editable"
+        hidden_from = await method(path, headers=bearer(STRANGER))
+        assert hidden_from.status_code == status.HTTP_404_NOT_FOUND
+        assert _code(hidden_from) == "not_found"
+
+    # Its author, then the thread's creator (who is also the group's owner).
+    for token, question in ((MEMBER, by_member[0]), (OWNER, by_member[2])):
+        deleted = await api.delete(f"/v1/messages/{question}", headers=bearer(token))
+        assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
+        assert question not in ids(await _messages(api, owners, READER))
+        restored = await api.post(f"/v1/messages/{question}/restore", headers=bearer(token))
+        assert restored.status_code == status.HTTP_204_NO_CONTENT, restored.text
+        assert ids(await _messages(api, owners, READER)) == by_member
+
+    # In the member's thread: its creator, on the owner's question; then the group's owner.
+    for token in (MEMBER, OWNER):
+        deleted = await api.delete(f"/v1/messages/{by_owner}", headers=bearer(token))
+        assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
+        assert await _messages(api, members, READER) == []
+        restored = await api.post(f"/v1/messages/{by_owner}/restore", headers=bearer(token))
+        assert restored.status_code == status.HTTP_204_NO_CONTENT, restored.text
+        assert ids(await _messages(api, members, READER)) == [by_owner, owners_answer]
+
+
 async def test_reading_another_branch_is_one_readers_view_and_continuing_it_is_everyones(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -869,6 +919,85 @@ async def test_the_owner_may_dismiss_a_report_and_a_second_dismissal_changes_not
     assert first.json()["resolution"] == "dismissed"
     assert second.json() == first.json()
     assert await _open_reports(api, OWNER) == 0
+
+
+async def test_a_report_shows_the_owner_the_words_they_are_asked_to_judge(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """The owner judges a report where they read it: the message's words as written and the
+    thread it is in — and the reporter's own answer carries the same. Hidden afterwards
+    (§7.4), the words are gone from the report as they are from the thread; the thread is
+    still the owner's to read, so its title stays."""
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, MEMBER, "something unkind")).status_code == 200
+    renamed = await api.patch(
+        f"/v1/threads/{thread_id}", json={"title": "Mitosis revision"}, headers=bearer(OWNER)
+    )
+    assert renamed.status_code == status.HTTP_200_OK, renamed.text
+    [unkind, _] = await _messages(api, thread_id, READER)
+
+    filed = await _report(api, circle.group_id, unkind["id"], READER, "This is hurtful.")
+    [listed] = (
+        await api.get(f"/v1/study-groups/{circle.group_id}/reports", headers=bearer(OWNER))
+    ).json()
+
+    for seen in (filed.json(), listed):
+        assert seen["message_text"] == unkind["content"] == "something unkind"
+        assert seen["thread_title"] == "Mitosis revision"
+
+    hidden = await api.delete(f"/v1/messages/{unkind['id']}", headers=bearer(MEMBER))
+    assert hidden.status_code == status.HTTP_204_NO_CONTENT
+    [after] = (
+        await api.get(f"/v1/study-groups/{circle.group_id}/reports", headers=bearer(OWNER))
+    ).json()
+    dismissed = await api.post(
+        f"/v1/study-groups/{circle.group_id}/reports/{after['id']}/dismiss", headers=bearer(OWNER)
+    )
+
+    for seen in (after, dismissed.json()):
+        assert seen["message_text"] is None
+        assert seen["thread_title"] == "Mitosis revision"
+        assert seen["message_id"] == unkind["id"] and seen["thread_id"] == thread_id
+
+
+async def test_a_report_shows_the_owner_nothing_the_thread_read_would_not(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """A report is no side door into a thread. Suspended, the owner still moderates (§16.5),
+    and is shown the words of a member's shared thread exactly when the thread read would show
+    them; once its creator unshares it, the owner can read neither its words nor its title,
+    and the report says only where the message was."""
+    circle = await _circle(api, identity, subscribe)
+    members = await _shared_thread(api, circle, MEMBER)
+    assert (await _send(api, members, MEMBER, "something unkind")).status_code == 200
+    [unkind, _] = await _messages(api, members, READER)
+    filed = await _report(api, circle.group_id, unkind["id"], READER)
+    assert filed.json()["message_text"] == "something unkind"
+    reports = f"/v1/study-groups/{circle.group_id}/reports"
+
+    await subscribe(circle.owner_id, Tier.MAX, SubscriptionStatus.PAUSED)
+    [suspended] = (await api.get(reports, headers=bearer(OWNER))).json()
+    assert _code(await _read(api, members, OWNER)) == "not_entitled"
+    await subscribe(circle.owner_id, Tier.MAX)
+    [restored] = (await api.get(reports, headers=bearer(OWNER))).json()
+    unshared = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/threads/{members}", headers=bearer(MEMBER)
+    )
+    assert unshared.status_code == status.HTTP_204_NO_CONTENT
+    [gone] = (await api.get(reports, headers=bearer(OWNER))).json()
+
+    assert (suspended["message_text"], suspended["thread_title"]) == (None, None)
+    assert restored["message_text"] == "something unkind"
+    assert (await _read(api, members, OWNER)).status_code == status.HTTP_404_NOT_FOUND
+    assert (gone["message_text"], gone["thread_title"]) == (None, None)
+    assert (gone["message_id"], gone["thread_id"]) == (unkind["id"], members)
 
 
 async def test_only_a_visible_message_in_this_groups_threads_can_be_reported(
