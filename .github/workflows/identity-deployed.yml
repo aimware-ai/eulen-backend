@@ -42,7 +42,7 @@ env:
 jobs:
   deployed:
     name: supabase-deployed
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci # the secret scope — see ci.yml's header
     timeout-minutes: 90
     steps:

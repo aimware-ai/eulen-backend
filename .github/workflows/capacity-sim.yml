@@ -13,8 +13,11 @@
 # a run plays are listed in `tools/capacity_sim/ci.json` at the dispatched ref, so which
 # experiment ran is in the commit that ran it. It is not part of the merge gate.
 #
-# Each scenario runs in its own job on its own `namespace-profile-eulen` runner, so one
-# scenario's load never disturbs another's measurement. Evidence leaves the runner as a commit
+# Each scenario runs in its own job on its own hosted `ubuntu-24.04` runner, so one
+# scenario's load never disturbs another's measurement. Runs before 2026-12-08 were measured on
+# the 8-vCPU Namespace profile (`namespace-profile-eulen`) and runs after it on the 2-vCPU hosted
+# runner, so a figure is compared only with figures from the same runner (each job's "Runner
+# facts" step records which). Evidence leaves the runner as a commit
 # to a branch of its own (`capacity-evidence/<run>/<scenario>`), the way `ci.yml`'s calibration
 # does, because the organisation's artifact quota has failed uploads before; an artifact upload
 # is attempted as well and allowed to fail. Evidence merged into `main` lives under
@@ -43,7 +46,7 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     outputs:
       scenarios: ${{ steps.read.outputs.scenarios }}
       reanalyse: ${{ steps.read.outputs.reanalyse }}
@@ -60,7 +63,7 @@ jobs:
     name: ${{ matrix.scenario }}
     needs: plan
     if: ${{ needs.plan.outputs.scenarios != '[]' }}
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
       # Raised from the workflow's read for exactly one step: "Preserve the evidence" commits
@@ -219,7 +222,7 @@ jobs:
     name: Re-analyse committed evidence
     needs: plan
     if: ${{ needs.plan.outputs.reanalyse != '[]' }}
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       # Same raise for the same reason as the `scenario` job: the re-derived report is the
