@@ -6,13 +6,13 @@ uv run          python -m tools.economics_calibration derive
 uv run          python -m tools.economics_calibration derive --check
 ```
 
-**What a calibration is for.** A student is charged exactly what each call cost (§18.6);
-what a turn *holds* before it starts is a prediction, sized to cover 95% of measured turns
-(`eulen.accounts.pricing.holds`). The prediction comes from real turns, and this tool is where they
-come from: `measure` puts the corpus threads through the shipping turn path at all three
-dial positions, with §25.2's stream collected in process and the post-turn jobs driven the
-way `worker.py` drives them; `derive` turns what it collected into the calibration record
-the product ships (`eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json`).
+**What a calibration is for.** A student is charged exactly what each call cost (§18.6); what a turn
+*holds* before it starts is a prediction, sized to cover 97% of measured turns
+(`eulen.accounts.pricing.holds.HOLD_QUANTILE`). The prediction comes from real turns, and this tool
+is where they come from: `measure` puts the corpus threads through the shipping turn path at every
+reasoning level the served model offers, with §25.2's stream collected in process and the post-turn
+jobs driven the way `worker.py` drives them; `derive` turns what it collected into the calibration
+record the product ships (`eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json`).
 
 **Why the stream and not the ledger.** A turn's memory judge and title run after it
 settles (§11.3) and are charged against its retention, so only the per-call stream has a
@@ -1663,7 +1663,7 @@ def _measured_key(document: dict[str, Any]) -> ModelKey | None:
 def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
     """What the record's holds are at the catalog prices in force at `at`.
 
-    Per dial: the hold (the 95th-percentile turn, whole credits), the typical turn a
+    Per dial: the hold (the 97th-percentile turn, whole credits), the typical turn a
     student is told about (the median), and the costliest turn measured — which the hold
     does not cover and settlement debits (§18.6).
     """

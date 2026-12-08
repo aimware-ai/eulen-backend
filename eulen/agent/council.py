@@ -215,7 +215,8 @@ def opening_hold(
     (`services.skills.worst_case`) folded ahead of it — and with the selection call that would add
     it, where a category is free.
 
-    **From whole sessions where they were measured**, the 95th percentile of what they cost. A
+    **From whole sessions where they were measured**, the held quantile of what they cost
+    (`HOLD_QUANTILE`, the costliest session until a level has 66 of them, §32.109). A
     question or a grounding conversation longer than the measured ones adds what every call
     rereads. Refunded down to what the session cost, and what a call can cost at worst is checked
     as it leaves.

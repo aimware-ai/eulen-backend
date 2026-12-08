@@ -1,11 +1,11 @@
 """What an action holds before it starts (§18.5).
 
-**A hold is a prediction, and it is refunded.** Settlement charges what the action actually
-cost; the hold only decides whether it may start. So a hold is sized to cover almost every
-action — the 95th percentile of the measured cost of a whole turn, at *current* catalog
-prices — and not the worst one: an action that costs more than its hold is debited the
-difference (`eulen.accounts.ledger.settle`), and `metering_max_concurrent_actions` bounds how
-far that can take a balance.
+**A hold is a prediction, and it is refunded.** Settlement charges what the action actually cost;
+the hold only decides whether it may start. So a hold is sized to cover almost every action — the
+97th percentile of the measured cost of a whole turn (`HOLD_QUANTILE`), at *current* catalog prices
+— and not the worst one: an action that costs more than its hold is debited the difference
+(`eulen.accounts.ledger.settle`), and `metering_max_concurrent_actions` bounds how far that can take
+a balance.
 
 **Calibration stores tokens, never dollars.** A calibration record is the per-turn token
 triple of every measured turn, for one model (`calibration/<provider>/<tier>/<model>.json`,
@@ -326,8 +326,8 @@ class CallShapes:
     input_tokens: Mapping[str, Mapping[str, tuple[int, ...]]]
     sessions: Mapping[str, Mapping[str, tuple[TokenShape, ...]]]
     """Whole runs of a multi-call action, by action and level: what its calls read and wrote
-    together. One 95th percentile of the whole is a prediction; a sum of each call's own 95th
-    percentile is what no session has ever cost, since its calls do not all run long at once."""
+    together. One held quantile of the whole is a prediction; a sum of each call's own held
+    quantile is what no session has ever cost, since its calls do not all run long at once."""
 
 
 def _session_table(raw: object, where: str) -> dict[str, dict[str, tuple[TokenShape, ...]]]:
@@ -555,8 +555,8 @@ class HoldPolicy:
         return hold_credits(self.retention_usd(price, calibration_for(price.key)))
 
     def predicted_output(self, price: ModelPrice, purpose: str, level: str, *, cap: int) -> int:
-        """The output a `purpose` call at `level` is predicted to write: the 95th percentile of
-        those measured, never above the `cap` it is sent with (§32.108).
+        """The output a `purpose` call at `level` is predicted to write: the held quantile of
+        those measured (`HOLD_QUANTILE`), never above the `cap` it is sent with (§32.108).
 
         A purpose no record measured is predicted from a chat answer at the same level, the
         nearest thing that was. A model with no record at all holds its `cap`: larger, and
@@ -578,8 +578,9 @@ class HoldPolicy:
         return None if counts is None else _token_quantile(counts)
 
     def predicted_session(self, price: ModelPrice, action: str, level: str) -> Decimal | None:
-        """What a whole `action` session at `level` is predicted to cost, in dollars: the 95th
-        percentile of those measured, or `None` where none was measured at that level."""
+        """What a whole `action` session at `level` is predicted to cost, in dollars: the held
+        quantile of those measured (`HOLD_QUANTILE`; the costliest until a level has 66), or
+        `None` where none was measured at that level."""
         shapes = call_shapes_for(price.key)
         sessions = None if shapes is None else shapes.sessions.get(action, {}).get(level)
         if sessions is None:

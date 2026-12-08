@@ -543,7 +543,7 @@ class CreditService:
     ) -> Admission:
         """Admit or refuse one metered action, holding `hold` credits (§18.5).
 
-        A chat message holds its `reasoning_level`'s measured 95th-percentile turn, with the most
+        A chat message holds its `reasoning_level`'s measured 97th-percentile turn, with the most
         skill text its answer could be given, when `hold` is not given
         (`eulen.accounts.pricing.holds`), the configured default level's where none is stated;
         every other action states its hold, because only

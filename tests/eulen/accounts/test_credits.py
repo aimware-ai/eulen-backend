@@ -312,7 +312,7 @@ def test_a_deployment_configured_away_from_its_calibration_says_so(
 async def test_a_message_holds_its_dials_calibrated_hold(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """§18.5: a turn holds the 95th percentile of the measured turns at its dial, at the
+    """§18.5: a turn holds the 97th percentile of the measured turns at its level, at the
     catalogued price now, and the bucket is debited by that hold before the work starts."""
     subscription = plan(student)
     now = datetime.now(UTC)

@@ -12,10 +12,11 @@ step above the wire state of its name (`LADDER`, founder decision 2026-08-25): L
 effort that went on the wire -- the same value the product sends today as the reasoning level.
 
 **On a previous checkpoint.** The turns ran on DeepSeek-V4-Flash-0731 through the previous
-provider; `deepseek-flash` now serves a later checkpoint of the same family. The token shapes
-are therefore the best evidence available rather than a measurement of the served model, and
-hold calibration -- which would re-measure them -- is on hold by founder decision
-(2026-11-07).
+provider; `deepseek-flash` now serves a later checkpoint of the same family. The served model
+itself was measured on 2026-11-10 -- 432 turns at all four levels, `eval/economics/holds_deepseek/`
+(architecture §32.109) -- and the product's holds come from that record. This model has not been
+moved onto it, so the token shapes here are still the earlier checkpoint's rather than a
+measurement of the served model.
 
 **Auxiliary work.** The router, memory-lifecycle and title calls ran at the internal effort
 `low`, which is what `inference_internal_reasoning_level` still sends. Each is charged to the
