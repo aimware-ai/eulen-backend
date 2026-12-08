@@ -283,7 +283,7 @@ async def test_an_overage_purchase_that_cannot_be_priced_grants_nothing(
     assert await _balance(database, student) is not None
 
 
-PRO_MONTHLY = "price_pro_month_test"
+MAX_MONTHLY = "price_max_month_test"
 
 
 @pytest.fixture
@@ -304,7 +304,7 @@ def two_plan_app(billing_app: FastAPI) -> FastAPI:
     settings = accounts.settings.model_copy(
         update={
             "stripe_price_plus_month": PLUS_MONTHLY,
-            "stripe_price_max_month": PRO_MONTHLY,
+            "stripe_price_max_month": MAX_MONTHLY,
         }
     )
     runtime = getattr(billing_app.state, BILLING_STATE)
@@ -336,11 +336,11 @@ async def test_moving_between_paid_plans_records_the_direction(
 
     from eulen.accounts.subscriptions import EntitlementSnapshot, TransitionReason
 
-    escape = subscription_object(student, price_id=PRO_MONTHLY)
-    await _deliver(two_plan_app, api, database, "customer.subscription.created", escape)
+    max_plan = subscription_object(student, price_id=MAX_MONTHLY)
+    await _deliver(two_plan_app, api, database, "customer.subscription.created", max_plan)
     plus = subscription_object(student)
     await _deliver(two_plan_app, api, database, "customer.subscription.updated", plus)
-    await _deliver(two_plan_app, api, database, "customer.subscription.updated", escape)
+    await _deliver(two_plan_app, api, database, "customer.subscription.updated", max_plan)
 
     assert await _plan(database, student) == (Tier.MAX, SubscriptionStatus.ACTIVE)
     async with database.session() as session:

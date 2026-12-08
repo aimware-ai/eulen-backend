@@ -126,7 +126,7 @@ class Scenario:
             raise ValueError(f"Scenario {self.name!r} has no phases.")
         total = sum(self.tier_shares.values())
         if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "plus", "pro", "max"}:
-            raise ValueError("Tier shares must be idle/plus/escape and sum to one.")
+            raise ValueError("Tier shares must be idle/plus/pro/max and sum to one.")
 
     def required_users(self) -> int:
         """How many students to seed so a student is rarely reused within one run.

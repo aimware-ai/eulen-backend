@@ -107,18 +107,18 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert plus.dashboard is DashboardAccess.BASIC
     assert plus.writer is WriterAccess.STRUCTURED
 
-    escape = MATRIX[Tier.MAX]
-    assert escape.reasoning_ceiling is ReasoningCeiling.ALL
-    assert escape.queue_priority is QueuePriority.HIGHEST
-    assert escape.deep_research is DeepResearchAccess.FULL
-    assert escape.council is True
-    assert escape.agent_tasks is True
-    assert escape.scheduled_tasks is True
-    assert escape.study_groups is True
-    assert escape.study_group_membership is True
-    assert escape.weekly_recap is True
-    assert escape.dashboard is DashboardAccess.FULL
-    assert escape.writer is WriterAccess.HIGH_THROUGHPUT
+    max_plan = MATRIX[Tier.MAX]
+    assert max_plan.reasoning_ceiling is ReasoningCeiling.ALL
+    assert max_plan.queue_priority is QueuePriority.HIGHEST
+    assert max_plan.deep_research is DeepResearchAccess.FULL
+    assert max_plan.council is True
+    assert max_plan.agent_tasks is True
+    assert max_plan.scheduled_tasks is True
+    assert max_plan.study_groups is True
+    assert max_plan.study_group_membership is True
+    assert max_plan.weekly_recap is True
+    assert max_plan.dashboard is DashboardAccess.FULL
+    assert max_plan.writer is WriterAccess.HIGH_THROUGHPUT
 
 
 def test_the_plus_deep_research_allowance_carries_no_number() -> None:
@@ -183,20 +183,20 @@ def test_an_institutional_seat_is_entitled_exactly_like_any_other_student() -> N
 def test_deep_research_and_council_are_gated_and_everything_else_is_not() -> None:
     idle = MATRIX[Tier.IDLE]
     plus = MATRIX[Tier.PLUS]
-    escape = MATRIX[Tier.MAX]
+    max_plan = MATRIX[Tier.MAX]
 
     assert permits(idle, Action.DEEP_RESEARCH) is False
     assert permits(plus, Action.DEEP_RESEARCH) is True
-    assert permits(escape, Action.DEEP_RESEARCH) is True
+    assert permits(max_plan, Action.DEEP_RESEARCH) is True
 
     assert permits(idle, Action.COUNCIL_DELIBERATION) is False
     assert permits(plus, Action.COUNCIL_DELIBERATION) is False
-    assert permits(escape, Action.COUNCIL_DELIBERATION) is True
+    assert permits(max_plan, Action.COUNCIL_DELIBERATION) is True
 
-    # §14.1: agent tasks are Pro-only, the same shape as Council (§32.55, Phase 10).
+    # §14.1: agent tasks are Max-only, the same shape as Council (§32.55, Phase 10).
     assert permits(idle, Action.AGENT_TASK) is False
     assert permits(plus, Action.AGENT_TASK) is False
-    assert permits(escape, Action.AGENT_TASK) is True
+    assert permits(max_plan, Action.AGENT_TASK) is True
 
     # Every other action is available on every paid tier — the tiers differ in how much of
     # them a window buys, not in whether they exist (§18.1's "usage window multiplier").

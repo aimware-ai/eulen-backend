@@ -47,7 +47,7 @@ from tests.eulen.billing.test_webhook import (
     student,
     subscription_object,
 )
-from tests.eulen.billing.test_webhook_edges import PRO_MONTHLY, two_plan_app
+from tests.eulen.billing.test_webhook_edges import MAX_MONTHLY, two_plan_app
 
 __all__ = ["billing_app", "student", "two_plan_app"]  # fixtures this module requests
 
@@ -185,7 +185,7 @@ async def test_a_second_subscription_supersedes_the_one_on_file(
         two_plan_app, api, database, "customer.subscription.created", _subscription(student)
     )
 
-    replacement = _subscription(student, subscription_id="sub_second", price_id=PRO_MONTHLY)
+    replacement = _subscription(student, subscription_id="sub_second", price_id=MAX_MONTHLY)
     with caplog.at_level(logging.WARNING, logger="eulen.accounts.subscriptions"):
         await _deliver(two_plan_app, api, database, "customer.subscription.created", replacement)
 
