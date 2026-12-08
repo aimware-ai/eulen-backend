@@ -265,11 +265,6 @@ class Cache:
         value = await self._connection.client.getdel(key)
         return None if value is None else str(value)
 
-    async def delete(self, *parts: str) -> None:
-        """Drop a cached value ahead of its expiry."""
-        key = namespaced_key(KeyRole.CACHE, *parts)
-        await self._connection.client.delete(key)
-
 
 class Claims:
     """Short-lived distributed claims over §4.4's cache keyspace (§16.2, §16.3, §20.2).

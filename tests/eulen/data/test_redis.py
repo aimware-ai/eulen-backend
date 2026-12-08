@@ -8,6 +8,7 @@ out another product's queue.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import timedelta
 
@@ -182,20 +183,23 @@ async def test_a_cached_value_round_trips_and_carries_its_expiry(
         remaining = await redis.client.ttl(namespaced_key(KeyRole.CACHE, "test", segment))
         assert 0 < remaining <= 30
     finally:
-        await cache.delete("test", segment)
+        await cache.take("test", segment)
 
 
 async def test_a_missing_value_reads_as_none(redis: RedisConnection) -> None:
     assert await Cache(redis).get("test", uuid.uuid4().hex) is None
 
 
-async def test_a_deleted_value_is_gone(redis: RedisConnection) -> None:
+async def test_a_taken_value_is_had_once(redis: RedisConnection) -> None:
+    """`take` is a read and a removal in one step: a one-time value (an OAuth state, a completion
+    handle) is had by exactly one of two callers racing for it."""
     cache = Cache(redis)
     segment = uuid.uuid4().hex
 
     await cache.set("test", segment, value="x", ttl=timedelta(seconds=30))
-    await cache.delete("test", segment)
+    first, second = await asyncio.gather(cache.take("test", segment), cache.take("test", segment))
 
+    assert {first, second} == {"x", None}
     assert await cache.get("test", segment) is None
 
 
