@@ -60,12 +60,12 @@ def _items(
 
 
 async def _walk_library(
-    session: AsyncSession, user: User, limit: int, **filters: str
+    session: AsyncSession, user: User, limit: int, tag: str | None = None
 ) -> list[list[uuid.UUID]]:
     pages: list[list[uuid.UUID]] = []
     cursor: pagination.Cursor | None = None
     while True:
-        page = await library.list_items(session, user.id, limit=limit, cursor=cursor, **filters)
+        page = await library.list_items(session, user.id, limit=limit, cursor=cursor, tag=tag)
         pages.append([item.id for item in page.items])
         if page.next is None:
             return pages

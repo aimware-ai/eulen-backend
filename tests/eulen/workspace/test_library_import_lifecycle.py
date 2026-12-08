@@ -141,8 +141,8 @@ async def test_erasing_a_bookmark_removes_only_the_pointer(session: AsyncSession
         language="en",
         licence_cleared_at=datetime.now(UTC),
     )
-    mine = await library.create_bookmark(session, user.id, document_id=document.id)
-    theirs = await library.create_bookmark(session, other.id, document_id=document.id)
+    mine = (await library.create_bookmark(session, user.id, document_id=document.id)).item
+    theirs = (await library.create_bookmark(session, other.id, document_id=document.id)).item
 
     await library.erase_item(session, user.id, mine.id)
     await session.commit()

@@ -108,6 +108,7 @@ from eulen.workspace.models import (
     DocumentRevision,
     Export,
     LibraryItem,
+    ReferenceFileImport,
     ReferenceImportRecord,
     ReferenceManagerConnection,
 )
@@ -167,6 +168,7 @@ MAPPED_MODELS = (
     ProfilePicture,
     PictureModeration,
     Recap,
+    ReferenceFileImport,
     ReferenceImportRecord,
     ReferenceManagerConnection,
     RetrievalEvent,

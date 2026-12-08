@@ -40,6 +40,13 @@ from eulen.workspace.reference_manager.entries import (
 
 logger = logging.getLogger(__name__)
 
+EXTENSIONS: Final = (".ris", ".bib", ".xml")
+"""The file extensions `parse` reads, in the order it tries them — what a client offers in its
+file picker (`GET /v1/capabilities/library`)."""
+
+MAX_FILE_BYTES: Final = 20_000_000
+"""The largest reference file `POST /v1/reference-managers/endnote/import` accepts."""
+
 
 class UnrecognisedReferenceFileError(ValueError):
     """The uploaded bytes are not a `.ris`, `.bib` or EndNote `.xml` export this module

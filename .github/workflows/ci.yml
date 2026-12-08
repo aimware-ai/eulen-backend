@@ -1017,14 +1017,14 @@ jobs:
   # ran a test. Isolating untrusted code by *topology* rather than by policy is the stronger
   # arrangement anyway — the job cannot read a secret because it is never given one.
   #
-  # **Eighteen modules need what a pull request cannot have**, and they are ignored by name:
-  # seventeen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
+  # **Nineteen modules need what a pull request cannot have**, and they are ignored by name:
+  # eighteen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
   # real bucket, and `test_live_provider.py` is §32.10's reproduction against the real route.
-  # The seventeen include the modules that name it, `storage` or `storage_settings` directly and
+  # The eighteen include the modules that name it, `storage` or `storage_settings` directly and
   # the ones that take `bucket`, `stored`, `with_storage` or `written`, which are built on it.
   # Every other test runs. The coverage *report* is printed and the floor is not enforced, for
   # the reason a scoped dispatch skips it too: one aggregate percentage over a suite with those
-  # eighteen omitted measures the omission. `test` enforces the floor on `main`, against the
+  # nineteen omitted measures the omission. `test` enforces the floor on `main`, against the
   # full suite, before anything is released.
   #
   # The ignores are derived from the source in `tests/eulen/test_ci_live_provider.py` — a module
@@ -1145,13 +1145,14 @@ jobs:
             --ignore=tests/eulen/workspace/test_export_formats.py \
             --ignore=tests/eulen/workspace/test_export_lifecycle.py \
             --ignore=tests/eulen/workspace/test_exports.py \
+            --ignore=tests/eulen/workspace/test_library_contract.py \
             --ignore=tests/eulen/workspace/test_library_ingestion.py \
             --ignore=tests/eulen/workspace/test_library_routes.py \
             --ignore=tests/eulen/workspace/test_reference_import_jobs.py \
             --ignore=tests/eulen/workspace/test_reference_manager_routes.py
 
       # The covered/uncovered listing, not the floor. The floor is one aggregate percentage, and
-      # nine modules are omitted above because they cannot run without a bucket — so a floor over
+      # eighteen modules are omitted above because they cannot run without a bucket — so a floor over
       # this run would measure the omission rather than the codebase, which is the same reason a
       # scoped dispatch's named selection skips it. `test` enforces it on `main` with the full
       # suite. There is no `coverage xml` and no upload either: `R2_CI_*` are repository-level

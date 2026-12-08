@@ -126,6 +126,12 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items/{item_id}/references",
         "/v1/library/items/bookmark",
         "/v1/library/items/pin",
+        # §16.1 — a removed item's undo, and the tags the Library's items carry.
+        "/v1/library/items/{item_id}/restore",
+        "/v1/library/tags",
+        # §16.1's bounds a client validates against before it asks: tags, notes, titles and
+        # queries, EndNote's file limits, and the storage allowance with what is used of it.
+        "/v1/capabilities/library",
         "/v1/documents",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/drafts",
@@ -156,6 +162,10 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/reference-managers/{vendor}/sync",
         "/v1/reference-managers/endnote/import",
         "/v1/reference-managers/{vendor}",
+        # §16.1 — a single-page client finishes the OAuth round trip itself, and reads how an
+        # EndNote file import ended.
+        "/v1/reference-managers/{vendor}/complete",
+        "/v1/reference-managers/endnote/imports/{import_id}",
         # Phase 12 — §26.2's Dashboard and Notifications areas (§17.1, §17.4). The
         # notification-preference routes have no row of their own in §26.2's table; they
         # are what §17.4's "each category independently toggleable" needs, mounted inside

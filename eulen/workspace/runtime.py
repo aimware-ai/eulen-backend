@@ -99,6 +99,9 @@ class WorkspaceRuntime:
     mendeley_client_id: str | None = None
     mendeley_client_secret: str | None = None
     mendeley_redirect_uri: str | None = None
+    client_origin: str | None = None
+    """The app's public origin, where a reference manager's callback sends the student back to
+    (`reference_manager_router`); `None` answers the callback in JSON instead."""
     reference_manager_import_max_entries: int = 2_000
     diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
@@ -220,6 +223,7 @@ def build_workspace_runtime(
         mendeley_client_id=settings.mendeley_client_id,
         mendeley_client_secret=settings.mendeley_client_secret,
         mendeley_redirect_uri=settings.mendeley_redirect_uri,
+        client_origin=settings.client_origin,
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
         diagram_max_characters=settings.diagram_max_characters,
         document_content_max_bytes=settings.document_content_max_bytes,
