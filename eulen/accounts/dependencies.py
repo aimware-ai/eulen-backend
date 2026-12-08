@@ -442,6 +442,31 @@ async def require_principal(
     a route that does not depend on this does not get a principal, and a route that does
     cannot be reached without one.
     """
+    return await _resolve_principal(request, credentials, admit_deleted=False)
+
+
+async def require_departing_principal(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> Principal:
+    """`require_principal`, admitting an account that is already deleted. `DELETE /v1/me` only.
+
+    A deletion whose answer was lost — a timeout, a `5xx` after the commit — is retried by the
+    client, and the retry is the same request, not a second decision: it is answered as the
+    first was, and changes nothing (`accounts.service.soft_delete`). Refusing it as a deleted
+    account would tell a student whose account is gone that deleting it failed, with no request
+    left that could ever succeed. Every other refusal — the token, the rate limit, the signup
+    ladder — is `require_principal`'s own, and every other route still refuses a deleted account.
+    """
+    return await _resolve_principal(request, credentials, admit_deleted=True)
+
+
+async def _resolve_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+    *,
+    admit_deleted: bool,
+) -> Principal:
     runtime = runtime_of(request)
     if credentials is None or not credentials.credentials:
         raise errors.unauthenticated()
@@ -483,7 +508,7 @@ async def require_principal(
     # the student's own language rather than falling back to `Accept-Language` (§22.1).
     setattr(request.state, errors.REQUEST_LANGUAGE_ATTRIBUTE, user.preferred_language)
 
-    if user.deleted_at is not None:
+    if user.deleted_at is not None and not admit_deleted:
         raise errors.account_deleted()
 
     # §5.3's third element. One indexed read, on a table most accounts have no row in —
@@ -508,6 +533,9 @@ async def require_principal(
 
 PrincipalDep = Annotated[Principal, Depends(require_principal)]
 """The annotation every authenticated route parameter uses."""
+
+DepartingPrincipalDep = Annotated[Principal, Depends(require_departing_principal)]
+"""The annotation `DELETE /v1/me`'s principal uses, and no other route's."""
 
 
 async def require_credit_consumption(principal: PrincipalDep) -> Principal:

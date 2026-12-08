@@ -34,6 +34,7 @@ from config import Environment, load_settings
 from eulen.accounts.dependencies import (
     PUBLIC_PATHS,
     require_credit_consumption,
+    require_departing_principal,
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
@@ -212,9 +213,24 @@ def test_every_non_public_route_declares_the_principal_dependency(
     """
     calls = _dependency_calls(mounted.route)
 
-    assert require_principal in calls or require_credit_consumption in calls, (
+    assert calls & {require_principal, require_credit_consumption, require_departing_principal}, (
         f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
     )
+
+
+def test_only_the_account_deletion_admits_a_deleted_account() -> None:
+    """`require_departing_principal` skips the one refusal every other route makes — a deleted
+    account — so a retried `DELETE /v1/me` is answered as the first was. A second route taking
+    it would let a deleted account back in, so the set of routes that do is asserted, exactly.
+    """
+    admitting = {
+        (method, route.path)
+        for route in MOUNTED
+        if require_departing_principal in _dependency_calls(route.route)
+        for method in route.methods
+    }
+
+    assert admitting == {("DELETE", "/v1/me")}
 
 
 @pytest.mark.parametrize(

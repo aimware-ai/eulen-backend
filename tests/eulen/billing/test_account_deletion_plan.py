@@ -20,10 +20,13 @@ from typing import Any
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 
+from eulen.accounts.dependencies import require_departing_principal
 from eulen.accounts.models import Language, User
+from eulen.accounts.router import delete_me
 from eulen.accounts.service import soft_delete
 from eulen.accounts.subscriptions import BillingInterval, Tier, resolve
 from eulen.billing.departures import idempotency_key
@@ -160,24 +163,68 @@ async def test_deleting_again_and_sweeping_asks_stripe_nothing_more(
     student: uuid.UUID,
     stripe_ends: StripeEnds,
 ) -> None:
-    """One cancellation. A second `DELETE` from the deleted account is refused before it reaches
-    the deletion; one that raced past authentication before the first committed reaches
-    `soft_delete`, which leaves a deleted account as it is; and a plan Stripe has confirmed will
-    end is not asked about again."""
+    """One cancellation. A second `DELETE` from the deleted account — a client retrying after
+    a lost answer — is answered `204` as the first was and reaches `soft_delete`, which leaves a
+    deleted account as it is; and a plan Stripe has confirmed will end is not asked about again.
+    """
     await on_plan(billing_app, api, database, student)
     await delete_account(api)
+    async with database.session() as session:
+        first = await session.get(User, student)
+        assert first is not None
+        deleted_at = first.deleted_at
 
     again = await api.delete("/v1/me", headers=bearer("student-token"))
     async with database.session() as session:
         user = await session.get(User, student)
         assert user is not None
+        assert user.deleted_at == deleted_at
         aftermath = await soft_delete(session, user, datetime.now(UTC))
     await aftermath()
     swept = await sweep(billing_app, database)
 
-    assert again.status_code == 403
-    assert again.json()["error"]["code"] == "account_deleted"
+    assert again.status_code == 204
     assert swept == 0
+    assert len(stripe_ends.requests) == 1
+    refused = await api.get("/v1/me", headers=bearer("student-token"))
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "account_deleted"
+
+
+async def test_a_retry_that_authenticated_before_the_first_delete_committed_changes_nothing(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    stripe_ends: StripeEnds,
+) -> None:
+    """A client that timed out sends the `DELETE` again while the first is still running: the
+    retry resolves its principal before the first commits, so the account it carries is not yet
+    deleted. The deletion is decided on the row as it stands when the retry reaches it, not on
+    that stale copy, so the instant does not move and Stripe is asked once."""
+    await on_plan(billing_app, api, database, student)
+    request = Request(
+        {"type": "http", "app": billing_app, "headers": [], "method": "DELETE", "path": "/v1/me"}
+    )
+    stale = await require_departing_principal(
+        request, HTTPAuthorizationCredentials(scheme="Bearer", credentials="student-token")
+    )
+    assert stale.user.deleted_at is None
+
+    await delete_account(api)
+    async with database.session() as session:
+        first = await session.get(User, student)
+        assert first is not None
+        deleted_at = first.deleted_at
+
+    response = await delete_me(request, stale)
+
+    async with database.session() as session:
+        user = await session.get(User, student)
+        assert user is not None
+    assert response.status_code == 204
+    assert deleted_at is not None
+    assert user.deleted_at == deleted_at
     assert len(stripe_ends.requests) == 1
 
 
