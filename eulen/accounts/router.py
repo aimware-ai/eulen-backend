@@ -29,7 +29,12 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from eulen.accounts import content_language, errors, pictures
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
-from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit, runtime_of
+from eulen.accounts.dependencies import (
+    DepartingPrincipalDep,
+    PrincipalDep,
+    enforce_workload_limit,
+    runtime_of,
+)
 from eulen.accounts.entitlements import permits_reasoning
 from eulen.accounts.models import Language, PictureSource, ProfilePicture, Role, User
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
@@ -279,7 +284,7 @@ async def update_preferences(
     summary="Delete the account",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def delete_me(request: Request, principal: PrincipalDep) -> Response:
+async def delete_me(request: Request, principal: DepartingPrincipalDep) -> Response:
     """§4.6's account soft delete: self-service, immediate, and not a purge.
 
     The account and its content are hidden from the student's own view and from Eulen's
@@ -289,11 +294,19 @@ async def delete_me(request: Request, principal: PrincipalDep) -> Response:
     retention model already decided rather than inventing a second.
 
     `204` with no body, and idempotent: a retry is the same request, not a second
-    decision, so it does not move `deleted_at`.
+    decision, so it does not move `deleted_at` and its departures do not run again — which
+    is why the principal admits an account already deleted (`require_departing_principal`).
+
+    The row is read again under its lock rather than merged from the principal: a retry sent
+    while the first request was still running resolved its principal before that one
+    committed, and merging that copy would write its `deleted_at = NULL` back over the
+    committed instant and delete the account a second time.
     """
     async with runtime_of(request).database.session() as session:
-        merged = await session.merge(principal.user)
-        aftermath = await soft_delete(session, merged, datetime.now(UTC))
+        user = await session.get(User, principal.user.id, with_for_update=True)
+        if user is None:  # pragma: no cover — accounts are never removed, only marked deleted
+            raise errors.unauthenticated()
+        aftermath = await soft_delete(session, user, datetime.now(UTC))
     await aftermath()
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -803,21 +803,31 @@ async def test_deleting_the_account_hides_it_without_removing_it(
     assert stored.deleted_at is not None
 
 
-async def test_deleting_twice_does_not_move_the_instant(
+async def test_deleting_twice_answers_204_and_does_not_move_the_instant(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
-    """A retry is the same request, not a second decision — and after the first delete
-    the account is refused, so the second `DELETE` is itself refused. `deleted_at`
-    therefore records when the student asked, once."""
+    """A retry is the same request, not a second decision. A client that lost the first
+    answer to a timeout or a `5xx` sends the `DELETE` again; that retry is told the account
+    is deleted — `204`, as the first was — rather than refused as a deleted account, and
+    `deleted_at` still records when the student first asked. Every other route still
+    refuses the account."""
     await _signed_in(api, identity)
-    await api.delete("/v1/me", headers=bearer("token"))
+    first_answer = await api.delete("/v1/me", headers=bearer("token"))
+    assert first_answer.status_code == 204
 
     first = (await session.execute(select(User))).scalars().one().deleted_at
-    await api.delete("/v1/me", headers=bearer("token"))
+    again = await api.delete("/v1/me", headers=bearer("token"))
     await session.commit()
     second = (await session.execute(select(User))).scalars().one().deleted_at
 
+    assert again.status_code == 204
+    assert again.content == b""
+    assert first is not None
     assert first == second
+
+    refused = await api.get("/v1/me", headers=bearer("token"))
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == ErrorCode.ACCOUNT_DELETED.value
 
 
 async def test_a_deleted_account_is_not_re_provisioned(
