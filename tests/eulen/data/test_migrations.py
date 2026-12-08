@@ -1921,3 +1921,67 @@ async def test_the_activity_migration_backfills_each_threads_newest_message(
             ).scalar_one() == 2
     finally:
         await engine.dispose()
+
+
+async def test_the_export_reason_migration_turns_every_english_reason_into_its_code(
+    unmigrated_url: str,
+) -> None:
+    """0071 (founder decision, 2026-12-07): every sentence a release wrote into
+    `exports.error_reason` becomes the code it meant, a code already there stays, an absent reason
+    stays absent, and anything unrecognised is `render_failed`. The rollback changes nothing."""
+    written = {
+        "The item this export was of no longer exists.": "subject_not_found",
+        "document not found": "subject_not_found",
+        "Library item not found": "subject_not_found",
+        "a doc document is exported as docx or pdf": "not_exportable",
+        "a card set is exported as csv": "not_exportable",
+        "xlsx is not offered for a doc document": "not_exportable",
+        "pdf is not offered for a Library item": "not_exportable",
+        "export of council_session is not yet supported": "not_exportable",
+        "this deliberation has no synthesis yet": "not_exportable",
+        "only a report is exported, not a message a student sent": "not_exportable",
+        "a chat answer stays in the conversation and is not exported": "not_exportable",
+        "a citation in this document could not be verified (chunk 1 does not exist)": (
+            "not_exportable"
+        ),
+        "the cell A1 is given twice": "layout_invalid",
+        "the cell address 'A0' is not on the spreadsheet": "layout_invalid",
+        "this tab lays out 2,000 rows to column 16,384, over the 1,000,000 cells a CSV export "
+        "writes": "layout_invalid",
+        "'ZZZ' is not an A1 cell address": "layout_invalid",
+        "'XFE1' is outside the spreadsheet grid": "layout_invalid",
+        "The export could not be rendered.": "render_failed",
+        "something no release said": "render_failed",
+        "layout_invalid": "layout_invalid",
+        "subject_not_found": "subject_not_found",
+    }
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0070")
+            user = await connection.run_sync(_old_schema_user)
+            identifiers = {reason: uuid.uuid4() for reason in written}
+            empty = uuid.uuid4()
+            for reason, identifier in [*identifiers.items(), (None, empty)]:
+                await connection.execute(
+                    text(
+                        "INSERT INTO exports (id, user_id, subject_kind, subject_id, format, "
+                        "status, error_reason) VALUES (:id, :user, 'document', :subject, 'pdf', "
+                        "'failed', :reason)"
+                    ),
+                    {"id": identifier, "user": user.id, "subject": uuid.uuid4(), "reason": reason},
+                )
+
+            await connection.run_sync(_run, "0071")
+            rows = await connection.execute(text("SELECT id, error_reason FROM exports"))
+            found = {row.id: row.error_reason for row in rows}
+            assert {reason: found[identifier] for reason, identifier in identifiers.items()} == (
+                written
+            )
+            assert found[empty] is None
+
+            await connection.run_sync(_run, "0070", downgrade=True)
+            after = await connection.execute(text("SELECT id, error_reason FROM exports"))
+            assert {row.id: row.error_reason for row in after} == found
+    finally:
+        await engine.dispose()

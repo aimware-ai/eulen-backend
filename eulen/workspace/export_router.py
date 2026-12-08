@@ -7,6 +7,10 @@ end in `ready` or `failed`; a `ready` export is downloadable until `expires_at` 
 is asked for again with `POST /v1/exports/{id}/regenerate`. A row whose job was never dispatched,
 or whose worker died, is recovered by the sweep (`workspace/jobs.sweep_exports`) instead of
 waiting for ever.
+
+**Why one failed, or was refused, is a code** (`exports.ExportErrorReason`): `error_reason` on a
+`failed` export, and `details.reason` on a `422 invalid_scope`. The client words it in the
+student's language; the English case behind it is logged, never returned (§22.1, §26.3).
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.workspace import exports
+from eulen.workspace.exports import ExportErrorReason
 from eulen.workspace.models import Export, ExportFormat, ExportStatus, ExportSubjectKind
 from eulen.workspace.runtime import runtime_of
 
@@ -45,7 +50,8 @@ class ExportResponse(BaseModel):
 
     id: uuid.UUID
     status: ExportStatus
-    error_reason: str | None = None
+    error_reason: ExportErrorReason | None = None
+    """Why a `failed` export failed, as a stable code; null in every other state."""
     url: str | None = None
     expires_at: datetime | None = None
     """When `url`'s file stops being downloadable; null until the export is ready."""
@@ -74,10 +80,35 @@ async def _response(request: Request, export: Export) -> ExportResponse:
     return ExportResponse(
         id=export.id,
         status=export.status,
-        error_reason=export.error_reason,
+        error_reason=_reason_of(export),
         url=url,
         expires_at=export.expires_at if export.status is ExportStatus.READY else None,
     )
+
+
+def _reason_of(export: Export) -> ExportErrorReason | None:
+    """The stored code, as the enum. A value outside it can only be English a worker of the
+    previous release wrote after migration 0071 converted the rest; it is answered as
+    `render_failed`, true of any failed export, rather than as a `500` on reading one."""
+    if export.error_reason is None:
+        return None
+    try:
+        return ExportErrorReason(export.error_reason)
+    except ValueError:
+        logger.warning(
+            "An export's error_reason is not a code; answered as render_failed",
+            extra={"export_id": str(export.id)},
+        )
+        return ExportErrorReason.RENDER_FAILED
+
+
+def _not_exportable(error: exports.NotExportableError) -> errors.ApiError:
+    """`422 invalid_scope` with the code as `details.reason`; the English case is logged."""
+    logger.info(
+        "Export refused",
+        extra={"error_reason": ExportErrorReason.NOT_EXPORTABLE.value, "detail": error.detail},
+    )
+    return errors.invalid_scope(ExportErrorReason.NOT_EXPORTABLE.value)
 
 
 async def _dispatch(request: Request, export_id: uuid.UUID) -> bool:
@@ -109,7 +140,8 @@ async def create_export(
 
     Checked here, before a row exists, rather than only in the render job: a request that
     can never be rendered — a format §16.4 does not offer for that subject, a chat answer,
-    another student's document — is refused with its reason now, not accepted and then
+    another student's document — is refused now (`not_exportable`, or `404` for a subject
+    that is not the student's), not accepted and then
     failed on a worker a minute later. The job checks again when it renders, because the
     subject can be deleted in between.
     """
@@ -129,7 +161,7 @@ async def create_export(
         except exports.SubjectNotFoundError as error:
             raise errors.not_found() from error
         except exports.NotExportableError as error:
-            raise errors.invalid_scope(error.reason) from error
+            raise _not_exportable(error) from error
         export = Export(
             id=uuid.uuid4(),
             user_id=principal.user_id,
@@ -196,7 +228,7 @@ async def regenerate_export(
     except exports.SubjectNotFoundError as error:
         raise errors.not_found() from error
     except exports.NotExportableError as error:
-        raise errors.invalid_scope(error.reason) from error
+        raise _not_exportable(error) from error
     if reset:
         await _dispatch(request, export_id)
     return await _response(request, export)
