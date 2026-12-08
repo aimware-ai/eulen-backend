@@ -900,21 +900,53 @@ class TestExportingLibraryItems:
         api: httpx2.AsyncClient,
         api_app: FastAPI,
         student: uuid.UUID,
-        stored: WorkspaceRuntime,
+        workspace: WorkspaceRuntime,
         queue: RecordingQueue,
     ) -> None:
-        imported = await _imported(stored, student)
+        """The render refuses before it writes anything, so no bucket is needed; the failure is
+        recorded as the stable code, never as English (§16.4)."""
+        imported = await _imported(workspace, student)
+        kept = await _ready_upload(workspace, student, references=None)
         accepted = await _export(
-            api, {"subject_kind": "library_items", "subject_ids": [str(imported)], "format": "ris"}
+            api,
+            {
+                "subject_kind": "library_items",
+                "subject_ids": [str(kept), str(imported)],
+                "format": "ris",
+            },
         )
+        assert accepted.status_code == status.HTTP_202_ACCEPTED, accepted.text
+        export_id = accepted.json()["id"]
         await api.delete(f"/v1/library/items/{imported}", headers=bearer(TOKEN))
 
         assert (
-            await workspace_jobs.render_export(
-                ctx(jobs_for(api_app, stored)), accepted.json()["id"]
-            )
+            await workspace_jobs.render_export(ctx(jobs_for(api_app, workspace)), export_id)
             == "failed"
         )
+        read = await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))
+        assert read.json()["status"] == "failed"
+        assert read.json()["error_reason"] == exports.ExportErrorReason.SUBJECT_NOT_FOUND
+        async with workspace.database.session() as session:
+            row = await session.get(Export, uuid.UUID(export_id))
+            assert row is not None
+            assert row.error_reason == "subject_not_found"
+
+    async def test_a_format_a_bibliography_does_not_come_in_is_refused_by_its_code(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        imported = await _imported(workspace, student)
+
+        refused = await _export(
+            api, {"subject_kind": "library_items", "subject_ids": [str(imported)], "format": "pdf"}
+        )
+
+        assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert refused.json()["error"]["details"] == {"reason": "not_exportable"}
+        assert queue.jobs == []
 
     @pytest.mark.parametrize(
         "body",
