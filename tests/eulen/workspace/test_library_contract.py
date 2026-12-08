@@ -40,6 +40,8 @@ from eulen.workspace.library_router import (
 )
 from eulen.workspace.models import (
     Export,
+    ExportFormat,
+    ExportSubjectKind,
     LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
@@ -854,6 +856,44 @@ class TestExportingLibraryItems:
         assert text.count("@") == 2
         assert text.index("paper.pdf") < text.index("Structure of Scientific Revolutions")
         assert "Kuhn" in text
+
+    async def test_a_bibliography_downloads_under_its_one_items_title_or_the_fallback(
+        self, student: uuid.UUID, workspace: WorkspaceRuntime
+    ) -> None:
+        """A list of one item is called what the item is; several have no one title, so the
+        download is `DOWNLOAD_FALLBACK` (§16.4)."""
+        imported = await _imported(workspace, student)
+        upload = await _ready_upload(workspace, student, references=None)
+
+        async with workspace.database.session() as session:
+            one = await exports.title_of(
+                session,
+                owner_id=student,
+                subject_kind=ExportSubjectKind.LIBRARY_ITEMS,
+                subject_id=None,
+                subject_ids=[imported],
+            )
+            several = await exports.title_of(
+                session,
+                owner_id=student,
+                subject_kind=ExportSubjectKind.LIBRARY_ITEMS,
+                subject_id=None,
+                subject_ids=[upload, imported],
+            )
+            someone_elses = await exports.title_of(
+                session,
+                owner_id=uuid.uuid4(),
+                subject_kind=ExportSubjectKind.LIBRARY_ITEMS,
+                subject_id=None,
+                subject_ids=[imported],
+            )
+
+        assert one == "The Structure of Scientific Revolutions"
+        assert several is None
+        assert someone_elses is None
+        assert exports.content_disposition(several, ExportFormat.BIBTEX).startswith(
+            'attachment; filename="Eulen export.bib"'
+        )
 
     async def test_an_item_removed_before_the_render_fails_it_as_not_found(
         self,
