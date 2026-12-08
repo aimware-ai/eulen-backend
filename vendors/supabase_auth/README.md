@@ -108,7 +108,9 @@ expires is nobody's calendar item.
 1. **Refuses a configuration that cannot work.** A missing variable, a value still carrying `<>`
    from the template, a secret shorter than 16 characters, either hook disabled, a hook secret not
    in Standard Webhooks form, a `GOTRUE_SMTP_*` transport left over from before the send-email hook,
-   a provider half-configured — each exits 64 with the variable named.
+   a password change that does not need the emailed code on a session over a day old
+   (`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` not `true`), a provider
+   half-configured — each exits 64 with the variable named.
 2. **Prepares the volume.** `config/`, `state/`, `keys/` at `0700`, owned by the user GoTrue runs as,
    and the Apple team key and the admin credential (`jwt_secret`) written `0600`. The watched
    directory is always `<volume>/config`: it is derived, not configurable, because the rotation
@@ -335,7 +337,9 @@ the pinned source and implemented by `eulen/accounts/send_email_hook.py`:
 `magiclink` (through `POST /otp` and `POST /magiclink`: magic-link sign-in stays enabled and
 supported, and its message is intended product behaviour — founder decision D21, 2026-11-28), `email_change` (one message to the new address and,
 with secure email change on by default, one to the current address) and `reauthentication` (a
-code). The backend sends each in the student's language. It refuses `invite` (only the admin
+code: `GET /reauthenticate` asks for it, and with
+`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION=true` a password change from a session
+created more than 24 hours ago needs it — `config/auth.env.example` has the exact rule). The backend sends each in the student's language. It refuses `invite` (only the admin
 credential can ask, and Eulen invites no one) and the seven `*_notification` types (each needs a
 `GOTRUE_MAILER_NOTIFICATIONS_*_ENABLED` this configuration does not set), so if one is ever asked
 for, the request fails visibly instead of sending a message nobody designed.
