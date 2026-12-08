@@ -3,8 +3,9 @@ and an honest terminal state for every way a render can end.
 
 **The route refuses what can never be rendered** — a format §16.4 does not offer, a chat
 answer, another student's subject — before a row exists, and **the job records `failed`
-with a reason for anything that goes wrong after**, so no export sits in `processing` with
-nothing ever coming to finish it. Rendering runs against the real private bucket (§29.3).
+with a code for anything that goes wrong after** (`ExportErrorReason`, never English, §22.1),
+so no export sits in `processing` with nothing ever coming to finish it. Rendering runs against
+the real private bucket (§29.3).
 """
 
 from __future__ import annotations
@@ -43,7 +44,10 @@ from eulen.knowledge.models import DocumentKind
 from eulen.workspace import exports, library
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
+from eulen.workspace.exports import ExportErrorReason
 from eulen.workspace.models import (
+    Document,
+    EditorKind,
     Export,
     ExportFormat,
     ExportStatus,
@@ -134,7 +138,7 @@ async def test_an_offered_export_is_accepted_and_dispatched(
 
 
 @pytest.mark.parametrize(
-    ("kind", "fmt", "reason"),
+    ("kind", "fmt", "detail"),
     [
         ("doc", "xlsx", "docx or pdf"),
         ("sheet", "pdf", "csv or xlsx"),
@@ -149,7 +153,8 @@ async def test_a_format_not_offered_for_the_document_is_refused_up_front(
     queue: RecordingQueue,
     kind: str,
     fmt: str,
-    reason: str,
+    detail: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     user_id = await signed_in(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
@@ -160,10 +165,16 @@ async def test_a_format_not_offered_for_the_document_is_refused_up_front(
     }
     document_id = await _document(api, kind, contents[kind])
 
-    response = await _export(api, "document", document_id, fmt)
+    with caplog.at_level("INFO", logger="eulen.workspace.export_router"):
+        response = await _export(api, "document", document_id, fmt)
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert reason in response.json()["error"]["details"]["reason"]
+    error = response.json()["error"]
+    assert error["code"] == "invalid_scope"
+    assert error["details"] == {"reason": "not_exportable"}
+    assert detail not in response.text, "the English case is the log's, not the response's"
+    [refused] = [record for record in caplog.records if record.getMessage() == "Export refused"]
+    assert detail in getattr(refused, "detail", "")
     assert queue.jobs == []
 
 
@@ -211,7 +222,7 @@ async def test_an_ordinary_chat_answer_stays_in_the_conversation(
     response = await _export(api, "message", message_id, "docx")
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert "stays in the conversation" in response.json()["error"]["details"]["reason"]
+    assert response.json()["error"]["details"] == {"reason": "not_exportable"}
 
 
 async def test_a_flood_of_export_requests_is_rate_limited_with_retry_after(
@@ -535,7 +546,7 @@ async def test_a_deliberation_with_no_synthesis_yet_is_refused(
     response = await _export(api, "council_session", council_id, "pdf")
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert "no synthesis yet" in response.json()["error"]["details"]["reason"]
+    assert response.json()["error"]["details"] == {"reason": "not_exportable"}
 
 
 async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formulas(
@@ -581,7 +592,7 @@ async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formu
 # ---------------------------------------------------------------------- failure paths ---
 
 
-async def test_a_subject_deleted_after_the_request_fails_the_export_with_a_reason(
+async def test_a_subject_deleted_after_the_request_fails_the_export_with_its_code(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     identity: StubIdentityProvider,
@@ -596,7 +607,9 @@ async def test_a_subject_deleted_after_the_request_fails_the_export_with_a_reaso
 
     row = await _row(stored, export_id)
     assert row.status is ExportStatus.FAILED
-    assert row.error_reason == "The item this export was of no longer exists."
+    assert row.error_reason == "subject_not_found"
+    read = await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))
+    assert read.json()["error_reason"] == "subject_not_found"
 
 
 async def test_a_render_that_breaks_fails_the_export_instead_of_leaving_it_processing(
@@ -616,11 +629,85 @@ async def test_a_render_that_breaks_fails_the_export_instead_of_leaving_it_proce
 
     row = await _row(workspace, export_id)
     assert row.status is ExportStatus.FAILED
-    assert row.error_reason == workspace_jobs.RENDER_FAILED
+    assert row.error_reason == "render_failed"
+    read = await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))
+    assert read.json()["error_reason"] == "render_failed"
     assert (
         await workspace_jobs.render_export(ctx(jobs_for(api_app, workspace)), str(uuid.uuid4()))
         == "missing"
     )
+
+
+async def test_a_spreadsheet_that_cannot_be_laid_out_fails_as_layout_invalid(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    workspace: WorkspaceRuntime,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Content stored before the write gate's rules: `A1` and `a1` are one cell given twice. The
+    row says `layout_invalid`; which cell, in English, is the log's alone (§22.1)."""
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.PLUS)
+    document_id = await _document(
+        api, "sheet", {"sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}}}]}
+    )
+    async with workspace.database.session() as session:
+        document = await session.get(Document, uuid.UUID(document_id))
+        assert document is not None and document.kind is EditorKind.SHEET
+        document.content = {
+            "sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}, "a1": {"value": 2}}}]
+        }
+    export_id = (await _export(api, "document", document_id, "csv")).json()["id"]
+
+    with caplog.at_level("INFO", logger=workspace_jobs.__name__):
+        assert await _render(api_app, workspace, export_id) == "failed"
+
+    row = await _row(workspace, export_id)
+    assert row.error_reason == "layout_invalid"
+    read = await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))
+    assert read.json()["error_reason"] == "layout_invalid"
+    assert "given twice" not in read.text
+    [logged] = [r for r in caplog.records if r.getMessage() == "Export not rendered"]
+    assert getattr(logged, "error_reason", None) == "layout_invalid"
+    assert "the cell A1 is given twice" in getattr(logged, "detail", "")
+
+
+async def test_a_reason_that_is_not_a_code_is_read_as_render_failed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+) -> None:
+    """English a worker of the previous release wrote after migration 0071 ran: answered as
+    `render_failed`, true of any failed export, never as a `500`."""
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+    export_id = (await _export(api, "document", document_id, "pdf")).json()["id"]
+    async with workspace.database.session() as session:
+        export = await session.get(Export, uuid.UUID(export_id))
+        assert export is not None
+        export.status = ExportStatus.FAILED
+        export.error_reason = "The export could not be rendered."
+
+    read = await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))
+
+    assert read.status_code == status.HTTP_200_OK
+    assert read.json()["error_reason"] == "render_failed"
+
+
+def test_the_codes_are_a_closed_set() -> None:
+    """The contract a client words: exactly these four, and `ExportResponse` names the enum."""
+    from eulen.workspace.export_router import ExportResponse
+
+    assert {reason.value for reason in ExportErrorReason} == {
+        "subject_not_found",
+        "not_exportable",
+        "layout_invalid",
+        "render_failed",
+    }
+    schema = ExportResponse.model_json_schema()
+    assert schema["$defs"]["ExportErrorReason"]["enum"] == [r.value for r in ExportErrorReason]
 
 
 # ------------------------------------------------------------------------- downloading ---

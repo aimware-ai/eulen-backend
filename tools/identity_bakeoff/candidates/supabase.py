@@ -197,6 +197,9 @@ class SupabaseAuth(Candidate):
             "GOTRUE_RATE_LIMIT_VERIFY": "60",
             "GOTRUE_MAILER_OTP_LENGTH": "10",
             "GOTRUE_MAILER_OTP_EXP": "3600",
+            # The deployment's password-change rule (`config/auth.env.example`), which the
+            # entrypoint refuses to start without; no gate changes a password from an old session.
+            "GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION": "true",
             "GOTRUE_LOG_LEVEL": "info",
             "SSL_CERT_FILE": "/ca/ca.pem",
         }

@@ -872,19 +872,13 @@ CONNECTION_SWEEP_BATCH: Final = 100
 # ---------------------------------------------------------------------------- export ---
 
 
-RENDER_FAILED: Final = "The export could not be rendered."
-"""The reason a render that failed for any reason other than §16.4's own refusals records.
-
-Deliberately general: what reaches a student is that this export did not work and can be
-asked for again, never the library or the storage layer that failed (§26.3)."""
-
-
 async def render_export(ctx: dict[str, Any], export_id: str) -> str:
     """Render one export artifact, whatever its subject and format (§16.4).
 
     Every render is synchronous CPU work handed to the worker rather than the request
     path — the same reasoning attachment ingestion follows — and a render that fails
-    writes `failed` with a reason rather than leaving the row `processing` forever. **Any**
+    writes `failed` with an `ExportErrorReason` rather than leaving the row `processing`
+    forever; the English behind the code is logged, never stored. **Any**
     failure: not only the subject having been deleted meanwhile, but content that no longer
     validates, a PDF engine whose system libraries are missing, or storage refusing the
     write — each of which used to escape and leave the row `processing` with nothing ever
@@ -929,15 +923,18 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
             content_type=content_type,
         )
     except exports.SubjectNotFoundError:
-        return await _fail(jobs, identifier, "The item this export was of no longer exists.")
+        return await _fail(jobs, identifier, exports.ExportErrorReason.SUBJECT_NOT_FOUND)
     except exports.NotExportableError as error:
-        return await _fail(jobs, identifier, error.reason)
+        return await _fail(
+            jobs, identifier, exports.ExportErrorReason.NOT_EXPORTABLE, detail=error.detail
+        )
     except SheetExportError as error:
-        # A spreadsheet that cannot be laid out says why, in words the student can act on.
-        return await _fail(jobs, identifier, str(error))
+        return await _fail(
+            jobs, identifier, exports.ExportErrorReason.LAYOUT_INVALID, detail=str(error)
+        )
     except Exception:
         logger.exception("Export render failed", extra={"export_id": export_id})
-        return await _fail(jobs, identifier, RENDER_FAILED)
+        return await _fail(jobs, identifier, exports.ExportErrorReason.RENDER_FAILED)
 
     completed = datetime.now(UTC)
     async with jobs.database.session() as session:
@@ -952,13 +949,26 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
     return "ready"
 
 
-async def _fail(jobs: WorkspaceJobs, identifier: uuid.UUID, reason: str) -> str:
+async def _fail(
+    jobs: WorkspaceJobs,
+    identifier: uuid.UUID,
+    reason: exports.ExportErrorReason,
+    *,
+    detail: str | None = None,
+) -> str:
+    """Record the export as `failed` with its code. `detail`, the case in English, is logged for
+    an operator and stored nowhere: what a client is told is the code, which it words itself."""
+    if detail is not None:
+        logger.info(
+            "Export not rendered",
+            extra={"export_id": str(identifier), "error_reason": reason.value, "detail": detail},
+        )
     async with jobs.database.session() as session:
         export = await session.get(Export, identifier)
         if export is not None:
             export.status = ExportStatus.FAILED
             export.status_changed_at = datetime.now(UTC)
-            export.error_reason = reason
+            export.error_reason = reason.value
     return "failed"
 
 
@@ -1035,8 +1045,12 @@ async def recover_exports(
             elif export.attempts >= exports.MAX_ATTEMPTS:
                 export.status = ExportStatus.FAILED
                 export.status_changed_at = now
-                export.error_reason = RENDER_FAILED
+                export.error_reason = exports.ExportErrorReason.RENDER_FAILED.value
                 failed += 1
+                logger.warning(
+                    "Export failed: its render began the most times it may and never finished",
+                    extra={"export_id": str(export.id), "attempts": export.attempts},
+                )
             else:
                 export.status = ExportStatus.PENDING
                 export.status_changed_at = now
