@@ -1031,6 +1031,16 @@ class AppSettings(BaseSettings):
     """Signing secret for `stripe.Webhook.construct_event`. Required in production: an
     unverified webhook is an unauthenticated write to entitlement state (§19.2)."""
 
+    stripe_api_base: str | None = None
+    """Where the Stripe client sends its API calls, in place of Stripe's own address — for a
+    test stand-in that speaks the calls the gateway makes, so the billing flows can run end to
+    end without reaching Stripe (eulen-frontend `docs/design/21-plans-usage-billing-architecture.md`
+    §16.3). Unset, the client uses Stripe's address.
+
+    **Refused at startup in production** (`config/production.py`): a deployment sending its
+    secret key and its students' payments to any other address is the failure this exists only
+    to simulate."""
+
     stripe_price_plus_month: str | None = None
     """Stripe price id — Plus, monthly (§19.2)."""
 

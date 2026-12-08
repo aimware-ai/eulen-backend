@@ -521,6 +521,56 @@ async def test_a_message_is_hidden_by_its_author_its_threads_creator_or_the_owne
     assert in_members not in [message["id"] for message in await _messages(api, members, OWNER)]
 
 
+async def test_an_exchange_is_deleted_and_restored_by_its_author_its_creator_or_the_owner(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """§7.4's exchange delete and its undo, under §16.5's moderation: the question's author, the
+    thread's creator and the group's owner may each delete a question with its answer and
+    restore it; any other member is told it is not theirs, and an outsider that it does not
+    exist. Every participant sees the exchange leave and come back."""
+    circle = await _circle(api, identity, subscribe)
+    await _on(api, identity, subscribe, STRANGER, Tier.PLUS)
+    owners = await _shared_thread(api, circle)
+    members = await _shared_thread(api, circle, MEMBER)
+    for thread_id, token in ((owners, MEMBER), (owners, MEMBER), (members, OWNER)):
+        assert (await _send(api, thread_id, token)).status_code == status.HTTP_200_OK
+    by_member = [message["id"] for message in await _messages(api, owners, READER)]
+    [by_owner, owners_answer] = [message["id"] for message in await _messages(api, members, READER)]
+
+    def ids(messages: list[dict[str, Any]]) -> list[str]:
+        return [message["id"] for message in messages]
+
+    for path in (f"/v1/messages/{by_member[0]}", f"/v1/messages/{by_member[0]}/restore"):
+        method = api.delete if not path.endswith("restore") else api.post
+        refused = await method(path, headers=bearer(READER))
+        assert refused.status_code == status.HTTP_409_CONFLICT
+        assert _code(refused) == "not_editable"
+        hidden_from = await method(path, headers=bearer(STRANGER))
+        assert hidden_from.status_code == status.HTTP_404_NOT_FOUND
+        assert _code(hidden_from) == "not_found"
+
+    # Its author, then the thread's creator (who is also the group's owner).
+    for token, question in ((MEMBER, by_member[0]), (OWNER, by_member[2])):
+        deleted = await api.delete(f"/v1/messages/{question}", headers=bearer(token))
+        assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
+        assert question not in ids(await _messages(api, owners, READER))
+        restored = await api.post(f"/v1/messages/{question}/restore", headers=bearer(token))
+        assert restored.status_code == status.HTTP_204_NO_CONTENT, restored.text
+        assert ids(await _messages(api, owners, READER)) == by_member
+
+    # In the member's thread: its creator, on the owner's question; then the group's owner.
+    for token in (MEMBER, OWNER):
+        deleted = await api.delete(f"/v1/messages/{by_owner}", headers=bearer(token))
+        assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
+        assert await _messages(api, members, READER) == []
+        restored = await api.post(f"/v1/messages/{by_owner}/restore", headers=bearer(token))
+        assert restored.status_code == status.HTTP_204_NO_CONTENT, restored.text
+        assert ids(await _messages(api, members, READER)) == [by_owner, owners_answer]
+
+
 async def test_reading_another_branch_is_one_readers_view_and_continuing_it_is_everyones(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

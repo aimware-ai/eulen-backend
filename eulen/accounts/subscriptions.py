@@ -35,7 +35,15 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Protocol
 
-from sqlalchemy import ForeignKeyConstraint, Index, UniqueConstraint, inspect, select, text
+from sqlalchemy import (
+    Boolean,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -272,6 +280,38 @@ class Subscription(Base, UserScopedMixin):
     missed webhook can never silently un-entitle a paying student.
     """
 
+    ends_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False, nullable=False
+    )
+    """Whether the card plan on file is set to end at `current_period_end` rather than renew —
+    a cancellation in the billing portal, which Stripe reports as `cancel_at_period_end` or a
+    `cancel_at` date while the plan stays `active` until then.
+
+    Read for display, like the period it qualifies: without it "Renews on 5 March" would be
+    shown for a plan that ends on 5 March. Written from each subscription event that moves the
+    plan, and false on every plan that is not a card plan (`transition`)."""
+
+    subscription_event_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the newest Stripe event applied to the subscription on file happened, as Stripe
+    reports it (the event's `created`), or null.
+
+    Stripe delivers at least once and in no particular order, so an update written before a
+    newer one can arrive after it. Each subscription event is judged against this: one that
+    happened earlier than what was already applied is ignored, rather than walking the plan's
+    tier, status or set-to-end state back to what it was (`billing.service`). Cleared whenever
+    the subscription on file changes, because it describes that subscription alone."""
+
+    pending_stripe_subscription_id: Mapped[str | None] = mapped_column(default=None)
+    """A Stripe subscription whose first payment had not completed when it was created, or
+    null.
+
+    Stripe creates a subscription before its first invoice is paid (`incomplete`). Such a
+    subscription entitles nothing yet, so it must not move the plan — recording it as the plan
+    would leave an account "paused" on a plan it never had, or put a seat holder back on the
+    seat they were buying their way off. It is named here instead, and the first event that
+    reports it entitled is applied as its creation would have been (`billing.service`).
+    """
+
     departure_end_requested_for: Mapped[str | None] = mapped_column(default=None)
     """The Stripe subscription Stripe has confirmed it will end at its period end because the
     account was deleted (`eulen.billing.departures`), or null.
@@ -371,6 +411,7 @@ async def resolve(
         user_id=user_id,
         tier=DEFAULT_TIER,
         status=SubscriptionStatus.ACTIVE,
+        ends_at_period_end=False,
     )
 
 
@@ -460,8 +501,11 @@ async def record_identity(
         subscription.stripe_subscription_id = subscription_id
         # The period named the subscription that has just been replaced; leaving it would
         # show the student a term ending on a plan they are no longer on, and the new
-        # subscription's own event is what sets the new one.
+        # subscription's own event is what sets the new one. Whether it was set to end is a
+        # fact about the replaced subscription too.
         subscription.current_period_end = None
+        subscription.ends_at_period_end = False
+        subscription.subscription_event_at = None
         await session.flush()
         logger.warning(
             "A second Stripe subscription replaced the one on file",
@@ -482,6 +526,57 @@ async def record_identity(
     return Identity.MATCHED
 
 
+async def _stored_row(session: AsyncSession, user_id: uuid.UUID) -> tuple[Subscription, bool]:
+    """The account's row, locked, inserting the default one if it has none — and whether this
+    call inserted it.
+
+    `resolve` returns a transient instance for an account that has never had a row, so this
+    is the one question that decides whether to INSERT. Asked of the mapper rather than of the
+    primary key, because the key's Python-side default is applied at flush and a `None` id
+    would be indistinguishable from a bug.
+    """
+    subscription = await resolve(session, user_id, for_update=True)
+    is_new = inspect(subscription).transient
+    if is_new:
+        try:
+            # A SAVEPOINT, so the lost insert is the only thing the conflict takes with it.
+            # The unique constraint is what decides; a re-read returns the committed row.
+            async with session.begin_nested():
+                session.add(subscription)
+                await session.flush()
+        except IntegrityError:
+            subscription = await resolve(session, user_id, for_update=True)
+            is_new = inspect(subscription).transient
+            if is_new:  # pragma: no cover — the insert that refused ours is committed
+                raise
+    return subscription, is_new
+
+
+async def record_pending(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    customer_id: str | None,
+    subscription_id: str,
+) -> None:
+    """Note a subscription whose first payment has not completed, without moving the plan.
+
+    The customer is recorded where none is on file, as a completed checkout's is: Stripe has
+    created one for the student, and the billing portal is theirs to open. The plan — tier,
+    status, the subscription in force, its period — is left exactly as it was, and no snapshot
+    is written, because nothing transitioned.
+
+    **An account with no row gets one**, on the default plan it already resolves to: the
+    pending subscription has to be named somewhere for its first entitled event to find it,
+    and a row reading Idle and active is the plan `resolve` reports for no row at all.
+    """
+    subscription, _ = await _stored_row(session, user_id)
+    if customer_id is not None and subscription.stripe_customer_id is None:
+        subscription.stripe_customer_id = customer_id
+    subscription.pending_stripe_subscription_id = subscription_id
+    await session.flush()
+
+
 async def transition(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -495,6 +590,7 @@ async def transition(
     stripe_subscription_id: str | None = None,
     institution_seat_id: uuid.UUID | None = None,
     current_period_end: datetime | None = None,
+    ends_at_period_end: bool | None = None,
     clear_stripe_subscription: bool = False,
 ) -> Subscription:
     """Move an account to `(tier, status)`, recording the snapshot and the Track A event.
@@ -535,25 +631,13 @@ async def transition(
     would be a row that disagrees with its schema, and — worse than cosmetic — a later event
     about that dead subscription would still match the id and could move the seat's plan.
     The period goes with it: it named the term of a plan the account has left.
+
+    **`ends_at_period_end` is carried forward like an identifier, and is false off a card
+    plan.** A subscription event states it; anything else (an invoice, a pause, a seat) leaves
+    it as it was — except that a plan no card is paying for has no period end to be set to,
+    so it is cleared on every status outside `PAYING_STATUSES`.
     """
-    subscription = await resolve(session, user_id, for_update=True)
-    # `resolve` returns a transient instance for an account that has never had a
-    # row, so this is the one question that decides whether to INSERT. Asked of the
-    # mapper rather than of the primary key, because the key's Python-side default
-    # is applied at flush and a `None` id would be indistinguishable from a bug.
-    is_new = inspect(subscription).transient
-    if is_new:
-        try:
-            # A SAVEPOINT, so the lost insert is the only thing the conflict takes with it.
-            # The unique constraint is what decides; a re-read returns the committed row.
-            async with session.begin_nested():
-                session.add(subscription)
-                await session.flush()
-        except IntegrityError:
-            subscription = await resolve(session, user_id, for_update=True)
-            is_new = inspect(subscription).transient
-            if is_new:  # pragma: no cover — the insert that refused ours is committed
-                raise
+    subscription, is_new = await _stored_row(session, user_id)
 
     previous_tier = subscription.tier
     previous_status = subscription.status
@@ -573,11 +657,16 @@ async def transition(
         stored_end = subscription.current_period_end
         if stored_end is None or current_period_end > stored_end:
             subscription.current_period_end = current_period_end
+    if ends_at_period_end is not None:
+        subscription.ends_at_period_end = ends_at_period_end
+    if status not in PAYING_STATUSES:
+        subscription.ends_at_period_end = False
     if clear_stripe_subscription:
         # Applied after the `None`-means-carry-forward assignments above, so the assertion
         # wins over a redelivered event that arrived carrying the old identifiers.
         subscription.stripe_subscription_id = None
         subscription.current_period_end = None
+        subscription.subscription_event_at = None
 
     await session.flush()
 

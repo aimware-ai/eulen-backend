@@ -70,6 +70,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/threads/{thread_id}/restore",
         "/v1/threads/{thread_id}/messages",
         "/v1/messages/{message_id}",
+        # Deleting's undo (§7.4).
+        "/v1/messages/{message_id}/restore",
         "/v1/messages/{message_id}/regenerate",
         "/v1/generations/{generation_id}/stream",
         "/v1/generations/{generation_id}/cancel",

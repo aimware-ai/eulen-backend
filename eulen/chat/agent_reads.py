@@ -26,6 +26,7 @@ different snapshot than the rows it is rendering beside.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -41,6 +42,8 @@ __all__ = [
     "CouncilDeliberation",
     "DeepResearchStatus",
     "DeepResearchStopReason",
+    "ReportKind",
+    "ReportSource",
     "TaskDeadline",
     "TaskResult",
     "agent_reads",
@@ -118,6 +121,31 @@ class CouncilDeliberation:
     synthesis: str | None
 
 
+class ReportKind(StrEnum):
+    """What makes a message an exportable report (§16.4) — `MessageResponse.report` on the wire.
+
+    Declared here rather than in `agent` because a thread's read marks each message with it and
+    `chat` may not import `agent`."""
+
+    DEEP_RESEARCH = "deep_research"
+    """A Deep Research run's write-up (§12.3)."""
+
+    TASK_RESULT = "task_result"
+    """An agent task's result, posted to a thread (§14)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ReportSource:
+    """Why a message is a report, and what it answered (§16.4).
+
+    `title` is raw: the Deep Research question, or the task's instruction as the student wrote
+    it. The export shapes it (`services.labels.label` for a task); the thread read uses only
+    `kind`."""
+
+    kind: ReportKind
+    title: str
+
+
 class AgentReads(Protocol):
     """The reads other blocks ask `agent` for, implemented by `agent.queries`.
 
@@ -177,10 +205,18 @@ class AgentReads(Protocol):
     ) -> CouncilDeliberation | None:
         """A deliberation this student owns, or `None` where it is not theirs (§16.4)."""
 
-    async def deep_research_question(
-        self, session: AsyncSession, *, origin: uuid.UUID
-    ) -> str | None:
-        """The question a Deep Research run asked, where `origin` names its answer (§16.4)."""
+    async def reports(
+        self, session: AsyncSession, *, origins: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, ReportSource]:
+        """Which of these messages are reports, and what each one answered (§16.4).
+
+        `origins` are message ids as `chat.service.origin` gives them — a copy's original — so
+        a copied report is recognised as the report it copies. A message a Deep Research run
+        wrote is a `deep_research` report titled with the run's question; one a task's run
+        posted (`task_runs.result_ref`) is a `task_result` titled with the task's raw
+        instruction. A message both name is the Deep Research report. A message neither names is
+        absent. A bounded number of queries however many ids are asked about, because a
+        thread's read asks about every message on its path."""
 
     async def open_research_runs(
         self, session: AsyncSession, *, thread_id: uuid.UUID
@@ -189,11 +225,6 @@ class AgentReads(Protocol):
         oldest first, each described exactly as `GET /v1/deep-research/{id}` describes it
         (§7.1, §12.3). Whose run it is does not narrow the answer: the caller has already
         decided the reader may read the thread."""
-
-    async def task_instruction_for_result(
-        self, session: AsyncSession, *, result_ref: str
-    ) -> str | None:
-        """The instruction of the task whose run produced `result_ref`, where one did."""
 
 
 _reads: AgentReads | None = None

@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from eulen.chat import titles
-from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason
+from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason, ReportKind
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachments import IngestStatus
 from eulen.chat.models import (
@@ -298,6 +298,16 @@ class MessageResponse(BaseModel):
     """Eulen's skills on this message, by identifier (§15.6): on a student's message, the ones
     they attached; on an answer, the ones it followed — theirs and any Eulen picked — which a
     client shows beside it by the names `GET /v1/skills` gives. Empty where none applied."""
+
+    report: ReportKind | None = None
+    """What makes this message an exportable report, or null (§16.4).
+
+    `deep_research` on a Deep Research run's write-up, `task_result` on an agent task's result
+    posted to the thread — and on a departure snapshot's copy of either, which is the same
+    report. Null on every student message and on an ordinary answer, which stays in the
+    conversation. Set exactly where `POST /v1/exports` with `subject_kind: message` accepts the
+    message (DOCX or PDF), by the one rule both read (`chat.service.reports_among`), so a
+    client offers Export here and nowhere else without guessing."""
 
     created_at: datetime
 

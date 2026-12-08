@@ -1053,7 +1053,8 @@ async def test_a_row_reaches_the_provider_as_one_designed_message_and_is_marked_
         == "ينتهي اشتراكك عبر Jordan University of Science and Technology في ١٠ ديسمبر ٢٠٢٦"
     )
     assert body["html"].startswith('<!DOCTYPE html><html lang="ar" dir="rtl">')
-    assert f'href="{CLIENT_ORIGIN}/"' in body["html"]
+    # A billing email's button opens the student's plan page, where billing settings are.
+    assert f'href="{CLIENT_ORIGIN}/plan"' in body["html"]
     assert "إعدادات الإشعارات" in body["text"]
     assert [attachment["content_id"] for attachment in body["attachments"]] == [APP_ICON.content_id]
     assert body["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"

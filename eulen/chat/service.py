@@ -58,6 +58,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.chat.agent_reads import ReportSource, agent_reads
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
     Generation,
@@ -656,6 +657,25 @@ def origin(message: Message) -> uuid.UUID:
     return message.copied_from_message_id or message.id
 
 
+async def reports_among(
+    session: AsyncSession, messages: Sequence[Message]
+) -> dict[uuid.UUID, ReportSource]:
+    """Which of these messages are reports, by message id (§16.4).
+
+    **The one rule for what a report is**: an answer — never a student's message — that a Deep
+    Research run wrote or an agent task's run posted, or a copy of one (`origin`). The export
+    accepts exactly these (`workspace.exports.report`) and a thread's read marks exactly these
+    (`MessageResponse.report`), so a client never offers an export the server would refuse. One
+    batch through `agent_reads()` (B6) for the whole list, so a long thread is not a query per
+    message.
+    """
+    answers = [message for message in messages if message.role is MessageRole.ASSISTANT]
+    if not answers:
+        return {}
+    found = await agent_reads().reports(session, origins={origin(answer) for answer in answers})
+    return {answer.id: found[origin(answer)] for answer in answers if origin(answer) in found}
+
+
 async def share(session: AsyncSession, thread: Thread, group_id: uuid.UUID) -> Thread:
     """Share `thread` through a study group (§16.5).
 
@@ -1002,6 +1022,103 @@ async def soft_delete(session: AsyncSession, message: Message, at: datetime) -> 
         await session.flush()
         logger.info("Message soft-deleted", extra={"message_id": str(message.id)})
     return message
+
+
+async def _answers_to(session: AsyncSession, message: Message) -> list[Message]:
+    """Every answer written directly beneath a student's message, hidden or not. A turn writes
+    one (`turn.open_turn`); an alternative answer is a new sibling of the student's message with
+    its own answer (§7.3), so it is an exchange of its own."""
+    found = await session.execute(
+        select(Message).where(
+            Message.thread_id == message.thread_id,
+            Message.parent_message_id == message.id,
+            Message.role == MessageRole.ASSISTANT,
+        )
+    )
+    return list(found.scalars().all())
+
+
+async def delete_exchange(session: AsyncSession, message: Message, at: datetime) -> None:
+    """A student's delete (§7.4; founder decision, 2026-12-07).
+
+    **A student's message is hidden with its answers** — every assistant message directly
+    beneath it — all at the one instant `at`, which is what lets
+    `restore` bring back exactly what this hid. What lies beyond the exchange stays visible and
+    takes its place (`Tree`). An answer is hidden alone, as it always was.
+
+    **Refused while an answer to the message is still coming** (`answer_in_progress`): one
+    queued or streaming, or a regeneration or edit of the message waiting or running. A
+    streaming answer would otherwise keep arriving into an exchange already gone, and a waiting
+    one would be refused when its turn came (§7.9). Read under the thread's lock
+    (`hold`), which every turn's start takes, so no answer can start between the check and the
+    write.
+
+    Idempotent: a message already hidden is left exactly as it is, answers included.
+    """
+    if message.role is not MessageRole.USER:
+        await soft_delete(session, message, at)
+        return
+    await hold(session, message.thread_id)
+    await session.refresh(message, ["deleted_at"])
+    if message.deleted_at is not None:
+        return
+    answers = await _answers_to(session, message)
+    if await _answer_coming(session, message, answers):
+        raise errors.answer_in_progress()
+    await soft_delete(session, message, at)
+    for answer in answers:
+        await soft_delete(session, answer, at)
+
+
+async def _answer_coming(session: AsyncSession, message: Message, answers: list[Message]) -> bool:
+    """Whether an answer to `message` is still being written or waiting its turn (§7.9)."""
+    if answers:
+        generating = await session.scalar(
+            select(func.count())
+            .select_from(Generation)
+            .where(
+                Generation.message_id.in_([answer.id for answer in answers]),
+                Generation.status.in_((GenerationStatus.QUEUED, GenerationStatus.STREAMING)),
+            )
+        )
+        if generating:
+            return True
+    waiting = await session.scalar(
+        select(func.count())
+        .select_from(TurnRequest)
+        .where(
+            TurnRequest.source_message_id == message.id,
+            TurnRequest.status.in_((TurnRequestStatus.PENDING, TurnRequestStatus.RUNNING)),
+        )
+    )
+    return bool(waiting)
+
+
+async def restore(session: AsyncSession, message: Message) -> None:
+    """Undo a student's delete (§7.4; founder decision, 2026-12-07).
+
+    The message is shown again and, for a student's message, exactly the answers its delete hid
+    with it: those hidden at the same instant (`delete_exchange`). An answer hidden earlier, on
+    its own, stays hidden. **An answer with nothing in it stays hidden**: Eulen hid it because
+    the answer never came (§7.9), and showing it would show an answer that said nothing.
+
+    Not activity (§7.3): `threads.last_activity_at` is not moved, as a rename, an archive or a
+    hide does not move it. Idempotent: a message that is not hidden is left as it is.
+    """
+    hidden_at = message.deleted_at
+    if hidden_at is None or not message.content:
+        return
+    shown = [message]
+    if message.role is MessageRole.USER:
+        shown += [
+            answer
+            for answer in await _answers_to(session, message)
+            if answer.deleted_at == hidden_at and answer.content
+        ]
+    for row in shown:
+        row.deleted_at = None
+    await session.flush()
+    logger.info("Message restored", extra={"message_ids": [str(row.id) for row in shown]})
 
 
 async def open_generation(
