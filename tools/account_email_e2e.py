@@ -21,8 +21,9 @@ client's `/verify` with a token hash and a type; that token hash, posted to the 
 sign-in link and an email change to both addresses; an Arabic sign-up's account keeping Arabic
 after its first authenticated request; the saved preference deciding the language
 once the student has a Eulen account; English when the client sent no language; the
-per-address interval still refusing a second message inside a second; and afterwards no token hash
-or link in the backend's log, its database or its Redis.
+per-address interval still refusing a second message inside a second; a password change from a
+session more than a day old refused until the code the backend emails comes back with it; and
+afterwards no token hash or link in the backend's log, its database or its Redis.
 
 **Differences from production, each deliberate.** Plain `http` on loopback (GoTrue accepts it only
 there); no Turnstile, which a script cannot solve; no OAuth providers, which no mail flow touches;
@@ -105,6 +106,7 @@ FROM_TEMPLATE: Final = (
     "GOTRUE_RATE_LIMIT_HEADER",
     "GOTRUE_MAILER_OTP_LENGTH",
     "GOTRUE_MAILER_OTP_EXP",
+    "GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION",
 )
 """The template's settings this run takes verbatim, so the mail behaviour proven here is the
 deployment's: a changed value in the template is a changed value here."""
@@ -403,6 +405,7 @@ class Run:
     http: httpx2.AsyncClient
     capture: CaptureServer
     backend: str
+    database_url: str
     steps: list[dict[str, Any]] = field(default_factory=list)
     hashes: set[str] = field(default_factory=set)
 
@@ -584,6 +587,7 @@ async def flows(run: Run) -> None:
     run.step("email change confirmed from both addresses", type=new_link.type)
 
     await one_time_codes(run, student, {"Authorization": f"Bearer {recovered['access_token']}"})
+    await password_change(run, changed)
 
 
 GUESSES: Final = 40
@@ -661,6 +665,97 @@ async def one_time_codes(run: Run, address: str, bearer: Mapping[str, str]) -> N
     recovered = await run.verify(link, headers={header: STUDENT_ADDRESS})
     require(bool(recovered.get("access_token")), "the student's own link still signs them in")
     run.step("the token-hash link still works beside a rate-limited guesser", type=link.type)
+
+
+FRESH_FOR: Final = 24 * 3600
+"""How long GoTrue counts a session as fresh, fixed in code: `session.CreatedAt.Add(24*time.Hour)`
+(`internal/api/user.go:157`). Not a setting, so not read from the template."""
+
+
+async def sign_in(run: Run, address: str, password: str) -> httpx2.Response:
+    """A password sign-in, as the client makes it, which starts a new session."""
+    return await run.http.post(
+        f"{GOTRUE}/token",
+        params={"grant_type": "password"},
+        json={"email": address, "password": password},
+    )
+
+
+async def password_change(run: Run, address: str) -> None:
+    """`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` as the template sets it: a fresh
+    session changes the password with nothing else; a session older than a day is refused with
+    `reauthentication_needed` and changes nothing, until the code `GET /reauthenticate` emails comes
+    back as `nonce` — and a wrong code is refused as `reauthentication_not_valid`."""
+    values = template_values()
+    require(
+        values["GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION"] == "true",
+        "the template requires the code for a stale session's password change",
+    )
+    digits = int(values["GOTRUE_MAILER_OTP_LENGTH"])
+
+    # A new sign-in is a new session, so it is fresh: no code is asked for.
+    signed_in = await sign_in(run, address, PASSWORD)
+    require(signed_in.status_code == 200, f"sign-in answered {signed_in.status_code}")
+    token = signed_in.json()["access_token"]
+    bearer = {"Authorization": f"Bearer {token}"}
+    fresh = secrets.token_urlsafe(18)
+    response = await run.http.put(f"{GOTRUE}/user", headers=bearer, json={"password": fresh})
+    require(response.status_code == 200, f"fresh: PUT /user answered {response.status_code}")
+    run.step("a fresh session changes its password without a code")
+
+    # The same session, a day and an hour old. Its access token is still valid; the session's own
+    # creation time is the only thing GoTrue reads, so it is the only thing moved.
+    session_id = jwt.decode(token, options={"verify_signature": False})["session_id"]
+    auth = _engine(urlsplit(run.database_url)._replace(path=f"/{AUTH_DATABASE}").geturl())
+    try:
+        async with auth.begin() as connection:
+            aged = await connection.execute(
+                text(
+                    "update auth.sessions set created_at = now() - make_interval(secs => :age) "
+                    "where id = cast(:id as uuid)"
+                ),
+                {"age": FRESH_FOR + 3600, "id": session_id},
+            )
+            require(aged.rowcount == 1, "the signed-in session exists to be aged")
+    finally:
+        await auth.dispose()
+
+    changed = secrets.token_urlsafe(18)
+    response = await run.http.put(f"{GOTRUE}/user", headers=bearer, json={"password": changed})
+    require(response.status_code == 400, f"stale: PUT /user answered {response.status_code}")
+    require(
+        response.json().get("error_code") == "reauthentication_needed",
+        "the refusal names what the client must do",
+    )
+    refused = await sign_in(run, address, changed)
+    require(refused.status_code == 400, "the refused change did not change the password")
+    run.step("a session older than a day is asked for the code", fresh_for_seconds=FRESH_FOR)
+
+    await asyncio.sleep(INTERVAL_SECONDS + 0.2)
+    before = run.capture.count_to(address)
+    response = await run.http.get(f"{GOTRUE}/reauthenticate", headers=bearer)
+    require(response.status_code == 200, f"reauthenticate answered {response.status_code}")
+    message = (await run.receive(address, count=before + 1))[-1]
+    check_message(message, MessageKind.VERIFICATION_CODE, Language.AR)
+    codes = re.findall(rf"(?<![0-9])[0-9]{{{digits}}}(?![0-9])", message.body["text"])
+    require(len(codes) == 1, f"one {digits}-digit code in the message, found {len(codes)}")
+    [code] = codes
+
+    wrong = f"{(int(code) + 1) % 10**digits:0{digits}d}"
+    response = await run.http.put(
+        f"{GOTRUE}/user", headers=bearer, json={"password": changed, "nonce": wrong}
+    )
+    require(response.status_code == 422, f"a wrong code answered {response.status_code}")
+    require(
+        response.json().get("error_code") == "reauthentication_not_valid", "a wrong code's refusal"
+    )
+    response = await run.http.put(
+        f"{GOTRUE}/user", headers=bearer, json={"password": changed, "nonce": code}
+    )
+    require(response.status_code == 200, f"with a code: PUT /user answered {response.status_code}")
+    accepted = await sign_in(run, address, changed)
+    require(accepted.status_code == 200, "the new password signs the student in")
+    run.step("the emailed code lets a stale session change its password", digits=digits)
 
 
 # ------------------------------------------------------------------------- confidentiality ---
@@ -744,7 +839,7 @@ async def main(out: Path) -> int:
     evidence: dict[str, Any] = {"image": IMAGE_REFERENCE, "steps": []}
     status = 1
     async with httpx2.AsyncClient(timeout=30.0) as http:
-        run = Run(http=http, capture=capture, backend=backend_url)
+        run = Run(http=http, capture=capture, backend=backend_url, database_url=database_url)
         try:
             await wait_until_healthy(http, f"{backend_url}/health")
             password = secrets.token_hex(16)

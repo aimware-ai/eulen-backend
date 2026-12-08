@@ -120,8 +120,9 @@ EXCUSED: Final = {
 }
 
 # A value a deployment must supply rather than the template. Placeholders are the reason the
-# entrypoint can refuse a deployment that copied the file and stopped.
-SECRET_NAME = re.compile(r"(SECRET|PASSWORD|PASS$|TEAM_KEY|_DSN$|_KEY$)")
+# entrypoint can refuse a deployment that copied the file and stopped. `PASSWORD` only at the end:
+# `GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` names a rule about passwords, not one.
+SECRET_NAME = re.compile(r"(SECRET|PASSWORD$|PASS$|TEAM_KEY|_DSN$|_KEY$)")
 
 
 def template() -> dict[str, str]:

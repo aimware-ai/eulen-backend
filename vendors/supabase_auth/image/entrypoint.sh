@@ -162,6 +162,12 @@ if [ "$(value_of GOTRUE_SECURITY_CAPTCHA_ENABLED)" = "true" ]; then
     require_secret GOTRUE_SECURITY_CAPTCHA_SECRET 16
 fi
 
+# A password change from a session more than a day old needs the code GoTrue emails
+# (`config/auth.env.example` has the rule GoTrue applies). Off, which is GoTrue's default, a
+# device left signed in changes the password with nothing else, and the deployment looks healthy.
+[ "$(value_of GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION)" = "true" ] ||
+    fatal "GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION must be true: a stale session changes no password without the emailed code"
+
 # `POST /verify` accepts a one-time code with only the address beside it, so these three settings
 # are one defence (`config/auth.env.example` has the derivation). Unset, GoTrue limits nothing per
 # client; on a header the client can write, a forged value per request resets the limit; and

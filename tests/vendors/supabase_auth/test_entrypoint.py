@@ -87,6 +87,7 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "GOTRUE_HOOK_SEND_EMAIL_SECRETS": HOOK_SECRET,
         "GOTRUE_SMTP_MAX_FREQUENCY": "1s",
         "GOTRUE_SECURITY_CAPTCHA_SECRET": "turnstile-0123456789abcdef",
+        "GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION": "true",
         "GOTRUE_RATE_LIMIT_HEADER": "X-Real-IP",
         "GOTRUE_RATE_LIMIT_VERIFY": "60",
         "GOTRUE_MAILER_OTP_LENGTH": "10",
@@ -294,6 +295,25 @@ def test_it_starts_exactly_when_the_code_is_within_the_bound(
         assert ran.returncode == 64, ran.stderr
         assert "1/1000" in ran.stderr
         assert _calls(tmp_path) == []
+
+
+@posix_shell
+@pytest.mark.parametrize("value", ["", "false", "True", "1"])
+def test_it_refuses_a_password_change_without_the_emailed_code(tmp_path: Path, value: str) -> None:
+    """Founder decision 2026-12-07: a session more than a day old changes no password without the
+    code `GET /reauthenticate` emails. Unset or anything but `true` is GoTrue's default, off."""
+    _shims(tmp_path)
+    environment = _environment(
+        tmp_path, GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION=value
+    )
+    if not value:
+        del environment["GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION"]
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 64, ran.stderr
+    assert "GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION" in ran.stderr
+    assert _calls(tmp_path) == [], "nothing may be started before the configuration is accepted"
 
 
 @posix_shell
