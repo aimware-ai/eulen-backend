@@ -41,11 +41,12 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.chat import conductor, service, streaming
-from eulen.chat.agent_reads import agent_reads
+from eulen.chat.agent_reads import ReportKind, agent_reads
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
     Generation,
@@ -106,6 +107,7 @@ def _message(
     citations: Sequence[service.CitedPassage] = (),
     attachments: Sequence[Attachment] = (),
     stopped_by: uuid.UUID | None = None,
+    report: ReportKind | None = None,
     diagram_max_characters: int,
 ) -> MessageResponse:
     author = service.author_of(message, thread)
@@ -133,6 +135,7 @@ def _message(
         else (),
         stopped_by_user_id=stopped_by,
         skills=tuple(message.skills),
+        report=report,
         created_at=message.created_at,
     )
 
@@ -279,6 +282,10 @@ async def read_thread(
         carried = await service.attachments_on(
             session, list({service.origin(message) for message in path})
         )
+        reports = {
+            message_id: source.kind
+            for message_id, source in (await service.reports_among(session, path)).items()
+        }
         turns = await conductor.turns_of(session, thread.id)
         research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
         session.expunge_all()
@@ -293,6 +300,7 @@ async def read_thread(
                 citations=cited.get(message.id, ()),
                 attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
+                report=reports.get(message.id),
                 diagram_max_characters=runtime.settings.diagram_max_characters,
             )
             for message in path
@@ -562,9 +570,34 @@ async def regenerate(
     )
 
 
+async def _moderated_message(
+    session: AsyncSession, message_id: uuid.UUID, principal: Principal
+) -> Message:
+    """A message this participant may hide or restore (§7.4, §16.5).
+
+    Three participants may: its author, taking back their own words; the thread's creator,
+    whose conversation it is; and the group's owner, whose moderation duty §16.5 names. Anyone
+    else who can read the message is told it is not theirs to edit, which is the truth; anyone
+    who cannot is told it does not exist (§21.2).
+    """
+    found = await service.message_for_participant(session, message_id, principal.user_id)
+    if found is None:
+        raise errors.not_found()
+    message, thread = found
+    moderates = (
+        await service.thread_for_participant(
+            session, thread.id, principal.user_id, min_role=service.OWNER
+        )
+        is not None
+    )
+    if not moderates and service.author_of(message, thread) != principal.user_id:
+        raise errors.not_editable()
+    return message
+
+
 @router.delete(
     "/messages/{message_id}",
-    summary="Delete a message",
+    summary="Delete a message, with its answers",
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def delete_message(
@@ -572,27 +605,46 @@ async def delete_message(
 ) -> Response:
     """§7.4's soft delete: hidden from the view **and** from context assembly (§4.6).
 
-    In a shared thread, three participants may hide a message (§16.5): its author, taking
-    back their own words; the thread's creator, whose conversation it is; and the group's
-    owner, whose moderation duty §16.5 names. None of the three needs a current plan —
-    withdrawing content only ever reduces what the group can see, and a suspended student
-    must still be able to take back what they said. Anyone else who can read the message is
-    told it is not theirs to edit, which is the truth.
+    **A student's message goes with its answers** (founder decision, 2026-12-07): every answer
+    directly beneath it is hidden in the same transaction at the same instant, so the exchange
+    leaves together and `POST /v1/messages/{id}/restore` brings it back together. What came
+    after it stays, in its place (§7.3). Refused `answer_in_progress` while an answer to it is
+    still being written or waits in the queue. An answer is hidden alone.
+
+    In a shared thread its author, the thread's creator or the group's owner may delete
+    (§16.5). None of the three needs a current plan — withdrawing content only ever reduces what
+    the group can see, and a suspended student must still be able to take back what they said.
+    Idempotent.
     """
     async with runtime_of(request).database.session() as session:
-        found = await service.message_for_participant(session, message_id, principal.user_id)
-        if found is None:
-            raise errors.not_found()
-        message, thread = found
-        moderates = (
-            await service.thread_for_participant(
-                session, thread.id, principal.user_id, min_role=service.OWNER
-            )
-            is not None
+        message = await _moderated_message(session, message_id, principal)
+        await service.delete_exchange(session, message, datetime.now(UTC))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/messages/{message_id}/restore",
+    summary="Restore a deleted message, with the answers deleted with it",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def restore_message(
+    request: Request, principal: PrincipalDep, message_id: uuid.UUID
+) -> Response:
+    """Undo `DELETE /v1/messages/{id}` (§7.4; founder decision, 2026-12-07).
+
+    The message is shown again and, for a student's message, exactly the answers its delete hid
+    with it — an answer deleted on its own before stays hidden. The participants who may delete
+    may restore. Unlike deleting, restoring shows content to the thread again, so it needs what
+    reading does: a participant whose plan no longer admits them to a shared thread is
+    `not_entitled`. Not activity: the thread keeps its place in the list. Idempotent: restoring a
+    message that is not hidden changes nothing.
+    """
+    async with runtime_of(request).database.session() as session:
+        message = await _moderated_message(session, message_id, principal)
+        await service.readable(
+            session, message.thread_id, principal.user_id, entitled=_entitled(principal)
         )
-        if not moderates and service.author_of(message, thread) != principal.user_id:
-            raise errors.not_editable()
-        await service.soft_delete(session, message, datetime.now(UTC))
+        await service.restore(session, message)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

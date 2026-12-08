@@ -22,6 +22,7 @@ import httpx2
 import pytest
 from docx import Document as DocxDocument
 from fastapi import FastAPI, status
+from sqlalchemy import select
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE_ATTRIBUTE
 from eulen.accounts.dependencies import AccountsRuntime
@@ -37,17 +38,18 @@ from eulen.agent.models import (
 )
 from eulen.blocks import JobQueue
 from eulen.chat.models import MessageCitation, MessageRole, Thread
-from eulen.data.objects import ObjectStorage
+from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
+from eulen.workspace import exports, library
 from eulen.workspace import jobs as workspace_jobs
-from eulen.workspace import library
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
 from eulen.workspace.exports import ExportErrorReason
 from eulen.workspace.models import (
     Document,
     EditorKind,
     Export,
+    ExportFormat,
     ExportStatus,
     LibraryIngestStatus,
     LibraryItem,
@@ -706,3 +708,93 @@ def test_the_codes_are_a_closed_set() -> None:
     }
     schema = ExportResponse.model_json_schema()
     assert schema["$defs"]["ExportErrorReason"]["enum"] == [r.value for r in ExportErrorReason]
+
+
+# ------------------------------------------------------------------------- downloading ---
+
+
+@pytest.mark.parametrize(
+    ("title", "fallback", "encoded"),
+    [
+        ("How does mitosis work?", "How does mitosis work.pdf", "How%20does%20mitosis%20work.pdf"),
+        (
+            "كيف يحدث الانقسام؟",
+            "Eulen export.pdf",
+            "%D9%83%D9%8A%D9%81%20%D9%8A%D8%AD%D8%AF%D8%AB%20"
+            "%D8%A7%D9%84%D8%A7%D9%86%D9%82%D8%B3%D8%A7%D9%85%D8%9F.pdf",
+        ),
+        ("Café: résumé", "Cafe resume.pdf", "Caf%C3%A9%20r%C3%A9sum%C3%A9.pdf"),
+        ('..\\a/b "c"\u202egpj.exe  \n', "a b c gpj.exe.pdf", "a%20b%20c%20gpj.exe.pdf"),
+        ("   ", "Eulen export.pdf", "Eulen%20export.pdf"),
+        (None, "Eulen export.pdf", "Eulen%20export.pdf"),
+    ],
+)
+def test_a_download_is_named_by_its_title_safely_in_either_language(
+    title: str | None, fallback: str, encoded: str
+) -> None:
+    """Saved, never opened in the tab, under the subject's title (RFC 6266): the title as
+    written in `filename*`, an ASCII stand-in in `filename`, and nothing that could steer a
+    path, close a quote, or reorder what the student sees (a bidirectional override)."""
+    assert exports.content_disposition(title, ExportFormat.PDF) == (
+        f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+    )
+
+
+def test_a_long_title_is_cut_whole_never_between_a_letter_and_its_mark() -> None:
+    marked = "ب" * 79 + "ت\u064e\u0651" + "more"
+    assert exports.download_name("x" * 200) == "x" * exports.MAX_DOWNLOAD_NAME
+    assert exports.download_name(marked) == "ب" * 79
+    assert all(fmt in exports.EXTENSIONS for fmt in ExportFormat)
+
+
+async def test_a_ready_export_downloads_as_an_attachment_named_by_its_title(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """The presigned URL carries the disposition, signed, and the store answers with it — so a
+    browser saves `<title>.docx` rather than the object's id, and does not open a PDF in place.
+    Against the real bucket (§29.3)."""
+    user_id = await signed_in(api, identity, TOKEN)
+    message_id, _ = await _message(stored, user_id, report=True)
+    async with stored.database.session() as session:
+        research = (
+            await session.execute(
+                select(DeepResearchRun).where(DeepResearchRun.message_id == message_id)
+            )
+        ).scalar_one()
+        research.query = "كيف يحدث الانقسام؟"
+    export_id = (await _export(api, "message", message_id, "docx")).json()["id"]
+    body = b"a rendered report"
+    key = await bucket.put_named(
+        StoragePrefix.EXPORT,
+        exports.export_name(uuid.UUID(export_id)),
+        body,
+        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    completed = datetime.now(UTC)
+    async with stored.database.session() as session:
+        export = await session.get(Export, uuid.UUID(export_id))
+        assert export is not None
+        export.status = ExportStatus.READY
+        export.storage_key = key
+        export.completed_at = completed
+        export.expires_at = exports.expiry_of(completed)
+
+    try:
+        read = (await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))).json()
+        assert read["status"] == ExportStatus.READY.value
+        async with httpx2.AsyncClient() as http:
+            downloaded = await http.get(read["url"])
+    finally:
+        await bucket.delete(key)
+
+    assert downloaded.status_code == status.HTTP_200_OK, downloaded.text
+    assert downloaded.content == body
+    assert downloaded.headers["content-disposition"] == exports.content_disposition(
+        "كيف يحدث الانقسام؟", ExportFormat.DOCX
+    )
+    assert downloaded.headers["content-disposition"].startswith(
+        "attachment; filename=\"Eulen export.docx\"; filename*=UTF-8''%D9%83"
+    )

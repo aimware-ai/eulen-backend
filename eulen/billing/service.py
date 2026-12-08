@@ -62,6 +62,7 @@ from eulen.accounts.institutions import (
     institution_for_customer,
     record_signal,
 )
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.metering import CREDIT_SCALE
 from eulen.accounts.models import User
 from eulen.accounts.movements import Movements
@@ -75,6 +76,7 @@ from eulen.accounts.subscriptions import (
     TransitionReason,
     pause,
     record_identity,
+    record_pending,
     resolve,
     transition,
 )
@@ -325,6 +327,15 @@ def _subscription_period_end(subscription: dict[str, Any]) -> datetime | None:
     return _instant(first.get("current_period_end")) if isinstance(first, dict) else None
 
 
+def _ends_at_period_end(subscription: dict[str, Any]) -> bool:
+    """Whether a subscription is set to end rather than renew: "cancel at period end"
+    (`cancel_at_period_end`), or a date it is set to end on (`cancel_at`)."""
+    return (
+        subscription.get("cancel_at_period_end") is True
+        or subscription.get("cancel_at") is not None
+    )
+
+
 def _is_seat_fallback(subscription: dict[str, Any]) -> bool:
     """Whether a subscription is one §19.6's fallback started (§32.101), by the purpose Eulen
     wrote onto it."""
@@ -546,6 +557,17 @@ class EventProcessor:
             if institution is not None:
                 await self._institution_event(session, institution, event, at)
                 return
+
+        # One account's events are applied one at a time. Each handler reads the plan and then
+        # writes it under `resolve(..., for_update=True)`, but an account with no plan row yet
+        # has nothing for that to lock: two of its events processed at once both read the
+        # default Idle plan, and the second wrote over what the first had just decided — an
+        # unpaid creation's expiry, recording a plan the student never had. The account's own
+        # row always exists, so it is what serialises them. Taken first, before any plan, seat
+        # or charge row, in the order a key redemption takes the same rows (`billing.router`).
+        user_id = _user_id(payload, report=False)
+        if user_id is not None:
+            await lock_account(session, user_id)
 
         if event.event_type == CHECKOUT_COMPLETED:
             await self._checkout_completed(session, payload, at)
@@ -956,15 +978,52 @@ class EventProcessor:
             )
             return
 
-        if current.status is SubscriptionStatus.INSTITUTIONAL and not creation:
+        # A subscription whose creation arrived before its first payment completed is applied
+        # by its first entitled event as that creation would have been: the event that starts
+        # it, whichever of Stripe's events it turns out to be.
+        pending = (
+            subscription_id is not None
+            and subscription_id == current.pending_stripe_subscription_id
+        )
+        starts = creation or pending
+
+        if (
+            starts
+            and status is SubscriptionStatus.PAUSED
+            and not fallback
+            and subscription_id is not None
+            and subscription_id != on_file
+        ):
+            # Stripe creates a subscription before its first invoice is paid (`incomplete`),
+            # and one whose payment never completes ends `incomplete_expired`: neither entitles
+            # anything, so neither may move the plan. Recording one as the plan left an Idle
+            # account "paused" on a plan it never had, put a seat holder buying their own plan
+            # back on the seat, where the `active` update that followed was ignored, and paused
+            # a plan still paid for when a second checkout's subscription was created unpaid.
+            # The subscription is noted instead, and its first entitled event applies it.
+            await record_pending(
+                session,
+                user_id,
+                customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
+                subscription_id=subscription_id,
+            )
+            logger.info(
+                "A subscription is not paid for yet; the plan is unchanged",
+                extra={"user_id": str(user_id)},
+            )
+            return
+
+        if current.status is SubscriptionStatus.INSTITUTIONAL and not starts:
             # The account's plan is the institution's, so an update to a subscription of
             # its own has nothing to move (§19.6). This is not only about stale
             # identifiers: a **creation** event is the one case that may take an account
             # off a seat, because §19.6 lets a seat holder buy a personal plan as a
-            # standing fallback. Nothing else may — a renewal, a failed charge or a
-            # cancellation of a subscription the row no longer names would otherwise end a
-            # seat the institution is still paying for. Returned before the identifiers are
-            # recorded, so the row is not written to either.
+            # standing fallback — and so is the first entitled event of a personal plan
+            # whose creation arrived unpaid, which stands in for that creation. Nothing
+            # else may — a renewal, a failed charge or a cancellation of a subscription the
+            # row no longer names would otherwise end a seat the institution is still paying
+            # for. Returned before the identifiers are recorded, so the row is not written to
+            # either.
             logger.info(
                 "Subscription event for an account on an institutional seat; ignoring",
                 extra={"user_id": str(user_id)},
@@ -976,7 +1035,7 @@ class EventProcessor:
             user_id,
             customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
             subscription_id=subscription_id,
-            creation=creation,
+            creation=starts,
         )
         if identity is Identity.FOREIGN:
             logger.warning(
@@ -987,6 +1046,22 @@ class EventProcessor:
 
         if fallback:
             await self._settle_fallback(session, obj, subscription_id, status)
+        if subscription_id is not None and subscription_id == on_file:
+            applied_at = current.subscription_event_at
+            if creation or (applied_at is not None and at < applied_at):
+                # Stripe delivers in no particular order, and this event describes the
+                # subscription on file as it was before what has already been applied: a
+                # creation precedes everything else about its subscription, and an update
+                # Stripe created earlier than the last one applied is older than it. Applying
+                # either would walk the tier, the status or the set-to-end state backwards — an
+                # unpaid creation arriving after its own activation would pause the plan it
+                # became. Events created in the same second cannot be told apart, so they
+                # apply in the order they are processed.
+                logger.info(
+                    "A subscription event older than the state already applied; ignoring",
+                    extra={"user_id": str(user_id)},
+                )
+                return
         if status is SubscriptionStatus.PAUSED and await self._resume_seat(session, current, at):
             return
 
@@ -1010,7 +1085,7 @@ class EventProcessor:
         else:
             reason = TransitionReason.RENEWAL
 
-        await transition(
+        applied = await transition(
             session,
             user_id,
             tier=tier,
@@ -1021,7 +1096,12 @@ class EventProcessor:
             stripe_customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
             stripe_subscription_id=subscription_id,
             current_period_end=_subscription_period_end(obj),
+            ends_at_period_end=_ends_at_period_end(obj),
         )
+        applied.subscription_event_at = at
+        if pending:
+            applied.pending_stripe_subscription_id = None
+        await session.flush()
         await self._reopen_departure(session, payload, user_id, subscription_id, status)
 
     async def _reopen_departure(
@@ -1043,8 +1123,7 @@ class EventProcessor:
         """
         if subscription_id is None or status not in PAYING_STATUSES:
             return
-        obj = _object(payload)
-        if obj.get("cancel_at_period_end") is True or obj.get("cancel_at") is not None:
+        if _ends_at_period_end(_object(payload)):
             return
         user = await session.get(User, user_id)
         if user is None or user.deleted_at is None:
@@ -1127,6 +1206,17 @@ class EventProcessor:
             logger.warning("Subscription deletion carried no Eulen user id; ignoring")
             return
         current = await resolve(session, user_id, for_update=True)
+        deleted = _stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX)
+        if deleted is not None and deleted == current.pending_stripe_subscription_id:
+            # A subscription that was never paid for ended: it never was the plan, so there is
+            # nothing to pause and nothing to resume — only the note of it to drop.
+            current.pending_stripe_subscription_id = None
+            await session.flush()
+            logger.info(
+                "A subscription that was never paid for ended; the plan is unchanged",
+                extra={"user_id": str(user_id)},
+            )
+            return
         if current.status is SubscriptionStatus.INSTITUTIONAL:
             # §19.6's seat is paid for by the institution, so there is no subscription of
             # the student's to end. A deletion that names one the row still holds is a
@@ -1141,7 +1231,7 @@ class EventProcessor:
             session,
             user_id,
             customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
-            subscription_id=_stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX),
+            subscription_id=deleted,
             creation=False,
         )
         if identity is Identity.FOREIGN:
@@ -1153,7 +1243,12 @@ class EventProcessor:
         current = await resolve(session, user_id, for_update=True)
         if await self._resume_seat(session, current, at):
             return
-        await pause(session, user_id, reason=TransitionReason.CANCELLED, at=at)
+        paused = await pause(session, user_id, reason=TransitionReason.CANCELLED, at=at)
+        # A deletion is its subscription's last event: whatever Stripe sent before it, and
+        # delivers after it, must not make the ended plan active again.
+        if paused.subscription_event_at is None or paused.subscription_event_at < at:
+            paused.subscription_event_at = at
+            await session.flush()
 
     async def _invoice_subject(
         self, session: AsyncSession, payload: dict[str, Any]
@@ -1166,8 +1261,9 @@ class EventProcessor:
         1. **Status.** Only an `active` or `past_due` account takes a payment outcome, and
            this is asked **before** the identifiers are recorded — an invoice that may not
            act must not write to the row either. A paused account's final invoice must not
-           re-activate it, and an institutional seat is billed through the institution
-           (§19.6), so its student's card has nothing to settle and nothing to record.
+           re-activate it, an institutional seat is billed through the institution
+           (§19.6), so its student's card has nothing to settle and nothing to record, and
+           Idle is free.
         2. **Identity.** The invoice names a subscription, and an invoice for one the
            account is not on changes nothing.
         3. **Order.** Stripe delivers at least once and says nothing about order, so the
@@ -1185,7 +1281,12 @@ class EventProcessor:
             return None
 
         subscription = await resolve(session, user_id, for_update=True)
-        if subscription.status not in PAYING_STATUSES:
+        if subscription.status not in PAYING_STATUSES or subscription.tier is Tier.IDLE:
+            # Idle is free, so no invoice settles or fails anything on it — and the first
+            # invoice of a subscription not yet paid for arrives while the account is still on
+            # Idle. Recording that invoice's subscription as the account's would make it look
+            # applied, and the event that later activates it would no longer be the first
+            # activation (`record_pending`).
             logger.info(
                 "Invoice for an account that is not paying by card; ignoring",
                 extra={"user_id": str(user_id), "subscription_status": subscription.status.value},
@@ -1229,8 +1330,6 @@ class EventProcessor:
         if subject is None:
             return
         current = subject.subscription
-        if current.tier is Tier.IDLE:
-            return
         await transition(
             session,
             subject.user_id,
@@ -1255,8 +1354,6 @@ class EventProcessor:
         if subject is None:
             return
         current = subject.subscription
-        if current.tier is Tier.IDLE:
-            return
         await transition(
             session,
             subject.user_id,

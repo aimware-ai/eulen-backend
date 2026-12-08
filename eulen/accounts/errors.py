@@ -36,8 +36,10 @@ from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
     ACTIVATION_KEY_INVALID,
+    ALREADY_MEMBER,
     ALREADY_SUBSCRIBED,
     ALREADY_SUBSCRIBED_REDEEM,
+    ANSWER_IN_PROGRESS,
     ATTACHMENT_REJECTED,
     ATTACHMENT_TOO_LARGE,
     BILLING_UNAVAILABLE,
@@ -259,9 +261,27 @@ class ErrorCode(StrEnum):
     """§16.5: the account owns as many live groups as one account may and asked to create
     another. Distinct from `not_entitled`: the plan includes groups, the count is the limit."""
 
+    ALREADY_MEMBER = "already_member"
+    """§16.5: an invite redeemed by a student already in its group, carrying `group_id` in
+    `details` — the caller is a member, so the group is theirs to know, and a client takes them
+    to it. Nothing is redeemed: the invite stays open for whoever it was meant for.
+
+    **Distinct from `not_found` by decision.** Every way a token can be *wrong* is still one
+    `not_found` (§21.2); this one is a token that would have worked, held by someone it cannot
+    admit, and telling a member "this invite is not valid" sends them hunting for a new one."""
+
     TURN_ALREADY_STARTED = "turn_already_started"
     """§7.9: an edit or a withdrawal of a queued message that is no longer waiting — it
     has begun, or it was already withdrawn or refused. Named for the common case."""
+
+    ANSWER_IN_PROGRESS = "answer_in_progress"
+    """§7.4: a student's message cannot be deleted while an answer to it is still being written
+    or waits in the queue — deleting it hides its answers with it (founder decision,
+    2026-12-07), and an answer still arriving would land in an exchange already gone.
+
+    Distinct from `turn_already_started`, which is about changing a queued message, and from
+    `not_editable`, which refuses the wrong target: this one clears by itself when the answer
+    ends, or at once when it is stopped. `409`, for `queue_full`'s reason."""
 
     NOT_GROUP_OWNER = "not_group_owner"
     """§16.5's owner-only permissions — inviting, removing another member, deleting the
@@ -831,12 +851,28 @@ def study_group_limit() -> ApiError:
     return ApiError(ErrorCode.STUDY_GROUP_LIMIT, status.HTTP_409_CONFLICT, copy=STUDY_GROUP_LIMIT)
 
 
+def already_member(group_id: uuid.UUID) -> ApiError:
+    """§16.5: the student redeeming an invite is already in its group. `409`, for
+    `study_group_full`'s reason, with the group named so a client can take them to it."""
+    return ApiError(
+        ErrorCode.ALREADY_MEMBER,
+        status.HTTP_409_CONFLICT,
+        copy=ALREADY_MEMBER,
+        details={"group_id": str(group_id)},
+    )
+
+
 def turn_already_started() -> ApiError:
     """§7.9: the queued message is no longer waiting, so it is no longer the author's to
     change."""
     return ApiError(
         ErrorCode.TURN_ALREADY_STARTED, status.HTTP_409_CONFLICT, copy=TURN_ALREADY_STARTED
     )
+
+
+def answer_in_progress() -> ApiError:
+    """§7.4: an answer to this message is still being written or waiting its turn."""
+    return ApiError(ErrorCode.ANSWER_IN_PROGRESS, status.HTTP_409_CONFLICT, copy=ANSWER_IN_PROGRESS)
 
 
 def invalid_scope(reason: str) -> ApiError:

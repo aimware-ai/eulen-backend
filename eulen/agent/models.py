@@ -80,6 +80,9 @@ class DeepResearchRun(Base, UserScopedMixin):
         # A thread's runs that are not finished: its read (§7.1) and a departure's payers
         # (§16.5.1).
         Index("ix_deep_research_runs_thread_id_status", "thread_id", "status"),
+        # The report a message is (§16.4): a thread's read asks for every message on its path,
+        # an export for one.
+        Index("ix_deep_research_runs_message_id", "message_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -458,6 +461,8 @@ class TaskRun(Base):
             "task_id", "scheduled_instant", name="uq_task_runs_task_id_scheduled_instant"
         ),
         Index("ix_task_runs_task_id_started_at", "task_id", "started_at"),
+        # The task result a message is (§16.4), asked for as `deep_research_runs.message_id` is.
+        Index("ix_task_runs_result_ref", "result_ref"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

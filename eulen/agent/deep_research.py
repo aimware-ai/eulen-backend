@@ -88,6 +88,7 @@ from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import (
     DeepResearchAccess,
+    deep_research_run_cap,
     effective_tier,
     entitlements_for,
     permits,
@@ -103,7 +104,7 @@ from eulen.accounts.ledger import (
 from eulen.accounts.metering import AbsorbedCause, Action
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
-from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
 from eulen.agent import research_tools, runs
@@ -241,13 +242,6 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
         # is disabled. They must never be applied to lexical coverage instead.
         semantic=True,
     )
-
-
-def deep_research_run_cap(settings: AppSettings, tier: Tier) -> int:
-    """How many Deep Research runs a `LIMITED` tier may start per rolling 5 days (§12.4)."""
-    if tier is Tier.PRO:
-        return settings.deep_research_pro_run_cap_per_5d
-    return settings.deep_research_plus_run_cap_per_5d
 
 
 async def _plus_runs_in_window(

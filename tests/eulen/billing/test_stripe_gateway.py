@@ -814,3 +814,61 @@ async def test_a_failed_portal_session_is_an_honest_none(redis: RedisConnection)
     built, _, _, _ = configured(redis, portal=StubSessions(error=unreachable()))
 
     assert await built.portal_session("cus_known") is None
+
+
+# --------------------------------------------------- a test stand-in's address (G5) ---
+
+
+async def test_an_api_base_sends_the_gateways_calls_to_that_address() -> None:
+    """`STRIPE_API_BASE` is what lets the test stack stand Stripe in at its boundary: every API
+    call the gateway makes goes to the configured address instead of Stripe's. Proved against
+    a real HTTP server on the loopback interface, answering one call the gateway makes."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    requests: list[tuple[str, str | None]] = []
+
+    class StandIn(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps(
+                {
+                    "id": "cus_stand_in",
+                    "object": "customer",
+                    "invoice_settings": {"default_payment_method": "pm_stand_in"},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_: Any) -> None:
+            """Kept off the test output."""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        built = gateway(
+            secret_key="sk_test_stand_in",
+            api_base=f"http://127.0.0.1:{server.server_address[1]}",
+        )
+        method = await built.default_payment_method("cus_stand_in")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert method == "pm_stand_in"
+    assert [path for path, _ in requests] == ["/v1/customers/cus_stand_in"]
+    assert requests[0][1] == "Bearer sk_test_stand_in"
+
+
+def test_no_api_base_leaves_stripes_own_address() -> None:
+    """Unset, the client is built exactly as before: Stripe's own API address."""
+    built = gateway(secret_key="sk_test_unreachable")
+    client = cast(Any, built._client)
+
+    assert client._requestor.base_addresses["api"] == stripe.DEFAULT_API_BASE

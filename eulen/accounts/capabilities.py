@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
+from enum import StrEnum
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
@@ -51,12 +52,20 @@ from eulen.accounts.entitlements import (
     TierEntitlements,
     WriterAccess,
     capacities_for,
+    deep_research_run_cap,
     permitted_levels,
 )
+from eulen.accounts.institutions import InstitutionSeat, institution_of
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.pricing.vendors import billed_as
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
-from eulen.accounts.subscriptions import BillingInterval, Subscription, SubscriptionStatus, Tier
+from eulen.accounts.subscriptions import (
+    BillingInterval,
+    Subscription,
+    SubscriptionStatus,
+    Tier,
+    personal_plan_in_force,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +159,53 @@ class PlanResponse(BaseModel):
     daily_equivalent: Decimal
 
 
+class Payer(StrEnum):
+    """Who pays for the plan the account is on (§19.2, §19.6)."""
+
+    CARD = "card"
+    """The student's own card, through a Stripe subscription in a paying status."""
+
+    INSTITUTION = "institution"
+    """An institution's seat (§19.6)."""
+
+    NONE = "none"
+    """Nobody: Idle, or a plan that is paused."""
+
+
+class AccountBillingResponse(BaseModel):
+    """The account's own billing facts, as the plan surface states them (§19.2, §19.6).
+
+    Each is read from the account's `subscriptions` row, which Stripe's webhooks and the seat
+    lifecycle write; nothing here is computed from a price or a clock. Like the rest of this
+    endpoint it authorizes nothing.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    interval: BillingInterval | None
+    """The plan's billing interval — kept on a paused plan, so a resume can offer the one it
+    had — or null on a plan that was never billed."""
+
+    current_period_end: datetime | None
+    """When the paid period ends, as Stripe reports it; on a seat, the seat's paid-through date.
+    Null where nothing is paid for, or before Stripe has reported a period."""
+
+    ends_at_period_end: bool
+    """Whether a card plan is set to end at `current_period_end` instead of renewing — a
+    cancellation in billing settings, which leaves the plan `active` until then. Always false
+    on a plan that is not a card plan."""
+
+    payer: Payer
+
+    institution_name: str | None
+    """The institution whose seat the account is on, or null when it is not on one."""
+
+    has_billing_account: bool
+    """Whether the student has a Stripe customer — what opening billing settings needs. False
+    is the case `no_billing_account` refuses, so a client offers that action only where this is
+    true."""
+
+
 class ReasoningResponse(BaseModel):
     """The reasoning levels the served model offers (§9.5).
 
@@ -200,8 +256,22 @@ class CapabilitiesResponse(BaseModel):
     keeping its own copy, which is the failure this endpoint exists to prevent.
     """
 
+    tier_limits: dict[Tier, tuple[PoolLimits, ...]]
+    """Every tier's capacities for both pools — `limits` for each row of `tiers`.
+
+    What separates the paid plans is mostly how much they hold, not what they may do (Plus and
+    Pro share a matrix row), so a comparison that had only this account's `limits` could not
+    say what a plan above or below it holds. Read with the same `capacities_for` the windows
+    are enforced with."""
+
+    deep_research_runs_per_5d: dict[Tier, int | None]
+    """How many Deep Research runs each tier may start per rolling 5 days where its
+    `deep_research` is `limited` — what `limited` means — and null where it is `none` or
+    `full`. Read from the cap the start endpoint refuses past (`deep_research_run_cap`)."""
+
     plans: tuple[PlanResponse, ...]
     default_interval: BillingInterval
+    account: AccountBillingResponse
 
 
 class BudgetResponse(BaseModel):
@@ -331,17 +401,6 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
     tier = entitlements.tier
     levels = reasoning_levels(runtime.settings)
 
-    limits: list[PoolLimits] = []
-    for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
-        capacities = capacities_for(runtime.settings, tier, pool)
-        limits.append(
-            PoolLimits(
-                pool=pool,
-                capacity_5h=capacities.five_hour,
-                capacity_5d=capacities.five_day,
-            )
-        )
-
     published = _costs(runtime.credits, runtime.settings, datetime.now(UTC))
 
     offers = await runtime.plans.offers() if runtime.plans is not None else ()
@@ -352,9 +411,16 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
         dormant=entitlements.dormant,
         capabilities=_matrix(entitlements.capabilities, levels),
         reasoning=ReasoningResponse(levels=levels.levels, default=levels.default),
-        limits=tuple(limits),
+        limits=_limits(runtime.settings, tier),
         costs=published,
         tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
+        tier_limits={name: _limits(runtime.settings, name) for name in MATRIX},
+        deep_research_runs_per_5d={
+            name: deep_research_run_cap(runtime.settings, name)
+            if row.deep_research is DeepResearchAccess.LIMITED
+            else None
+            for name, row in MATRIX.items()
+        },
         plans=tuple(
             PlanResponse(
                 tier=offer.tier,
@@ -366,6 +432,53 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
             for offer in offers
         ),
         default_interval=DEFAULT_BILLING_INTERVAL,
+        account=await _account(request, entitlements.subscription),
+    )
+
+
+def _limits(settings: AppSettings, tier: Tier) -> tuple[PoolLimits, ...]:
+    """`tier`'s capacities in both pools, as the windows enforce them (§18.1, §18.2)."""
+    limits: list[PoolLimits] = []
+    for pool in (Pool.GENERAL, Pool.WEB_SEARCH):
+        capacities = capacities_for(settings, tier, pool)
+        limits.append(
+            PoolLimits(
+                pool=pool,
+                capacity_5h=capacities.five_hour,
+                capacity_5d=capacities.five_day,
+            )
+        )
+    return tuple(limits)
+
+
+async def _account(request: Request, subscription: Subscription) -> AccountBillingResponse:
+    """The account's billing facts, from its `subscriptions` row (§19.2, §19.6).
+
+    Reads the database only for a seat, whose institution's name is on another table; every
+    other answer is on the row the principal already carries.
+    """
+    if personal_plan_in_force(subscription):
+        payer = Payer.CARD
+    elif subscription.status is SubscriptionStatus.INSTITUTIONAL:
+        payer = Payer.INSTITUTION
+    else:
+        payer = Payer.NONE
+
+    institution_name: str | None = None
+    seat_id = subscription.institution_seat_id
+    if payer is Payer.INSTITUTION and seat_id is not None:
+        async with runtime_of(request).database.session() as session:
+            seat = await session.get(InstitutionSeat, seat_id)
+            if seat is not None and seat.redeemed_by_user_id == subscription.user_id:
+                institution_name = (await institution_of(session, seat)).name
+
+    return AccountBillingResponse(
+        interval=subscription.billing_interval,
+        current_period_end=subscription.current_period_end,
+        ends_at_period_end=payer is Payer.CARD and subscription.ends_at_period_end,
+        payer=payer,
+        institution_name=institution_name,
+        has_billing_account=subscription.stripe_customer_id is not None,
     )
 
 

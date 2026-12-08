@@ -43,6 +43,7 @@ MANIFEST: Final = BlockManifest(
             "billing_price_cache_seconds",
             "institutional_card_fallback_enabled",
             "overage_price_multiplier",
+            "stripe_api_base",
             "stripe_price_pro_month",
             "stripe_price_pro_year",
             "stripe_price_max_month",
