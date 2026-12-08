@@ -1,8 +1,8 @@
 """Index the two columns that say which messages are reports: `deep_research_runs.message_id`
 and `task_runs.result_ref`
 
-Revision ID: 0069
-Revises: 0068
+Revision ID: 0070
+Revises: 0069
 Created: 2026-12-07
 
 **A thread's read now marks each message that is an exportable report** (§16.4,
@@ -18,7 +18,7 @@ the previous application version's statements are untouched and it never reads t
 
 **Renderable offline.** `alembic upgrade --sql` shows both statements as they run.
 
-**Rollback.** The downgrade drops both indexes and returns the schema to 0068's shape. No row is
+**Rollback.** The downgrade drops both indexes and returns the schema to 0069's shape. No row is
 read or written either way.
 """
 
@@ -28,8 +28,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0069"
-down_revision: str | None = "0068"
+revision: str = "0070"
+down_revision: str | None = "0069"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
