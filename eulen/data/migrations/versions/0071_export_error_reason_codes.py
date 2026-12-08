@@ -1,7 +1,7 @@
 """`exports.error_reason` holds a stable code instead of English
 
-Revision ID: 0069
-Revises: 0068
+Revision ID: 0071
+Revises: 0070
 Created: 2026-12-08
 
 **Why** (founder decision, 2026-12-07). A failed export's `error_reason` was written in English,
@@ -38,8 +38,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0069"
-down_revision: str | None = "0068"
+revision: str = "0071"
+down_revision: str | None = "0070"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

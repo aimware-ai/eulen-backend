@@ -677,7 +677,7 @@ async def test_a_reason_that_is_not_a_code_is_read_as_render_failed(
     identity: StubIdentityProvider,
     workspace: WorkspaceRuntime,
 ) -> None:
-    """English a worker of the previous release wrote after migration 0069 ran: answered as
+    """English a worker of the previous release wrote after migration 0071 ran: answered as
     `render_failed`, true of any failed export, never as a `500`."""
     await signed_in(api, identity, TOKEN)
     document_id = await _document(api, "doc", DOC)

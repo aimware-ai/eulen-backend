@@ -75,7 +75,7 @@ async def _response(request: Request, export: Export) -> ExportResponse:
 
 def _reason_of(export: Export) -> ExportErrorReason | None:
     """The stored code, as the enum. A value outside it can only be English a worker of the
-    previous release wrote after migration 0069 converted the rest; it is answered as
+    previous release wrote after migration 0071 converted the rest; it is answered as
     `render_failed`, true of any failed export, rather than as a `500` on reading one."""
     if export.error_reason is None:
         return None

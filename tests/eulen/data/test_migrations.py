@@ -1926,7 +1926,7 @@ async def test_the_activity_migration_backfills_each_threads_newest_message(
 async def test_the_export_reason_migration_turns_every_english_reason_into_its_code(
     unmigrated_url: str,
 ) -> None:
-    """0069 (founder decision, 2026-12-07): every sentence a release wrote into
+    """0071 (founder decision, 2026-12-07): every sentence a release wrote into
     `exports.error_reason` becomes the code it meant, a code already there stays, an absent reason
     stays absent, and anything unrecognised is `render_failed`. The rollback changes nothing."""
     written = {
@@ -1958,7 +1958,7 @@ async def test_the_export_reason_migration_turns_every_english_reason_into_its_c
     engine = create_async_engine(unmigrated_url)
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0068")
+            await connection.run_sync(_run, "0070")
             user = await connection.run_sync(_old_schema_user)
             identifiers = {reason: uuid.uuid4() for reason in written}
             empty = uuid.uuid4()
@@ -1972,7 +1972,7 @@ async def test_the_export_reason_migration_turns_every_english_reason_into_its_c
                     {"id": identifier, "user": user.id, "subject": uuid.uuid4(), "reason": reason},
                 )
 
-            await connection.run_sync(_run, "0069")
+            await connection.run_sync(_run, "0071")
             rows = await connection.execute(text("SELECT id, error_reason FROM exports"))
             found = {row.id: row.error_reason for row in rows}
             assert {reason: found[identifier] for reason, identifier in identifiers.items()} == (
@@ -1980,7 +1980,7 @@ async def test_the_export_reason_migration_turns_every_english_reason_into_its_c
             )
             assert found[empty] is None
 
-            await connection.run_sync(_run, "0068", downgrade=True)
+            await connection.run_sync(_run, "0070", downgrade=True)
             after = await connection.execute(text("SELECT id, error_reason FROM exports"))
             assert {row.id: row.error_reason for row in after} == found
     finally:
