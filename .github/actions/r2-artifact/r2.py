@@ -6,7 +6,7 @@
 Why this exists: GitHub bills artifact storage in GB-hours against a monthly allowance, and when
 the allowance is spent every ``actions/upload-artifact`` call fails with "Artifact storage quota
 has been hit" — turning a green test run red at its last step. R2 has no such cliff (10 GB-month
-free, zero egress), and compute is already off-loaded the same way (Namespace runners).
+free, zero egress).
 
 Layout of the bucket: ``ci/<owner>/<repo>/<run_id>-<attempt>/<artifact name>/<repo-relative path>``.
 A 30-day lifecycle rule on the bucket (``expire-ci-artifacts-30d``) removes everything; nothing in

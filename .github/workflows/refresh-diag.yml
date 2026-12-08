@@ -5,8 +5,9 @@
 # of the merge gate and nothing in `ci.yml` depends on it.
 #
 # Every phase recreates the GoTrue container from the bake-off's own driver — same image, same 2 CPU /
-# 2 GiB limit, same 1 CPU / 1 GiB Postgres — so a number here is comparable with the published
-# scoreboard. `tools/identity_refresh_diag/__init__.py` says what each measurement is.
+# 2 GiB limit, same 1 CPU / 1 GiB Postgres. The published scoreboard was measured on the 8-vCPU
+# Namespace profile; this job now runs on the 2-vCPU hosted `ubuntu-24.04` runner, so a number
+# here is comparable with the scoreboard only when it was measured on that profile too. `tools/identity_refresh_diag/__init__.py` says what each measurement is.
 
 name: Refresh diagnostic
 
@@ -33,7 +34,7 @@ env:
 jobs:
   diag:
     name: Refresh grant
-    runs-on: namespace-profile-eulen
+    runs-on: ubuntu-24.04
     environment: ci # the secret scope — see ci.yml's header
     timeout-minutes: 60
     steps:
