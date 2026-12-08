@@ -42,14 +42,14 @@ def test_bucket_split_fractions_applied_correctly():
 
 def test_5day_to_5hour_ratio_stays_in_the_benchmark_range():
     # COMPARABLE_USAGE_BENCHMARKS.md Sec 5.5: the 5-day:5-hour ratio should sit in
-    # the 3.0-3.5x range to absorb a realistic multi-day exam-period pattern. The decided
-    # windows keep the chosen 3.25x to within a credit.
+    # the 3.0-3.5x range to absorb a realistic multi-day exam-period pattern. The windows
+    # decided on 2026-11-10 were sized from the 49% cost ceiling rather than to a fixed
+    # 3.25x (architecture Sec 32.109), so the range is the whole requirement.
     config = default_config()
     for tier_name in ("plus", "pro"):
         caps = derive_bucket_capacities(config, tier_name)
         ratio = caps.bucket_5d_credits / caps.bucket_5h_credits
         assert 3.0 <= ratio <= 3.5
-        assert math.isclose(ratio, 3.25, rel_tol=0.01)
 
 
 def test_unknown_tier_raises():
