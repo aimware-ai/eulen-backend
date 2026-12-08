@@ -118,12 +118,12 @@ async def test_idle_receives_no_dashboard_payload_at_all(
     assert built is None
 
 
-async def test_a_paused_pro_subscriber_resolves_to_idle_and_gets_none(
+async def test_a_paused_max_subscriber_resolves_to_idle_and_gets_none(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
     """§32.58's computed dormancy showing through.
 
-    Nothing was rewritten on downgrade — the row still says Pro — and the dashboard is
+    Nothing was rewritten on downgrade — the row still says Max — and the dashboard is
     absent because the *resolver* answers Idle today.
     """
     user = await account(session, Tier.MAX, status=SubscriptionStatus.PAUSED)
@@ -145,9 +145,9 @@ async def test_a_paused_pro_subscriber_resolves_to_idle_and_gets_none(
 async def test_plus_gets_the_basic_widget_set_and_no_agent_widgets(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
-    """§17.1's split: "basic on Plus, full on Pro".
+    """§17.1's split: "basic on Plus and Pro, full on Max".
 
-    The two Pro-only widgets are not queried at all on Plus rather than queried and
+    The two Max-only widgets are not queried at all on Plus rather than queried and
     discarded — a Plus student has no agent tasks, so both queries would be round trips
     guaranteed to return nothing.
     """
@@ -167,10 +167,10 @@ async def test_plus_gets_the_basic_widget_set_and_no_agent_widgets(
     assert built.monitoring_results == ()
 
 
-async def test_pro_gets_its_deadlines_and_monitoring_results(
+async def test_max_gets_its_deadlines_and_monitoring_results(
     session: AsyncSession, api_settings: AppSettings
 ) -> None:
-    """§17.1: "upcoming deadlines and recurring-monitoring results (Pro only)"."""
+    """§17.1: "upcoming deadlines and recurring-monitoring results (Max only)"."""
     user = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
     task = ScheduledTask(
         user_id=user.id,

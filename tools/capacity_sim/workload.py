@@ -21,7 +21,7 @@ exponential think time between them; with the measured turn latency the default 
 a three-turn session last about ten minutes, which is that shape — not a new one.
 
 **Tier mix is a design choice, not a forecast.** No document states one. Each simulated student
-is Idle, Plus or Pro with equal probability so that every priority class has enough turns for
+is Idle, Plus or Max with equal probability so that every priority class has enough turns for
 its own admission-wait estimate; priority changes queue position only (§20.2), so the mix moves
 *who* waits, not how much capacity there is.
 
@@ -126,7 +126,7 @@ class Scenario:
             raise ValueError(f"Scenario {self.name!r} has no phases.")
         total = sum(self.tier_shares.values())
         if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "plus", "pro", "max"}:
-            raise ValueError("Tier shares must be idle/plus/escape and sum to one.")
+            raise ValueError("Tier shares must be idle/plus/pro/max and sum to one.")
 
     def required_users(self) -> int:
         """How many students to seed so a student is rarely reused within one run.

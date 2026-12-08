@@ -256,7 +256,7 @@ async def test_an_immediately_admitted_request_emits_no_queued_event(
 
 
 def test_the_class_offsets_order_the_three_tiers(redis: RedisConnection) -> None:
-    """Pro waits behind nothing newer; Plus half a horizon; Idle a full one."""
+    """Max waits behind nothing newer; Plus and Pro half a horizon; Idle a full one."""
     assert CLASS_OFFSET[QueuePriority.HIGHEST] == 0.0
     assert CLASS_OFFSET[QueuePriority.PRIORITY] == 0.5
     assert CLASS_OFFSET[QueuePriority.STANDARD] == 1.0
@@ -275,7 +275,7 @@ def test_a_higher_class_gets_an_earlier_virtual_deadline(redis: RedisConnection)
     )
 
 
-def test_a_standard_request_outranks_pro_traffic_that_arrives_later(
+def test_a_standard_request_outranks_max_traffic_that_arrives_later(
     redis: RedisConnection,
 ) -> None:
     """§32.59's aging, as the arithmetic that makes starvation impossible.
@@ -288,9 +288,9 @@ def test_a_standard_request_outranks_pro_traffic_that_arrives_later(
     late = early + timedelta(seconds=31)
 
     idle_first = admission.deadline_for(QueuePriority.STANDARD, early)
-    escape_later = admission.deadline_for(QueuePriority.HIGHEST, late)
+    max_later = admission.deadline_for(QueuePriority.HIGHEST, late)
 
-    assert idle_first < escape_later
+    assert idle_first < max_later
 
 
 async def test_priority_ordering_holds_when_the_queue_is_saturated(
@@ -336,13 +336,13 @@ async def test_priority_ordering_holds_when_the_queue_is_saturated(
     ]
 
 
-async def test_aging_admits_a_waiting_standard_request_ahead_of_new_pro_traffic(
+async def test_aging_admits_a_waiting_standard_request_ahead_of_new_max_traffic(
     redis: RedisConnection,
 ) -> None:
     """§32.59, asserted rather than assumed — the other half of the plan's verification.
 
     The Standard request has been waiting longer than the aging horizon, so a fresh
-    Pro request arriving now is behind it. This is the case that decides whether a
+    Max request arriving now is behind it. This is the case that decides whether a
     free-tier student can be blocked indefinitely by a busy paid cohort.
     """
     admission = controller(redis, capacity=1, aging=timedelta(milliseconds=100))
@@ -364,12 +364,12 @@ async def test_aging_admits_a_waiting_standard_request_ahead_of_new_pro_traffic(
     standard = asyncio.create_task(enqueue(QueuePriority.STANDARD))
     await _queued(admission, 1)
     await asyncio.sleep(0.25)  # longer than the aging horizon
-    escape = asyncio.create_task(enqueue(QueuePriority.HIGHEST))
+    highest = asyncio.create_task(enqueue(QueuePriority.HIGHEST))
     await _queued(admission, 2)
 
     holding.set()
     await holder
-    await asyncio.gather(standard, escape)
+    await asyncio.gather(standard, highest)
 
     assert order == [QueuePriority.STANDARD, QueuePriority.HIGHEST]
 

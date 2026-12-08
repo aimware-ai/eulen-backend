@@ -547,7 +547,7 @@ class Retrieval:
 
 
 async def build_world(database: Database, settings: AppSettings, **overrides: Any) -> World:
-    """A student on Pro with a thread, a credit service over `FakeBuckets`, and doubles."""
+    """A student on Max with a thread, a credit service over `FakeBuckets`, and doubles."""
     from types import SimpleNamespace
 
     settings = settings.model_copy(

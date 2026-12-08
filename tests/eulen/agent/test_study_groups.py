@@ -70,7 +70,7 @@ def _plan(user: User, tier: Tier) -> Subscription:
 
 
 async def _shared(session: AsyncSession) -> tuple[User, Thread, uuid.UUID]:
-    """A Pro owner, their group, and a thread of theirs shared into it."""
+    """A Max owner, their group, and a thread of theirs shared into it."""
     owner = await _user(session)
     group = await study_groups.create_group(
         session, owner=owner, subscription=_plan(owner, Tier.MAX), name="Anatomy", max_owned=10

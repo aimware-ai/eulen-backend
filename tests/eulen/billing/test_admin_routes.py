@@ -310,7 +310,7 @@ async def test_a_rate_worse_than_the_band_is_refused(api: httpx2.AsyncClient) ->
 
 
 async def test_an_idle_institution_is_refused(api: httpx2.AsyncClient) -> None:
-    """§19.6: an institutional seat is a Plus or Pro subscription. There is no free
+    """§19.6: an institutional seat is a Plus, Pro or Max subscription. There is no free
     seat pool to provision, and a licence for Idle would be a contract for nothing."""
     response = await _provision(api, {"name": "X", "tier": Tier.IDLE.value, "seats": 10})
 
