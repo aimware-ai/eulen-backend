@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
-from eulen.chat import conductor, service, streaming
+from eulen.chat import conductor, search, service, streaming
 from eulen.chat.agent_reads import ReportKind, agent_reads
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
@@ -64,16 +64,21 @@ from eulen.chat.schemas import (
     CitationMarker,
     CitationResponse,
     GenerationResponse,
+    MemoryReference,
     MessageAttachmentResponse,
+    MessageMatch,
     MessagePatch,
     MessageResponse,
     PageImageResponse,
     RegenerateRequest,
     ScopeRequest,
+    TextSpan,
     ThreadDetail,
     ThreadPage,
     ThreadPatch,
     ThreadResponse,
+    ThreadSearchPage,
+    ThreadSearchResult,
     TurnRequest,
     TurnRequestPatch,
     TurnRequestResponse,
@@ -88,6 +93,7 @@ from eulen.chat.streaming import (
 )
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
+from eulen.memory import service as memory_service
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.diagrams import inline_diagrams
@@ -108,6 +114,7 @@ def _message(
     attachments: Sequence[Attachment] = (),
     stopped_by: uuid.UUID | None = None,
     report: ReportKind | None = None,
+    memories: Mapping[uuid.UUID, str] | None = None,
     diagram_max_characters: int,
 ) -> MessageResponse:
     author = service.author_of(message, thread)
@@ -136,7 +143,29 @@ def _message(
         stopped_by_user_id=stopped_by,
         skills=tuple(message.skills),
         report=report,
+        memories=_memories(message, author, viewer, memories),
         created_at=message.created_at,
+    )
+
+
+def _memories(
+    message: Message,
+    author: uuid.UUID,
+    viewer: uuid.UUID,
+    held: Mapping[uuid.UUID, str] | None,
+) -> tuple[MemoryReference, ...]:
+    """The facts an answer drew on that its reader still holds (§6.6), or none.
+
+    A reader's memory is theirs alone: an answer to another participant's turn names nothing,
+    whatever it recorded, and `held` holds only the reader's own facts
+    (`memory.service.referenced`), so an id that is not theirs resolves to nothing either.
+    """
+    if held is None or author != viewer or message.role is not MessageRole.ASSISTANT:
+        return ()
+    return tuple(
+        MemoryReference(id=memory_id, content=held[memory_id])
+        for memory_id in message.memory_ids
+        if memory_id in held
     )
 
 
@@ -223,6 +252,7 @@ async def list_threads(
     principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
+    archived: bool = False,
 ) -> ThreadPage:
     """A cursor-paginated page, ordered by each thread's last activity (§26.2, §26.3; founder
     decision, 2026-12-05).
@@ -230,11 +260,14 @@ async def list_threads(
     `cursor` is the previous page's `next_cursor`, sent back unchanged; anything else is `422`.
     Offset pagination over a list whose order changes between page loads would skip or repeat
     threads, which on this surface means a student scrolling their own history sees gaps.
+
+    `archived=true` lists the threads the student archived instead, in the same order and on
+    the same cursor, for finding one and restoring it (`POST /v1/threads/{id}/restore`).
     """
     after = pagination.parse(cursor)
     async with runtime_of(request).database.session() as session:
         threads = await service.threads_for(
-            session, principal.user_id, limit=limit + 1, after=after
+            session, principal.user_id, limit=limit + 1, after=after, archived=archived
         )
         session.expunge_all()
     page = pagination.paged(
@@ -243,6 +276,68 @@ async def list_threads(
     return ThreadPage(
         threads=tuple(ThreadResponse.of(thread) for thread in page.items),
         next_cursor=page.next.encode() if page.next is not None else None,
+    )
+
+
+@router.get("/threads/search", summary="Search the student's own threads")
+async def search_threads(
+    request: Request,
+    principal: PrincipalDep,
+    q: Annotated[str, Query(min_length=1, max_length=search.MAX_QUERY_LENGTH)],
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
+) -> ThreadSearchPage:
+    """The student's own threads — archived ones included — whose title or one visible message
+    holds every word of `q`, most recently active first (`eulen/chat/search.py`).
+
+    Matching is by substring, case-insensitive and Arabic-folded (alef forms, alef maqsura, teh
+    marbuta, short vowels and tatweel), so a word matches while it is being typed and voweled
+    and unvoweled spellings find each other. Each result carries where the title matched and a
+    line of the latest matching message with its matches marked. A `q` with no word, or more
+    than eight, is `422`, as is a cursor this route or `GET /v1/threads` did not produce.
+
+    A read of the student's own words, so ungated by plan, as reading a thread is.
+    """
+    terms = search.terms(q)
+    after = pagination.parse(cursor)
+    async with runtime_of(request).database.session() as session:
+        hits = await service.search_threads(
+            session, principal.user_id, terms, limit=limit + 1, after=after
+        )
+        session.expunge_all()
+    page = pagination.paged(
+        hits,
+        limit,
+        lambda hit: pagination.Cursor(at=hit.thread.last_activity_at, id=hit.thread.id),
+    )
+    return ThreadSearchPage(
+        results=tuple(_search_result(hit, terms) for hit in page.items),
+        next_cursor=page.next.encode() if page.next is not None else None,
+    )
+
+
+def _span(span: search.Span) -> TextSpan:
+    return TextSpan(start=span.start, end=span.end)
+
+
+def _search_result(hit: service.ThreadHit, terms: tuple[str, ...]) -> ThreadSearchResult:
+    message = None
+    if hit.message_id is not None and hit.message_content is not None:
+        excerpt = search.excerpt(hit.message_content, terms)
+        message = MessageMatch(
+            message_id=hit.message_id,
+            excerpt=excerpt.text,
+            highlights=tuple(_span(span) for span in excerpt.highlights),
+            truncated_start=excerpt.truncated_start,
+            truncated_end=excerpt.truncated_end,
+        )
+    title = hit.thread.title
+    return ThreadSearchResult(
+        thread=ThreadResponse.of(hit.thread),
+        title_highlights=tuple(_span(span) for span in search.highlights(title, terms))
+        if title is not None
+        else (),
+        message=message,
     )
 
 
@@ -286,6 +381,16 @@ async def read_thread(
             message_id: source.kind
             for message_id, source in (await service.reports_among(session, path)).items()
         }
+        memories = await memory_service.referenced(
+            session,
+            principal.user_id,
+            [
+                memory_id
+                for message in path
+                if service.author_of(message, thread) == principal.user_id
+                for memory_id in message.memory_ids
+            ],
+        )
         turns = await conductor.turns_of(session, thread.id)
         research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
         session.expunge_all()
@@ -301,6 +406,7 @@ async def read_thread(
                 attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
                 report=reports.get(message.id),
+                memories=memories,
                 diagram_max_characters=runtime.settings.diagram_max_characters,
             )
             for message in path
