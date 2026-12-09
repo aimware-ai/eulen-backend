@@ -100,6 +100,7 @@ from eulen.services.models import (
 from eulen.workspace.models import (
     Card,
     CardAttempt,
+    CardSchedule,
     CardSet,
     CardSetAttempt,
     Document,
@@ -122,6 +123,7 @@ MAPPED_MODELS = (
     CallExposure,
     Card,
     CardAttempt,
+    CardSchedule,
     CardSet,
     CardSetAttempt,
     CorpusChunk,
