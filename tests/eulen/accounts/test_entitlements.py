@@ -73,6 +73,13 @@ def test_export_and_reference_import_are_included_on_every_tier(tier: Tier) -> N
     assert MATRIX[tier].reference_manager_import is True
 
 
+@pytest.mark.parametrize("tier", list(Tier))
+def test_card_sets_are_included_on_every_tier(tier: Tier) -> None:
+    """§16.3: flashcards, quizzes and their schedule are on every plan, Idle included — and the
+    plans comparison reads that from `GET /v1/capabilities` rather than assuming it."""
+    assert MATRIX[tier].card_sets is True
+
+
 def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     """`EULEN_UX_BLUEPRINT.md` §10.2, transcribed and asserted.
 
