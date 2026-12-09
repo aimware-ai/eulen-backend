@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
-from eulen.accounts.models import User
+from eulen.accounts.models import Language, User
 from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import (
     BillingInterval,
@@ -720,6 +720,31 @@ async def test_a_week_with_something_in_it_produces_one_recap_and_one_notificati
     # The model saw the measured facts and a no-invention instruction, and nothing else.
     [message] = phrasing.requests[0].messages
     assert "Days studied: 4 of 7" in message.content
+    assert stored.language is Language.EN
+
+
+async def test_a_recap_records_the_language_it_was_phrased_in(
+    database: Database, session: AsyncSession
+) -> None:
+    """The summary is phrased in the account's language when the job runs, and the row says
+    which: a student who later switches language still has each recap marked as what it is."""
+    user = await account(session)
+    user.preferred_language = Language.AR
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=3)
+    await session.commit()
+    phrasing = PhrasingInference(summary="درست ثلاثة أيام هذا الأسبوع.")
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier(), phrasing))
+    )
+
+    assert result == "1"
+    [message] = phrasing.requests[0].messages
+    assert message.content.startswith(recaps.INSTRUCTION_AR)
+    async with database.session() as reread:
+        [stored] = list((await reread.execute(select(Recap))).scalars().all())
+    assert stored.language is Language.AR
 
 
 async def test_a_second_sweep_over_the_same_week_produces_nothing(
@@ -1106,10 +1131,14 @@ async def test_two_sweeps_storing_one_students_week_at_once_store_one_recap(
 
     async def store() -> Recap | None:
         async with database.session() as writer:
-            return await recaps.store(writer, user.id, facts=facts, summary="Second.")
+            return await recaps.store(
+                writer, user.id, facts=facts, summary="Second.", language=Language.EN
+            )
 
     async with database.session() as first:
-        held = await recaps.store(first, user.id, facts=facts, summary="First.")
+        held = await recaps.store(
+            first, user.id, facts=facts, summary="First.", language=Language.EN
+        )
         second = asyncio.create_task(store())
         await until_waiting_on_a_lock(database)
 

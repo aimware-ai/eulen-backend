@@ -379,9 +379,18 @@ async def stored(session: AsyncSession, user_id: uuid.UUID, *, week_start: date)
 
 
 async def store(
-    session: AsyncSession, user_id: uuid.UUID, *, facts: Facts, summary: str
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    facts: Facts,
+    summary: str,
+    language: Language,
 ) -> Recap | None:
     """Write the recap. Returns `None` where one already exists for that week.
+
+    `language` is the one `summary` was phrased in — the request's, not the account's as it may
+    be by the time the row is written — stored so a reader can mark the paragraph's language
+    (`Recap.language`).
 
     Idempotent per `(user_id, week_start)` under §24.3's at-least-once execution: a
     retried job finds the row and declines rather than producing a second recap and a
@@ -398,6 +407,7 @@ async def store(
             week_start=facts.week_start,
             facts=facts.as_json(),
             summary=summary,
+            language=language,
         )
         .on_conflict_do_nothing(index_elements=["user_id", "week_start"])
         .returning(Recap)

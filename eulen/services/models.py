@@ -66,6 +66,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.models import Language
 from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
@@ -327,6 +328,17 @@ class Recap(Base, UserScopedMixin):
     triggering turn — so it is platform cost, §18.9 Group A, and is recorded as such. The
     phrasing never introduces a fact the `facts` column does not contain.
     """
+
+    language: Mapped[Language | None] = mapped_column(
+        native_enum(Language, "user_language"), nullable=True
+    )
+    """The language `summary` is written in: the account's `preferred_language` when the recap
+    was phrased (§22.1, `retention.jobs`).
+
+    Stored, because the account's language can change after the week is written, and a client
+    must mark the paragraph's own language and direction rather than assume the interface's.
+    Null only for a recap phrased before the column existed (migration 0077), whose language
+    was not recorded and is not guessed."""
 
 
 __all__ = [
