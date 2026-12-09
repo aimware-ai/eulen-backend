@@ -60,6 +60,7 @@ from enum import StrEnum
 
 from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.pricing.vendors import Vendor
+from eulen.agent.models import TaskRunFailure
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
@@ -136,6 +137,11 @@ class CheckResult:
     """Why the target was lost or the check did not run, for §14.2's
     `task_runs.failure_reason`."""
 
+    failure_code: TaskRunFailure | None = None
+    """`failure_reason` as the stable code a client words (`task_runs.failure_code`): a page the
+    site says is gone is `target_removed`, any other unreadable page `target_lost`, and a check
+    that did not happen `not_attempted`."""
+
     credits: int = 0
     """The Firecrawl credits the check's hosted reads consumed, whatever they found — the
     vendor bills a returned document even when it held a block page or nothing readable. Who
@@ -205,6 +211,7 @@ async def check(
     except ThrottledError:
         return CheckResult(
             outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_code=TaskRunFailure.NOT_ATTEMPTED,
             failure_reason="This page's site asked Eulen to slow down, so this check was "
             "skipped rather than run.",
             credits=meter.credits,
@@ -214,6 +221,7 @@ async def check(
         # or a reader did not start in time), so the check did not look.
         return CheckResult(
             outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_code=TaskRunFailure.NOT_ATTEMPTED,
             failure_reason="Eulen could not read pages at the time of this check, so it was "
             "skipped rather than run.",
             credits=meter.credits,
@@ -221,6 +229,7 @@ async def check(
     except AuthenticationWallError:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
+            failure_code=TaskRunFailure.TARGET_LOST,
             failure_reason="The page is now behind a login or a payment, which Eulen does not "
             "go past.",
             credits=meter.credits,
@@ -228,12 +237,14 @@ async def check(
     except SSRFRejectedError:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
+            failure_code=TaskRunFailure.TARGET_LOST,
             failure_reason="This address is not a public web page that Eulen can read.",
             credits=meter.credits,
         )
     except FetchError:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
+            failure_code=TaskRunFailure.TARGET_LOST,
             failure_reason="The page could not be fetched.",
             credits=meter.credits,
         )
@@ -265,6 +276,7 @@ async def check(
     if document.change_status == REMOVED_STATUS:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
+            failure_code=TaskRunFailure.TARGET_REMOVED,
             failure_reason="The watched page reports its content as removed.",
             credits=meter.credits,
         )
@@ -297,6 +309,7 @@ def _lost(response: boundary.RawResponse, meter: MonitoringMeter) -> CheckResult
     if boundary.disposition(response) is boundary.Disposition.GONE:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
+            failure_code=TaskRunFailure.TARGET_REMOVED,
             failure_reason="The watched page no longer exists: the site reports it as gone.",
             credits=meter.credits,
         )
@@ -309,12 +322,16 @@ def _unreadable(response: boundary.RawResponse, meter: MonitoringMeter, reason: 
     if response.unavailable:
         return CheckResult(
             outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_code=TaskRunFailure.NOT_ATTEMPTED,
             failure_reason="This page needed a fetch that was not available to this check, so "
             "it was skipped rather than run.",
             credits=meter.credits,
         )
     return CheckResult(
-        outcome=CheckOutcome.TARGET_LOST, failure_reason=reason, credits=meter.credits
+        outcome=CheckOutcome.TARGET_LOST,
+        failure_reason=reason,
+        failure_code=TaskRunFailure.TARGET_LOST,
+        credits=meter.credits,
     )
 
 
