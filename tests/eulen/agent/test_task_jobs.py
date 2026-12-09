@@ -2801,6 +2801,83 @@ async def test_a_deadline_prep_run_now_writes_its_increment_and_completes(
     assert task.last_run_at is not None
 
 
+async def test_a_run_now_task_paused_before_it_ran_runs_once_resumed_and_then_completes(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The pause withdrew its one occurrence before it started; completing the task on resume
+    would have closed it with an empty history. The resume books that occurrence at once, it
+    runs, and only then does the task complete."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        run_now=True,
+    )
+    path = f"/v1/tasks/{task_id}"
+    await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    assert await _runs(agent, task_id) == []
+    before = datetime.now(UTC)
+
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    [booked] = await _runs(agent, task_id)
+    assert before <= booked.scheduled_instant <= datetime.now(UTC)
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+    [run] = await _runs(agent, task_id)
+    assert run.id == booked.id
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.research_run_id is not None
+    task = await _task_row(agent, task_id)
+    assert task.status is TaskStatus.COMPLETED
+    assert task.last_run_at is not None
+
+
+async def test_a_run_now_task_paused_while_it_ran_completes_on_resume(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Its one occurrence had started when the pause came, so the pause left it to finish and
+    the work was done: a resume completes the task, as it does every one-shot task, and books
+    nothing more."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        run_now=True,
+    )
+    run_id = await _pending_run(agent, task_id)
+    async with agent.database.session() as session:
+        under_way = await session.get(TaskRun, run_id)
+        assert under_way is not None
+        under_way.started_at = datetime.now(UTC)
+    path = f"/v1/tasks/{task_id}"
+    paused = await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    assert paused.json()["status"] == TaskStatus.PAUSED.value
+    assert await tasks.run_scheduled_task(_ctx(_collaborators(agent)), str(run_id)) == "ok"
+    assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
+
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    assert resumed.json()["status"] == TaskStatus.COMPLETED.value
+    [run] = await _runs(agent, task_id)
+    assert run.id == run_id
+    assert run.status is TaskRunStatus.SUCCEEDED
+
+
 async def test_an_edit_made_while_an_occurrence_runs_leaves_one_next_occurrence(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

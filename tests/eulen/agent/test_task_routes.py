@@ -8,6 +8,7 @@ cancelling withdraw the pending work; resuming schedules a fresh occurrence from
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -21,7 +22,8 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.engine import Connection
 
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
@@ -41,7 +43,7 @@ from eulen.chat.models import Thread
 from eulen.data.scheduling import DueWork
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.services.pagination import NEXT_CURSOR_HEADER
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -896,6 +898,47 @@ async def test_a_one_shot_task_asked_to_run_now_is_due_at_once(
     assert claimable == 1
 
 
+async def test_a_run_now_task_paused_before_it_ran_is_due_at_once_when_resumed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The pause withdrew its one occurrence before it started. With neither a rule nor a
+    deadline it has no successor to compute, so a resume books that occurrence at once rather
+    than completing a task whose work was never done."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = uuid.UUID(
+        (
+            await _create(
+                api,
+                _monitoring(
+                    thread_id,
+                    kind=TaskKind.PARALLEL_RESEARCH.value,
+                    schedule_kind=ScheduleKind.DEADLINE.value,
+                    rrule=None,
+                    monitoring_target_url=None,
+                    run_now=True,
+                ),
+            )
+        ).json()["id"]
+    )
+    path = f"/v1/tasks/{task_id}"
+    await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    assert await _pending(agent, task_id) == []
+    before = datetime.now(UTC)
+
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    assert resumed.status_code == status.HTTP_200_OK, resumed.text
+    assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    due = datetime.fromisoformat(resumed.json()["next_run_at"])
+    assert before <= due <= datetime.now(UTC)
+    [work] = await _pending(agent, task_id)
+    assert work.next_run_at == due
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -1172,6 +1215,143 @@ async def test_editing_is_max_only_and_the_owners_alone(
     assert theirs.status_code == status.HTTP_404_NOT_FOUND
     assert read.status_code == status.HTTP_404_NOT_FOUND
     assert dormant.status_code == status.HTTP_403_FORBIDDEN
+
+
+# ------------------------------------------------------------- one change at a time ---
+
+
+async def test_a_resume_racing_an_edit_waits_for_it_and_follows_the_edited_rule(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Read without the lock, a resume computed its occurrence from the rule the edit was
+    replacing and booked it once the edit had committed. Under the lock it waits, then reads
+    the edited rule."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = uuid.UUID((await _create(api, _monitoring(thread_id))).json()["id"])
+    path = f"/v1/tasks/{task_id}"
+    await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+
+    async with agent.database.session() as editing:
+        row = await editing.get(ScheduledTask, task_id, with_for_update=True)
+        assert row is not None
+        resuming = asyncio.create_task(
+            api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+        )
+        await until_waiting_on_a_lock(agent.database)
+        row.rrule = "FREQ=DAILY;BYHOUR=18;BYMINUTE=15"
+        row.rescheduled_at = datetime.now(UTC)
+    resumed = await resuming
+
+    assert resumed.status_code == status.HTTP_200_OK, resumed.text
+    assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    [work] = await _pending(agent, task_id)
+    local = work.next_run_at.astimezone(ZoneInfo(AMMAN))
+    assert (local.hour, local.minute) == (18, 15)
+    assert datetime.fromisoformat(resumed.json()["next_run_at"]) == work.next_run_at
+
+
+async def test_a_pause_racing_a_cancel_leaves_the_task_cancelled(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Read without the lock, the pause saw the task still active and wrote `paused` over the
+    cancel once it committed — a cancelled task a resume could bring back."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = uuid.UUID((await _create(api, _monitoring(thread_id))).json()["id"])
+    path = f"/v1/tasks/{task_id}"
+
+    async with agent.database.session() as cancelling:
+        row = await cancelling.get(ScheduledTask, task_id, with_for_update=True)
+        assert row is not None
+        pausing = asyncio.create_task(
+            api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+        )
+        await until_waiting_on_a_lock(agent.database)
+        await tasks.cancel(cancelling, row)
+    paused = await pausing
+
+    assert paused.status_code == status.HTTP_200_OK, paused.text
+    assert paused.json()["status"] == TaskStatus.CANCELLED.value
+    assert (await _row(agent, task_id)).status is TaskStatus.CANCELLED
+    assert await _pending(agent, task_id) == []
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("PUT", None),
+        ("PATCH", {"action": "pause"}),
+        ("PATCH", {"action": "resume"}),
+        ("PATCH", {"action": "cancel"}),
+        ("DELETE", None),
+    ],
+)
+async def test_every_route_that_changes_a_task_reads_it_under_its_row_lock(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    method: str,
+    params: dict[str, str] | None,
+) -> None:
+    """An edit, a pause, a resume and a cancel of one task are one after the other only if
+    every one of them takes the same lock; one that reads the row plainly interleaves."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = (await _create(api, _monitoring(thread_id))).json()["id"]
+    if params == {"action": "resume"}:
+        await api.patch(f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(TOKEN))
+    reads: list[str] = []
+
+    def record(_connection: Connection, _cursor: object, statement: str, *_: object) -> None:
+        if statement.lstrip().upper().startswith("SELECT") and "FROM scheduled_tasks" in statement:
+            reads.append(statement)
+
+    engine = agent.database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = await api.request(
+            method,
+            f"/v1/tasks/{task_id}",
+            params=params,
+            json=_edit() if method == "PUT" else None,
+            headers=bearer(TOKEN),
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert response.status_code < 300, response.text
+    assert reads, "the route never read the task"
+    assert reads[0].rstrip().upper().endswith("FOR UPDATE")
+
+
+async def test_only_an_active_task_pauses(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A cancelled task's schedule is over: pausing it changes nothing, so no resume can bring
+    it back."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    task_id = uuid.UUID((await _create(api, _monitoring(thread_id))).json()["id"])
+    path = f"/v1/tasks/{task_id}"
+    await api.delete(path, headers=bearer(TOKEN))
+
+    paused = await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    assert paused.json()["status"] == TaskStatus.CANCELLED.value
+    assert resumed.json()["status"] == TaskStatus.CANCELLED.value
+    assert await _pending(agent, task_id) == []
 
 
 # ----------------------------------------------------------------- paging and filters ---

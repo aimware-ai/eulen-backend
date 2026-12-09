@@ -800,9 +800,14 @@ async def patch_task(
     task_id: uuid.UUID,
     action: str = Query(pattern="^(pause|resume|cancel)$"),
 ) -> TaskResponse:
+    """Pause, resume or cancel the caller's own task (§14.1).
+
+    Read under `FOR UPDATE`, as an edit reads it (`update_task`), so a pause, a resume, a cancel
+    and an edit of the same task are one after the other: a resume never computes its next
+    occurrence from a rule an edit is replacing and books it after that edit commits."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        task = await session.get(ScheduledTask, task_id)
+        task = await session.get(ScheduledTask, task_id, with_for_update=True)
         if task is None or task.user_id != principal.user_id:
             raise errors.not_found()
         if action == "pause":
@@ -821,9 +826,11 @@ async def patch_task(
 async def delete_task(
     request: Request, principal: ConsumingPrincipalDep, task_id: uuid.UUID
 ) -> None:
+    """Cancel the caller's own task (§14.1), under the row lock an edit, a pause and a resume
+    take (`update_task`, `patch_task`)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        task = await session.get(ScheduledTask, task_id)
+        task = await session.get(ScheduledTask, task_id, with_for_update=True)
         if task is None or task.user_id != principal.user_id:
             raise errors.not_found()
         await tasks.cancel(session, task)

@@ -746,7 +746,12 @@ async def pause(session: AsyncSession, task: ScheduledTask) -> None:
     untouched — this is the student asking, so the pending `due_work` row genuinely
     should not fire, and there is no "resume where it was" question to answer since
     nothing about the task's own next-run computation has been lost.
+
+    **Only an active task pauses**, as only a paused one resumes: a completed or cancelled
+    task's schedule is over, and pausing it would hand `resume` a task to bring back.
     """
+    if task.status is not TaskStatus.ACTIVE:
+        return
     task.status = TaskStatus.PAUSED
     await session.flush()
     await _drop_pending(session, task.id)
@@ -764,13 +769,25 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     **The failure count is cleared**, because a resume is the student saying "try again":
     left where the self-pause put it, the very next single failure re-paused the task
     immediately, which is not a fresh start but a one-strike rule wearing a resume button.
+
+    **A task created to run now that never ran is booked at `now`.** Its one occurrence has
+    neither a rule nor a deadline to follow, so `_next_for` finds none — and a pause before that
+    occurrence started withdrew it (`_drop_pending`). Completing it then would close, with an
+    empty history, work the student handed off and never saw done. Once any of its occurrences
+    has started, the work was done (or is under way), and the task completes as every one-shot
+    task does.
     """
     if task.status is not TaskStatus.PAUSED:
         return
-    try:
-        next_run = await _next_for(task, after=now)
-    except _SCHEDULE_ERRORS as error:
-        raise _schedule_refusal(error) from error
+    unscheduled = not task.rrule and task.deadline_at is None
+    next_run: datetime | None
+    if unscheduled and not await _has_started(session, task.id):
+        next_run = now
+    else:
+        try:
+            next_run = await _next_for(task, after=now)
+        except _SCHEDULE_ERRORS as error:
+            raise _schedule_refusal(error) from error
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
@@ -780,6 +797,17 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     task.next_run_at = next_run
     await session.flush()
     await _schedule_run(session, task, at=next_run)
+
+
+async def _has_started(session: AsyncSession, task_id: uuid.UUID) -> bool:
+    """Whether any occurrence of the task has ever started — the mark `run_scheduled_task`
+    writes first, which `_drop_pending` never withdraws."""
+    found = await session.scalar(
+        select(TaskRun.id)
+        .where(TaskRun.task_id == task_id, TaskRun.started_at.is_not(None))
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
