@@ -1785,7 +1785,10 @@ class TurnRunner:
                 message.content = record.answer
                 message.reasoning_content = record.trace
                 message.skills = list(record.skills)
-                message.memory_ids = referenced_memories(prepared, assembled)
+                # An answer stopped before any word was written drew on nothing a student can read.
+                message.memory_ids = (
+                    referenced_memories(prepared, assembled) if record.answer else []
+                )
                 await session.flush()
                 await service.complete_copies(session, message)
 

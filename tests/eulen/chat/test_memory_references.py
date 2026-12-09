@@ -15,6 +15,7 @@ import httpx2
 import pytest
 from fastapi import status
 
+from eulen.chat.models import MessageRole
 from eulen.chat.turn import referenced_memories
 from eulen.memory.models import MemoryCategory
 from eulen.memory.service import RankedMemory
@@ -96,6 +97,21 @@ async def test_an_answer_whose_question_touched_no_fact_names_none(
     _, (_, answer) = await _answered(api, "What is mitosis?")
 
     assert answer["memories"] == []
+
+
+def test_another_participants_answer_names_none_of_their_memory() -> None:
+    """In a shared thread every participant reads every answer; a reader is shown memory only on an
+    answer to their own turn, and only the facts they hold (`held` is the reader's own)."""
+    from eulen.chat.router import _memories
+
+    asker, reader, fact = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    answer: Any = SimpleNamespace(role=MessageRole.ASSISTANT, memory_ids=[fact])
+    question: Any = SimpleNamespace(role=MessageRole.USER, memory_ids=[fact])
+
+    assert _memories(answer, asker, reader, {fact: "theirs"}) == ()
+    assert _memories(question, asker, asker, {fact: "theirs"}) == ()
+    assert _memories(answer, asker, asker, {}) == ()
+    assert [ref.content for ref in _memories(answer, asker, asker, {fact: "mine"})] == ["mine"]
 
 
 def _ranked(matched: bool) -> RankedMemory:

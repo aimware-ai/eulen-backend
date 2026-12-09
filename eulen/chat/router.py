@@ -294,7 +294,7 @@ async def search_threads(
     marbuta, short vowels and tatweel), so a word matches while it is being typed and voweled
     and unvoweled spellings find each other. Each result carries where the title matched and a
     line of the latest matching message with its matches marked. A `q` with no word, or more
-    than eight, is `422`, as is a cursor this route or `GET /v1/threads` did not produce.
+    than eight, is `422`, as is a malformed cursor.
 
     A read of the student's own words, so ungated by plan, as reading a thread is.
     """

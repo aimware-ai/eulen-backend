@@ -19,6 +19,11 @@ types "مدرسة" finds "مدرسه", "إحصاء" finds "احصاء", and vowe
 written once (`FOLD_FROM`, `FOLD_TO`) and applied by Postgres's `translate(lower(...))` for the
 match and by `fold` here for the excerpt, so what matched is what is highlighted.
 
+Postgres lower-cases by the database's character type: a UTF-8 one (CI's `C.UTF-8`, and any
+`*.UTF-8` locale) lower-cases every script with case; under the plain `C` type only ASCII is, and a
+search for an accented capital would then match case-sensitively. Arabic has no case, so its
+matching is the same under either.
+
 **No index**: a student's own threads are one indexed range
 (`ix_threads_user_id_last_activity_at_id`) and each thread's messages another
 (`ix_messages_thread_id_sequence`); the scan of their text is bounded by what one student
@@ -57,6 +62,13 @@ _TABLE: Final = {ord(source): target for source, target in _FOLDED_PAIRS} | {
     ord(mark): None for mark in _REMOVED
 }
 
+_SIMPLE_LOWER: Final = {ord("İ"): "i"}
+"""Where Python's `str.lower()` and Postgres's `lower()` disagree. Python applies Unicode's full
+lower-case mapping, under which İ (U+0130) becomes two characters, "i" and a combining dot; Postgres
+applies the simple mapping, under which it is "i". It is the only character whose full lower-case
+mapping differs from its simple one (Unicode `SpecialCasing.txt`, unconditional mappings), so
+mapping it first makes `fold` lower-case exactly as Postgres does."""
+
 MAX_QUERY_LENGTH: Final = 200
 MAX_TERMS: Final = 8
 """A query of more words than this is refused rather than cut: a search that quietly ignored
@@ -69,8 +81,8 @@ result row shows of a message."""
 
 
 def fold(text: str) -> str:
-    """`text` as the match compares it (lower-cased, Arabic folded)."""
-    return text.lower().translate(_TABLE)
+    """`text` as the match compares it (lower-cased as Postgres does, Arabic folded)."""
+    return text.translate(_SIMPLE_LOWER).lower().translate(_TABLE)
 
 
 def _folded_with_origins(text: str) -> tuple[str, list[int]]:
@@ -78,7 +90,7 @@ def _folded_with_origins(text: str) -> tuple[str, list[int]]:
     folded: list[str] = []
     origins: list[int] = []
     for index, character in enumerate(text):
-        for lowered in character.lower():
+        for lowered in character.translate(_SIMPLE_LOWER).lower():
             mapped = lowered.translate(_TABLE)
             for out in mapped:
                 folded.append(out)

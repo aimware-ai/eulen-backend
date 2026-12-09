@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -193,6 +194,26 @@ async def test_search_folds_arabic_spellings_and_marks_the_original_text(
     assert excerpt[heh["start"] : heh["end"]] == "أهمية"
 
 
+def test_case_is_folded_as_postgres_folds_it() -> None:
+    """Postgres lower-cases İ to "i" (the simple mapping); Python's full mapping gives two
+    characters. `fold` agrees with Postgres, so a match on İ is found and highlighted."""
+    assert search.fold("İstanbul") == "istanbul"
+    assert search.terms("İSTANBUL") == ("istanbul",)
+    (span,) = search.highlights("İstanbul notes", ("istanbul",))
+    assert (span.start, span.end) == (0, 8)
+
+
+async def test_search_matches_a_capital_dotted_i_as_postgres_lowers_it(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    found = await _thread(api, "İstanbul trip notes")
+
+    body = await _search(api, "istanbul")
+
+    assert [result["thread"]["id"] for result in body["results"]] == [found]
+    assert body["results"][0]["title_highlights"] == [{"start": 0, "end": 8}]
+
+
 def test_highlights_are_counted_in_utf16_units() -> None:
     """A character outside the Basic Multilingual Plane is two units in a browser's string."""
     (span,) = search.highlights("\U0001f9ea Krebs", ("krebs",))
@@ -212,8 +233,6 @@ async def test_search_reaches_archived_threads_and_never_hidden_messages(
     async with runtime.database.session() as session:
         message = await session.get(Message, message_id)
         assert message is not None
-        from datetime import UTC, datetime
-
         message.deleted_at = datetime.now(UTC)
 
     body = await _search(api, "photosynthesis")
