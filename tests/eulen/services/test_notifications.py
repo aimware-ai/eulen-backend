@@ -606,6 +606,39 @@ async def test_marking_read_is_idempotent_and_never_un_reads(session: AsyncSessi
     assert row.read_at == first
 
 
+async def test_marking_one_read_never_overwrites_an_instant_written_meanwhile(
+    database: Database,
+) -> None:
+    """A `PATCH` that saw the row unread, then a mark-through that commits its own `read_at`,
+    then the `PATCH`'s write: the mark-through's instant stands. The client compares rows
+    with the instant the mark-through answered, so overwriting it would misreport which
+    rows that visit marked."""
+    async with database.session() as setup:
+        user = await account(setup)
+        row = Notification(user_id=user.id, category=NotificationCategory.BILLING, payload={})
+        setup.add(row)
+        await setup.flush()
+        user_id, row_id = user.id, row.id
+    through = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+    async with database.session() as patching:
+        seen = await patching.get(Notification, row_id)
+        assert seen is not None
+        assert seen.read_at is None
+        async with database.session() as visit:
+            done = await notifications.mark_read_through(visit, user_id, row_id, at=through)
+            assert done == notifications.ReadThrough(remaining=0, read_at=through)
+
+        marked = await notifications.mark_read(patching, user_id, row_id, at=datetime.now(UTC))
+        assert marked is not None
+        assert marked.read_at == through
+
+    async with database.session() as check:
+        stored = await check.get(Notification, row_id)
+        assert stored is not None
+        assert stored.read_at == through
+
+
 async def test_another_students_notification_is_not_found(session: AsyncSession) -> None:
     """The tenant filter is in the query rather than a check after it (§32.21)."""
     owner = await account(session)

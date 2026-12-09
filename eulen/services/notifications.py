@@ -323,20 +323,28 @@ async def mark_read(
     the past, and a retry is the same request rather than a second decision — the same
     rule §4.6's account soft delete follows. A row recorded only for email is not one the
     student was shown in-app, so it is not found here either.
+
+    **The "still unread" test is the database's, in the write itself**, not a check of the
+    row this session loaded: a `mark_read_through` that committed between the two would
+    otherwise have its instant overwritten, and a client comparing rows with the instant
+    that request answered would be told the wrong rows were marked. The row is then read
+    back as stored.
     """
-    found = await session.execute(
-        select(Notification)
-        .where(Notification.id == notification_id)
-        .where(Notification.user_id == user_id)
-        .where(Notification.in_app.is_(True))
+    owned = (
+        Notification.id == notification_id,
+        Notification.user_id == user_id,
+        Notification.in_app.is_(True),
     )
-    row = found.scalars().first()
-    if row is None:
-        return None
-    if row.read_at is None:
-        row.read_at = at
-        await session.flush()
-    return row
+    await session.execute(
+        update(Notification)
+        .where(*owned, Notification.read_at.is_(None))
+        .values(read_at=at)
+        .execution_options(synchronize_session=False)
+    )
+    found = await session.execute(
+        select(Notification).where(*owned).execution_options(populate_existing=True)
+    )
+    return found.scalars().first()
 
 
 # ------------------------------------------------------------ one-click unsubscribe ---
