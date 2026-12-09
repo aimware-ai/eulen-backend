@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
@@ -237,7 +238,10 @@ async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_5
     [
         ("FREQ=MINUTELY;INTERVAL=5;BYMONTH=2;BYMONTHDAY=30", "no occurrence in the next 8 years"),
         ("FREQ=WEEKLY;BYDAY=MO;BYSETPOS=2", "no occurrence in the next 8 years"),
-        ("FREQ=MINUTELY;INTERVAL=1440;BYHOUR=3", "produces no occurrence"),
+        # A daily lattice never leaves the hour it starts in, the hour the task is made in:
+        # `{away}` is filled with the hour twelve from now in Amman, so no time of day the
+        # suite runs at can make the rule reachable (at 03:00 Amman a fixed `BYHOUR=3` was).
+        ("FREQ=MINUTELY;INTERVAL=1440;BYHOUR={away}", "produces no occurrence"),
         ("FREQ=DAILY;BYHOUR=9;BYMINUTE=" + ",".join(["0"] * 300), "at most 512 characters"),
     ],
 )
@@ -254,6 +258,7 @@ async def test_a_rule_with_no_near_occurrence_is_refused_promptly_and_off_the_lo
     request's own event loop. The walk now ends `HORIZON_YEARS` out, a rule `dateutil` finds
     empty only mid-walk is a refusal rather than a `500`, an over-long rule is refused by its
     length, and the proof and walk run on a worker thread."""
+    rrule = rrule.replace("{away}", str((datetime.now(ZoneInfo(AMMAN)).hour + 12) % 24))
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     loop_thread = threading.get_ident()
