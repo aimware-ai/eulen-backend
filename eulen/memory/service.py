@@ -242,6 +242,19 @@ class RankedMemory:
     standing: bool = False
     """Included because it is standing (`STANDING_LIMIT`), not because it ranked."""
 
+    matched: bool = False
+    """Whether the fact shares a word with the message it was selected for — the keyword arm
+    scored it above nothing.
+
+    What decides whether an answer names the fact as one it drew on (`MessageResponse.memories`,
+    `EULEN_UX_BLUEPRINT.md` §6.6's "referenced inline where relevant"). Every selected fact is in
+    the turn's context, standing ones and the top-k alike, so "selected" alone would put most of
+    a full store under every answer, which tells the student nothing. A shared word is the one
+    relevance signal the student can check against their own question; the vector arm's
+    similarity has no threshold that means "about this", so it never makes a fact a reference on
+    its own. Conservative by design: a fact that informed an answer without sharing a word is not
+    named, and no fact is ever named that the question did not touch."""
+
 
 _LEXEMES: Final = text(
     "SELECT t.ordinal, tsvector_to_array(to_tsvector(t.configuration::regconfig, t.body)) "
@@ -544,17 +557,19 @@ async def _scores(
     query: str,
     lexing: Lexing,
     moment: datetime,
-) -> list[float]:
-    """§11.5's hybrid score of each row against `query`: keyword, then recency, then vector."""
+) -> list[tuple[float, bool]]:
+    """§11.5's hybrid score of each row against `query`: keyword, then recency, then vector —
+    each with whether the keyword arm matched at all (`RankedMemory.matched`)."""
     terms = await _lexemes(session, [memory.content for memory, _ in rows] + [query], lexing)
     asked = terms[-1]
-    scores: list[float] = []
+    scores: list[tuple[float, bool]] = []
     for (memory, cosine), fact_terms in zip(rows, terms, strict=False):
-        score = KEYWORD_WEIGHT * _keyword_score(fact_terms, asked)
+        keyword = _keyword_score(fact_terms, asked)
+        score = KEYWORD_WEIGHT * keyword
         score += RECENCY_WEIGHT * _recency_score(memory.updated_at, moment)
         if cosine is not None:
             score += VECTOR_WEIGHT * cosine
-        scores.append(score)
+        scores.append((score, keyword > 0))
     return scores
 
 
@@ -598,8 +613,14 @@ async def retrieve(
         return ()
     scores = await _scores(session, rows, query, lexing, moment)
     scored = [
-        RankedMemory(id=memory.id, content=memory.content, category=memory.category, score=score)
-        for (memory, _), score in zip(rows, scores, strict=True)
+        RankedMemory(
+            id=memory.id,
+            content=memory.content,
+            category=memory.category,
+            score=score,
+            matched=matched,
+        )
+        for (memory, _), (score, matched) in zip(rows, scores, strict=True)
     ]
     standing = sorted(
         (memory for memory, _ in rows if memory.standing),
@@ -645,7 +666,7 @@ async def comparison_set(
         return []
     scores = await _scores(session, rows, message, lexing, moment)
     ordered = sorted(
-        zip(rows, scores, strict=True), key=lambda pair: (-pair[1], str(pair[0][0].id))
+        zip(rows, scores, strict=True), key=lambda pair: (-pair[1][0], str(pair[0][0].id))
     )
     return [memory for (memory, _), _ in ordered[:limit]]
 
@@ -773,6 +794,30 @@ async def edit(
     await session.flush()
     _log(session, memory, action="edited", actor=actor)
     return memory
+
+
+async def referenced(
+    session: AsyncSession, user_id: uuid.UUID, memory_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """The facts among `memory_ids` that `user_id` still holds, as they read now (§6.6).
+
+    What an answer's inline references are resolved through (`MessageResponse.memories`). An
+    answer records the ids it drew on, not their words, so a fact the student has since
+    corrected reads as corrected, and one they deleted — a real `DELETE` — or Eulen superseded
+    is simply not named any more: the panel is the record, and a reference never shows a fact
+    the panel no longer holds. Scoped to `user_id`, so an id that is not the reader's names
+    nothing. One query for a whole thread's read.
+    """
+    if not memory_ids:
+        return {}
+    found = await session.execute(
+        select(UserMemory.id, UserMemory.content).where(
+            UserMemory.id.in_(tuple(set(memory_ids))),
+            UserMemory.user_id == user_id,
+            UserMemory.status == MemoryStatus.ACTIVE,
+        )
+    )
+    return dict(found.tuples().all())
 
 
 async def delete(session: AsyncSession, memory: UserMemory) -> None:

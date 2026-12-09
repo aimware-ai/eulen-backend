@@ -192,6 +192,21 @@ class TurnRecord:
         return "".join(self.reasoning) or None
 
 
+def referenced_memories(prepared: Prepared, assembled: assembly.Assembly | None) -> list[uuid.UUID]:
+    """The facts an answer names as ones it drew on (`EULEN_UX_BLUEPRINT.md` §6.6, §9.4).
+
+    A fact is named only if it was **in the answer's context** — selected, and not trimmed off
+    region B's end by the assembler (`Assembly.dropped_memories`, which trims from the end) —
+    **and its question touched it** (`RankedMemory.matched`). A turn that never assembled sent
+    the model no memory at all, so it names none. Order is the selection's: standing facts, then
+    by rank.
+    """
+    if assembled is None:
+        return []
+    kept = len(prepared.memory_selection) - assembled.dropped_memories
+    return [entry.id for entry in prepared.memory_selection[: max(kept, 0)] if entry.matched]
+
+
 @dataclass(slots=True)
 class Marks:
     """When each phase of one turn happened, for the generation row (§25.3).
@@ -290,6 +305,12 @@ class Prepared:
     the turn as soon as its hold is open. Empty for a conductor-run turn, whose hold existed
     first and was charged at once (`compose`). §8.6's compaction is not among them: it is made
     inside the hold (`_compact`)."""
+
+    memory_selection: tuple[memory_service.RankedMemory, ...] = ()
+    """The facts behind `memories`, in the same order: which they are and whether each shares a
+    word with the student's message (`RankedMemory.matched`). `_finish` records on the answer the
+    matched ones the assembler kept — the facts the answer was written with that its question
+    touched — which a client names under the answer (`MessageResponse.memories`)."""
 
     moment: assembly.Moment | None = None
     """The instant this turn is happening, in the student's own zone (§14.2, §8.2).
@@ -618,7 +639,7 @@ class TurnRunner:
         user_id: uuid.UUID,
         query: str,
         embedding: Sequence[float] | None,
-    ) -> tuple[str, ...]:
+    ) -> tuple[memory_service.RankedMemory, ...]:
         """The turn's bounded memory selection, or nothing (§11.5, §11.6).
 
         **Degrades, never fails.** §11.6 is explicit that a memory-store timeout degrades
@@ -639,7 +660,7 @@ class TurnRunner:
         except Exception:
             logger.warning("Memory unavailable for this turn; answering without it", exc_info=True)
             return ()
-        return tuple(entry.content for entry in ranked)
+        return ranked
 
     async def open_turn(
         self,
@@ -818,7 +839,7 @@ class TurnRunner:
             content, user_id=user.id, reservation_id=reservation_id
         )
 
-        selected: tuple[str, ...] = ()
+        selected: tuple[memory_service.RankedMemory, ...] = ()
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
@@ -833,7 +854,8 @@ class TurnRunner:
             history=wire_history(history, label=label, attachments=carried),
             attachments=carried.get(written.id, ()),
             content=effective_content,
-            memories=selected,
+            memories=tuple(entry.content for entry in selected),
+            memory_selection=selected,
             embedding=embedding,
             silo=Silo(university_id=user.university_id, major_id=user.major_id),
             scope=scope,
@@ -1763,6 +1785,10 @@ class TurnRunner:
                 message.content = record.answer
                 message.reasoning_content = record.trace
                 message.skills = list(record.skills)
+                # An answer stopped before any word was written drew on nothing a student can read.
+                message.memory_ids = (
+                    referenced_memories(prepared, assembled) if record.answer else []
+                )
                 await session.flush()
                 await service.complete_copies(session, message)
 

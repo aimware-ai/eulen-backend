@@ -59,6 +59,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
@@ -351,6 +352,21 @@ class Message(Base):
     client shows beside the answer. Empty on Eulen's own notes and on everything written before
     skills existed. Identifiers, not keys: the library is code (`services.skills`), and a skill
     Eulen later retires leaves this record of what was followed intact.
+    """
+
+    memory_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PG_UUID(as_uuid=True)), server_default=text("'{}'"), nullable=False
+    )
+    """The student's memory facts this answer drew on, by id (`EULEN_UX_BLUEPRINT.md` §6.6:
+    memory "referenced inline where relevant").
+
+    Written once, when the answer is finished (`turn.referenced_memories`): the facts that were in
+    its context and that its question touched. Ids, not words, and no foreign key: memory is
+    another block's table, and a fact the student deletes is a real `DELETE` that must not be
+    held back by an answer that once used it. A read resolves them through
+    `memory.service.referenced`, so a corrected fact reads as corrected and a deleted one is no
+    longer named. Empty on a student's message, on every answer in a shared thread (which draws on
+    no memory, §16.5.1), and on everything written before references existed.
     """
 
 

@@ -58,6 +58,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.chat import search
 from eulen.chat.agent_reads import ReportSource, agent_reads
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
@@ -1211,6 +1212,7 @@ async def threads_for(
     *,
     limit: int,
     after: pagination.Cursor | None = None,
+    archived: bool = False,
 ) -> list[Thread]:
     """A page of the student's threads, most recently active first (§26.2, §26.3; founder
     decision, 2026-12-05), archived ones left out.
@@ -1223,18 +1225,93 @@ async def threads_for(
     **An archived thread is not listed**: archiving is how a student hides a thread from this
     list (`DELETE /v1/threads/{id}`). The row is retained, so it stays readable by id, and
     restoring it returns it to the place its last activity gives it.
+
+    **`archived` lists the other side instead**: only the archived threads, in the same order and
+    on the same cursor, so a student can find one they put away and restore it
+    (`POST /v1/threads/{id}/restore`). Ordered by last activity rather than by when it was
+    archived, because that is the order the student knew it in, and because archiving moves
+    nothing a reader orders by.
     """
     found = await session.execute(
         select(Thread)
         .where(
             Thread.user_id == user_id,
-            Thread.archived_at.is_(None),
+            Thread.archived_at.is_not(None) if archived else Thread.archived_at.is_(None),
             *pagination.after(Thread.last_activity_at, Thread.id, after),
         )
         .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
         .limit(limit)
     )
     return list(found.scalars().all())
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadHit:
+    """One thread a search found, and its latest visible message that holds every term, if one
+    does (`eulen/chat/search.py`)."""
+
+    thread: Thread
+    message_id: uuid.UUID | None
+    message_content: str | None
+
+
+def _folded(column: Any) -> Any:
+    return func.translate(func.lower(column), search.FOLD_FROM, search.FOLD_TO)
+
+
+async def search_threads(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    terms: Sequence[str],
+    *,
+    limit: int,
+    after: pagination.Cursor | None = None,
+) -> list[ThreadHit]:
+    """A page of the student's own threads whose title, or one visible message, holds every term,
+    most recently active first (`eulen/chat/search.py`).
+
+    The same threads the list and the archive list hold — `user_id` is the creator, archived
+    ones included — on the same `(last_activity_at, id)` keyset, so a page boundary never falls
+    between two threads and the cursor is the list's. Each thread is one result, carrying the
+    latest of its visible messages that matches (`deleted_at` null: §7.4's hidden messages are
+    never found), or none where only the title does.
+    """
+    patterns = [search.like_pattern(term) for term in terms]
+
+    def holds_every_term(column: Any) -> Any:
+        return sa.and_(*(_folded(column).like(pattern, escape="\\") for pattern in patterns))
+
+    hit = (
+        select(Message.id.label("message_id"), Message.content.label("content"))
+        .where(
+            Message.thread_id == Thread.id,
+            Message.deleted_at.is_(None),
+            holds_every_term(Message.content),
+        )
+        # Latest first; `sequence` breaks the tie between messages one transaction wrote.
+        .order_by(Message.created_at.desc(), Message.sequence.desc(), Message.id.desc())
+        .limit(1)
+        .lateral("hit")
+    )
+    found = await session.execute(
+        select(Thread, hit.c.message_id, hit.c.content)
+        .select_from(Thread)
+        .outerjoin(hit, sa.true())
+        .where(
+            Thread.user_id == user_id,
+            sa.or_(
+                holds_every_term(func.coalesce(Thread.title, "")),
+                hit.c.message_id.is_not(None),
+            ),
+            *pagination.after(Thread.last_activity_at, Thread.id, after),
+        )
+        .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
+        .limit(limit)
+    )
+    return [
+        ThreadHit(thread=thread, message_id=message_id, message_content=content)
+        for thread, message_id, content in found.all()
+    ]
 
 
 async def rename(session: AsyncSession, thread: Thread, title: str) -> Thread:

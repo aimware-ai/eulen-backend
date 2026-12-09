@@ -221,6 +221,17 @@ class MessageAttachmentResponse(BaseModel):
     about their account (`insufficient_credits`), which is theirs alone."""
 
 
+class MemoryReference(BaseModel):
+    """One memory fact an answer drew on, as the student's panel holds it now (§6.6)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    """The fact's id in `GET /v1/memories`."""
+    content: str
+    """The fact in the student's or Eulen's plain words, as it reads now."""
+
+
 class MessageResponse(BaseModel):
     """One message as a client sees it."""
 
@@ -304,6 +315,18 @@ class MessageResponse(BaseModel):
     they attached; on an answer, the ones it followed — theirs and any Eulen picked — which a
     client shows beside it by the names `GET /v1/skills` gives. Empty where none applied."""
 
+    memories: tuple[MemoryReference, ...] = ()
+    """The reader's memory facts this answer drew on, as they read now (`EULEN_UX_BLUEPRINT.md`
+    §6.6: memory "referenced inline where relevant").
+
+    Only on an answer to the reader's own turn, and only the facts that were in its context and
+    that the question touched (`turn.referenced_memories`). Resolved on each read
+    (`memory.service.referenced`): a fact since corrected reads as corrected; one since deleted,
+    or superseded by Eulen, is left out. Empty on every student message, on every answer in a
+    shared thread (which draws on no one's memory, §16.5.1), on another participant's answer,
+    and on answers written before references existed. Managed at `GET/PATCH/DELETE
+    /v1/memories`."""
+
     report: ReportKind | None = None
     """What makes this message an exportable report, or null (§16.4).
 
@@ -385,6 +408,68 @@ class ThreadPage(BaseModel):
     *towards* the head, so while a student pages, a thread is never repeated: one that becomes
     active between two page loads leaves the pages still to come and is at the head of the list
     the next time its first page is read. Any other value is `422`."""
+
+
+class TextSpan(BaseModel):
+    """A highlighted run of text: `[start, end)` in UTF-16 code units, as a browser's strings
+    index (the unit `citation_markers` use)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    start: int
+    end: int
+
+
+class MessageMatch(BaseModel):
+    """The latest visible message of a thread that holds every term of a search, as a line of it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    message_id: uuid.UUID
+    """The message, for `GET /v1/threads/{id}?through_message_id=` — the branch it is on, which is
+    the thread's present when it is on the active path."""
+
+    excerpt: str
+    """About a line of the message around its first match, white space collapsed. Plain text as
+    written (markdown included), never markup to render."""
+
+    highlights: tuple[TextSpan, ...]
+    """Where the terms are in `excerpt`."""
+
+    truncated_start: bool
+    """Whether the message goes on before `excerpt` — a client marks it with an ellipsis."""
+
+    truncated_end: bool
+    """Whether it goes on after."""
+
+
+class ThreadSearchResult(BaseModel):
+    """One thread a search found: the thread, where its title matched, and the message that did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    thread: ThreadResponse
+    """The thread as the list gives it; `archived_at` set where the student archived it, since a
+    search reaches archived threads too."""
+
+    title_highlights: tuple[TextSpan, ...]
+    """Where the terms are in `thread.title`; empty where the title holds none (or is null)."""
+
+    message: MessageMatch | None
+    """The latest of its visible messages holding every term, or null where only the title
+    does."""
+
+
+class ThreadSearchPage(BaseModel):
+    """`GET /v1/threads/search`: a page of the student's own threads matching a search, most
+    recently active first (`eulen/chat/search.py`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    results: tuple[ThreadSearchResult, ...]
+    next_cursor: str | None
+    """Where the next page starts — the thread list's own opaque cursor, sent back unchanged with
+    the same `q` — or null on the last page. Any other value is `422`."""
 
 
 class GroupThreadPage(BaseModel):
