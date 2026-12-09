@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import ColumnElement, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -725,6 +725,35 @@ class DueCard:
     schedule: CardSchedule
 
 
+def _due_now(owner_user_id: uuid.UUID, now: datetime) -> tuple[ColumnElement[bool], ...]:
+    """What "due now" means for one student: their schedules whose `due_at` has come.
+
+    One definition, read by the review queue and by `due_total`, so the count the Dashboard
+    shows and the `total_due` the review queue reports are the same number at the same instant.
+    A schedule row exists only for a card that has been reviewed (`card_scheduling`), so a new
+    card is never due."""
+    return (CardSchedule.user_id == owner_user_id, CardSchedule.due_at <= now)
+
+
+async def due_total(session: AsyncSession, owner_user_id: uuid.UUID, *, now: datetime) -> int:
+    """How many cards are due now across every one of the student's sets — `due_queue`'s total,
+    without reading the queue. One indexed count over `(user_id, due_at)`."""
+    total = await session.scalar(
+        select(func.count()).select_from(CardSchedule).where(*_due_now(owner_user_id, now))
+    )
+    return int(total or 0)
+
+
+class DueCards:
+    """`retention.dashboard.DueCards`, as `workspace` fills it (§17.1, D3(a)).
+
+    The Dashboard's count of cards due is this module's `due_total`; `retention` may not import
+    `workspace`, so it states the one read it needs and the composition root hands it this."""
+
+    async def due_total(self, session: AsyncSession, user_id: uuid.UUID, *, now: datetime) -> int:
+        return await due_total(session, user_id, now=now)
+
+
 async def due_queue(
     session: AsyncSession, owner_user_id: uuid.UUID, *, limit: int, now: datetime
 ) -> tuple[tuple[DueCard, ...], int]:
@@ -743,7 +772,7 @@ async def due_queue(
             await session.execute(
                 select(Card.card_set_id, func.count(Card.id))
                 .join(CardSchedule, CardSchedule.card_id == Card.id)
-                .where(CardSchedule.user_id == owner_user_id, CardSchedule.due_at <= now)
+                .where(*_due_now(owner_user_id, now))
                 .group_by(Card.card_set_id)
                 .order_by(func.min(CardSchedule.due_at), Card.card_set_id)
             )
@@ -774,11 +803,7 @@ async def due_queue(
     ranked = (
         select(Card.id.label("card_id"), rank)
         .join(CardSchedule, CardSchedule.card_id == Card.id)
-        .where(
-            CardSchedule.user_id == owner_user_id,
-            CardSchedule.due_at <= now,
-            Card.card_set_id.in_(tuple(takes)),
-        )
+        .where(*_due_now(owner_user_id, now), Card.card_set_id.in_(tuple(takes)))
         .subquery()
     )
     rows = (
@@ -880,6 +905,7 @@ __all__ = [
     "AttemptError",
     "CardShapeError",
     "DueCard",
+    "DueCards",
     "DuplicateSetError",
     "SetStatus",
     "Source",
@@ -891,6 +917,7 @@ __all__ = [
     "create_set",
     "delete_set",
     "due_queue",
+    "due_total",
     "get_set",
     "graded",
     "list_attempts",
