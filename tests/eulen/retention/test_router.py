@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
 from eulen.accounts.dependencies import AccountsRuntime
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.retention.streak import local_day, resolve_zone
 from eulen.services.models import (
     DailyActivity,
@@ -246,11 +247,315 @@ async def test_the_preferences_path_is_not_shadowed_by_the_notification_id_route
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/v1/notifications", "/v1/notifications/preferences"])
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/notifications", "/v1/notifications/preferences", "/v1/notifications/unread-count"],
+)
 async def test_the_notification_routes_require_a_principal(
     api: httpx2.AsyncClient, path: str
 ) -> None:
     assert (await api.get(path)).status_code == 401
+
+
+async def test_marking_read_through_requires_a_principal(api: httpx2.AsyncClient) -> None:
+    response = await api.post("/v1/notifications/read", json={"through": str(uuid.uuid4())})
+
+    assert response.status_code == 401
+
+
+# ------------------------------------------------------------ the notification centre ---
+
+
+async def _recorded(api_app: FastAPI, *rows: Notification) -> None:
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        session.add_all(rows)
+        await session.commit()
+
+
+def _minute(minutes: int) -> datetime:
+    return datetime(2026, 12, 1, 9, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+
+
+async def test_the_list_pages_on_the_platforms_headers_and_keeps_a_bare_array(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """`Link: <…>; rel="next"` and `X-Next-Cursor` announce the next page; the last page
+    announces neither (`services/pagination.py`)."""
+    user_id = await signed_in(api, identity)
+    await _recorded(
+        api_app,
+        *(
+            Notification(
+                user_id=user_id,
+                category=NotificationCategory.BILLING,
+                payload={},
+                created_at=_minute(minute),
+            )
+            for minute in range(3)
+        ),
+    )
+
+    first = await api.get("/v1/notifications", params={"limit": 2}, headers=bearer("student"))
+    cursor = first.headers["X-Next-Cursor"]
+    assert 'rel="next"' in first.headers["Link"]
+    assert f"cursor={cursor}" in first.headers["Link"]
+    second = await api.get(
+        "/v1/notifications", params={"limit": 2, "cursor": cursor}, headers=bearer("student")
+    )
+
+    assert isinstance(first.json(), list)
+    assert [row["created_at"] for row in first.json()] == sorted(
+        (row["created_at"] for row in first.json()), reverse=True
+    )
+    assert len(first.json()) == 2
+    assert len(second.json()) == 1
+    assert "X-Next-Cursor" not in second.headers
+    assert "Link" not in second.headers
+    every = {row["id"] for row in (*first.json(), *second.json())}
+    assert len(every) == 3
+
+
+async def test_a_malformed_cursor_is_refused_rather_than_restarting_the_list(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    await signed_in(api, identity)
+
+    response = await api.get(
+        "/v1/notifications", params={"cursor": "not-a-cursor"}, headers=bearer("student")
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(("limit", "status"), [(200, 200), (201, 422), (0, 422)])
+async def test_the_list_still_accepts_up_to_200(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, limit: int, status: int
+) -> None:
+    """What it accepted before it could be paged; larger is refused, not clamped."""
+    await signed_in(api, identity)
+
+    response = await api.get(
+        "/v1/notifications", params={"limit": limit}, headers=bearer("student")
+    )
+
+    assert response.status_code == status
+
+
+async def test_the_unread_count_is_the_badge(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    user_id = await signed_in(api, identity)
+    await _recorded(
+        api_app,
+        Notification(user_id=user_id, category=NotificationCategory.BILLING, payload={}),
+        Notification(
+            user_id=user_id,
+            category=NotificationCategory.BILLING,
+            payload={},
+            read_at=datetime.now(UTC),
+        ),
+        Notification(
+            user_id=user_id, category=NotificationCategory.BILLING, payload={}, in_app=False
+        ),
+    )
+
+    response = await api.get("/v1/notifications/unread-count", headers=bearer("student"))
+
+    assert response.status_code == 200
+    assert response.json() == {"count": 1}
+
+
+async def test_marking_read_through_a_point_keeps_a_newer_one_unread(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The client names the newest row it showed; what arrived after it stays unread, and
+    the answer is the count that remains."""
+    user_id = await signed_in(api, identity)
+    rows = [
+        Notification(
+            user_id=user_id,
+            category=NotificationCategory.BILLING,
+            payload={},
+            created_at=_minute(minute),
+        )
+        for minute in range(3)
+    ]
+    await _recorded(api_app, *rows)
+
+    marked = await api.post(
+        "/v1/notifications/read", json={"through": str(rows[1].id)}, headers=bearer("student")
+    )
+    again = await api.post(
+        "/v1/notifications/read", json={"through": str(rows[1].id)}, headers=bearer("student")
+    )
+
+    assert marked.status_code == 200
+    assert marked.json()["count"] == 1
+    stamp = marked.json()["read_at"]
+    assert stamp is not None
+    # A second request finds nothing left to mark, so it claims no instant.
+    assert again.json() == {"count": 1, "read_at": None}
+    listed = {
+        row["id"]: row["read_at"]
+        for row in (await api.get("/v1/notifications", headers=bearer("student"))).json()
+    }
+    assert listed == {str(rows[0].id): stamp, str(rows[1].id): stamp, str(rows[2].id): None}
+
+
+async def test_one_request_stamps_every_row_it_marks_with_one_instant(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The client tells which rows this visit marked — including ones on pages it has not
+    loaded — by comparing each row's `read_at` with the one the request answered, as
+    serialized, to the microsecond. A row read earlier keeps its own instant."""
+    user_id = await signed_in(api, identity)
+    earlier = _minute(-60)
+    rows = [
+        Notification(
+            user_id=user_id,
+            category=NotificationCategory.BILLING,
+            payload={},
+            created_at=_minute(minute),
+            read_at=earlier if minute == 3 else None,
+        )
+        for minute in range(120)
+    ]
+    await _recorded(api_app, *rows)
+
+    marked = await api.post(
+        "/v1/notifications/read", json={"through": str(rows[-1].id)}, headers=bearer("student")
+    )
+    stamp = marked.json()["read_at"]
+
+    assert marked.json()["count"] == 0
+    seen: dict[str, str | None] = {}
+    cursor: str | None = None
+    while True:
+        params: dict[str, str | int] = {"limit": 50}
+        if cursor is not None:
+            params["cursor"] = cursor
+        page = await api.get("/v1/notifications", params=params, headers=bearer("student"))
+        seen.update({row["id"]: row["read_at"] for row in page.json()})
+        cursor = page.headers.get("X-Next-Cursor")
+        if cursor is None:
+            break
+    assert len(seen) == 120
+    assert datetime.fromisoformat(seen.pop(str(rows[3].id)) or "") == earlier
+    assert set(seen.values()) == {stamp}
+
+
+async def test_marking_read_through_someone_elses_row_is_not_found(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    await signed_in(api, identity)
+    stranger = await signed_in(api, identity, token="stranger")
+    theirs = Notification(user_id=stranger, category=NotificationCategory.BILLING, payload={})
+    await _recorded(api_app, theirs)
+
+    for through in (theirs.id, uuid.uuid4()):
+        response = await api.post(
+            "/v1/notifications/read", json={"through": str(through)}, headers=bearer("student")
+        )
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize("body", [{}, {"through": "nope"}, {"through": None, "all": True}])
+async def test_marking_read_through_needs_exactly_a_point(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, body: dict[str, object]
+) -> None:
+    await signed_in(api, identity)
+
+    response = await api.post("/v1/notifications/read", json=body, headers=bearer("student"))
+
+    assert response.status_code == 422
+
+
+async def _task_result(
+    api_app: FastAPI, user_id: uuid.UUID, *, archived: bool = False
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A thread with a task's result posted in it: the thread's id and the message's."""
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        thread = Thread(user_id=user_id, archived_at=datetime.now(UTC) if archived else None)
+        session.add(thread)
+        await session.flush()
+        message = Message(
+            thread_id=thread.id,
+            role=MessageRole.ASSISTANT,
+            author_user_id=user_id,
+            content="What changed on the page",
+            branch_root_id=uuid.uuid4(),
+            sequence=0,
+        )
+        session.add(message)
+        await session.commit()
+        return thread.id, message.id
+
+
+def _result_notice(user_id: uuid.UUID, result_ref: str | None, minute: int) -> Notification:
+    return Notification(
+        user_id=user_id,
+        category=NotificationCategory.AGENT_TASK_RESULT,
+        payload={
+            "task_id": str(uuid.uuid4()),
+            "task": "Watch the syllabus page",
+            "result_ref": result_ref,
+            "degraded": False,
+            "paused": False,
+        },
+        created_at=_minute(minute),
+    )
+
+
+async def test_a_task_result_leads_to_the_thread_it_was_posted_in(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """`thread_id` is set where the result is a message the student may open — an archived
+    thread included — and null for everything else."""
+    user_id = await signed_in(api, identity)
+    stranger = await signed_in(api, identity, token="stranger")
+    thread_id, message_id = await _task_result(api_app, user_id)
+    archived_thread, archived_message = await _task_result(api_app, user_id, archived=True)
+    _, deleted_message = await _task_result(api_app, user_id)
+    _, their_message = await _task_result(api_app, stranger)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        deleted = await session.get(Message, deleted_message)
+        assert deleted is not None
+        deleted.deleted_at = datetime.now(UTC)
+        await session.commit()
+    notices = [
+        _result_notice(user_id, str(message_id), 0),
+        _result_notice(user_id, str(archived_message), 1),
+        _result_notice(user_id, str(deleted_message), 2),
+        _result_notice(user_id, str(their_message), 3),
+        _result_notice(user_id, None, 4),
+        _result_notice(user_id, "The page now lists the exam date.", 5),
+        Notification(
+            user_id=user_id,
+            category=NotificationCategory.COUNCIL_READY,
+            payload={"result_ref": str(message_id)},
+            created_at=_minute(6),
+        ),
+    ]
+    await _recorded(api_app, *notices)
+
+    listed = (await api.get("/v1/notifications", headers=bearer("student"))).json()
+    leads = {row["id"]: row["thread_id"] for row in listed}
+
+    assert leads == {
+        str(notices[0].id): str(thread_id),
+        str(notices[1].id): str(archived_thread),
+        str(notices[2].id): None,
+        str(notices[3].id): None,
+        str(notices[4].id): None,
+        str(notices[5].id): None,
+        str(notices[6].id): None,
+    }
+    marked = await api.patch(f"/v1/notifications/{notices[0].id}", headers=bearer("student"))
+    assert marked.json()["thread_id"] == str(thread_id)
 
 
 # ----------------------------------------------------------------- the preference ---

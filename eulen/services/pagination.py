@@ -1,5 +1,5 @@
-"""Keyset pagination for "mine, newest first" lists: the Library, Writer documents, card sets and
-Council sessions.
+"""Keyset pagination for "mine, newest first" lists: the Library, Writer documents, card sets,
+Council sessions and notifications.
 
 **Why it is on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, B5). `workspace` pages its
 Library, documents and card sets with it, and `agent` its Council sessions — two blocks, one

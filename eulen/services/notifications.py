@@ -55,7 +55,7 @@ from enum import StrEnum
 from typing import Any, Final, Protocol
 from urllib.parse import urlencode
 
-from sqlalchemy import select
+from sqlalchemy import func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,7 +71,7 @@ from eulen.accounts.email_layout import (
 )
 from eulen.accounts.models import Language, User
 from eulen.data.engine import Database
-from eulen.services import copy
+from eulen.services import copy, pagination
 from eulen.services.mail import Mailer
 from eulen.services.models import (
     Notification,
@@ -193,25 +193,125 @@ async def _enabled(
 
 
 async def listing(
-    session: AsyncSession, user_id: uuid.UUID, *, limit: int = 50, unread_only: bool = False
-) -> Sequence[Notification]:
-    """A student's notifications, newest first (§26.2).
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    limit: int = pagination.DEFAULT_PAGE_SIZE,
+    unread_only: bool = False,
+    cursor: pagination.Cursor | None = None,
+) -> pagination.Page[Notification]:
+    """A page of a student's in-app notifications, newest first, and where the next starts
+    (§26.2, §26.3).
 
-    `unread_only` exists because a client renders a badge as well as a list, and counting
-    unread rows client-side would mean fetching every notification a student has ever
-    received to render a number.
+    **Keyset on `(created_at, id)`**, the platform's cursor (`pagination`): a notification
+    recorded while the student pages arrives at the head, above their cursor, so no row is
+    skipped or shown twice, and rows recorded in one transaction share `created_at` and are
+    still totally ordered by `id`. `unread_only` narrows the same order to unread rows.
     """
     statement = (
         select(Notification)
-        .where(Notification.user_id == user_id)
-        .where(Notification.in_app.is_(True))
-        .order_by(Notification.created_at.desc())
-        .limit(limit)
+        .where(
+            Notification.user_id == user_id,
+            Notification.in_app.is_(True),
+            *pagination.after(Notification.created_at, Notification.id, cursor),
+        )
+        .order_by(Notification.created_at.desc(), Notification.id.desc())
+        .limit(limit + 1)
     )
     if unread_only:
         statement = statement.where(Notification.read_at.is_(None))
     result = await session.execute(statement)
-    return result.scalars().all()
+    return pagination.paged(
+        result.scalars().all(), limit, lambda row: pagination.Cursor(row.created_at, row.id)
+    )
+
+
+async def unread_count(session: AsyncSession, user_id: uuid.UUID) -> int:
+    """How many in-app notifications the student has not read: the number a badge shows.
+
+    A count on the server, because the client counting would mean fetching every
+    notification a student has ever received to render one number. Answered from the partial
+    index `ix_notifications_user_id_unread`, which holds only unread in-app rows, so its cost
+    follows what is unread rather than everything ever received.
+    """
+    found = await session.execute(
+        select(func.count())
+        .select_from(Notification)
+        .where(
+            Notification.user_id == user_id,
+            Notification.in_app.is_(True),
+            Notification.read_at.is_(None),
+        )
+    )
+    return int(found.scalar_one())
+
+
+@dataclass(frozen=True, slots=True)
+class ReadThrough:
+    """What one "mark read through" did."""
+
+    remaining: int
+    """In-app notifications still unread afterwards."""
+
+    read_at: datetime | None
+    """The one instant written to every row this call marked, or `None` where it marked none
+    (every row at or before the point was already read)."""
+
+
+async def mark_read_through(
+    session: AsyncSession, user_id: uuid.UUID, notification_id: uuid.UUID, *, at: datetime
+) -> ReadThrough | None:
+    """Mark read every in-app notification at or before `notification_id` in the list's own
+    `(created_at, id)` order; `None` where that row is not one of this student's in-app
+    notifications.
+
+    **Every row it marks gets the same `read_at`**, `at`, in one `UPDATE`, and that instant is
+    returned: a client tells which rows this visit marked — including rows on pages it has not
+    loaded — by comparing their `read_at` with it.
+
+    **A point, not "everything".** A client marks what it showed by naming the newest row it
+    showed, so a notification recorded after that row stays unread: a list that was open
+    while a task finished never reads the result on the student's behalf. The order is the
+    one `listing` pages by, so "at or before" means exactly "this row and everything below it
+    in the list".
+
+    Idempotent and never un-reads, as `mark_read` is: a row already read keeps its `read_at`.
+    One `UPDATE` for every row it marks, so two of these at once each mark what they find
+    unread and neither overwrites the other's instant. The statement goes straight to the
+    database: a `Notification` this session already holds is not updated in memory, so a
+    caller that goes on to read one refreshes it first.
+    """
+    found = await session.execute(
+        select(Notification.created_at, Notification.id).where(
+            Notification.id == notification_id,
+            Notification.user_id == user_id,
+            Notification.in_app.is_(True),
+        )
+    )
+    point = found.first()
+    if point is None:
+        return None
+    created_at, identifier = point
+    marked = await session.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == user_id,
+            Notification.in_app.is_(True),
+            Notification.read_at.is_(None),
+            tuple_(Notification.created_at, Notification.id)
+            <= tuple_(
+                literal(created_at, type_=Notification.created_at.type),
+                literal(identifier, type_=Notification.id.type),
+            ),
+        )
+        .values(read_at=at)
+        .execution_options(synchronize_session=False)
+        .returning(Notification.id)
+    )
+    any_marked = marked.first() is not None
+    return ReadThrough(
+        remaining=await unread_count(session, user_id), read_at=at if any_marked else None
+    )
 
 
 async def mark_read(
@@ -223,20 +323,28 @@ async def mark_read(
     the past, and a retry is the same request rather than a second decision — the same
     rule §4.6's account soft delete follows. A row recorded only for email is not one the
     student was shown in-app, so it is not found here either.
+
+    **The "still unread" test is the database's, in the write itself**, not a check of the
+    row this session loaded: a `mark_read_through` that committed between the two would
+    otherwise have its instant overwritten, and a client comparing rows with the instant
+    that request answered would be told the wrong rows were marked. The row is then read
+    back as stored.
     """
-    found = await session.execute(
-        select(Notification)
-        .where(Notification.id == notification_id)
-        .where(Notification.user_id == user_id)
-        .where(Notification.in_app.is_(True))
+    owned = (
+        Notification.id == notification_id,
+        Notification.user_id == user_id,
+        Notification.in_app.is_(True),
     )
-    row = found.scalars().first()
-    if row is None:
-        return None
-    if row.read_at is None:
-        row.read_at = at
-        await session.flush()
-    return row
+    await session.execute(
+        update(Notification)
+        .where(*owned, Notification.read_at.is_(None))
+        .values(read_at=at)
+        .execution_options(synchronize_session=False)
+    )
+    found = await session.execute(
+        select(Notification).where(*owned).execution_options(populate_existing=True)
+    )
+    return found.scalars().first()
 
 
 # ------------------------------------------------------------ one-click unsubscribe ---

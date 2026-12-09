@@ -173,6 +173,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/dashboard",
         "/v1/notifications",
         "/v1/notifications/preferences",
+        # The notification centre: the badge, and "mark read through what I saw".
+        "/v1/notifications/unread-count",
+        "/v1/notifications/read",
         "/v1/notifications/{notification_id}",
         # D28 — the announcements an account is shown, and its dismissal of one.
         "/v1/announcements",

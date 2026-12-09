@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -296,6 +296,38 @@ async def readable_messages(
     return {
         message.id: (message, thread)
         for message, thread in found.tuples().all()
+        if _admits(thread, user_id, entitled=entitled, acting=False)
+    }
+
+
+async def openable_threads(
+    session: AsyncSession, message_ids: Collection[uuid.UUID], user_id: uuid.UUID, *, entitled: bool
+) -> dict[uuid.UUID, uuid.UUID]:
+    """The thread each of `message_ids` may be opened at by this participant right now,
+    keyed by message — one query however many are asked about, answering by absence.
+
+    What a pointer to a message needs: `readable`'s rule for the thread (participant, and
+    admitted by the current plan), and a message that is still shown. **A hidden message
+    (§7.4) is absent**, because the thread would open without it — a pointer to something the
+    student deleted leads nowhere; restoring the message brings it back. **An archived thread
+    is not absent**: archiving hides a thread from the list and keeps it readable by id
+    (`DELETE /v1/threads/{id}`), so it still opens. Only the ids are read, never a message's
+    words.
+    """
+    if not message_ids:
+        return {}
+    found = await session.execute(
+        _participant(
+            select(Message.id, Thread)
+            .join(Thread, Thread.id == Message.thread_id)
+            .where(Message.id.in_(message_ids), Message.deleted_at.is_(None)),
+            user_id,
+            READER,
+        )
+    )
+    return {
+        message_id: thread.id
+        for message_id, thread in found.tuples().all()
         if _admits(thread, user_id, entitled=entitled, acting=False)
     }
 
