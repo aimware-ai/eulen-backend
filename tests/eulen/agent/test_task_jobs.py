@@ -30,7 +30,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import Admission, CreditService, Refusal
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
@@ -43,7 +43,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import Language
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.agent import monitoring, recovery, runs, tasks
+from eulen.agent import deep_research, monitoring, recovery, runs, tasks
 from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.jobs import RUN_DEEP_RESEARCH
 from eulen.agent.models import (
@@ -53,6 +53,7 @@ from eulen.agent.models import (
     ScheduleKind,
     TaskKind,
     TaskRun,
+    TaskRunFailure,
     TaskRunStatus,
     TaskStatus,
 )
@@ -472,6 +473,7 @@ async def test_a_legacy_unproven_rule_pauses_records_why_and_notifies_without_re
     assert len(recorded) == 1
     assert recorded[0].finished_at is not None
     assert recorded[0].failure_reason is not None and "schedule" in recorded[0].failure_reason
+    assert recorded[0].failure_code == TaskRunFailure.SCHEDULE_INVALID
     notices = await _notifications(agent, user_id)
     assert any(row.payload.get("degraded") for row in notices)
     resumed = await api.patch(f"/v1/tasks/{task_id}?action=resume", headers=bearer(TOKEN))
@@ -500,6 +502,7 @@ async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking
     assert first.status is TaskRunStatus.SKIPPED
     assert first.started_at is not None and first.finished_at is not None
     assert first.failure_reason is not None and "tier" in first.failure_reason
+    assert first.failure_code == TaskRunFailure.NOT_ENTITLED
     assert second.status is TaskRunStatus.RUNNING
     assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
     assert provider.requests == []
@@ -630,6 +633,7 @@ async def test_a_deleted_account_gets_a_skipped_run_and_its_task_ends(
     [run] = await _runs(agent, task_id)
     assert run.status is TaskRunStatus.SKIPPED
     assert run.failure_reason == "This account was deleted."
+    assert run.failure_code == TaskRunFailure.ACCOUNT_DELETED
     assert (await _task_row(agent, task_id)).status is TaskStatus.CANCELLED
     assert provider.requests == []
 
@@ -662,6 +666,7 @@ async def test_a_target_that_cannot_be_fetched_is_a_degraded_result_then_a_self_
         run.failure_reason is not None and "block or challenge" in run.failure_reason
         for run in runs
     )
+    assert all(run.failure_code == TaskRunFailure.TARGET_LOST for run in runs)
     assert all(run.surfaced is False for run in runs)
     assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
     notified = await _notifications(agent, user_id)
@@ -749,6 +754,7 @@ async def test_a_page_that_resolves_to_a_private_address_is_a_lost_target_and_ne
 
     [run, _] = await _runs(agent, task_id)
     assert run.failure_reason is not None and "not a public web page" in run.failure_reason
+    assert run.failure_code == TaskRunFailure.TARGET_LOST
     assert run.credits_settled == 0
     assert cheap.fetched == [] and hosted.fetched == []
 
@@ -773,6 +779,7 @@ async def test_a_check_the_hosted_rung_was_refused_is_not_a_lost_target(
     [run, _] = await _runs(agent, task_id)
     assert run.failure_reason is not None
     assert "not available to this check" in run.failure_reason
+    assert run.failure_code == TaskRunFailure.NOT_ATTEMPTED
     assert "block or challenge" not in run.failure_reason
     assert hosted.fetched == []
     [entry] = await _actions(agent, user_id)
@@ -799,6 +806,7 @@ async def test_a_site_that_says_the_page_is_gone_is_a_lost_target(
 
     [run, _] = await _runs(agent, task_id)
     assert run.failure_reason is not None and "no longer exists" in run.failure_reason
+    assert run.failure_code == TaskRunFailure.TARGET_REMOVED
     assert hosted.fetched == []
 
 
@@ -911,6 +919,8 @@ async def test_a_changed_page_is_digested_into_the_thread_and_an_unchanged_one_i
     [_, changed, _next] = await _runs(agent, task_id)
     assert changed.surfaced is True
     assert changed.result_ref == str(digest.id)
+    assert changed.result_message_id == digest.id
+    assert changed.result_excerpt is None
     assert changed.credits_settled is not None and changed.credits_settled > 0
     [request] = provider.bodies(AGENT_TASK)
     assert URL in request["messages"][-1]["content"]
@@ -949,6 +959,9 @@ async def test_a_digest_the_provider_could_not_write_surfaces_the_raw_excerpt(
     [_, run, _] = await _runs(agent, task_id)
     assert run.surfaced is True
     assert run.result_ref is not None and "The midterm moves to week nine" in run.result_ref
+    # Not posted, so the text itself is the result, and is kept where it reached no message.
+    assert run.result_message_id is None
+    assert run.result_excerpt == run.result_ref
     assert await _thread_messages(agent, thread_id) == []
 
 
@@ -981,6 +994,8 @@ async def test_a_deadline_prep_increment_is_written_into_the_thread_and_settled(
     assert run.surfaced is True
     assert run.result_ref == str(message.id)
     assert run.credits_settled is not None
+    assert run.result_message_id == message.id
+    assert run.result_excerpt is None and run.failure_code is None
     assert following.status is TaskRunStatus.RUNNING
     # The run's first `AGENT_TASK` call is the increment. A second follows it — the card set
     # `_store_cards` asks for (§16.3) — and the stub answers that one with the same prose,
@@ -1021,6 +1036,7 @@ async def test_a_failed_deadline_prep_call_is_recorded_and_surfaced_as_degraded(
     assert run.surfaced is False
     assert run.failure_reason is not None
     assert await _thread_messages(agent, thread_id) == []
+    assert run.failure_code == TaskRunFailure.WRITING_FAILED
     [notified] = await _notifications(agent, user_id)
     assert notified.category is NotificationCategory.AGENT_TASK_RESULT
     assert notified.payload["degraded"] is True
@@ -1356,6 +1372,7 @@ async def test_an_internal_failure_is_recorded_and_does_not_self_pause(
     [run, following] = await _runs(agent, task_id)
     assert run.status is TaskRunStatus.FAILED
     assert run.failure_reason == "An internal error stopped this run."
+    assert run.failure_code == TaskRunFailure.INTERNAL_ERROR
     assert following.status is TaskRunStatus.RUNNING
     assert (await _task_row(agent, task_id)).consecutive_failures == 0
 
@@ -1637,6 +1654,9 @@ async def test_a_change_found_at_the_cost_ceiling_still_surfaces_its_raw_excerpt
     assert run.surfaced is True
     assert run.failure_reason is None
     assert run.result_ref is not None and "The midterm moves to week nine" in run.result_ref
+    # Not posted, so the text itself is the result, and is kept where it reached no message.
+    assert run.result_message_id is None
+    assert run.result_excerpt == run.result_ref
     assert provider.bodies(SELECTION) == []
     assert provider.bodies(AGENT_TASK) == []
     assert await _thread_messages(agent, thread_id) == []
@@ -1672,6 +1692,7 @@ async def test_a_deadline_prep_at_the_cost_ceiling_says_why_it_wrote_nothing(
     assert run.failure_reason is not None
     assert run.failure_reason != "An internal error stopped this run."
     assert "could not build the study material" in run.failure_reason
+    assert run.failure_code == TaskRunFailure.WRITING_FAILED
     assert provider.bodies(SELECTION) == []
     assert provider.bodies(AGENT_TASK) == []
     assert await _thread_messages(agent, thread_id) == []
@@ -1831,6 +1852,7 @@ async def test_a_check_is_not_run_once_the_absorbed_budget_cannot_cover_it(
 
     [run, _] = await _runs(agent, task_id)
     assert run.failure_reason is not None and "skipped rather than run" in run.failure_reason
+    assert run.failure_code == TaskRunFailure.ALLOWANCE_EXHAUSTED
     assert run.credits_settled == 0
     assert firecrawl.fetched == []
     assert await _actions(agent, user_id) == []
@@ -1933,6 +1955,7 @@ async def test_a_redelivered_check_is_concluded_from_its_record_and_charged_once
     assert len(provider.bodies(AGENT_TASK)) == 1
     assert run.status is TaskRunStatus.SUCCEEDED
     assert run.surfaced is True and run.result_ref == str(digest.id)
+    assert run.result_message_id == digest.id
     assert run.credits_settled == action.charged_credits
     assert action.status is LedgerStatus.SETTLED
     # The schedule goes on: the next occurrence was booked with the occurrence's own conclusion.
@@ -2006,6 +2029,7 @@ async def test_a_redelivered_deadline_prep_is_charged_and_delivered_once(
     # number of provider calls is not that invariant: a deadline-prep run makes two (the
     # increment and the card set), and a redelivery of the same run adds neither.
     assert run.result_ref == str(message.id) and run.surfaced is True
+    assert run.result_message_id == message.id
     assert run.credits_settled == action.charged_credits
     assert action.status is LedgerStatus.SETTLED
 
@@ -2387,6 +2411,7 @@ async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
             .all()
         )
     assert [str(research.id) for research in launched] == [run.result_ref]
+    assert [research.id for research in launched] == [run.research_run_id]
 
 
 async def _parallel_research_task(
@@ -2424,6 +2449,8 @@ async def test_a_parallel_research_occurrence_hands_its_run_to_the_research_queu
     assert occurrence.surfaced is False
     research_id = uuid.UUID(str(occurrence.result_ref))
     assert queue.jobs == [(RUN_DEEP_RESEARCH, (str(research_id),))]
+    assert occurrence.research_run_id == research_id
+    assert occurrence.result_message_id is None
     assert queue.queues == [queue_of(RUN_DEEP_RESEARCH)]
     assert queue.ids == [runs.job_id(RUN_DEEP_RESEARCH, research_id, 0)]
     async with agent.database.session() as session:
@@ -2522,6 +2549,7 @@ async def test_a_research_occurrence_whose_thread_is_gone_records_why_and_launch
 
     [occurrence, _] = await _runs(agent, task_id)
     assert occurrence.failure_reason == "No thread to research into."
+    assert occurrence.failure_code == TaskRunFailure.NO_THREAD
     assert occurrence.result_ref is None
     async with agent.database.session() as session:
         assert (await session.execute(select(DeepResearchRun))).scalars().all() == []
@@ -2552,5 +2580,273 @@ async def test_a_research_occurrence_the_account_cannot_run_records_why_and_hold
     [occurrence, following] = await _runs(agent, task_id)
     assert occurrence.failure_reason is not None
     assert "cannot run one right now" in occurrence.failure_reason
+    assert occurrence.failure_code == TaskRunFailure.RESEARCH_NOT_STARTED
     assert following.status is TaskRunStatus.RUNNING  # the next occurrence is booked
     assert await _actions(agent, user_id) == []
+
+
+# ------------------------------------- frontend-driven enhancements (2026-12-09) ---
+
+
+def _window_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every hold a run asks for refused as a full window: the real admission is taken and
+    released at once, and handed back as the refusal the credit service gives a full window."""
+    real = tasks._hold
+
+    async def refused(
+        collaborators: tasks.TaskCollaborators, subscription: Subscription, amount: Decimal
+    ) -> Admission:
+        admitted = await real(collaborators, subscription, amount)
+        assert admitted.reservation is not None
+        async with collaborators.database.session() as session:
+            await collaborators.credits.release(
+                session, subscription, reservation=admitted.reservation, at=datetime.now(UTC)
+            )
+        return replace(admitted, reservation=None, refusal=Refusal.WINDOW_EXHAUSTED)
+
+    monkeypatch.setattr(tasks, "_hold", refused)
+
+
+async def test_a_check_the_window_cannot_hold_is_skipped_with_its_code(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    _window_full(monkeypatch)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, hosted, priced)) == "ok"
+
+    [run, following] = await _runs(agent, task_id)
+    assert run.failure_code == TaskRunFailure.WINDOW_FULL
+    assert run.credits_settled == 0
+    assert hosted.fetched == []
+    assert following.status is TaskRunStatus.RUNNING
+    # Eulen's condition, not the page's: it never counts toward the self-pause.
+    assert (await _task_row(agent, task_id)).consecutive_failures == 0
+
+
+async def test_a_deadline_prep_the_window_cannot_hold_is_skipped_not_an_internal_error(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal was raised, and the run was recorded as "an internal error stopped this run",
+    which it was not. It is now the skip a monitoring check makes when its window is full: told
+    to the student as degraded, nothing written, nothing charged."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        **_deadline_prep(schedule_kind=ScheduleKind.DEADLINE.value, rrule=None),
+    )
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions."))
+    _window_full(monkeypatch)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [run] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.failure_code == TaskRunFailure.WINDOW_FULL
+    assert run.failure_reason is not None and "window could not hold it" in run.failure_reason
+    assert run.credits_settled == 0
+    assert run.surfaced is False
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
+    [notified] = await _notifications(agent, user_id)
+    assert notified.payload["degraded"] is True
+    assert (await _task_row(agent, task_id)).status is TaskStatus.COMPLETED
+
+
+async def test_a_redelivered_check_that_did_not_happen_does_not_count_toward_the_self_pause(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redelivered occurrence concludes from its own record, and the record's code now says
+    whether the failure was the page's. "Eulen did not look" read back as "the page is gone"
+    would have advanced the self-pause on a redelivery and on nothing else."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    collaborators = _collaborators(
+        agent, hosted, priced, ladder=_ladder(hosted, pacer=_Pacer(allowed=False))
+    )
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    assert run.failure_code == TaskRunFailure.NOT_ATTEMPTED
+    assert (await _task_row(agent, task_id)).consecutive_failures == 0
+
+
+async def test_a_research_report_that_lands_before_its_occurrence_concludes_is_kept(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The occurrence concludes as a launch; the run it launched reports its report onto the
+    same row from its own transaction. Where the report lands first — a fast run, or an
+    occurrence redelivered after its run ended — concluding the occurrence keeps it."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        monitoring_target_url=None,
+    )
+    collaborators = _collaborators(agent)
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    async with agent.database.session() as session:
+        launched = await session.get(TaskRun, run_id)
+        assert launched is not None and launched.research_run_id is not None
+        research_id = launched.research_run_id
+        research = await session.get(DeepResearchRun, research_id)
+        assert research is not None
+        report_id = uuid.uuid4()
+        await deep_research._report_origin(
+            session, RunCheckpoint.from_json(research.checkpoint).origin, "completed", report_id
+        )
+
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.surfaced is True
+    assert run.result_ref == str(report_id)
+    assert run.result_message_id == report_id
+    assert run.research_run_id == research_id
+
+
+async def test_a_parallel_research_task_run_now_launches_at_once_and_then_completes(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """One occurrence, due at creation, and then the task completes as every one-shot task
+    does — no successor is booked."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        run_now=True,
+    )
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [run] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SUCCEEDED
+    assert run.research_run_id is not None
+    async with agent.database.session() as session:
+        research = await session.get(DeepResearchRun, run.research_run_id)
+        assert research is not None and research.thread_id == thread_id
+    task = await _task_row(agent, task_id)
+    assert task.status is TaskStatus.COMPLETED
+    assert task.last_run_at is not None and task.last_run_at >= run.scheduled_instant
+
+
+async def test_a_deadline_prep_run_now_writes_its_increment_and_completes(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """With no deadline, the prompt carries the run's clock and no deadline line, and the one
+    increment is the whole task."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        **_deadline_prep(
+            schedule_kind=ScheduleKind.DEADLINE.value,
+            rrule=None,
+            deadline_at=None,
+            run_now=True,
+        ),
+    )
+    provider.say(AGENT_TASK, answer("Start with the three chapters on inference."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [message] = await _thread_messages(agent, thread_id)
+    [run] = await _runs(agent, task_id)
+    assert run.result_message_id == message.id
+    assert tasks.DEADLINE_OPEN not in provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    task = await _task_row(agent, task_id)
+    assert task.status is TaskStatus.COMPLETED
+    assert task.last_run_at is not None
+
+
+async def test_an_edit_made_while_an_occurrence_runs_leaves_one_next_occurrence(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+) -> None:
+    """The edit books the next occurrence from the new schedule at once; the occurrence already
+    under way finishes as it began, finds that successor booked, and books no second beside it
+    (`tasks._advance`)."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    run_id = await _pending_run(agent, task_id)
+    async with agent.database.session() as session:
+        under_way = await session.get(TaskRun, run_id)
+        assert under_way is not None
+        under_way.started_at = datetime.now(UTC)
+    edited = await api.put(
+        f"/v1/tasks/{task_id}",
+        json={
+            "instruction": "Tell me when the syllabus changes",
+            "schedule_kind": ScheduleKind.RECURRING.value,
+            "timezone": "Asia/Amman",
+            "rrule": "FREQ=WEEKLY;BYDAY=TU;BYHOUR=8;BYMINUTE=0",
+            "monitoring_target_url": URL,
+        },
+        headers=bearer(TOKEN),
+    )
+    assert edited.status_code == 200, edited.text
+    async with agent.database.session() as session:
+        booked = (
+            await session.execute(
+                select(TaskRun.id).where(TaskRun.task_id == task_id, TaskRun.started_at.is_(None))
+            )
+        ).scalar_one()
+    hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+
+    assert (
+        await tasks.run_scheduled_task(_ctx(_collaborators(agent, hosted, priced)), str(run_id))
+        == "ok"
+    )
+
+    runs_now = await _runs(agent, task_id)
+    assert [run.id for run in runs_now] == [run_id, booked]
+    assert runs_now[0].status is TaskRunStatus.SUCCEEDED
+    task = await _task_row(agent, task_id)
+    assert task.next_run_at == runs_now[1].scheduled_instant
+    assert task.next_run_at == datetime.fromisoformat(edited.json()["next_run_at"])
+    assert task.last_run_at is not None

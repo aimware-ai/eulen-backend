@@ -58,7 +58,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.chat import search
+from eulen.chat import search, titles
 from eulen.chat.agent_reads import ReportSource, agent_reads
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
@@ -111,6 +111,26 @@ async def create_thread(session: AsyncSession, user_id: uuid.UUID) -> Thread:
     thread = Thread(user_id=user_id)
     session.add(thread)
     await session.flush()
+    return thread
+
+
+async def create_named_thread(session: AsyncSession, user_id: uuid.UUID, name: str) -> Thread:
+    """Open a thread on the student's behalf, already named (§7.1).
+
+    For a surface that needs somewhere to put what it will write before the student has said
+    anything in it — a standing task created without a thread (§14.1). `create_thread` opens it,
+    as `POST /v1/threads` does; the name goes through the rule every title does (`titles.safe`)
+    and is bounded as a generated title is (`titles.MAX_TITLE_LENGTH`), ending in an ellipsis
+    where it was cut. It is recorded as Eulen's title, so a student may rename it and the
+    automatic pass never renames it. A name with nothing visible leaves the thread untitled,
+    which is honest, rather than named after nothing.
+    """
+    thread = await create_thread(session, user_id)
+    title = titles.safe(name)
+    if len(title) > titles.MAX_TITLE_LENGTH:
+        title = title[: titles.MAX_TITLE_LENGTH - 1].rstrip() + "…"
+    if title:
+        await record_generated_title(session, thread, title)
     return thread
 
 

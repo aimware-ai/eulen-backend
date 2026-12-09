@@ -1,8 +1,8 @@
 """A browser on another origin can follow every paged list to its end (§21.7, §26.3, BLK-8).
 
-The Library, Writer documents, card sets and Council sessions answer with a bare array and put
-the next page only on `Link` and `X-Next-Cursor` (`services.pagination.announce`). A
-cross-origin response shows a script only the safelisted headers and the ones CORS exposes, so
+The Library, Writer documents, card sets, Council sessions and standing tasks answer with a bare
+array and put the next page only on `Link` and `X-Next-Cursor` (`services.pagination.announce`).
+A cross-origin response shows a script only the safelisted headers and the ones CORS exposes, so
 with those two unexposed a browser client saw every list end at its first page. These run the
 real application, with an allowed origin configured, over the real routes.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
@@ -19,7 +20,14 @@ from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.agent.models import CouncilSession, CouncilStatus
+from eulen.agent.models import (
+    CouncilSession,
+    CouncilStatus,
+    ScheduledTask,
+    ScheduleKind,
+    TaskKind,
+    TaskStatus,
+)
 from eulen.data.engine import Database
 from eulen.security.headers import EXPOSED_HEADERS
 from eulen.services.pagination import NEXT_CURSOR_HEADER
@@ -97,6 +105,22 @@ async def _council_sessions(session: AsyncSession, user_id: uuid.UUID) -> None:
     )
 
 
+async def _tasks(session: AsyncSession, user_id: uuid.UUID) -> None:
+    session.add_all(
+        ScheduledTask(
+            user_id=user_id,
+            kind=TaskKind.DEADLINE_PREP,
+            instruction=f"Prepare {index}",
+            schedule_kind=ScheduleKind.DEADLINE,
+            timezone="Asia/Amman",
+            next_run_at=datetime.now(UTC) + timedelta(days=1),
+            deadline_at=datetime.now(UTC) + timedelta(days=2),
+            status=TaskStatus.ACTIVE,
+        )
+        for index in range(2)
+    )
+
+
 Seed = Callable[[AsyncSession, uuid.UUID], Coroutine[Any, Any, None]]
 
 
@@ -107,6 +131,7 @@ Seed = Callable[[AsyncSession, uuid.UUID], Coroutine[Any, Any, None]]
         ("/v1/documents", _documents),
         ("/v1/card-sets", _card_sets),
         ("/v1/council/sessions", _council_sessions),
+        ("/v1/tasks", _tasks),
     ],
 )
 async def test_a_cross_origin_client_can_read_the_next_page(

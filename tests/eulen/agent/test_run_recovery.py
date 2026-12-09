@@ -294,6 +294,15 @@ async def test_a_job_that_runs_late_through_a_fall_back_never_books_an_instant_t
             task = await session.get(ScheduledTask, task_id)
             assert task is not None
             booked.append(task.next_run_at)
+            # The booked occurrence starts, as its job would, before it is advanced from: one
+            # still waiting is a successor `_advance` keeps rather than booking another beside.
+            booked_run = await session.scalar(
+                select(TaskRun).where(
+                    TaskRun.task_id == task_id, TaskRun.scheduled_instant == task.next_run_at
+                )
+            )
+            assert booked_run is not None
+            booked_run.started_at = now
         cursor = booked[-1]
         now = max(now, cursor)
 
