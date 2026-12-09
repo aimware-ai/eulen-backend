@@ -718,6 +718,8 @@ async def test_the_memory_panel_is_direct_crud(api: httpx2.AsyncClient, student:
 
     listed = await api.get("/v1/memories", headers=bearer(TOKEN))
     assert [row["content"] for row in listed.json()["memories"]] == ["I prefer worked examples"]
+    # How many facts the student may hold, so the panel can say it is full before refusing one.
+    assert listed.json()["limit"] == memory_service.PER_USER_CEILING
 
     edited = await api.patch(
         f"/v1/memories/{memory_id}", json={"content": "I prefer diagrams"}, headers=bearer(TOKEN)

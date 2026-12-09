@@ -140,11 +140,18 @@ class MemoryPatch(BaseModel):
 
 
 class MemoryPage(BaseModel):
-    """`GET /v1/memories` — the panel's whole read (§11.4)."""
+    """`GET /v1/memories` — the panel's whole read (§11.4).
+
+    `limit` is how many facts the student may hold (`service.PER_USER_CEILING`, §11.5): the
+    same on every plan and counted over every fact listed, applied or set aside. It is in the
+    read so a panel can say the store is full before the student writes a fact the route
+    would refuse (`409 memory_full`), rather than only after.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     memories: tuple[MemoryResponse, ...] = Field(default_factory=tuple)
+    limit: int = service.PER_USER_CEILING
 
 
 async def _names(
