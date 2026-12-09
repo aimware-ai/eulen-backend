@@ -150,6 +150,17 @@ class Notification(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_notifications_user_id_users"),
         Index("ix_notifications_user_id_created_at", "user_id", "created_at"),
+        # Only the rows a badge counts: unread and shown in-app. The unread count, the
+        # `unread_only` page and "mark read through" each read exactly this set for one
+        # student, so their cost follows what is unread rather than everything ever received
+        # (`services.notifications.unread_count`).
+        Index(
+            "ix_notifications_user_id_unread",
+            "user_id",
+            "created_at",
+            "id",
+            postgresql_where=text("read_at IS NULL AND in_app IS TRUE"),
+        ),
         UniqueConstraint("user_id", "category", "occurrence"),
         # Nulls are distinct in a unique constraint, so this binds exactly the notifications
         # that name their occurrence and leaves every other one unconstrained — the same

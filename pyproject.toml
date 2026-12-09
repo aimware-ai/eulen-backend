@@ -1869,6 +1869,9 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.chat.models",
     "eulen.agent.** -> eulen.chat.schemas",
     "eulen.agent.** -> eulen.chat.service",
+    # A notification's `thread_id`: whether the caller may open the message a task's result
+    # names is the thread's read rule, which `chat` owns (`service.openable_threads`).
+    "eulen.retention.** -> eulen.chat.service",
     "eulen.workspace.** -> eulen.chat.service",
     "eulen.agent.** -> eulen.chat.streaming",
 ]

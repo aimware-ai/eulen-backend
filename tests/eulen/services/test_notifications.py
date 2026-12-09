@@ -21,7 +21,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import pytest
@@ -180,7 +180,7 @@ async def test_a_notification_is_a_durable_row_and_both_deliveries(
     assert row is not None
     assert len(stream.published) == 1
     assert len(mailer.sent) == 1
-    listed = await notifications.listing(session, user.id)
+    listed = (await notifications.listing(session, user.id)).items
     assert [entry.category for entry in listed] == [NotificationCategory.WEEKLY_RECAP]
 
 
@@ -200,7 +200,7 @@ async def test_an_unreachable_stream_costs_the_ping_and_not_the_fact(
     )
 
     assert row is not None
-    assert len(await notifications.listing(session, user.id)) == 1
+    assert len((await notifications.listing(session, user.id)).items) == 1
 
 
 async def test_recording_with_the_cause_is_durable_without_attempting_channels(
@@ -220,7 +220,7 @@ async def test_recording_with_the_cause_is_durable_without_attempting_channels(
     assert row is not None
     await session.commit()
     assert stream.published == [] and mailer.sent == []
-    assert [item.id for item in await notifications.listing(session, user.id)] == [row.id]
+    assert [item.id for item in (await notifications.listing(session, user.id)).items] == [row.id]
 
 
 async def test_rolling_the_cause_back_rolls_its_notification_back_too(
@@ -241,7 +241,7 @@ async def test_rolling_the_cause_back_rolls_its_notification_back_too(
         is not None
     )
     await session.rollback()
-    assert await notifications.listing(session, user_id) == []
+    assert (await notifications.listing(session, user_id)).items == ()
 
 
 async def test_an_unconfigured_mailer_sends_nothing_and_fails_nothing(
@@ -261,7 +261,7 @@ async def test_an_unconfigured_mailer_sends_nothing_and_fails_nothing(
 
     assert row is not None
     assert mailer.sent == []
-    stored = (await notifications.listing(session, user.id))[0]
+    stored = (await notifications.listing(session, user.id)).items[0]
     assert stored.emailed_at is None
 
 
@@ -275,7 +275,7 @@ async def test_a_sent_email_is_recorded_on_the_row(database: object, session: As
         user.id, category=NotificationCategory.USAGE_WINDOW, payload=USAGE_LOW, at=at
     )
 
-    stored = (await notifications.listing(session, user.id))[0]
+    stored = (await notifications.listing(session, user.id)).items[0]
     assert stored.emailed_at is not None
 
 
@@ -355,7 +355,7 @@ async def test_a_category_muted_on_every_channel_produces_no_row_at_all(
     assert row is None
     assert stream.published == []
     assert mailer.sent == []
-    assert await notifications.listing(session, user.id) == []
+    assert (await notifications.listing(session, user.id)).items == ()
 
 
 async def test_muting_in_app_alone_still_sends_the_email(
@@ -376,8 +376,8 @@ async def test_muting_in_app_alone_still_sends_the_email(
     assert row is not None and row.in_app is False
     assert len(mailer.sent) == 1
     assert stream.published == [], "nothing is streamed to a student who switched it off"
-    assert await notifications.listing(session, user.id) == []
-    assert await notifications.listing(session, user.id, unread_only=True) == []
+    assert (await notifications.listing(session, user.id)).items == ()
+    assert (await notifications.listing(session, user.id, unread_only=True)).items == ()
     assert await notifications.mark_read(session, user.id, row.id, at=datetime.now(UTC)) is None
     stored = await session.get(Notification, row.id)
     assert stored is not None and stored.emailed_at is not None, "the email is on the record"
@@ -402,7 +402,7 @@ async def test_switching_in_app_back_on_does_not_list_what_was_emailed_while_it_
     )
     await session.commit()
 
-    assert await notifications.listing(session, user.id) == []
+    assert (await notifications.listing(session, user.id)).items == ()
 
 
 async def test_muting_email_alone_keeps_the_durable_row(
@@ -429,7 +429,7 @@ async def test_muting_email_alone_keeps_the_durable_row(
     assert row is not None and row.in_app is True
     assert mailer.sent == []
     assert len(stream.published) == 1
-    assert [entry.id for entry in await notifications.listing(session, user.id)] == [row.id]
+    assert [entry.id for entry in (await notifications.listing(session, user.id)).items] == [row.id]
 
 
 async def test_a_muted_channel_is_honoured_at_delivery_as_well_as_at_recording(
@@ -501,7 +501,7 @@ async def test_one_occurrence_is_recorded_once_however_often_it_is_raised(
     ]
 
     assert raised[0] is not None and raised[1:] == [None, None]
-    assert len(await notifications.listing(session, user.id)) == 1
+    assert len((await notifications.listing(session, user.id)).items) == 1
     assert len(stream.published) == 1
     assert len(mailer.sent) == 1
 
@@ -527,7 +527,7 @@ async def test_distinct_occurrences_and_unnamed_ones_are_each_recorded(
             is not None
         )
 
-    assert len(await notifications.listing(session, user.id)) == 4
+    assert len((await notifications.listing(session, user.id)).items) == 4
 
 
 async def test_two_workers_recording_one_occurrence_at_once_produce_one_row(
@@ -561,7 +561,7 @@ async def test_two_workers_recording_one_occurrence_at_once_produce_one_row(
         await until_waiting_on_a_lock(database)
     assert held is not None
     assert await second is None
-    assert len(await notifications.listing(session, user.id)) == 1
+    assert len((await notifications.listing(session, user.id)).items) == 1
 
 
 async def test_toggling_the_same_switch_twice_writes_one_row(session: AsyncSession) -> None:
@@ -631,8 +631,239 @@ async def test_unread_only_is_what_a_badge_counts(session: AsyncSession) -> None
     session.add_all([unread, read])
     await session.flush()
 
-    assert len(await notifications.listing(session, user.id, unread_only=True)) == 1
-    assert len(await notifications.listing(session, user.id)) == 2
+    assert len((await notifications.listing(session, user.id, unread_only=True)).items) == 1
+    assert len((await notifications.listing(session, user.id)).items) == 2
+
+
+def _at(minutes: int) -> datetime:
+    """A recording instant `minutes` after a fixed origin, so an order is the test's choice."""
+    return datetime(2026, 12, 1, 9, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+
+
+async def test_the_list_pages_newest_first_without_skipping_or_repeating(
+    session: AsyncSession,
+) -> None:
+    """The platform's keyset over `(created_at, id)`: rows recorded in one instant are still
+    totally ordered, so a page boundary between them loses none and repeats none (§26.3)."""
+    user = await account(session)
+    older = Notification(
+        user_id=user.id, category=NotificationCategory.BILLING, payload={}, created_at=_at(0)
+    )
+    together = [
+        Notification(
+            user_id=user.id,
+            category=NotificationCategory.WEEKLY_RECAP,
+            payload={},
+            created_at=_at(5),
+        )
+        for _ in range(3)
+    ]
+    session.add_all([older, *together])
+    await session.flush()
+
+    first = await notifications.listing(session, user.id, limit=2)
+    assert first.next is not None
+    second = await notifications.listing(session, user.id, limit=2, cursor=first.next)
+    assert second.next is None
+
+    seen = [row.id for row in (*first.items, *second.items)]
+    newest_first = sorted(together, key=lambda row: row.id, reverse=True)
+    assert seen == [row.id for row in newest_first] + [older.id]
+
+
+async def test_a_final_page_of_exactly_the_limit_announces_nothing(session: AsyncSession) -> None:
+    user = await account(session)
+    session.add_all(
+        [
+            Notification(user_id=user.id, category=NotificationCategory.BILLING, payload={})
+            for _ in range(2)
+        ]
+    )
+    await session.flush()
+
+    page = await notifications.listing(session, user.id, limit=2)
+
+    assert len(page.items) == 2
+    assert page.next is None
+
+
+async def test_unread_only_pages_the_same_order(session: AsyncSession) -> None:
+    user = await account(session)
+    rows = [
+        Notification(
+            user_id=user.id,
+            category=NotificationCategory.COUNCIL_READY,
+            payload={},
+            created_at=_at(minute),
+            read_at=_at(60) if minute == 2 else None,
+        )
+        for minute in range(4)
+    ]
+    session.add_all(rows)
+    await session.flush()
+
+    first = await notifications.listing(session, user.id, limit=2, unread_only=True)
+    second = await notifications.listing(
+        session, user.id, limit=2, unread_only=True, cursor=first.next
+    )
+
+    assert [row.id for row in first.items] == [rows[3].id, rows[1].id]
+    assert [row.id for row in second.items] == [rows[0].id]
+    assert second.next is None
+
+
+async def test_the_unread_count_is_what_the_list_shows_unread(session: AsyncSession) -> None:
+    """Read rows, rows recorded only for email, and another student's rows are not counted."""
+    user = await account(session)
+    stranger = await account(session)
+    session.add_all(
+        [
+            Notification(user_id=user.id, category=NotificationCategory.BILLING, payload={}),
+            Notification(user_id=user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}),
+            Notification(
+                user_id=user.id,
+                category=NotificationCategory.COUNCIL_READY,
+                payload={},
+                read_at=datetime.now(UTC),
+            ),
+            Notification(
+                user_id=user.id,
+                category=NotificationCategory.STREAK_MILESTONE,
+                payload={},
+                in_app=False,
+            ),
+            Notification(user_id=stranger.id, category=NotificationCategory.BILLING, payload={}),
+        ]
+    )
+    await session.flush()
+
+    assert await notifications.unread_count(session, user.id) == 2
+    assert await notifications.unread_count(session, uuid.uuid4()) == 0
+
+
+async def test_marking_read_through_a_point_leaves_what_came_after_it_unread(
+    session: AsyncSession,
+) -> None:
+    """A client names the newest row it showed; one recorded after it was never seen."""
+    user = await account(session)
+    oldest, seen, newer = (
+        Notification(
+            user_id=user.id,
+            category=NotificationCategory.AGENT_TASK_RESULT,
+            payload={},
+            created_at=_at(minute),
+        )
+        for minute in (0, 1, 2)
+    )
+    session.add_all([oldest, seen, newer])
+    await session.flush()
+    at = datetime.now(UTC)
+
+    done = await notifications.mark_read_through(session, user.id, seen.id, at=at)
+    for row in (oldest, seen, newer):
+        await session.refresh(row)
+
+    assert done == notifications.ReadThrough(remaining=1, read_at=at)
+    assert (oldest.read_at, seen.read_at, newer.read_at) == (at, at, None)
+
+
+async def test_marking_read_through_breaks_a_shared_instant_by_id(session: AsyncSession) -> None:
+    """Rows recorded in one transaction share `created_at`; "at or before" follows the list's
+    own tie-break, so exactly the rows below the point in the list are marked."""
+    user = await account(session)
+    rows = [
+        Notification(
+            user_id=user.id,
+            category=NotificationCategory.BILLING,
+            payload={},
+            created_at=_at(0),
+        )
+        for _ in range(3)
+    ]
+    session.add_all(rows)
+    await session.flush()
+    listed = (await notifications.listing(session, user.id)).items
+    point = listed[1]
+
+    done = await notifications.mark_read_through(session, user.id, point.id, at=datetime.now(UTC))
+
+    for row in listed:
+        await session.refresh(row)
+    assert done is not None
+    assert done.remaining == 1
+    assert listed[0].read_at is None
+    assert listed[1].read_at is not None
+    assert listed[2].read_at is not None
+
+
+async def test_marking_read_through_is_idempotent_and_never_un_reads(
+    session: AsyncSession,
+) -> None:
+    user = await account(session)
+    earlier_read = _at(30)
+    read = Notification(
+        user_id=user.id,
+        category=NotificationCategory.BILLING,
+        payload={},
+        created_at=_at(0),
+        read_at=earlier_read,
+    )
+    point = Notification(
+        user_id=user.id, category=NotificationCategory.BILLING, payload={}, created_at=_at(1)
+    )
+    session.add_all([read, point])
+    await session.flush()
+    first = datetime.now(UTC)
+
+    assert await notifications.mark_read_through(
+        session, user.id, point.id, at=first
+    ) == notifications.ReadThrough(remaining=0, read_at=first)
+    # Nothing left to mark: no instant was written, and none is claimed.
+    assert await notifications.mark_read_through(
+        session, user.id, point.id, at=_at(90)
+    ) == notifications.ReadThrough(remaining=0, read_at=None)
+    await session.refresh(read)
+    await session.refresh(point)
+
+    assert read.read_at == earlier_read
+    assert point.read_at == first
+
+
+async def test_marking_read_through_touches_only_the_callers_in_app_rows(
+    session: AsyncSession,
+) -> None:
+    """A point that is another student's row, or one recorded only for email, is not found;
+    and a valid point never reaches another student's rows or an email-only row."""
+    user = await account(session)
+    stranger = await account(session)
+    theirs = Notification(
+        user_id=stranger.id, category=NotificationCategory.BILLING, payload={}, created_at=_at(0)
+    )
+    email_only = Notification(
+        user_id=user.id,
+        category=NotificationCategory.BILLING,
+        payload={},
+        created_at=_at(0),
+        in_app=False,
+    )
+    point = Notification(
+        user_id=user.id, category=NotificationCategory.BILLING, payload={}, created_at=_at(1)
+    )
+    session.add_all([theirs, email_only, point])
+    await session.flush()
+    at = datetime.now(UTC)
+
+    assert await notifications.mark_read_through(session, user.id, theirs.id, at=at) is None
+    assert await notifications.mark_read_through(session, user.id, email_only.id, at=at) is None
+    assert await notifications.mark_read_through(session, user.id, uuid.uuid4(), at=at) is None
+    assert await notifications.mark_read_through(
+        session, user.id, point.id, at=at
+    ) == notifications.ReadThrough(remaining=0, read_at=at)
+    await session.refresh(theirs)
+    await session.refresh(email_only)
+
+    assert theirs.read_at is None
+    assert email_only.read_at is None
 
 
 # ------------------------------------------------------------------- the SSE event ---

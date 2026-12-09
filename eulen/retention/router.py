@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from email.parser import BytesParser
 from email.policy import HTTP
@@ -33,18 +34,21 @@ from urllib.parse import parse_qsl
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors
 from eulen.accounts.copy import language_from_accept
-from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import Principal, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.entitlements import DashboardAccess
 from eulen.accounts.models import Language, User
+from eulen.chat import service as chat_service
 from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
 from eulen.retention.runtime import runtime_of
 from eulen.security.abuse import attributable_address
 from eulen.services import notifications as notifier_service
+from eulen.services import pagination
 from eulen.services.models import (
     Notification,
     NotificationCategory,
@@ -235,6 +239,13 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
 
 # ------------------------------------------------------------------- notifications ---
 
+NOTIFICATION_PAGE_MAX: Final = 200
+"""The largest `limit` one notifications page accepts.
+
+Above the platform's `pagination.MAX_PAGE_SIZE` (100) because this list took up to 200 before
+it could be paged, and a client that asks for that must keep receiving it rather than a `422`.
+Larger is still refused, not clamped, for `pagination`'s reason."""
+
 
 class NotificationResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -244,37 +255,149 @@ class NotificationResponse(BaseModel):
     payload: dict[str, object]
     read_at: datetime | None
     created_at: datetime
+    thread_id: uuid.UUID | None
+    """Where opening this notification leads: the thread its result was posted in, or null.
+
+    Set only for an `agent_task_result` whose `result_ref` is a message the caller may open
+    right now (`chat.service.openable_threads`): still shown, in a thread they may still read
+    — an archived thread included, since it stays readable by id. Null for every other
+    category, for a run that posted nothing, and for a result the student has since deleted.
+    Resolved when read rather than stored, so it follows deletion, restoring and access as
+    they change."""
 
 
-def _notification(row: Notification) -> NotificationResponse:
-    return NotificationResponse(
-        id=row.id,
-        category=row.category,
-        payload=dict(row.payload),
-        read_at=row.read_at,
-        created_at=row.created_at,
+class UnreadCountResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    count: int
+    """Unread in-app notifications: the number a badge shows."""
+
+
+class ReadThroughResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    count: int
+    """Unread in-app notifications left: the badge's new number."""
+
+    read_at: datetime | None
+    """The one instant this request wrote to every row it marked, or null where it marked
+    none. A row whose `read_at` equals it was marked by this request; a row read earlier
+    keeps its own."""
+
+
+class MarkReadThrough(BaseModel):
+    """Mark read everything at or before one notification, in the list's order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    through: uuid.UUID
+    """The newest notification the client showed. It and every in-app notification below it
+    in `GET /v1/notifications` become read; any recorded after it stay unread."""
+
+
+def _result_message(row: Notification) -> uuid.UUID | None:
+    """The message an `agent_task_result` names as its result, if it names one.
+
+    A task's `result_ref` is the id of the message its result was posted as; a run that
+    posted nothing carries null, and a run with no thread to post in records the result
+    itself in the run rather than a message id. Anything that is not an id is therefore no
+    pointer, rather than an error."""
+    if row.category is not NotificationCategory.AGENT_TASK_RESULT:
+        return None
+    reference = row.payload.get("result_ref")
+    if not isinstance(reference, str):
+        return None
+    try:
+        return uuid.UUID(reference)
+    except ValueError:
+        return None
+
+
+async def _notifications(
+    session: AsyncSession, principal: Principal, rows: Sequence[Notification]
+) -> list[NotificationResponse]:
+    """Each row as the client reads it, with where it leads — one query for the whole page."""
+    pointers = {row.id: _result_message(row) for row in rows}
+    threads = await chat_service.openable_threads(
+        session,
+        {message_id for message_id in pointers.values() if message_id is not None},
+        principal.user_id,
+        entitled=principal.entitlements.capabilities.study_group_membership,
     )
+    return [
+        NotificationResponse(
+            id=row.id,
+            category=row.category,
+            payload=dict(row.payload),
+            read_at=row.read_at,
+            created_at=row.created_at,
+            thread_id=threads.get(message_id) if (message_id := pointers[row.id]) else None,
+        )
+        for row in rows
+    ]
 
 
 @router.get("/notifications", summary="Notifications")
 async def list_notifications(
     request: Request,
+    response: Response,
     principal: PrincipalDep,
     unread_only: bool = False,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=pagination.DEFAULT_PAGE_SIZE, ge=1, le=NOTIFICATION_PAGE_MAX),
+    cursor: pagination.CursorParameter = None,
 ) -> list[NotificationResponse]:
-    """§17.4's durable notifications, newest first.
+    """A page of §17.4's durable notifications, newest first.
 
     Durable is the point: a student who was offline when their agent task finished sees it
     here on return, which is why the row exists rather than only the stream event.
+
+    **Paged by the platform's keyset** (`services/pagination.py`): the body is a bare array,
+    and the next page, if there is one, is announced on `Link: <…>; rel="next"` and
+    `X-Next-Cursor`; neither header on the last page. `unread_only` pages the same order
+    narrowed to unread rows.
+    """
+    position = pagination.parse(cursor)
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        page = await notifier_service.listing(
+            session, principal.user_id, limit=limit, unread_only=unread_only, cursor=position
+        )
+        responses = await _notifications(session, principal, page.items)
+    pagination.announce(request, response, page.next)
+    return responses
+
+
+@router.get("/notifications/unread-count", summary="Unread notification count")
+async def count_unread_notifications(
+    request: Request, principal: PrincipalDep
+) -> UnreadCountResponse:
+    """How many in-app notifications are unread — the badge, without fetching the list."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        count = await notifier_service.unread_count(session, principal.user_id)
+    return UnreadCountResponse(count=count)
+
+
+@router.post("/notifications/read", summary="Mark notifications read through one")
+async def read_notifications_through(
+    request: Request, principal: PrincipalDep, body: MarkReadThrough
+) -> ReadThroughResponse:
+    """Mark read `through` and every in-app notification below it in the list.
+
+    A point rather than "all", so a notification recorded after the client last looked stays
+    unread. Idempotent, and it never un-reads. `404` where `through` is not one of the
+    caller's in-app notifications, the same answer for "does not exist" and "is not yours"
+    (§21.2). Answers the unread count that remains, so the badge updates from the server, and
+    the one `read_at` written to every row this request marked (null where it marked none).
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        rows = await notifier_service.listing(
-            session, principal.user_id, limit=limit, unread_only=unread_only
+        done = await notifier_service.mark_read_through(
+            session, principal.user_id, body.through, at=datetime.now(UTC)
         )
-        responses = [_notification(row) for row in rows]
-    return responses
+    if done is None:
+        raise errors.not_found()
+    return ReadThroughResponse(count=done.remaining, read_at=done.read_at)
 
 
 class PreferenceResponse(BaseModel):
@@ -561,7 +684,7 @@ async def read_notification(
         )
         if row is None:
             raise errors.not_found()
-        response = _notification(row)
+        [response] = await _notifications(session, principal, [row])
     return response
 
 
