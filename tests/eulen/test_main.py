@@ -68,6 +68,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/threads/{thread_id}",
         # Archiving's undo (§26.2).
         "/v1/threads/{thread_id}/restore",
+        # Finding a thread again: the student's own, by title or by what was said (§7.3).
+        "/v1/threads/search",
         "/v1/threads/{thread_id}/messages",
         "/v1/messages/{message_id}",
         # Deleting's undo (§7.4).
