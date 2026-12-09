@@ -67,6 +67,8 @@ from eulen.workspace.models import (
     Card,
     CardAttempt,
     CardKind,
+    CardSchedule,
+    CardScheduleState,
     CardSet,
     CardSetAttempt,
     CardSetCreator,
@@ -124,6 +126,7 @@ EXPECTED_TABLES = {
     "cards",
     "card_set_attempts",
     "card_attempts",
+    "card_schedules",
     "exports",
     # What it set running, and what those ran.
     "scheduled_tasks",
@@ -694,6 +697,18 @@ async def test_the_card_reference_and_writer_tables_are_the_subjects_own(
         await session.flush()
         session.add(CardAttempt(attempt_id=attempt.id, card_id=card.id, answer=None, correct=True))
         session.add(
+            CardSchedule(
+                card_id=card.id,
+                user_id=owner,
+                state=CardScheduleState.LEARNING,
+                step=1,
+                due_at=datetime.now(UTC),
+                last_reviewed_at=datetime.now(UTC),
+                reps=1,
+                lapses=0 if owner == subject_id else 7,
+            )
+        )
+        session.add(
             ReferenceImportRecord(
                 user_id=owner,
                 vendor=ReferenceManagerVendor.ZOTERO,
@@ -732,6 +747,7 @@ async def test_the_card_reference_and_writer_tables_are_the_subjects_own(
     assert [row["prompt"] for row in rows(files["cards.jsonl"])] == ["mine prompt"]
     assert [row["score"] for row in rows(files["card_set_attempts.jsonl"])] == [1]
     assert [row["correct"] for row in rows(files["card_attempts.jsonl"])] == [True]
+    assert [row["lapses"] for row in rows(files["card_schedules.jsonl"])] == [0]
     assert [row["normalised_title"] for row in rows(files["reference_import_records.jsonl"])] == [
         "mine reference"
     ]

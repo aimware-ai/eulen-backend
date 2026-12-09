@@ -312,6 +312,11 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "picture_moderation_action",
         # 0072 — §16.1: where one EndNote file import stands.
         "reference_file_import_status",
+        # 0075 — §16.3: where a scheduled card stands, which cards an attempt covered, and what
+        # a generated set was made from.
+        "card_schedule_state",
+        "card_attempt_scope",
+        "card_set_source_kind",
     }
     assert after_types == set()
 
@@ -468,6 +473,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "picture_moderations",
         # 0072 — §16.1: each EndNote file import, and how it ended.
         "reference_file_imports",
+        # 0075 — §16.3: when each card is next due, by FSRS.
+        "card_schedules",
     }
 
 

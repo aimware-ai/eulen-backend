@@ -142,6 +142,11 @@ class TierEntitlements:
     writer: WriterAccess
     export: bool
     reference_manager_import: bool
+    card_sets: bool
+    """Flashcards and quizzes, with their review schedule (§16.3) — on every tier. Listed rather
+    than assumed, like `grounded_retrieval`, so a plans comparison reads it from here and a
+    future edit that gates it is a visible change."""
+
     grounded_retrieval: bool
     """Baseline grounded retrieval is **universal across every tier, including Idle**,
     and cannot be tier-gated — it is core to Eulen being an academically-grounded
@@ -166,6 +171,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         writer=WriterAccess.DOCUMENT,
         export=True,
         reference_manager_import=True,
+        card_sets=True,
         grounded_retrieval=True,
     ),
     Tier.PLUS: TierEntitlements(
@@ -183,6 +189,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         writer=WriterAccess.STRUCTURED,
         export=True,
         reference_manager_import=True,
+        card_sets=True,
         grounded_retrieval=True,
     ),
     # The middle plan: Plus's capabilities with about twice its usage and twice its Deep Research.
@@ -202,6 +209,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         writer=WriterAccess.STRUCTURED,
         export=True,
         reference_manager_import=True,
+        card_sets=True,
         grounded_retrieval=True,
     ),
     Tier.MAX: TierEntitlements(
@@ -223,6 +231,7 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         writer=WriterAccess.HIGH_THROUGHPUT,
         export=True,
         reference_manager_import=True,
+        card_sets=True,
         grounded_retrieval=True,
     ),
 }

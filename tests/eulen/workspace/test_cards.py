@@ -20,6 +20,14 @@ def test_a_multiple_choice_cards_answer_must_be_one_of_its_choices() -> None:
         cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "C", ["A", "B"])
 
 
+def test_a_multiple_choice_cards_choices_must_differ_as_they_are_graded() -> None:
+    """Two options the grader would read as one answer cannot both be offered."""
+    with pytest.raises(cards.CardShapeError, match="different"):
+        cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "The cell", ["The cell", "the CELL."])
+    with pytest.raises(cards.CardShapeError, match="different"):
+        cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "A", ["A", "B", "B"])
+
+
 def test_a_valid_multiple_choice_card_is_accepted() -> None:
     cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "A", ["A", "B"])
 

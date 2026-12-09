@@ -19,6 +19,7 @@ from sqlalchemy import Select, select
 from eulen.workspace.models import (
     Card,
     CardAttempt,
+    CardSchedule,
     CardSet,
     CardSetAttempt,
     Document,
@@ -86,6 +87,8 @@ class WorkspaceAccountRows:
             "card_attempts": select(CardAttempt).where(
                 CardAttempt.attempt_id.in_(subject_attempts)
             ),
+            # When each card is next due, and the memory state that decided it.
+            "card_schedules": select(CardSchedule).where(CardSchedule.user_id == subject_user_id),
             "exports": select(Export).where(Export.user_id == subject_user_id),
         }
 

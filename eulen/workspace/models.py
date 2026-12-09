@@ -1,6 +1,6 @@
 """The workspace schema of §4.2: `library_items`, `reference_import_records`,
 `reference_manager_connections`, `reference_file_imports`, `documents`, `document_revisions`,
-`document_citations`, `card_sets`, `cards`, `exports` (§16.1–§16.4).
+`document_citations`, `card_sets`, `cards`, `card_schedules`, `exports` (§16.1–§16.4).
 
 **`reference_import_records`, not `source_records`.** `eulen/knowledge/external/models.py`
 already owns a `source_records` table — a shared, DOI-keyed cache of credibility and
@@ -68,6 +68,7 @@ from typing import Any
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Float,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -704,6 +705,15 @@ class CardKind(StrEnum):
     SHORT_ANSWER = "short_answer"
 
 
+class CardSetSourceKind(StrEnum):
+    """What a generated set was made from (§16.3): a Writer document, a Library item, or one
+    answer in a conversation."""
+
+    DOCUMENT = "document"
+    LIBRARY_ITEM = "library_item"
+    MESSAGE = "message"
+
+
 class CardSet(Base, UserScopedMixin):
     """§4.2's `card_sets`: one set of flashcards or quiz questions (§16.3)."""
 
@@ -714,6 +724,12 @@ class CardSet(Base, UserScopedMixin):
         # Governing the idempotency key, and Postgres ignores nulls in a unique constraint, so
         # a set a student made by hand (no key) does not collide with another.
         UniqueConstraint("user_id", "idempotency_key", name="uq_card_sets_user_id_idempotency_key"),
+        # A source is a kind and an id together, and only an answer names its thread.
+        CheckConstraint(
+            "(source_kind IS NULL) = (source_id IS NULL)"
+            " AND (source_thread_id IS NULL OR source_kind = 'message')",
+            name="source_reference",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -741,8 +757,24 @@ class CardSet(Base, UserScopedMixin):
     **Generation costs a model call, so a retry must not buy a second one.** The route takes
     the key from the client's `Idempotency-Key`; an agent task derives one from the run it
     belongs to, which is what stops a redelivered run producing the same set twice. Unique
-    per student, so one student's key can never collide with another's — and null for a set
-    the student typed, which is not something a retry can duplicate."""
+    per student, so one student's key can never collide with another's. A set the student typed
+    carries one too when the client sent `Idempotency-Key`, so a retried create returns the set
+    the first request wrote rather than making a second."""
+
+    source_kind: Mapped[CardSetSourceKind | None] = mapped_column(
+        native_enum(CardSetSourceKind, "card_set_source_kind"), default=None
+    )
+    """What a generated set was made from, or null for a set the student wrote or an agent task
+    produced. What lets an item's page list the sets made from it."""
+
+    source_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The document, Library item or message the set was made from. Not a foreign key: the three
+    live in three tables, and a source the student later removes must not take their set with
+    it — the set is theirs whatever happened to its material."""
+
+    source_thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The thread of a message source, so a client can link back to the answer without a second
+    read. Null for every other source."""
 
 
 class Card(Base):
@@ -768,6 +800,20 @@ class Card(Base):
     choices: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     """Multiple-choice options, in order. Non-null exactly when `kind` is
     `multiple_choice`."""
+
+
+class CardAttemptScope(StrEnum):
+    """Which of a set's cards one attempt covered (§16.3)."""
+
+    SET = "set"
+    """Every card in the set."""
+
+    RETAKE = "retake"
+    """Exactly one prior attempt's missed cards (`retake_of_attempt_id`)."""
+
+    CARDS = "cards"
+    """The cards the student chose to answer: a due review, or the answered part of a session
+    left early."""
 
 
 class CardSetAttempt(Base, UserScopedMixin):
@@ -798,10 +844,31 @@ class CardSetAttempt(Base, UserScopedMixin):
             "card_set_id",
             "created_at",
         ),
+        # A retried review is the attempt the first request stored, never a second one. Per set,
+        # because one saved cross-set review writes one attempt per set under a single key.
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            "card_set_id",
+            name="uq_card_set_attempts_user_id_idempotency_key_card_set_id",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     card_set_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    scope: Mapped[CardAttemptScope] = mapped_column(
+        native_enum(CardAttemptScope, "card_attempt_scope"),
+        server_default=CardAttemptScope.SET.value,
+        nullable=False,
+    )
+    """Which cards the attempt covered, so a history line's `total` reads on its own: the set's
+    size, one attempt's misses, or the cards the student chose."""
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """The client's `Idempotency-Key`, where it sent one. A repeat under the same key returns
+    this attempt and schedules nothing again: a review counted twice would move every card's
+    next review as if the student had answered it twice."""
+
     score: Mapped[int] = mapped_column(Integer, nullable=False)
     """How many cards were answered correctly."""
     total: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -855,6 +922,57 @@ class CardAttempt(Base):
     """What the student answered, or null where the card is a flashcard and the verdict is
     their own self-report rather than a string to compare."""
     correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    confident: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    """`false` where the student marked a right answer as a guess, which schedules the card
+    sooner; null where they said nothing."""
+
+    self_graded: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """Whether `correct` is the student's own verdict on a short-answer card rather than Eulen's
+    comparison — "I had it right" over a near miss the exact match could not accept."""
+
+
+class CardScheduleState(StrEnum):
+    """Where a scheduled card stands in FSRS (§16.3). A card with no schedule is new."""
+
+    LEARNING = "learning"
+    REVIEW = "review"
+    RELEARNING = "relearning"
+
+
+class CardSchedule(Base, UserScopedMixin):
+    """When one card is next due, and the FSRS memory state that decided it (§16.3).
+
+    **One row per card, written by the review that last saw it**, in that attempt's transaction
+    (`card_scheduling.review`), so a schedule never runs ahead of or behind the attempts that
+    produced it. A card without a row has never been reviewed since scheduling began — "new".
+
+    `user_id` is the set's owner, denormalised so "what is due for this student" is one indexed
+    range over `(user_id, due_at)` rather than a join through every set they own.
+    """
+
+    __tablename__ = "card_schedules"
+    __table_args__ = (
+        ForeignKeyConstraint(["card_id"], ["cards.id"], name="fk_card_schedules_card_id_cards"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_card_schedules_user_id_users"),
+        Index("ix_card_schedules_user_id_due_at", "user_id", "due_at"),
+    )
+
+    card_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    state: Mapped[CardScheduleState] = mapped_column(
+        native_enum(CardScheduleState, "card_schedule_state"), nullable=False
+    )
+    step: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The learning or relearning step the card is on; null in review."""
+    stability: Mapped[float | None] = mapped_column(Float, default=None)
+    difficulty: Mapped[float | None] = mapped_column(Float, default=None)
+    due_at: Mapped[datetime] = mapped_column(nullable=False)
+    last_reviewed_at: Mapped[datetime] = mapped_column(nullable=False)
+    reps: Mapped[int] = mapped_column(Integer, nullable=False)
+    """How many reviews the card has had since scheduling began."""
+    lapses: Mapped[int] = mapped_column(Integer, nullable=False)
+    """How many times the card was forgotten once it had reached review."""
 
 
 # ---------------------------------------------------------------------------- Export ---
@@ -982,11 +1100,15 @@ class Export(Base, UserScopedMixin):
 __all__ = [
     "Card",
     "CardAttempt",
+    "CardAttemptScope",
     "CardKind",
+    "CardSchedule",
+    "CardScheduleState",
     "CardSet",
     "CardSetAttempt",
     "CardSetCreator",
     "CardSetKind",
+    "CardSetSourceKind",
     "Document",
     "DocumentCitation",
     "DocumentEditRequest",

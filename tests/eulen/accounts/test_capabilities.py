@@ -40,6 +40,7 @@ from eulen.accounts.entitlements import (
     DeepResearchAccess,
     capacities_for,
     deep_research_run_cap,
+    permits,
     permitted_levels,
 )
 from eulen.accounts.institutions import HeldSeat, cover, provision, redeem
@@ -58,6 +59,7 @@ from eulen.billing.factories import build_stripe_gateway
 from eulen.billing.stripe_gateway import PRICE_CACHE_SEGMENT
 from eulen.data.engine import Database
 from eulen.data.redis import Cache
+from eulen.workspace.card_generation import GENERATION_ACTION
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import contract
 
@@ -118,7 +120,27 @@ def _expected(tier: Tier, name: str) -> Any:
     if name == "reasoning_levels":
         levels = reasoning_levels(load_settings(Environment.TEST))
         return list(permitted_levels(MATRIX[tier], levels))
+    if name == "card_generation":
+        return permits(MATRIX[tier], GENERATION_ACTION)
     return getattr(MATRIX[tier], name)
+
+
+async def test_card_generation_is_published_from_the_gate_generation_is_admitted_by(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Idle studies and writes sets but has no generation; every paid plan has it. Read from the
+    same `permits` call `reserve` makes for the action generation holds, so the two cannot
+    disagree."""
+    body = await _capabilities(api)
+
+    assert body["capabilities"]["card_generation"] is False
+    assert {tier: row["card_generation"] for tier, row in body["tiers"].items()} == {
+        Tier.IDLE.value: False,
+        Tier.PLUS.value: True,
+        Tier.PRO.value: True,
+        Tier.MAX.value: True,
+    }
+    assert {row["card_sets"] for row in body["tiers"].values()} == {True}
 
 
 async def test_the_callers_own_row_is_their_tiers_row(
