@@ -858,3 +858,22 @@ async def test_the_list_filters_by_one_source_and_keeps_its_cursor(
         headers=bearer(TOKEN),
     )
     assert nothing.json() == []
+
+
+async def test_an_idle_student_is_told_generation_is_not_theirs_as_capabilities_says(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime, answering: Provider
+) -> None:
+    """What `GET /v1/capabilities` publishes as `card_generation` is what generation enforces."""
+    _, message_id = await _answer(workspace, student)
+    published = await api.get("/v1/capabilities", headers=bearer(TOKEN))
+    assert published.json()["capabilities"]["card_generation"] is False
+
+    refused = await api.post(
+        "/v1/card-sets/generate",
+        json={"source": "message", "source_id": str(message_id), "kind": "flashcards"},
+        headers=bearer(TOKEN),
+    )
+
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
+    assert refused.json()["error"]["code"] == "not_entitled"
+    assert answering.bodies("agent_task") == []

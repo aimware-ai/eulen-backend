@@ -53,6 +53,7 @@ from eulen.accounts.entitlements import (
     WriterAccess,
     capacities_for,
     deep_research_run_cap,
+    permits,
     permitted_levels,
 )
 from eulen.accounts.institutions import InstitutionSeat, institution_of
@@ -145,6 +146,13 @@ class CapabilityMatrix(BaseModel):
     export: bool
     reference_manager_import: bool
     card_sets: bool
+    """Writing, studying and reviewing card sets — every plan."""
+
+    card_generation: bool
+    """Whether this tier may have Eulen generate a set from its material. Computed from the gate
+    generation is admitted by (`permits` on `writer_draft`, the action it reserves), never stored
+    beside it, so what a client is told cannot drift from what `reserve` enforces."""
+
     grounded_retrieval: bool
 
 
@@ -346,6 +354,7 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
         export=entitlements.export,
         reference_manager_import=entitlements.reference_manager_import,
         card_sets=entitlements.card_sets,
+        card_generation=permits(entitlements, Action.WRITER_DRAFT),
         grounded_retrieval=entitlements.grounded_retrieval,
     )
 

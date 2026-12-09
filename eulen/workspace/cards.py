@@ -618,11 +618,13 @@ async def record_attempt(
         async with session.begin_nested():
             session.add(attempt)
             await session.flush()
-    except IntegrityError:
-        if not idempotency_key:  # pragma: no cover — the only unique constraint is the key's
-            raise
-        stored = await _stored(session, owner_user_id, idempotency_key, card_set_id=card_set_id)
-        if not stored:  # pragma: no cover — the constraint that fired was that one
+    except IntegrityError:  # pragma: no cover — the set lock above serialises keyed writes
+        # The constraint's backstop for a writer that never took the lock: the key's only
+        # unique constraint fired, so the first request's attempt is what this one returns.
+        stored = await _stored(
+            session, owner_user_id, idempotency_key or "", card_set_id=card_set_id
+        )
+        if not stored:
             raise
         return await _results(session, stored[0])
 

@@ -77,8 +77,6 @@ async def review(
     schedule. `at` never runs behind a card's last review: an attempt whose transaction began
     before a concurrent one committed would otherwise review a card "in the past".
     """
-    if not reviewed:
-        return
     found = await session.execute(
         select(CardSchedule).where(CardSchedule.card_id.in_([entry.card_id for entry in reviewed]))
     )

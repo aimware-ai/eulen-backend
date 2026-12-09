@@ -85,6 +85,10 @@ from eulen.workspace.models import (
 
 logger = logging.getLogger(__name__)
 
+GENERATION_ACTION: Final = Action.WRITER_DRAFT
+"""What one generation reserves (`generate`'s note) — and so what decides whether a tier may
+generate at all, which `GET /v1/capabilities` publishes as `card_generation`."""
+
 MAX_SOURCE_CHARACTERS: Final = 40_000
 """The most source text one generation is given.
 
@@ -296,7 +300,7 @@ async def generate(
         predicted += request_prediction(metered.credits, metered.client, selection.request, now)
     admission = await metered.credits.reserve(
         subscription,
-        action=Action.WRITER_DRAFT,
+        action=GENERATION_ACTION,
         now=now,
         hold=hold_credits(usd_of(predicted)),
     )
