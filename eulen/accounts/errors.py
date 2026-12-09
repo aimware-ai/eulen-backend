@@ -875,7 +875,7 @@ def answer_in_progress() -> ApiError:
     return ApiError(ErrorCode.ANSWER_IN_PROGRESS, status.HTTP_409_CONFLICT, copy=ANSWER_IN_PROGRESS)
 
 
-def invalid_scope(reason: str) -> ApiError:
+def invalid_scope(reason: str, *, code: str | None = None) -> ApiError:
     """§10.6's scope was well-typed and internally inconsistent.
 
     `422` rather than `400`, matching FastAPI's own validation status for a body whose
@@ -888,11 +888,21 @@ def invalid_scope(reason: str) -> ApiError:
     where a student reads prose. The `message` stays `None` for the same reason §6.4's
     bare `429` does — there is no honest thing to say to a *student* about a request their
     client built wrongly.
+
+    **`code`, where a refusal has one, is what a client words** (frontend-driven enhancement,
+    2026-12-09). A standing task's refusal is the student's own choice failing a stated rule —
+    a deadline closer than its lead, a schedule denser than the floor — which a student does
+    need to hear, in their language. `details.code` is the stable value a client localises from
+    (`agent.tasks.TaskRefusal`); `reason` stays beside it, in English, for a developer, so no
+    client ever has to parse prose.
     """
+    details: dict[str, JsonValue] = {"reason": reason}
+    if code is not None:
+        details["code"] = code
     return ApiError(
         ErrorCode.INVALID_SCOPE,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
-        details={"reason": reason},
+        details=details,
     )
 
 
