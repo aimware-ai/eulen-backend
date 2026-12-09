@@ -53,12 +53,15 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, request_prediction
@@ -202,6 +205,31 @@ async def library_item_text(
     return text
 
 
+async def message_text(
+    session: AsyncSession, owner_user_id: uuid.UUID, message_id: uuid.UUID, *, entitled: bool
+) -> tuple[str, Thread]:
+    """One answer's text and its thread, read the way the conversation itself is read.
+
+    **Only an answer the student can read right now**: the thread is resolved through
+    `chat.service.readable`, the rule every chat route applies, so a shared thread's member is
+    admitted exactly as far as their plan admits them (`entitled`, their live study-group
+    membership) and anyone else is told the message does not exist. A message the student sent,
+    or one they deleted (§7.4), is not an answer to make cards from and does not exist here
+    either.
+    """
+    message = await session.get(Message, message_id)
+    if (
+        message is None
+        or message.deleted_at is not None
+        or message.role is not MessageRole.ASSISTANT
+    ):
+        raise errors.not_found()
+    thread = await chat_service.readable(
+        session, message.thread_id, owner_user_id, entitled=entitled
+    )
+    return message.content, thread
+
+
 async def generate(
     database: Database,
     session: AsyncSession,
@@ -217,6 +245,7 @@ async def generate(
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
     request_text: str | None = None,
+    origin: cards.Source | None = None,
 ) -> CardSet:
     """One structured call, and the set it produced (§16.3, §18.5).
 
@@ -236,7 +265,8 @@ async def generate(
     had.
 
     `idempotency_key` makes a retry return the set the first attempt wrote rather than buying a
-    second answer (`cards.create_set`).
+    second answer (`cards.create_set`). `origin` is what the set was made from, stored on it so
+    the material's own page can list its sets.
     """
     source = source_text[:MAX_SOURCE_CHARACTERS]
     if not source.strip():
@@ -296,6 +326,7 @@ async def generate(
                 skills=skill_library.identifiers(applied),
                 cards=rows,
                 idempotency_key=idempotency_key,
+                source=origin,
             )
     except cards.DuplicateSetError as lost:
         # **The lease lapsed and someone else wrote the set under this key.** The write raised

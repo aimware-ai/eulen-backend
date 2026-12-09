@@ -1037,6 +1037,7 @@ dependencies = [
     { name = "defusedxml" },
     { name = "fastapi" },
     { name = "firecrawl-py" },
+    { name = "fsrs" },
     { name = "httpx" },
     { name = "httpx2" },
     { name = "instructor" },
@@ -1143,6 +1144,7 @@ requires-dist = [
     { name = "defusedxml", specifier = ">=0.7" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "firecrawl-py", specifier = ">=4.40" },
+    { name = "fsrs", specifier = ">=6.3,<7" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "httpx2", specifier = ">=2.12" },
     { name = "instructor", specifier = ">=1.15" },
@@ -1393,6 +1395,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/59/5e/c69f733a86a94ab10f68e496dc6b7e8bc078ebb415281d5698313e3af3a1/frozenlist-1.8.0-cp313-cp313t-win_amd64.whl", hash = "sha256:5d63a068f978fc69421fb0e6eb91a9603187527c86b7cd3f534a5b77a592b888", size = 48034, upload-time = "2025-10-06T05:37:06.343Z" },
     { url = "https://files.pythonhosted.org/packages/16/6c/be9d79775d8abe79b05fa6d23da99ad6e7763a1d080fbae7290b286093fd/frozenlist-1.8.0-cp313-cp313t-win_arm64.whl", hash = "sha256:bf0a7e10b077bf5fb9380ad3ae8ce20ef919a6ad93b4552896419ac7e1d8e042", size = 41749, upload-time = "2025-10-06T05:37:07.431Z" },
     { url = "https://files.pythonhosted.org/packages/9a/9a/e35b4a917281c0b8419d4207f4334c8e8c5dbf4f3f5f9ada73958d937dcc/frozenlist-1.8.0-py3-none-any.whl", hash = "sha256:0c18a16eab41e82c295618a77502e17b195883241c563b00f0aa5106fc4eaa0d", size = 13409, upload-time = "2025-10-06T05:38:16.721Z" },
+]
+
+[[package]]
+name = "fsrs"
+version = "6.3.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b0/d2/d4b869ed8fddc55c57b71241afe608612bb60f0870c4022abf987fee0ca3/fsrs-6.3.4.tar.gz", hash = "sha256:2ae58beaac16143688510a91ea1ece3ee37bcf3b5daab10b063905b5139b7719", size = 34108, upload-time = "2026-11-29T02:55:46.661Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/e7/7c277fdd9265bffbfa9160ab4a757b5ee797575b2c58e595b3c2e12044f6/fsrs-6.3.4-py3-none-any.whl", hash = "sha256:53c9f3fa971cbb7cc8e16e920b7cb83720e82e9139d0b622a3954cd2444e36b1", size = 22993, upload-time = "2026-11-29T02:55:45.489Z" },
 ]
 
 [[package]]

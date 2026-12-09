@@ -571,6 +571,7 @@ def extracts(
         contributed.take("cards"),
         contributed.take("card_set_attempts"),
         contributed.take("card_attempts"),
+        contributed.take("card_schedules"),
         contributed.take("exports"),
         contributed.take("scheduled_tasks"),
         contributed.take("task_runs"),

@@ -144,6 +144,7 @@ class CapabilityMatrix(BaseModel):
     writer: WriterAccess
     export: bool
     reference_manager_import: bool
+    card_sets: bool
     grounded_retrieval: bool
 
 
@@ -344,6 +345,7 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
         writer=entitlements.writer,
         export=entitlements.export,
         reference_manager_import=entitlements.reference_manager_import,
+        card_sets=entitlements.card_sets,
         grounded_retrieval=entitlements.grounded_retrieval,
     )
 
