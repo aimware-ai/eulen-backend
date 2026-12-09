@@ -57,6 +57,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any, Final, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -66,7 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors
-from eulen.accounts.credits import Admission, CreditService, VendorUse, refusal_error
+from eulen.accounts.credits import Admission, CreditService, VendorUse
 from eulen.accounts.entitlements import entitlements_for, permits
 from eulen.accounts.ledger import ComputePurpose, Purpose, Reservation, Settlement
 from eulen.accounts.metering import Action
@@ -83,6 +84,7 @@ from eulen.agent.models import (
     ScheduleKind,
     TaskKind,
     TaskRun,
+    TaskRunFailure,
     TaskRunStatus,
     TaskStatus,
 )
@@ -269,9 +271,237 @@ def _deadline_block(deadline_at: datetime, *, at: datetime, timezone_name: str) 
     return "\n".join((DEADLINE_OPEN, f"{date} ({named}) — {left}.", DEADLINE_CLOSE))
 
 
+class TaskRefusal(StrEnum):
+    """Why a task's create, edit or resume was refused, as a stable code (frontend-driven
+    enhancement, 2026-12-09).
+
+    Returned as `details.code` on the route's `422 invalid_scope`, beside the English
+    `details.reason` a developer reads; a client words the refusal in the student's language
+    from this alone. Each names the one thing the student can change.
+    """
+
+    TASK_LIMIT_REACHED = "task_limit_reached"
+    """The account already holds `agent_tasks_max_per_user` active or paused tasks (§14.1)."""
+
+    MONITORING_URL_REQUIRED = "monitoring_url_required"
+    """A recurring-monitoring task names no page to watch."""
+
+    MONITORING_URL_NOT_PUBLIC = "monitoring_url_not_public"
+    """The address could never be fetched as a public web page (`guard.admissible_url`)."""
+
+    DEADLINE_REQUIRED = "deadline_required"
+    """A deadline-scheduled task with no deadline, and not a valid run-now task."""
+
+    RECURRENCE_REQUIRED = "recurrence_required"
+    """A recurring task with no recurrence rule."""
+
+    RECURRENCE_INVALID = "recurrence_invalid"
+    """The rule does not parse, is not a single rule, is too long, or cannot be proved safe
+    within the bounded validation (§14.2)."""
+
+    RECURRENCE_TOO_DENSE = "recurrence_too_dense"
+    """The rule's occurrences are, or cannot be proved not to be, closer than five minutes
+    (§14.2's floor)."""
+
+    TIMEZONE_INVALID = "timezone_invalid"
+    """Not a recognised IANA timezone (§14.2)."""
+
+    LOCAL_TIME_NONEXISTENT = "local_time_nonexistent"
+    """The deadline names a wall-clock time the clocks skip in its timezone (§14.2)."""
+
+    NO_FUTURE_OCCURRENCE = "no_future_occurrence"
+    """The schedule has no occurrence after now: a deadline already past, or a rule with no
+    occurrence in the next `scheduling.HORIZON_YEARS` years."""
+
+    LEAD_EXCEEDS_DEADLINE = "lead_exceeds_deadline"
+    """The deadline is ahead but closer than the preparation lead (§14.2)."""
+
+    RUN_NOW_NOT_ALLOWED = "run_now_not_allowed"
+    """`run_now` on a task that is not a one-shot deadline-prep or parallel-research task with
+    neither a deadline nor a rule."""
+
+    TASK_NOT_EDITABLE = "task_not_editable"
+    """An edit of a task that is completed or cancelled: only an active or paused task can be
+    edited."""
+
+
 class TaskValidationError(ValueError):
-    def __init__(self, reason: str) -> None:
+    """A task's request failing a stated rule: `code` for a client, the message for a developer."""
+
+    def __init__(self, code: TaskRefusal, reason: str) -> None:
+        self.code = code
         super().__init__(reason)
+
+
+_SCHEDULE_ERRORS: Final = (
+    scheduling.InvalidTimezoneError,
+    scheduling.InvalidRecurrenceError,
+    scheduling.IntervalTooShortError,
+    scheduling.NonexistentLocalTimeError,
+)
+"""§14.2's refusals of a schedule. Each is the student's schedule failing a stated rule, not a
+fault: raised as `TaskValidationError` the route answers with a typed `422`; left as themselves
+they escaped the route as a `500`."""
+
+
+def _schedule_refusal(error: ValueError) -> TaskValidationError:
+    """One of `_SCHEDULE_ERRORS` as the refusal that names it most precisely."""
+    if isinstance(error, scheduling.InvalidTimezoneError):
+        code = TaskRefusal.TIMEZONE_INVALID
+    elif isinstance(error, scheduling.IntervalTooShortError | scheduling.RecurrenceTooDenseError):
+        code = TaskRefusal.RECURRENCE_TOO_DENSE
+    elif isinstance(error, scheduling.NoOccurrenceError):
+        code = TaskRefusal.NO_FUTURE_OCCURRENCE
+    elif isinstance(error, scheduling.NonexistentLocalTimeError):
+        code = TaskRefusal.LOCAL_TIME_NONEXISTENT
+    else:
+        code = TaskRefusal.RECURRENCE_INVALID
+    return TaskValidationError(code, str(error))
+
+
+RUN_NOW_KINDS: Final = frozenset({TaskKind.DEADLINE_PREP, TaskKind.PARALLEL_RESEARCH})
+"""The kinds a task may be created to run at once (`create`'s `run_now`): work a student hands
+off to be done now, not a page to keep watching."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Schedule:
+    """What a create or an edit stores, once every rule of §14.1 and §14.2 has passed."""
+
+    monitoring_target_url: str | None
+    deadline_at: datetime | None
+    next_run_at: datetime
+
+
+async def _validated(
+    *,
+    kind: TaskKind,
+    schedule_kind: ScheduleKind,
+    timezone_name: str,
+    rrule: str | None,
+    deadline_at: datetime | None,
+    prepare_before_minutes: int,
+    monitoring_target_url: str | None,
+    run_now: bool,
+    moment: datetime,
+    anchor: datetime,
+) -> _Schedule:
+    """Every rule a task's schedule and target are held to, for a create and an edit alike.
+
+    One function, so an edit can never store a schedule a create would refuse. `moment` is the
+    instant the first occurrence must follow; `anchor` is the recurrence's fixed `DTSTART`
+    (`ScheduledTask.anchor`) — `moment` itself for a created task or an edited rule, the
+    task's existing anchor for an edit that leaves its rule as it was.
+    """
+    if run_now and not (
+        schedule_kind is ScheduleKind.DEADLINE
+        and not rrule
+        and deadline_at is None
+        and kind in RUN_NOW_KINDS
+    ):
+        # Work handed off to be done now: one occurrence, at the moment of creation, and then
+        # the task completes as every one-shot task does (`_next_for` finds no successor for a
+        # task with neither a rule nor a deadline). Anything with a schedule of its own already
+        # says when it runs, and a page to watch is not work to do once.
+        raise TaskValidationError(
+            TaskRefusal.RUN_NOW_NOT_ALLOWED,
+            "Only a deadline-prep or parallel-research task with neither a deadline nor a "
+            "recurrence rule can run now.",
+        )
+    if kind is TaskKind.RECURRING_MONITORING:
+        if not monitoring_target_url:
+            raise TaskValidationError(
+                TaskRefusal.MONITORING_URL_REQUIRED,
+                "A recurring monitoring task needs a target URL.",
+            )
+        try:
+            # Syntax only, and stored normalised: where the host points is asked again at every
+            # occurrence, inside the ladder (`guard.admissible_url`). What is refused here is a
+            # URL that could never be fetched, so a student hears it when they ask and not on a
+            # degraded notification a week later.
+            monitoring_target_url = admissible_url(monitoring_target_url)
+        except SSRFRejectedError as error:
+            raise TaskValidationError(
+                TaskRefusal.MONITORING_URL_NOT_PUBLIC,
+                "That address is not a public web page Eulen can watch.",
+            ) from error
+    else:
+        # Meaningful for monitoring alone; a URL stored on any other kind would be one nothing
+        # ever validates or reads.
+        monitoring_target_url = None
+    if not run_now and schedule_kind is ScheduleKind.DEADLINE and deadline_at is None:
+        raise TaskValidationError(
+            TaskRefusal.DEADLINE_REQUIRED, "A deadline-scheduled task needs a deadline."
+        )
+    if schedule_kind is ScheduleKind.RECURRING and not rrule:
+        raise TaskValidationError(
+            TaskRefusal.RECURRENCE_REQUIRED, "A recurring task needs a recurrence rule."
+        )
+
+    try:
+        scheduling.resolve_zone(timezone_name)
+        if deadline_at is not None:
+            # A deadline is an instant in the task's own timezone — a naive one read as
+            # wall-clock time there, an aware one as itself (§14.2). Resolving it before it is
+            # stored means a one-shot task fires when the student meant and never misreads a
+            # local wall-clock time as UTC, which is the silent, once-a-year misfire §14.2's
+            # explicit-timezone rule exists to prevent, arriving through the deadline instead
+            # of the recurrence.
+            deadline_at = scheduling.normalize_deadline(deadline_at, timezone_name=timezone_name)
+        next_run: datetime | None
+        if run_now:
+            next_run = moment
+        elif rrule:
+            next_run = await asyncio.to_thread(
+                _recurrence_after,
+                rrule,
+                timezone_name=timezone_name,
+                created=anchor,
+                after=moment,
+                deadline=deadline_at,
+            )
+        elif deadline_at is not None:
+            # A one-shot deadline prepares `prepare_before_minutes` ahead of the deadline,
+            # not at it — a preparation that arrives with the deadline is one the student
+            # cannot act on. An absolute offset from an aware instant, so DST moves nothing.
+            next_run = deadline_at - timedelta(minutes=prepare_before_minutes)
+        else:  # pragma: no cover — a ruleless task is `deadline`, whose deadline was required
+            raise TaskValidationError(
+                TaskRefusal.DEADLINE_REQUIRED, "A deadline-scheduled task needs a deadline."
+            )
+    except _SCHEDULE_ERRORS as error:
+        raise _schedule_refusal(error) from error
+
+    # A deadline already behind us is no future occurrence either: scheduled as given, it
+    # would be claimed the moment the dispatcher next polled, preparing for a date that
+    # has passed. A run-now occurrence is due at `moment` by definition.
+    if next_run is None:
+        raise TaskValidationError(
+            TaskRefusal.NO_FUTURE_OCCURRENCE, "This schedule has no future occurrence."
+        )
+    if not run_now and next_run <= moment:
+        if (
+            schedule_kind is ScheduleKind.DEADLINE
+            and deadline_at is not None
+            and deadline_at > moment
+        ):
+            # The deadline is still ahead but the lead reaches past now: there is no future
+            # instant to prepare at. Named so the student knows which of the two to move,
+            # rather than a bare "no future occurrence". A deadline already behind us is the
+            # ordinary no-future-occurrence case below.
+            raise TaskValidationError(
+                TaskRefusal.LEAD_EXCEEDS_DEADLINE,
+                "The deadline is less than the preparation lead away. Choose a shorter lead "
+                "or a later deadline.",
+            )
+        raise TaskValidationError(
+            TaskRefusal.NO_FUTURE_OCCURRENCE, "This schedule has no future occurrence."
+        )
+    return _Schedule(
+        monitoring_target_url=monitoring_target_url,
+        deadline_at=deadline_at,
+        next_run_at=next_run,
+    )
 
 
 async def create(
@@ -279,7 +509,7 @@ async def create(
     *,
     user: User,
     subscription: Subscription,
-    thread_id: uuid.UUID,
+    thread_id: uuid.UUID | None,
     kind: TaskKind,
     instruction: str,
     schedule_kind: ScheduleKind,
@@ -290,6 +520,8 @@ async def create(
     monitoring_target_url: str | None,
     skills: Sequence[Skill] = (),
     max_active: int,
+    run_now: bool = False,
+    idempotency_key: str | None = None,
     now: datetime | None = None,
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
@@ -297,6 +529,16 @@ async def create(
     Max-only (§14.1), enforced the same way every other tier gate is: a live
     `entitlements_for` check, refused with the typed, honest `not_entitled` response
     rather than a generic one.
+
+    **`thread_id` is the caller's own thread, already checked, or `None`** — and then a private
+    thread is opened for the task, named after its instruction, in this same transaction, so
+    every result the task produces has a place to be read (frontend-driven enhancement,
+    2026-12-09). Opened only once every rule has passed, so a refused request leaves no empty
+    thread behind.
+
+    **`idempotency_key`, where the client sent one, makes a resend find this task** rather than
+    create — and open a thread for — a second (§26.3). Looked up under the account lock below,
+    so two resends arriving at once serialise and the second finds the first's task.
     """
     if not permits(entitlements_for(subscription), Action.AGENT_TASK):
         raise errors.not_entitled()
@@ -315,99 +557,38 @@ async def create(
     # insert in a second transaction while this one holds `FOR UPDATE`, and it would wait
     # on a commit waiting on it — the deadlock `lock_account`'s docstring describes.
     await session.execute(select(User.id).where(User.id == user.id).with_for_update())
-    standing = await session.scalar(
-        select(func.count())
-        .select_from(ScheduledTask)
-        .where(
-            ScheduledTask.user_id == user.id,
-            ScheduledTask.status.in_((TaskStatus.ACTIVE, TaskStatus.PAUSED)),
+    if idempotency_key is not None:
+        existing = await session.scalar(
+            select(ScheduledTask).where(
+                ScheduledTask.user_id == user.id,
+                ScheduledTask.idempotency_key == idempotency_key,
+            )
         )
-    )
-    if (standing or 0) >= max_active:
-        raise TaskValidationError("This account already has as many standing tasks as it can have.")
+        if existing is not None:
+            return existing
+    if await standing_count(session, user.id) >= max_active:
+        raise TaskValidationError(
+            TaskRefusal.TASK_LIMIT_REACHED,
+            "This account already has as many standing tasks as it can have.",
+        )
 
     moment = now if now is not None else datetime.now(UTC)
-    if kind is TaskKind.RECURRING_MONITORING:
-        if not monitoring_target_url:
-            raise TaskValidationError("A recurring monitoring task needs a target URL.")
-        try:
-            # Syntax only, and stored normalised: where the host points is asked again at every
-            # occurrence, inside the ladder (`guard.admissible_url`). What is refused here is a
-            # URL that could never be fetched, so a student hears it when they ask and not on a
-            # degraded notification a week later.
-            monitoring_target_url = admissible_url(monitoring_target_url)
-        except SSRFRejectedError as error:
-            raise TaskValidationError(
-                "That address is not a public web page Eulen can watch."
-            ) from error
-    else:
-        # Meaningful for monitoring alone; a URL stored on any other kind would be one nothing
-        # ever validates or reads.
-        monitoring_target_url = None
-    if schedule_kind is ScheduleKind.DEADLINE and deadline_at is None:
-        raise TaskValidationError("A deadline-scheduled task needs a deadline.")
-    if schedule_kind is ScheduleKind.RECURRING and not rrule:
-        raise TaskValidationError("A recurring task needs a recurrence rule.")
-
-    try:
-        scheduling.resolve_zone(timezone_name)
-        if deadline_at is not None:
-            # A deadline is an instant in the task's own timezone — a naive one read as
-            # wall-clock time there, an aware one as itself (§14.2). Resolving it before it is
-            # stored means a one-shot task fires when the student meant and never misreads a
-            # local wall-clock time as UTC, which is the silent, once-a-year misfire §14.2's
-            # explicit-timezone rule exists to prevent, arriving through the deadline instead
-            # of the recurrence.
-            deadline_at = scheduling.normalize_deadline(deadline_at, timezone_name=timezone_name)
-        if rrule:
-            next_run = await asyncio.to_thread(
-                _recurrence_after,
-                rrule,
-                timezone_name=timezone_name,
-                created=moment,
-                after=moment,
-                deadline=deadline_at,
-            )
-        elif deadline_at is not None:
-            # A one-shot deadline prepares `prepare_before_minutes` ahead of the deadline,
-            # not at it — a preparation that arrives with the deadline is one the student
-            # cannot act on. An absolute offset from an aware instant, so DST moves nothing.
-            next_run = deadline_at - timedelta(minutes=prepare_before_minutes)
-        else:  # pragma: no cover — a ruleless task is `deadline`, whose deadline was required
-            raise TaskValidationError("A deadline-scheduled task needs a deadline.")
-    except (
-        scheduling.InvalidTimezoneError,
-        scheduling.InvalidRecurrenceError,
-        scheduling.IntervalTooShortError,
-        scheduling.NonexistentLocalTimeError,
-    ) as error:
-        # §14.2's refusals are the student's schedule failing a stated rule, not a fault:
-        # an unknown zone, a rule that does not parse, one denser than the five-minute
-        # floor, a deadline in the hour the clocks skip. Raised as the validation error the
-        # route answers with a typed `422`; left as themselves they escaped the route as a
-        # `500`.
-        raise TaskValidationError(str(error)) from error
-
-    # A deadline already behind us is no future occurrence either: scheduled as given, it
-    # would be claimed the moment the dispatcher next polled, preparing for a date that
-    # has passed.
-    if next_run is None:
-        raise TaskValidationError("This schedule has no future occurrence.")
-    if next_run <= moment:
-        if (
-            schedule_kind is ScheduleKind.DEADLINE
-            and deadline_at is not None
-            and deadline_at > moment
-        ):
-            # The deadline is still ahead but the lead reaches past now: there is no future
-            # instant to prepare at. Named so the student knows which of the two to move,
-            # rather than a bare "no future occurrence". A deadline already behind us is the
-            # ordinary no-future-occurrence case below.
-            raise TaskValidationError(
-                "The deadline is less than the preparation lead away. Choose a shorter lead "
-                "or a later deadline."
-            )
-        raise TaskValidationError("This schedule has no future occurrence.")
+    schedule = await _validated(
+        kind=kind,
+        schedule_kind=schedule_kind,
+        timezone_name=timezone_name,
+        rrule=rrule,
+        deadline_at=deadline_at,
+        prepare_before_minutes=prepare_before_minutes,
+        monitoring_target_url=monitoring_target_url,
+        run_now=run_now,
+        moment=moment,
+        anchor=moment,
+    )
+    if thread_id is None:
+        thread_id = (
+            await chat_service.create_named_thread(session, user.id, label(instruction))
+        ).id
 
     task = ScheduledTask(
         user_id=user.id,
@@ -418,11 +599,12 @@ async def create(
         schedule_kind=schedule_kind,
         rrule=rrule,
         timezone=timezone_name,
-        next_run_at=next_run,
-        deadline_at=deadline_at,
+        next_run_at=schedule.next_run_at,
+        deadline_at=schedule.deadline_at,
         prepare_before_minutes=prepare_before_minutes,
         status=TaskStatus.ACTIVE,
-        monitoring_target_url=monitoring_target_url,
+        monitoring_target_url=schedule.monitoring_target_url,
+        idempotency_key=idempotency_key,
         # The recurrence's fixed anchor (`scheduling._anchor`), so it is set to the instant
         # the first occurrence was computed from rather than left to the database's clock:
         # every later lookup must walk the same series this one did.
@@ -430,8 +612,106 @@ async def create(
     )
     session.add(task)
     await session.flush()
-    await _schedule_run(session, task, at=next_run)
+    await _schedule_run(session, task, at=schedule.next_run_at)
     return task
+
+
+async def standing_count(session: AsyncSession, user_id: uuid.UUID) -> int:
+    """How many of the account's tasks count against `agent_tasks_max_per_user`: the active and
+    the paused, which are still the student's and which a resume must find room for (§14.1)."""
+    standing = await session.scalar(
+        select(func.count())
+        .select_from(ScheduledTask)
+        .where(
+            ScheduledTask.user_id == user_id,
+            ScheduledTask.status.in_((TaskStatus.ACTIVE, TaskStatus.PAUSED)),
+        )
+    )
+    return standing or 0
+
+
+EDITABLE: Final = frozenset({TaskStatus.ACTIVE, TaskStatus.PAUSED})
+"""The statuses a task can be edited in: a completed or cancelled task's schedule is over."""
+
+
+async def update(
+    session: AsyncSession,
+    task: ScheduledTask,
+    *,
+    subscription: Subscription,
+    instruction: str,
+    schedule_kind: ScheduleKind,
+    timezone_name: str,
+    rrule: str | None,
+    deadline_at: datetime | None,
+    prepare_before_minutes: int,
+    monitoring_target_url: str | None,
+    skills: Sequence[Skill] = (),
+    now: datetime | None = None,
+) -> None:
+    """Edit a standing task: its instruction, schedule, target and skills (§14.1: "can cancel or
+    edit a standing task at any time"; frontend-driven enhancement, 2026-12-09).
+
+    `task` is the caller's own, read under `FOR UPDATE`. Its kind and thread are fixed: a task
+    is one shape of work delivered to one place. Every rule a create is held to applies, through
+    the same `_validated`, and to the plan too — editing a task is setting up the schedule it will
+    run on, which is Max's (§14.1).
+
+    **An active task** has its unstarted occurrence withdrawn (`_drop_pending`), its next
+    computed from now on the new schedule, and that one booked — one transaction, so the task is
+    never left with none or with two. An occurrence already under way finishes as it began; it
+    finds the successor already booked and books no second (`_advance`).
+
+    **A paused task** is stored and validated — it must still have a future occurrence, so a
+    resume is never the first to discover it has none — and schedules nothing: resume computes
+    its next occurrence from the moment it is resumed.
+
+    **A changed rule or timezone is re-anchored at the edit** (`rescheduled_at`), so `COUNT` and
+    whatever the rule leaves to `DTSTART` read from now: "weekly, five times" means five from the
+    edit. An edit that leaves both as they were keeps the task's anchor, so changing only the
+    instruction never moves the time of day a rule that names none fires at, nor restarts its
+    count. A changed monitoring URL is a new target: the old
+    page's fingerprint is forgotten, so the first check of the new one is its baseline rather than
+    a "change", and the old page's failures no longer count toward the self-pause.
+    """
+    if task.status not in EDITABLE:
+        raise TaskValidationError(
+            TaskRefusal.TASK_NOT_EDITABLE, "Only an active or paused task can be edited."
+        )
+    if not permits(entitlements_for(subscription), Action.AGENT_TASK):
+        raise errors.not_entitled()
+    moment = now if now is not None else datetime.now(UTC)
+    rescheduled = (rrule, timezone_name) != (task.rrule, task.timezone)
+    schedule = await _validated(
+        kind=task.kind,
+        schedule_kind=schedule_kind,
+        timezone_name=timezone_name,
+        rrule=rrule,
+        deadline_at=deadline_at,
+        prepare_before_minutes=prepare_before_minutes,
+        monitoring_target_url=monitoring_target_url,
+        run_now=False,
+        moment=moment,
+        anchor=moment if rescheduled else task.anchor,
+    )
+    if schedule.monitoring_target_url != task.monitoring_target_url:
+        task.monitoring_fingerprint = None
+        task.consecutive_failures = 0
+    task.instruction = instruction
+    task.skills = skill_library.identifiers(skills)
+    task.schedule_kind = schedule_kind
+    task.rrule = rrule
+    task.timezone = timezone_name
+    task.deadline_at = schedule.deadline_at
+    task.prepare_before_minutes = prepare_before_minutes
+    task.monitoring_target_url = schedule.monitoring_target_url
+    if rescheduled:
+        task.rescheduled_at = moment
+    task.next_run_at = schedule.next_run_at
+    await session.flush()
+    if task.status is TaskStatus.ACTIVE:
+        await _drop_pending(session, task.id)
+        await _schedule_run(session, task, at=schedule.next_run_at)
 
 
 async def _schedule_run(session: AsyncSession, task: ScheduledTask, *, at: datetime) -> TaskRun:
@@ -466,7 +746,12 @@ async def pause(session: AsyncSession, task: ScheduledTask) -> None:
     untouched — this is the student asking, so the pending `due_work` row genuinely
     should not fire, and there is no "resume where it was" question to answer since
     nothing about the task's own next-run computation has been lost.
+
+    **Only an active task pauses**, as only a paused one resumes: a completed or cancelled
+    task's schedule is over, and pausing it would hand `resume` a task to bring back.
     """
+    if task.status is not TaskStatus.ACTIVE:
+        return
     task.status = TaskStatus.PAUSED
     await session.flush()
     await _drop_pending(session, task.id)
@@ -484,17 +769,25 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     **The failure count is cleared**, because a resume is the student saying "try again":
     left where the self-pause put it, the very next single failure re-paused the task
     immediately, which is not a fresh start but a one-strike rule wearing a resume button.
+
+    **A task created to run now that never ran is booked at `now`.** Its one occurrence has
+    neither a rule nor a deadline to follow, so `_next_for` finds none — and a pause before that
+    occurrence started withdrew it (`_drop_pending`). Completing it then would close, with an
+    empty history, work the student handed off and never saw done. Once any of its occurrences
+    has started, the work was done (or is under way), and the task completes as every one-shot
+    task does.
     """
     if task.status is not TaskStatus.PAUSED:
         return
-    try:
-        next_run = await _next_for(task, after=now)
-    except (
-        scheduling.InvalidRecurrenceError,
-        scheduling.InvalidTimezoneError,
-        scheduling.IntervalTooShortError,
-    ) as error:
-        raise TaskValidationError(str(error)) from error
+    unscheduled = not task.rrule and task.deadline_at is None
+    next_run: datetime | None
+    if unscheduled and not await _has_started(session, task.id):
+        next_run = now
+    else:
+        try:
+            next_run = await _next_for(task, after=now)
+        except _SCHEDULE_ERRORS as error:
+            raise _schedule_refusal(error) from error
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
@@ -504,6 +797,17 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     task.next_run_at = next_run
     await session.flush()
     await _schedule_run(session, task, at=next_run)
+
+
+async def _has_started(session: AsyncSession, task_id: uuid.UUID) -> bool:
+    """Whether any occurrence of the task has ever started — the mark `run_scheduled_task`
+    writes first, which `_drop_pending` never withdraws."""
+    found = await session.scalar(
+        select(TaskRun.id)
+        .where(TaskRun.task_id == task_id, TaskRun.started_at.is_not(None))
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
@@ -562,14 +866,18 @@ async def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     first occurrence from the rule and every later one from the deadline.
 
     The one-shot occurrence is `deadline_at - prepare_before_minutes`, the same lead `create`
-    schedules the first one by, so a resumed or advanced one-shot lands where it would have.
+    schedules the first one by, so a resumed or advanced one-shot lands where it would have. A
+    task with neither — one created to run now — has no successor, and so completes after its
+    one occurrence as every one-shot task does.
+
+    The rule is walked from `task.anchor`: the last edit of the schedule, or the task's creation.
     """
     if task.rrule:
         return await asyncio.to_thread(
             _recurrence_after,
             task.rrule,
             timezone_name=task.timezone,
-            created=task.created_at,
+            created=task.anchor,
             after=after,
             deadline=task.deadline_at,
         )
@@ -713,6 +1021,10 @@ async def run_scheduled_task(
             credits_settled=run.credits_settled,
             result_ref=run.result_ref,
             failure_reason=run.failure_reason,
+            failure_code=failure_of(run.failure_code),
+            result_message_id=run.result_message_id,
+            research_run_id=run.research_run_id,
+            result_excerpt=run.result_excerpt,
         )
         task = await session.get(ScheduledTask, run.task_id)
         if task is None:
@@ -728,6 +1040,7 @@ async def run_scheduled_task(
             run.status = TaskRunStatus.SKIPPED
             run.finished_at = datetime.now(UTC)
             run.failure_reason = "This account was deleted."
+            run.failure_code = TaskRunFailure.ACCOUNT_DELETED
             return "skipped_deleted"
         subscription = await resolve_subscription(session, task.user_id)
         entitled = permits(entitlements_for(subscription), Action.AGENT_TASK)
@@ -768,13 +1081,21 @@ async def run_scheduled_task(
             result_ref=checkpoint.result_ref,
             credits_settled=checkpoint.credits_settled,
             failure_reason=checkpoint.failure_reason,
+            failure_code=checkpoint.failure_code,
+            result_message_id=checkpoint.result_message_id,
+            research_run_id=checkpoint.research_run_id,
+            result_excerpt=checkpoint.result_excerpt,
             # A redelivered occurrence must reach the same self-pause decision its first
-            # attempt would have. The record does not carry whether the failure was the
-            # target's or Eulen's, so a recorded failure_reason is read as the target's —
-            # which is what a check that could not read its page records, and the only kind
-            # that reaches here with a reason (a monitoring check that completed writes no
-            # reason; an internal error never writes a settled figure).
-            counts_as_failure=checkpoint.failure_reason is not None,
+            # attempt would have, and its code says whether the failure was the target's.
+            # A record written before codes existed carries only the prose, which is read as
+            # the target's — what a check that could not read its page records, and the only
+            # kind that reaches here with a reason (a monitoring check that completed writes
+            # no reason; an internal error never writes a settled figure).
+            counts_as_failure=(
+                checkpoint.failure_code in TARGET_FAILURES
+                if checkpoint.failure_code is not None
+                else checkpoint.failure_reason is not None
+            ),
         )
     else:
         if not entitled:
@@ -797,7 +1118,11 @@ async def run_scheduled_task(
                 task_id,
                 occurred=occurred,
                 status=TaskRunStatus.SKIPPED,
-                failure_reason="This account's tier does not currently include agent tasks.",
+                outcome=_RunOutcome(
+                    surfaced=False,
+                    failure_reason="This account's tier does not currently include agent tasks.",
+                    failure_code=TaskRunFailure.NOT_ENTITLED,
+                ),
             )
             return "skipped_dormant"
 
@@ -857,8 +1182,11 @@ async def run_scheduled_task(
                 # Eulen's own fault, not the target's: the failure is recorded and announced,
                 # but it must not advance §14.3's self-pause — three of Eulen's errors would
                 # otherwise stop a student's task as if their page had gone away.
-                failed=False,
-                failure_reason="An internal error stopped this run.",
+                outcome=_RunOutcome(
+                    surfaced=False,
+                    failure_reason="An internal error stopped this run.",
+                    failure_code=TaskRunFailure.INTERNAL_ERROR,
+                ),
             )
             await collaborators.notifier.raise_for(
                 user.id,
@@ -880,11 +1208,7 @@ async def run_scheduled_task(
         task_id,
         occurred=occurred,
         status=TaskRunStatus.SUCCEEDED,
-        failed=outcome.counts_as_failure,
-        result_ref=outcome.result_ref,
-        surfaced=outcome.surfaced,
-        credits_settled=outcome.credits_settled,
-        failure_reason=outcome.failure_reason,
+        outcome=outcome,
     )
     if outcome.surfaced or outcome.failure_reason is not None or advanced.paused:
         # §14.3's honest failure state reaches the student as a notification of its own
@@ -957,12 +1281,42 @@ async def _applied(turn: MeteredTurn, selection: Selection) -> tuple[Skill, ...]
         return selection.chosen
 
 
+TARGET_FAILURES: Final = frozenset({TaskRunFailure.TARGET_LOST, TaskRunFailure.TARGET_REMOVED})
+"""The failures that are the watched thing's own, and so advance §14.3's self-pause
+(`_RunOutcome.counts_as_failure`)."""
+
+
+def failure_of(code: str | None) -> TaskRunFailure | None:
+    """A stored `failure_code` as its member, or `None` — for none, and for a value this release
+    does not know (one a later release wrote). A redelivered occurrence then concludes from its
+    prose, as a record written before codes existed does; a history read shows no code, the
+    prose beside it still saying why, rather than failing the whole read."""
+    if code is None:
+        return None
+    try:
+        return TaskRunFailure(code)
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class _RunOutcome:
+    """How one occurrence ended, as `_conclude` writes it onto the run's row.
+
+    `result_ref` and `failure_reason` are the row's original, overloaded columns, still written
+    as they always were — a notification reads `result_ref` (`retention.router._result_message`).
+    The typed facts beside them are what a client reads (frontend-driven enhancement,
+    2026-12-09): the message a result was delivered as, the research run an occurrence launched,
+    the text of a result delivered nowhere, and the failure's stable code."""
+
     surfaced: bool
     result_ref: str | None = None
     credits_settled: Decimal | None = None
     failure_reason: str | None = None
+    failure_code: TaskRunFailure | None = None
+    result_message_id: uuid.UUID | None = None
+    research_run_id: uuid.UUID | None = None
+    result_excerpt: str | None = None
     counts_as_failure: bool = False
     """Whether this outcome is the *target's* failure, and so advances §14.3's self-pause.
 
@@ -988,6 +1342,10 @@ class _Checkpoint:
     credits_settled: Decimal | None = None
     result_ref: str | None = None
     failure_reason: str | None = None
+    failure_code: TaskRunFailure | None = None
+    result_message_id: uuid.UUID | None = None
+    research_run_id: uuid.UUID | None = None
+    result_excerpt: str | None = None
 
     @property
     def done(self) -> bool:
@@ -1006,6 +1364,10 @@ class _Record:
     run_id: uuid.UUID
     result_ref: str | None = None
     failure_reason: str | None = None
+    failure_code: TaskRunFailure | None = None
+    result_message_id: uuid.UUID | None = None
+    research_run_id: uuid.UUID | None = None
+    result_excerpt: str | None = None
     task_id: uuid.UUID | None = None
     fingerprint: str | None = None
 
@@ -1083,6 +1445,7 @@ async def _run_monitoring(
                 "This check was skipped rather than run: recent work on this account that did "
                 "not complete has used up what Eulen absorbs, and that recovers within days."
             ),
+            failure_code=TaskRunFailure.ALLOWANCE_EXHAUSTED,
             counts_as_failure=False,
         )
     # A check that completes is the student's own standing instruction at work, so it is charged
@@ -1095,6 +1458,7 @@ async def _run_monitoring(
             surfaced=False,
             credits_settled=Decimal(0),
             failure_reason="This check was skipped: the student's window could not hold it.",
+            failure_code=TaskRunFailure.WINDOW_FULL,
             counts_as_failure=False,
         )
     # §32.73: a scheduled check is background work — nobody is watching a turn — so the ladder
@@ -1158,12 +1522,17 @@ async def _run_monitoring(
             turn=None,
             vendor=use,
             failed=not result.outcome.completed,
-            record=_Record(run_id=run_id, failure_reason=result.failure_reason),
+            record=_Record(
+                run_id=run_id,
+                failure_reason=result.failure_reason,
+                failure_code=result.failure_code,
+            ),
         )
         return _RunOutcome(
             surfaced=False,
             credits_settled=_charged(settlement),
             failure_reason=result.failure_reason,
+            failure_code=result.failure_code,
             # Only a lost target is the watched thing's own failure. `NOT_ATTEMPTED` — the
             # host asked to be left alone, or the one rung that could read the page was
             # unavailable — is a fact about Eulen, and must not advance the self-pause.
@@ -1186,7 +1555,7 @@ async def _run_monitoring(
     turn: MeteredTurn | None = None
     applied: tuple[Skill, ...] = tuple(chosen)
     text: str | None = None
-    message_id: str | None = None
+    message_id: uuid.UUID | None = None
     try:
         extended = await collaborators.credits.top_up(
             subscription,
@@ -1234,11 +1603,15 @@ async def _run_monitoring(
                     private=shared,
                     skills=skill_library.identifiers(applied),
                 )
-                message_id = str(message.id)
+                message_id = message.id
     except BaseException:
         await _close(collaborators, subscription, scrape, turn=turn, vendor=use, failed=True)
         raise
-    result_ref = message_id or text or result.excerpt
+    # Delivered as a message where there was a thread and a digest to post; otherwise the text
+    # itself is the result — the digest, or the raw excerpt where the digest could not be
+    # written — and it is kept, since it reached the student nowhere else.
+    excerpt = None if message_id is not None else (text or result.excerpt)
+    result_ref = str(message_id) if message_id is not None else excerpt
     # Remembered, checkpointed and charged in one transaction. Remembered earlier, a failure
     # left the page's new content on record as already seen and the next check read it as
     # `UNCHANGED` — the change lost, and reported as silence.
@@ -1251,11 +1624,19 @@ async def _run_monitoring(
         record=_Record(
             run_id=run_id,
             result_ref=result_ref,
+            result_message_id=message_id,
+            result_excerpt=excerpt,
             task_id=task_id,
             fingerprint=result.fingerprint,
         ),
     )
-    return _RunOutcome(surfaced=True, result_ref=result_ref, credits_settled=_charged(settlement))
+    return _RunOutcome(
+        surfaced=True,
+        result_ref=result_ref,
+        result_message_id=message_id,
+        result_excerpt=excerpt,
+        credits_settled=_charged(settlement),
+    )
 
 
 def _digest_request(
@@ -1412,13 +1793,27 @@ async def _run_deadline_prep(
         + _selection_hold(collaborators, selection),
     )
     if admission.reservation is None:
-        raise refusal_error(admission)
+        # Skipped, as a monitoring check the window cannot hold is skipped (`_run_monitoring`):
+        # nothing was held, nothing ran, and the student is told why. Raised, the refusal was
+        # recorded as "an internal error stopped this run", which it was not.
+        logger.info(
+            "A deadline-prep occurrence was skipped: the window could not hold it",
+            extra={"scheduled_task_id": str(task_id), "refusal": str(admission.refusal)},
+        )
+        return _RunOutcome(
+            surfaced=False,
+            credits_settled=Decimal(0),
+            failure_reason="This run was skipped: the student's window could not hold it.",
+            failure_code=TaskRunFailure.WINDOW_FULL,
+        )
     reservation = admission.reservation
     turn = _turn(collaborators, subscription, reservation)
     text = ""
     failed = False
     failure_reason: str | None = None
+    failure_code: TaskRunFailure | None = None
     result_ref: str | None = None
+    message_id: uuid.UUID | None = None
     applied: tuple[Skill, ...] = tuple(chosen)
     # The increment reaches the thread before anything is charged, and a failure anywhere
     # before that releases the hold rather than stranding it: a student is charged for an
@@ -1489,6 +1884,7 @@ async def _run_deadline_prep(
                 "This run could not build the study material just now — the writing call "
                 "did not come back. The task's own schedule is unaffected."
             )
+            failure_code = TaskRunFailure.WRITING_FAILED
             logger.warning("Deadline-prep call failed", exc_info=True)
 
         checked: tuple[citation_rules.Citation, ...] = ()
@@ -1511,6 +1907,7 @@ async def _run_deadline_prep(
                 )
                 chat_service.record_citations(session, message.id, checked)
                 await session.flush()
+                message_id = message.id
                 result_ref = str(message.id)
 
         if text and turn is not None:
@@ -1528,6 +1925,9 @@ async def _run_deadline_prep(
         await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=True)
         raise
 
+    # An increment with no thread to post it into reached the student nowhere else: its text is
+    # kept as the result.
+    excerpt = text if text and message_id is None else None
     settlement = await _close(
         collaborators,
         subscription,
@@ -1535,13 +1935,23 @@ async def _run_deadline_prep(
         turn=turn,
         vendor=(),
         failed=failed,
-        record=_Record(run_id=run_id, result_ref=result_ref, failure_reason=failure_reason),
+        record=_Record(
+            run_id=run_id,
+            result_ref=result_ref,
+            failure_reason=failure_reason,
+            failure_code=failure_code,
+            result_message_id=message_id,
+            result_excerpt=excerpt,
+        ),
     )
     return _RunOutcome(
         surfaced=bool(text),
         result_ref=result_ref,
         credits_settled=_charged(settlement),
         failure_reason=failure_reason,
+        failure_code=failure_code,
+        result_message_id=message_id,
+        result_excerpt=excerpt,
     )
 
 
@@ -1703,6 +2113,10 @@ async def _checkpoint(session: AsyncSession, record: _Record, charged: Decimal |
         run.credits_settled = charged
         run.result_ref = record.result_ref
         run.failure_reason = record.failure_reason
+        run.failure_code = record.failure_code
+        run.result_message_id = record.result_message_id
+        run.research_run_id = record.research_run_id
+        run.result_excerpt = record.result_excerpt
     if record.task_id is not None:
         task = await session.get(ScheduledTask, record.task_id)
         if task is not None:
@@ -1742,7 +2156,11 @@ async def _run_parallel_research(
     report, or with the honest degraded state if it failed (`deep_research._report_origin`).
     """
     if thread_id is None:
-        return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
+        return _RunOutcome(
+            surfaced=False,
+            failure_reason="No thread to research into.",
+            failure_code=TaskRunFailure.NO_THREAD,
+        )
     try:
         async with collaborators.database.session() as session:
             research = await deep_research.start(
@@ -1759,7 +2177,11 @@ async def _run_parallel_research(
                 skills=chosen,
             )
             research_id = research.id
-            await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)
+            await _checkpoint(
+                session,
+                _Record(run_id=run_id, result_ref=str(research_id), research_run_id=research_id),
+                None,
+            )
     except errors.ApiError as refused:
         # The account cannot run one right now — its plan, or what its windows can hold. The
         # student's task is fine; this occurrence could not start, and says so.
@@ -1771,12 +2193,13 @@ async def _run_parallel_research(
             surfaced=False,
             failure_reason="This occurrence could not start its research run: the account "
             "cannot run one right now.",
+            failure_code=TaskRunFailure.RESEARCH_NOT_STARTED,
         )
     if collaborators.queue_of is not None:
         await runs.dispatch(
             collaborators.queue, collaborators.queue_of, RUN_DEEP_RESEARCH, research_id
         )
-    return _RunOutcome(surfaced=False, result_ref=str(research_id))
+    return _RunOutcome(surfaced=False, result_ref=str(research_id), research_run_id=research_id)
 
 
 async def _freeze(
@@ -1859,11 +2282,7 @@ async def _conclude(
     *,
     occurred: datetime,
     status: TaskRunStatus,
-    failed: bool = False,
-    result_ref: str | None = None,
-    surfaced: bool = False,
-    credits_settled: Decimal | None = None,
-    failure_reason: str | None = None,
+    outcome: _RunOutcome,
 ) -> _Advanced:
     """Record how an occurrence ended and book the next one, as one transaction.
 
@@ -1875,26 +2294,21 @@ async def _conclude(
     committed rather than from inside a transaction that could still roll back.
     """
     async with collaborators.database.session() as session:
-        await _finish_run(
-            session,
-            run_id,
-            status=status,
-            result_ref=result_ref,
-            surfaced=surfaced,
-            credits_settled=credits_settled,
-            failure_reason=failure_reason,
-        )
+        await _finish_run(session, run_id, status=status, outcome=outcome)
         advanced = await _advance(
             session,
             task_id,
             occurred=occurred,
             max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
-            failed=failed,
+            failed=outcome.counts_as_failure,
+            # A dormant skip did not run; every other ending did, whatever it found.
+            ran=status is not TaskRunStatus.SKIPPED,
         )
         if advanced.reason is not None:
             run = await session.get(TaskRun, run_id)
             if run is not None:
                 run.failure_reason = advanced.reason
+                run.failure_code = TaskRunFailure.SCHEDULE_INVALID
         return advanced
 
 
@@ -1903,20 +2317,51 @@ async def _finish_run(
     run_id: uuid.UUID,
     *,
     status: TaskRunStatus,
-    result_ref: str | None = None,
-    surfaced: bool = False,
-    credits_settled: Decimal | None = None,
-    failure_reason: str | None = None,
+    outcome: _RunOutcome,
 ) -> None:
+    """Write how an occurrence ended onto its own row.
+
+    **What a launched research run already reported is kept.** A parallel-research occurrence
+    concludes as a launch, while the run it launched reports its own ending onto this same row
+    from its own transaction (`deep_research._report_origin`): the report's message, or its
+    failure. A run fast enough to end before the occurrence concludes — or an occurrence
+    redelivered after its run ended, whose record was written at launch — would otherwise have
+    that report overwritten with "launched, nothing yet". The occurrence's own status and end
+    are still recorded.
+    """
     run = await session.get(TaskRun, run_id)
-    if run is not None:
-        run.status = status
-        run.finished_at = datetime.now(UTC)
-        run.result_ref = result_ref
-        run.surfaced = surfaced
-        run.credits_settled = credits_settled
-        run.failure_reason = failure_reason
-        await session.flush()
+    if run is None:
+        return
+    run.status = status
+    run.finished_at = datetime.now(UTC)
+    reported = run.research_run_id is not None and (
+        run.surfaced or run.failure_code == TaskRunFailure.RESEARCH_FAILED
+    )
+    if not reported:
+        run.result_ref = outcome.result_ref
+        run.surfaced = outcome.surfaced
+        run.credits_settled = outcome.credits_settled
+        run.failure_reason = outcome.failure_reason
+        run.failure_code = outcome.failure_code
+        run.result_message_id = outcome.result_message_id
+        run.research_run_id = outcome.research_run_id
+        run.result_excerpt = outcome.result_excerpt
+    await session.flush()
+
+
+async def _has_pending(session: AsyncSession, task_id: uuid.UUID) -> bool:
+    """Whether the task already has an occurrence booked and not yet started — the one row
+    `_drop_pending` would withdraw."""
+    found = await session.scalar(
+        select(TaskRun.id)
+        .where(
+            TaskRun.task_id == task_id,
+            TaskRun.status == TaskRunStatus.RUNNING,
+            TaskRun.started_at.is_(None),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _advance(
@@ -1926,6 +2371,7 @@ async def _advance(
     occurred: datetime,
     max_monitoring_failures: int,
     failed: bool = False,
+    ran: bool = True,
     now: datetime | None = None,
 ) -> _Advanced:
     """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
@@ -1940,6 +2386,17 @@ async def _advance(
     across a DST fall-back, where a late job's wall clock reads an hour it has already been
     through.
 
+    **The task row is locked, and a successor already booked is kept.** A student may edit or
+    resume a task while one of its occurrences is under way (`update`, `resume`), and either
+    books the next occurrence from the new schedule at once. Read without the lock, this
+    occurrence's ending saw the schedule as it was before the edit, wrote its successor's
+    instant over the edited one and booked a second occurrence beside the one the edit booked.
+    Locked, it waits for the edit to commit and then finds that occurrence already booked.
+
+    `last_run_at` is when an occurrence of this task last ran — written for every ending but a
+    dormant skip (`ran`), whatever the task's status, so a task that completed or paused says
+    when it last ran.
+
     Says whether the task is now paused — the self-pause (`failed` reaching
     `max_monitoring_failures` on a monitoring task) or a schedule that cannot continue safely —
     and why, where the schedule itself is the reason, so the caller can announce it after the
@@ -1947,8 +2404,13 @@ async def _advance(
     `_RunOutcome.counts_as_failure`.
     """
     moment = now if now is not None else datetime.now(UTC)
-    task = await session.get(ScheduledTask, task_id)
-    if task is None or task.status is not TaskStatus.ACTIVE:
+    task = await session.get(ScheduledTask, task_id, with_for_update=True)
+    if task is None:
+        return _Advanced()
+    if ran:
+        task.last_run_at = moment
+    if task.status is not TaskStatus.ACTIVE:
+        await session.flush()
         return _Advanced()
     if failed:
         task.consecutive_failures += 1
@@ -1962,6 +2424,10 @@ async def _advance(
         task.status = TaskStatus.PAUSED
         await session.flush()
         return _Advanced(paused=True)
+
+    if await _has_pending(session, task.id):
+        await session.flush()
+        return _Advanced()
 
     try:
         next_run = await _next_for(task, after=max(moment, occurred))
@@ -1983,19 +2449,24 @@ async def _advance(
         await session.flush()
         return _Advanced()
     task.next_run_at = next_run
-    task.last_run_at = moment
     await session.flush()
     await _schedule_run(session, task, at=next_run)
     return _Advanced()
 
 
 __all__ = [
+    "EDITABLE",
+    "RUN_NOW_KINDS",
     "RUN_SCHEDULED_TASK",
     "TaskCollaborators",
+    "TaskRefusal",
     "TaskValidationError",
     "cancel",
     "create",
+    "failure_of",
     "pause",
     "resume",
     "run_scheduled_task",
+    "standing_count",
+    "update",
 ]

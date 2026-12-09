@@ -613,6 +613,10 @@ async def test_a_council_session_is_reserved_and_dispatched(
     read = await api.get(f"/v1/council/sessions/{body['id']}", headers=bearer(TOKEN))
     assert read.status_code == status.HTTP_200_OK
     assert read.json()["question"] == "Is P equal to NP?"
+    # When it was posed, as the list carries it, so a session read alone can be placed.
+    listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
+    [summary] = listed.json()
+    assert body["created_at"] == read.json()["created_at"] == summary["created_at"]
 
 
 async def test_a_council_session_runs_at_the_dial_the_student_set_for_council(

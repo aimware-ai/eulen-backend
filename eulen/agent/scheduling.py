@@ -96,6 +96,18 @@ class InvalidRecurrenceError(ValueError):
         super().__init__(reason)
 
 
+class RecurrenceTooDenseError(InvalidRecurrenceError):
+    """A rule whose occurrences cannot be proved at least `MINIMUM_RECURRING_INTERVAL` apart
+    (§14.2). An `InvalidRecurrenceError`, so every reader that refuses or pauses on an invalid
+    rule still does; separate so a refusal can name the floor rather than the rule's syntax."""
+
+
+class NoOccurrenceError(InvalidRecurrenceError):
+    """A rule still open `HORIZON_YEARS` out with no occurrence before then (§14.2). An
+    `InvalidRecurrenceError`, for the reason `RecurrenceTooDenseError` is one; separate so a
+    refusal can say the schedule has no future occurrence rather than that it does not parse."""
+
+
 class NonexistentLocalTimeError(ValueError):
     """A one-shot deadline names a wall-clock time its timezone skips (§14.2).
 
@@ -197,7 +209,7 @@ def _prove_interval(rule: rrule, zone: ZoneInfo, now: datetime) -> None:
     assert zone.key is not None
     quantum = math.gcd(quantum, _offset_quantum(zone.key, now.year))
     if quantum < MINIMUM_RECURRING_INTERVAL.total_seconds():
-        raise InvalidRecurrenceError("Choose scheduled times at least five minutes apart.")
+        raise RecurrenceTooDenseError("Choose scheduled times at least five minutes apart.")
 
 
 def _exists(candidate: datetime, zone: ZoneInfo) -> bool:
@@ -383,9 +395,7 @@ def next_occurrence(
     )
     if ended:
         return None
-    raise InvalidRecurrenceError(
-        f"This recurrence has no occurrence in the next {HORIZON_YEARS} years."
-    )
+    raise NoOccurrenceError(f"This recurrence has no occurrence in the next {HORIZON_YEARS} years.")
 
 
 def normalize_deadline(deadline_at: datetime, *, timezone_name: str) -> datetime:
@@ -468,7 +478,9 @@ __all__ = [
     "IntervalTooShortError",
     "InvalidRecurrenceError",
     "InvalidTimezoneError",
+    "NoOccurrenceError",
     "NonexistentLocalTimeError",
+    "RecurrenceTooDenseError",
     "is_finite",
     "next_occurrence",
     "normalize_deadline",

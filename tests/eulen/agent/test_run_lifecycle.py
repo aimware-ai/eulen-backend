@@ -40,6 +40,7 @@ from eulen.agent.models import (
     ScheduleKind,
     TaskKind,
     TaskRun,
+    TaskRunFailure,
     TaskRunStatus,
     TaskStatus,
 )
@@ -899,6 +900,12 @@ async def test_a_run_a_task_launched_reports_back_to_the_occurrence_that_launche
         world,
         origin={"task_id": str(task_id), "task_run_id": str(occurrence_id), "label": "Motivation"},
     )
+    async with world.database.session() as session:
+        # What the occurrence's own launch records (`tasks._run_parallel_research`).
+        launched = await session.get(TaskRun, occurrence_id)
+        assert launched is not None
+        launched.result_ref = str(run_id)
+        launched.research_run_id = run_id
 
     if crash_after_commit:
 
@@ -920,6 +927,10 @@ async def test_a_run_a_task_launched_reports_back_to_the_occurrence_that_launche
     run = await _run(world, run_id)
     assert reported is not None
     assert reported.surfaced is True and reported.result_ref == str(run.message_id)
+    # Typed: the report's message, and the run it came from still named beside it.
+    assert reported.result_message_id == run.message_id is not None
+    assert reported.research_run_id == run_id
+    assert reported.failure_code is None
     assert notice.category is NotificationCategory.AGENT_TASK_RESULT
     assert notice.payload["task"] == "Motivation"
     assert notice.payload["degraded"] is False
@@ -968,6 +979,8 @@ async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_
         reported = await session.get(TaskRun, occurrence_id)
     assert reported is not None
     assert reported.failure_reason == deep_research.RESEARCH_FAILED_REASON
+    assert reported.failure_code == TaskRunFailure.RESEARCH_FAILED
+    assert reported.result_message_id is None
     assert reported.surfaced is False
     [notice] = world.notifier.raised
     assert notice["payload"]["degraded"] is True

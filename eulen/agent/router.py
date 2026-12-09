@@ -23,7 +23,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors
@@ -51,6 +51,8 @@ from eulen.agent.models import (
     StudyGroupMember,
     TaskKind,
     TaskRun,
+    TaskRunStatus,
+    TaskStatus,
 )
 from eulen.agent.queries import describe_run
 from eulen.agent.runtime import AgentRuntime, runtime_of
@@ -84,9 +86,11 @@ from eulen.agent.schemas import (
     StudyGroupPatch,
     StudyGroupRequest,
     StudyGroupResponse,
+    TaskCapabilities,
     TaskRequest,
     TaskResponse,
     TaskRunResponse,
+    TaskUpdate,
 )
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
@@ -563,6 +567,7 @@ async def _council_response(
             id=found.id,
             question=found.question,
             status=found.status,
+            created_at=found.created_at,
             takes=[
                 CouncilTakeResponse(
                     stage=take.stage.value,
@@ -650,23 +655,34 @@ async def follow_council(
 
 @router.post("/tasks", summary="Create a standing agent task")
 async def create_task(
-    request: Request, principal: ConsumingPrincipalDep, body: TaskRequest
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    body: TaskRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> TaskResponse:
     """The thread a task hands off from must be the caller's own (§32.21) — the same lookup
-    Deep Research's own start route uses. Its skills are Eulen's, so every plan may name any of
-    them: checked only against the library and the one-per-category rule (§15.6)."""
+    Deep Research's own start route uses — and a task given none opens one of its own
+    (`tasks.create`). Its skills are Eulen's, so every plan may name any of them: checked only
+    against the library and the one-per-category rule (§15.6).
+
+    `Idempotency-Key` makes a resend return the task the first request created, as Council's
+    start does (§26.3). A refusal is `422 invalid_scope` with `details.code` (`tasks.TaskRefusal`)
+    beside `details.reason`."""
     runtime = runtime_of(request)
     chosen = skill_library.checked(body.skills)
     async with runtime.database.session() as session:
-        thread = await chat_service.thread_for(session, body.thread_id, principal.user_id)
-        if thread is None:
-            raise errors.not_found()
+        thread_id: uuid.UUID | None = None
+        if body.thread_id is not None:
+            thread = await chat_service.thread_for(session, body.thread_id, principal.user_id)
+            if thread is None:
+                raise errors.not_found()
+            thread_id = thread.id
         try:
             task = await tasks.create(
                 session,
                 user=principal.user,
                 subscription=principal.entitlements.subscription,
-                thread_id=thread.id,
+                thread_id=thread_id,
                 kind=body.kind,
                 instruction=body.instruction,
                 schedule_kind=body.schedule_kind,
@@ -677,22 +693,104 @@ async def create_task(
                 monitoring_target_url=body.monitoring_target_url,
                 skills=chosen,
                 max_active=runtime.settings.agent_tasks_max_per_user,
+                run_now=body.run_now,
+                idempotency_key=idempotency_key,
             )
         except tasks.TaskValidationError as error:
-            raise errors.invalid_scope(str(error)) from error
+            raise _refused(error) from error
         return _task_response(runtime, task)
 
 
+def _refused(error: tasks.TaskValidationError) -> errors.ApiError:
+    """A task's refusal as the route answers it: its code for a client, its reason for a
+    developer."""
+    return errors.invalid_scope(str(error), code=error.code.value)
+
+
 @router.get("/tasks", summary="List standing agent tasks")
-async def list_tasks(request: Request, principal: PrincipalDep) -> list[TaskResponse]:
+async def list_tasks(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
+    statuses: Annotated[list[TaskStatus] | None, Query(alias="status")] = None,
+) -> list[TaskResponse]:
+    """The caller's own tasks, newest first, cursor-paginated (§14.1, §26.3; frontend-driven
+    enhancement, 2026-12-09).
+
+    `status`, repeatable, keeps only tasks in those statuses — `status=active&status=paused` is
+    what counts against the account's limit. Ordered by `(created_at, id)` descending over
+    `ix_scheduled_tasks_user_id_created_at`, with the next page announced on the `Link` and
+    `X-Next-Cursor` headers exactly as the Council list announces it (`services/pagination.py`).
+    Not gated on the entitlement, for the reason the Council list is not: a downgraded student's
+    tasks are dormant, never hidden from them (§14.5, §19.5).
+    """
+    position = pagination.parse(cursor)
     runtime = runtime_of(request)
+    filters = [ScheduledTask.status.in_(statuses)] if statuses else []
     async with runtime.database.session() as session:
         found = await session.execute(
             select(ScheduledTask)
-            .where(ScheduledTask.user_id == principal.user_id)
-            .order_by(ScheduledTask.created_at.desc())
+            .where(
+                ScheduledTask.user_id == principal.user_id,
+                *filters,
+                *pagination.after(ScheduledTask.created_at, ScheduledTask.id, position),
+            )
+            .order_by(ScheduledTask.created_at.desc(), ScheduledTask.id.desc())
+            .limit(limit + 1)
         )
-        return [_task_response(runtime, task) for task in found.scalars().all()]
+        rows = list(found.scalars().all())
+        session.expunge_all()
+    page = pagination.paged(
+        rows, limit, lambda row: pagination.Cursor(at=row.created_at, id=row.id)
+    )
+    pagination.announce(request, response, page.next)
+    return [_task_response(runtime, task) for task in page.items]
+
+
+@router.get("/tasks/{task_id}", summary="Read a standing agent task")
+async def get_task(request: Request, principal: PrincipalDep, task_id: uuid.UUID) -> TaskResponse:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        if task is None or task.user_id != principal.user_id:
+            raise errors.not_found()
+        return _task_response(runtime, task)
+
+
+@router.put("/tasks/{task_id}", summary="Edit a standing agent task")
+async def update_task(
+    request: Request, principal: ConsumingPrincipalDep, task_id: uuid.UUID, body: TaskUpdate
+) -> TaskResponse:
+    """Replace what a student may change on an active or paused task (§14.1: "can cancel or edit
+    a standing task at any time"), validated as a create is (`tasks.update`).
+
+    Read under `FOR UPDATE`, so an edit and a pause, a resume or another edit of the same task
+    are one after the other rather than interleaved."""
+    runtime = runtime_of(request)
+    chosen = skill_library.checked(body.skills)
+    async with runtime.database.session() as session:
+        task = await session.get(ScheduledTask, task_id, with_for_update=True)
+        if task is None or task.user_id != principal.user_id:
+            raise errors.not_found()
+        try:
+            await tasks.update(
+                session,
+                task,
+                subscription=principal.entitlements.subscription,
+                instruction=body.instruction,
+                schedule_kind=body.schedule_kind,
+                timezone_name=body.timezone,
+                rrule=body.rrule,
+                deadline_at=body.deadline_at,
+                prepare_before_minutes=PREPARATION_LEAD_MINUTES[body.prepare_before],
+                monitoring_target_url=body.monitoring_target_url,
+                skills=chosen,
+            )
+        except tasks.TaskValidationError as error:
+            raise _refused(error) from error
+        return _task_response(runtime, task)
 
 
 @router.patch("/tasks/{task_id}", summary="Pause, resume, or cancel a task")
@@ -702,9 +800,14 @@ async def patch_task(
     task_id: uuid.UUID,
     action: str = Query(pattern="^(pause|resume|cancel)$"),
 ) -> TaskResponse:
+    """Pause, resume or cancel the caller's own task (§14.1).
+
+    Read under `FOR UPDATE`, as an edit reads it (`update_task`), so a pause, a resume, a cancel
+    and an edit of the same task are one after the other: a resume never computes its next
+    occurrence from a rule an edit is replacing and books it after that edit commits."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        task = await session.get(ScheduledTask, task_id)
+        task = await session.get(ScheduledTask, task_id, with_for_update=True)
         if task is None or task.user_id != principal.user_id:
             raise errors.not_found()
         if action == "pause":
@@ -713,7 +816,7 @@ async def patch_task(
             try:
                 await tasks.resume(session, task, now=datetime.now(UTC))
             except tasks.TaskValidationError as error:
-                raise errors.invalid_scope(str(error)) from error
+                raise _refused(error) from error
         else:
             await tasks.cancel(session, task)
         return _task_response(runtime, task)
@@ -723,9 +826,11 @@ async def patch_task(
 async def delete_task(
     request: Request, principal: ConsumingPrincipalDep, task_id: uuid.UUID
 ) -> None:
+    """Cancel the caller's own task (§14.1), under the row lock an edit, a pause and a resume
+    take (`update_task`, `patch_task`)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        task = await session.get(ScheduledTask, task_id)
+        task = await session.get(ScheduledTask, task_id, with_for_update=True)
         if task is None or task.user_id != principal.user_id:
             raise errors.not_found()
         await tasks.cancel(session, task)
@@ -733,8 +838,22 @@ async def delete_task(
 
 @router.get("/tasks/{task_id}/runs", summary="A task's run history")
 async def list_task_runs(
-    request: Request, principal: PrincipalDep, task_id: uuid.UUID
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    task_id: uuid.UUID,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
 ) -> list[TaskRunResponse]:
+    """The task's occurrences that have run or are running, newest first, cursor-paginated by
+    `(scheduled_instant, id)` (frontend-driven enhancement, 2026-12-09).
+
+    **The one occurrence booked and not yet started is not history**, and is left out: nothing
+    has happened to it, and the task's own `next_run_at` already says when it is due. An
+    occurrence under way (`started_at` set) is listed, `running`. Walked over
+    `uq_task_runs_task_id_scheduled_instant`, unique per task, so the instant alone orders a
+    task's runs and `id` only completes the cursor's shape."""
+    position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         task = await session.get(ScheduledTask, task_id)
@@ -742,27 +861,61 @@ async def list_task_runs(
             raise errors.not_found()
         found = await session.execute(
             select(TaskRun)
-            .where(TaskRun.task_id == task_id)
-            .order_by(TaskRun.scheduled_instant.desc())
-        )
-        return [
-            TaskRunResponse(
-                id=run.id,
-                scheduled_instant=run.scheduled_instant,
-                started_at=run.started_at,
-                finished_at=run.finished_at,
-                status=run.status.value,
-                result_ref=run.result_ref,
-                surfaced=run.surfaced,
-                failure_reason=run.failure_reason,
-                credits_settled=run.credits_settled,
+            .where(
+                TaskRun.task_id == task_id,
+                or_(TaskRun.status != TaskRunStatus.RUNNING, TaskRun.started_at.is_not(None)),
+                *pagination.after(TaskRun.scheduled_instant, TaskRun.id, position),
             )
-            for run in found.scalars().all()
-        ]
+            .order_by(TaskRun.scheduled_instant.desc(), TaskRun.id.desc())
+            .limit(limit + 1)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+    page = pagination.paged(
+        rows, limit, lambda run: pagination.Cursor(at=run.scheduled_instant, id=run.id)
+    )
+    pagination.announce(request, response, page.next)
+    return [
+        TaskRunResponse(
+            id=run.id,
+            scheduled_instant=run.scheduled_instant,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+            status=run.status.value,
+            result_ref=run.result_ref,
+            surfaced=run.surfaced,
+            failure_reason=run.failure_reason,
+            failure_code=tasks.failure_of(run.failure_code),
+            result_message_id=run.result_message_id,
+            research_run_id=run.research_run_id,
+            result_excerpt=run.result_excerpt,
+            credits_settled=run.credits_settled,
+        )
+        for run in page.items
+    ]
 
 
-def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None:
-    """The most one check of a monitoring task costs, or `None` for any other kind of task.
+@router.get("/capabilities/tasks", summary="What a student can see before creating a task")
+async def read_task_capabilities(request: Request, principal: PrincipalDep) -> TaskCapabilities:
+    """The task limit, how much of it the caller holds, and what one monitoring check can cost
+    (frontend-driven enhancement, 2026-12-09) — so a client can say "you have room for three more"
+    and name a monitoring task's cost before the student commits to one (§18.8).
+
+    Authenticated but not tier-gated, as `GET /v1/capabilities/attachments` is: the figures are
+    the same for every plan, and whether the plan includes tasks is `GET /v1/capabilities`'
+    entitlement, which this does not repeat."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        standing = await tasks.standing_count(session, principal.user_id)
+    return TaskCapabilities(
+        max_standing=runtime.settings.agent_tasks_max_per_user,
+        standing=standing,
+        monitoring_check_credits=_monitoring_check_credits(runtime),
+    )
+
+
+def _monitoring_check_credits(runtime: AgentRuntime) -> Decimal:
+    """The most one check of a monitoring task costs.
 
     A check reads its page down the fetch ladder (`monitoring.check`), so a page a plain
     request can read costs nothing, and the figure quoted is the ceiling for one that needs
@@ -771,8 +924,6 @@ def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None
     hosted fetch can still check the pages the cheap rung reads, and promises exactly that:
     nothing.
     """
-    if task.kind is not TaskKind.RECURRING_MONITORING:
-        return None
     now = datetime.now(UTC)
     if not runtime.knowledge.firecrawl.is_configured or not runtime.credits.prices_vendor(
         Vendor.FIRECRAWL, now
@@ -781,21 +932,33 @@ def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None
     return runtime.credits.vendor_credits(Vendor.FIRECRAWL, 1, now)
 
 
+def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None:
+    """What one check of `task` can cost (`_monitoring_check_credits`), or `None` for a task
+    that is not monitoring and so makes no check."""
+    if task.kind is not TaskKind.RECURRING_MONITORING:
+        return None
+    return _monitoring_check_credits(runtime)
+
+
 def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
     return TaskResponse(
         id=task.id,
         kind=task.kind,
         instruction=task.instruction,
         status=task.status,
+        thread_id=task.thread_id,
         schedule_kind=task.schedule_kind,
         timezone=task.timezone,
         rrule=task.rrule,
         next_run_at=task.next_run_at,
         deadline_at=task.deadline_at,
         prepare_before_minutes=task.prepare_before_minutes,
+        monitoring_target_url=task.monitoring_target_url,
         skills=tuple(task.skills),
         consecutive_failures=task.consecutive_failures,
         check_credits=_check_credits(runtime, task),
+        created_at=task.created_at,
+        last_run_at=task.last_run_at,
     )
 
 

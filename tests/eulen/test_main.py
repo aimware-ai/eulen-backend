@@ -106,6 +106,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/tasks",
         "/v1/tasks/{task_id}",
         "/v1/tasks/{task_id}/runs",
+        # The task limit, what the caller holds of it, and one monitoring check's cost —
+        # before a task exists (frontend-driven enhancement, 2026-12-09).
+        "/v1/capabilities/tasks",
         "/v1/skills",
         "/v1/skills/match",
         "/v1/study-groups",

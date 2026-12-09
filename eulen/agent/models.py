@@ -364,11 +364,22 @@ class ScheduledTask(Base, UserScopedMixin):
     __tablename__ = "scheduled_tasks"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_scheduled_tasks_user_id_users"),
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_scheduled_tasks_user_id_idempotency_key"
+        ),
         Index("ix_scheduled_tasks_user_id_status", "user_id", "status"),
         Index("ix_scheduled_tasks_next_run_at", "next_run_at"),
+        # The task list: "mine, newest first", walked by cursor in `(created_at, id)` order
+        # (§26.3), as `ix_council_sessions_user_id_created_at` serves the Council list.
+        Index("ix_scheduled_tasks_user_id_created_at", "user_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """The client's `Idempotency-Key` on `POST /v1/tasks`, or null (§26.3). Unique per student,
+    so a resend creates one task — and opens one thread for it — rather than two, for the reason
+    `council_sessions`' identical column records."""
 
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The session a task was handed off from, where one exists (§14.1 item 3). Not a
@@ -438,6 +449,22 @@ class ScheduledTask(Base, UserScopedMixin):
     on the task row" rather than in a local file, which is the wrong shape for an
     ephemeral container (§14.3, §32.48)."""
 
+    rescheduled_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student last changed this task's rule or timezone (`PUT /v1/tasks/{id}`), or
+    null for a task whose rule is the one it was created with.
+
+    The instant its recurrence is walked from (`anchor`). A rule's `DTSTART` fills in whatever
+    the rule leaves unsaid and is where `COUNT` starts counting (`scheduling._anchor`), so an
+    edited rule is anchored at the edit: "weekly, five times" then means five from the edit,
+    not five from the day the task was first made. An edit that leaves the rule and zone alone
+    leaves this alone too."""
+
+    @property
+    def anchor(self) -> datetime:
+        """The fixed `DTSTART` this task's recurrence is walked from (`scheduling._anchor`): the
+        last schedule edit, or the task's creation where it was never edited."""
+        return self.rescheduled_at if self.rescheduled_at is not None else self.created_at
+
 
 class TaskRunStatus(StrEnum):
     RUNNING = "running"
@@ -447,6 +474,65 @@ class TaskRunStatus(StrEnum):
     """The entitlement re-check at dispatch time found the owner could not currently
     run this task (§14.5) — recorded rather than silently dropped, so a dormant
     student's history says why nothing ran."""
+
+
+class TaskRunFailure(StrEnum):
+    """Why one occurrence degraded or failed, as a stable code (frontend-driven enhancement,
+    2026-12-09).
+
+    `task_runs.failure_reason` is English prose a developer reads; this is what a client words
+    in the student's language, so it never parses the prose. Every site that writes a
+    `failure_reason` writes one of these beside it, in the same transaction. Stored as text, as
+    `exports.error_reason`'s codes are (0071): a value added later is one more string, never an
+    enum migration, and a previous release reads it as an opaque string.
+    """
+
+    TARGET_LOST = "target_lost"
+    """A monitoring check could not read its page: behind a login, not a public page, could
+    not be fetched, a block page, too large to read, or restyled to nothing (§14.3). The
+    watched thing's own failure, so it advances the self-pause."""
+
+    TARGET_REMOVED = "target_removed"
+    """The site says the watched page is gone — a `404`/`410`, or the hosted rung's `removed`
+    verdict (§14.3). Also the watched thing's own failure."""
+
+    NOT_ATTEMPTED = "not_attempted"
+    """The check did not happen: the host asked Eulen to slow down, or the one rung that could
+    read the page was unavailable (§14.3). A fact about Eulen, never about the page."""
+
+    WINDOW_FULL = "window_full"
+    """The student's usage could not hold this occurrence, so it was skipped (§18.8)."""
+
+    ALLOWANCE_EXHAUSTED = "allowance_exhausted"
+    """A monitoring check skipped because what Eulen absorbs for this account's unfinished work
+    is used up for now; it recovers within days (§18.9, §32.78)."""
+
+    INTERNAL_ERROR = "internal_error"
+    """Eulen's own fault stopped this occurrence. Never advances the self-pause."""
+
+    ACCOUNT_DELETED = "account_deleted"
+    """The account was deleted; the task ended with it (§4.6)."""
+
+    NOT_ENTITLED = "not_entitled"
+    """The dormant skip: the owner's plan does not currently include agent tasks (§14.5)."""
+
+    RESEARCH_NOT_STARTED = "research_not_started"
+    """A parallel-research occurrence could not start its research run: the account's plan or
+    usage could not run one right now (§14.1 item 3)."""
+
+    RESEARCH_FAILED = "research_failed"
+    """The research run a parallel-research occurrence launched ended without a report
+    (`deep_research._report_origin`)."""
+
+    WRITING_FAILED = "writing_failed"
+    """A deadline-prep increment's writing call did not come back (§14.1 item 2)."""
+
+    NO_THREAD = "no_thread"
+    """A parallel-research occurrence of a task with no thread to research into."""
+
+    SCHEDULE_INVALID = "schedule_invalid"
+    """The task's stored schedule cannot continue safely, so it paused after this occurrence
+    (`tasks._advance`, §14.2)."""
 
 
 class TaskRun(Base):
@@ -507,6 +593,30 @@ class TaskRun(Base):
     read as "nothing new" — the two are different facts, and §14.3 forbids reporting the
     first when the truth is the second. Null with `surfaced` false is a completed check
     that found nothing, which is charged."""
+
+    failure_code: Mapped[str | None] = mapped_column(default=None)
+    """`failure_reason` as a stable code (`TaskRunFailure`), or null — written beside it, in the
+    same transaction, wherever a reason is written. Null on a run recorded before the code
+    existed (migration 0076 backfills only what is unambiguous)."""
+
+    result_message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The message this run's result was delivered as, or null: a deadline-prep increment, a
+    monitoring digest delivered to a thread, and a parallel-research report once its run
+    completes.
+
+    `result_ref` overloads three meanings — a message id, a research-run id, raw text — and
+    stays as it was for the notifications that read it; this and the two columns below are the
+    same facts, typed. Not a foreign key, for the reason `deep_research_runs.message_id` is not
+    one: a run's history must survive what a retention policy does to the message."""
+
+    research_run_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The Deep Research run a parallel-research occurrence launched, or null — kept after the
+    run completes, when `result_ref` moves on to the report's message. Not a foreign key: the
+    occurrence's history outlives anything that happens to the run's row."""
+
+    result_excerpt: Mapped[str | None] = mapped_column(default=None)
+    """The result's text, only where it was not delivered as a message — a monitoring change
+    on a task with no thread, or whose digest could not be posted — or null."""
 
 
 # ---------------------------------------------------------------------- Study groups ---

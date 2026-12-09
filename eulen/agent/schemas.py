@@ -18,6 +18,7 @@ from eulen.agent.models import (
     ReportResolution,
     ScheduleKind,
     TaskKind,
+    TaskRunFailure,
     TaskStatus,
 )
 from eulen.agent.presence import PresenceState
@@ -106,6 +107,11 @@ class CouncilResponse(BaseModel):
     question: str
     status: CouncilStatus
     takes: list[CouncilTakeResponse] = Field(default_factory=list)
+    created_at: datetime
+    """When the session was posed — what the list orders by (`CouncilSessionSummary`), so a
+    session read alone can be placed beside the others (frontend-driven enhancement,
+    2026-12-09)."""
+
     finished_at: datetime | None
     skills: tuple[str, ...] = ()
     """The skills the deliberation follows, by identifier (§15.6) — the student's alone until
@@ -163,13 +169,13 @@ The stored column is the minute count, so a schedule's own computation (`tasks._
 needs no knowledge of this vocabulary; the enum is only the API's spelling of it."""
 
 
-class TaskRequest(BaseModel):
-    """`POST /v1/tasks` (§14.1, §14.2)."""
+class _TaskSchedule(BaseModel):
+    """What a student sets on a standing task and may later edit (§14.1, §14.2): shared by
+    `TaskRequest` and `TaskUpdate`, which are validated by the same rules
+    (`tasks._validated`)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    thread_id: uuid.UUID
-    kind: TaskKind
     instruction: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
     schedule_kind: ScheduleKind
     timezone: str
@@ -188,6 +194,35 @@ class TaskRequest(BaseModel):
     (§15.6). Each run may add one of Eulen's own for a category left empty."""
 
 
+class TaskRequest(_TaskSchedule):
+    """`POST /v1/tasks` (§14.1, §14.2). `Idempotency-Key` is honoured: a resend creates one task.
+
+    A refusal is `422 invalid_scope` with `details.code` one of `tasks.TaskRefusal`'s values —
+    what a client words — and `details.reason`, the same refusal in English for a developer."""
+
+    thread_id: uuid.UUID | None = None
+    """The caller's own thread the task's results are delivered to, or absent — and then a
+    private thread is opened for the task, named after its instruction, and the response's
+    `thread_id` names it, so every result has a place to be read (frontend-driven enhancement,
+    2026-12-09)."""
+
+    kind: TaskKind
+
+    run_now: bool = False
+    """Run the task's one occurrence at once rather than on a schedule (frontend-driven
+    enhancement, 2026-12-09). Only for a `deadline_prep` or `parallel_research` task with
+    `schedule_kind=deadline` and neither `deadline_at` nor `rrule`: its occurrence is due the
+    moment it is created, and the task completes after it. Anything else is refused with
+    `run_now_not_allowed`."""
+
+
+class TaskUpdate(_TaskSchedule):
+    """`PUT /v1/tasks/{id}`: the whole of what a student may change on an active or paused task,
+    validated exactly as a create is (frontend-driven enhancement, 2026-12-09). A task's `kind`
+    and thread are fixed. A task that is completed or cancelled is refused with
+    `task_not_editable`."""
+
+
 class TaskResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -195,14 +230,25 @@ class TaskResponse(BaseModel):
     kind: TaskKind
     instruction: str
     status: TaskStatus
+    thread_id: uuid.UUID | None
+    """The thread this task's results are delivered to — the caller's own, or the one opened for
+    the task when none was given. Null only for a task created before every task had one."""
+
     schedule_kind: ScheduleKind
     timezone: str
     rrule: str | None
     next_run_at: datetime
+    """When the task's next occurrence is due — or, for a task no longer active, when the last
+    one booked was due."""
+
     deadline_at: datetime | None
     prepare_before_minutes: int
     """How far ahead of `deadline_at` this task prepares, in minutes — the stored figure a
     `PreparationLead` preset maps to (§14.1). `0` is `at_deadline`."""
+
+    monitoring_target_url: str | None
+    """The page a `recurring_monitoring` task watches, as it was stored (normalised); null for
+    any other kind."""
 
     skills: tuple[str, ...] = ()
     """The skills the student chose for this task, by identifier (§15.6)."""
@@ -215,6 +261,11 @@ class TaskResponse(BaseModel):
     costs this much again for every page read, up to the deployment's cap. Charged only when a
     check completes, and a check that finds nothing new completes."""
 
+    created_at: datetime
+    last_run_at: datetime | None
+    """When an occurrence of this task last ran, whatever it found; null for a task none of
+    whose occurrences has run. A dormant skip is not a run."""
+
 
 class TaskRunResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -225,11 +276,50 @@ class TaskRunResponse(BaseModel):
     finished_at: datetime | None
     status: str
     result_ref: str | None
+    """Kept as it was for existing readers. A client reads the typed fields below instead."""
+
     surfaced: bool
     failure_reason: str | None
+    """Why the run degraded, in English, for a developer. A client words `failure_code`."""
+
+    failure_code: TaskRunFailure | None
+    """Why the run degraded or failed, as a stable code a client words; null for a run that did
+    not, and for a run recorded before codes existed (frontend-driven enhancement,
+    2026-12-09)."""
+
+    result_message_id: uuid.UUID | None
+    """The message this run's result was delivered as: a deadline-prep increment, a monitoring
+    digest posted to the task's thread, or a parallel-research report once its run completes."""
+
+    research_run_id: uuid.UUID | None
+    """The Deep Research run a parallel-research occurrence launched (`GET /v1/deep-research/
+    {id}`), kept after it completes."""
+
+    result_excerpt: str | None
+    """The result's text, only where it was not delivered as a message — a monitoring change on
+    a task with no thread, or whose digest could not be posted."""
+
     credits_settled: Decimal | None
     """What this run charged the student, in credits — `0` for a check that could not read its
     page and for one that was skipped, so a run that cost nothing says so."""
+
+
+class TaskCapabilities(BaseModel):
+    """`GET /v1/capabilities/tasks`: what a student can see before creating a task
+    (frontend-driven enhancement, 2026-12-09). Whether their plan includes tasks at all is
+    `GET /v1/capabilities`' entitlement; this answers every account the same way."""
+
+    model_config = ConfigDict(frozen=True)
+
+    max_standing: int
+    """The most active and paused tasks one account may hold (`agent_tasks_max_per_user`)."""
+
+    standing: int
+    """How many the caller holds now — the same count a create is refused against."""
+
+    monitoring_check_credits: Decimal
+    """The most one check of a monitoring task costs, in credits — the figure every monitoring
+    task's `check_credits` carries, here before one exists (§18.8)."""
 
 
 # --------------------------------------------------------------------------- skills ---

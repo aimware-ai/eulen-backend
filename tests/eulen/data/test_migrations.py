@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -2071,3 +2072,145 @@ async def test_the_library_contract_migration_keeps_every_export_and_rolls_back(
             await connection.run_sync(_run, after)
     finally:
         await engine.dispose()
+
+
+async def test_the_typed_task_results_migration_backfills_only_what_is_unambiguous(
+    unmigrated_url: str,
+) -> None:
+    """0076 types `task_runs`' overloaded `result_ref` (frontend-driven enhancement, 2026-12-09).
+
+    A `result_ref` naming a real message becomes `result_message_id`; a run a task's occurrence
+    launched is found by its own record of the occurrence that launched it, so the occurrence
+    gets `research_run_id` whether the run is still going (`result_ref` is its id) or has
+    reported (`result_ref` is now its report's message). Text stays where it was, no English
+    reason becomes a code, and `last_run_at` is set from the newest run that was not a dormant
+    skip. The rollback drops the columns and keeps every run.
+    """
+    engine = create_async_engine(unmigrated_url)
+    student, thread, message, report = (uuid.uuid4() for _ in range(4))
+    monitoring_task, research_task = uuid.uuid4(), uuid.uuid4()
+    digest_run, excerpt_run, lost_run, launched_run, reported_run, skipped_run = (
+        uuid.uuid4() for _ in range(6)
+    )
+    in_flight, finished = uuid.uuid4(), uuid.uuid4()
+    last = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0075")
+            await connection.execute(
+                text("INSERT INTO users (id, email) VALUES (:id, 'a@example.edu.jo')"),
+                {"id": student},
+            )
+            await connection.execute(
+                text("INSERT INTO threads (id, user_id) VALUES (:id, :user)"),
+                {"id": thread, "user": student},
+            )
+            for message_id, sequence in ((message, 0), (report, 1)):
+                await connection.execute(
+                    text(
+                        "INSERT INTO messages (id, thread_id, role, content, branch_root_id, "
+                        "sequence) VALUES (:id, :thread, 'assistant', 'x', :id, :sequence)"
+                    ),
+                    {"id": message_id, "thread": thread, "sequence": sequence},
+                )
+            for task_id, kind in (
+                (monitoring_task, "recurring_monitoring"),
+                (research_task, "parallel_research"),
+            ):
+                await connection.execute(
+                    text(
+                        "INSERT INTO scheduled_tasks (id, user_id, thread_id, kind, instruction, "
+                        "schedule_kind, timezone, next_run_at, status) VALUES (:id, :user, "
+                        ":thread, :kind, 'x', 'recurring', 'UTC', now(), 'active')"
+                    ),
+                    {"id": task_id, "user": student, "thread": thread, "kind": kind},
+                )
+            rows = (
+                (digest_run, monitoring_task, str(message), None, "succeeded", last),
+                (excerpt_run, monitoring_task, "The midterm moved.", None, "succeeded", None),
+                (
+                    lost_run,
+                    monitoring_task,
+                    None,
+                    "The page could not be fetched.",
+                    "succeeded",
+                    last - timedelta(days=1),
+                ),
+                (skipped_run, monitoring_task, None, "tier", "skipped", last + timedelta(days=1)),
+                (launched_run, research_task, str(in_flight), None, "succeeded", None),
+                (reported_run, research_task, str(report), None, "succeeded", last),
+            )
+            for offset, (run_id, task_id, ref, reason, run_status, finished_at) in enumerate(rows):
+                await connection.execute(
+                    text(
+                        "INSERT INTO task_runs (id, task_id, scheduled_instant, status, "
+                        "result_ref, failure_reason, finished_at) VALUES (:id, :task, "
+                        ":instant, :status, :ref, :reason, :finished)"
+                    ),
+                    {
+                        "id": run_id,
+                        "task": task_id,
+                        "instant": last - timedelta(days=10 - offset),
+                        "status": run_status,
+                        "ref": ref,
+                        "reason": reason,
+                        "finished": finished_at,
+                    },
+                )
+            launches: tuple[tuple[uuid.UUID, uuid.UUID, uuid.UUID | None], ...] = (
+                (in_flight, launched_run, None),
+                (finished, reported_run, report),
+            )
+            for research_id, occurrence, research_message in launches:
+                await connection.execute(
+                    text(
+                        "INSERT INTO deep_research_runs (id, user_id, thread_id, status, query, "
+                        "message_id, checkpoint) VALUES (:id, :user, :thread, 'queued', 'x', "
+                        ":message, CAST(:checkpoint AS jsonb))"
+                    ),
+                    {
+                        "id": research_id,
+                        "user": student,
+                        "thread": thread,
+                        "message": research_message,
+                        "checkpoint": json.dumps(
+                            {"origin": {"task_run_id": str(occurrence), "task_id": "t"}}
+                        ),
+                    },
+                )
+
+            await connection.run_sync(_run, "0076")
+            typed = {
+                row.id: row
+                for row in await connection.execute(
+                    text(
+                        "SELECT id, result_ref, result_message_id, research_run_id, "
+                        "result_excerpt, failure_code FROM task_runs"
+                    )
+                )
+            }
+            found = await connection.execute(text("SELECT id, last_run_at FROM scheduled_tasks"))
+            last_runs = {row.id: row.last_run_at for row in found}
+
+            await connection.run_sync(_run, "0075", downgrade=True)
+            kept = (await connection.execute(text("SELECT count(*) FROM task_runs"))).scalar_one()
+            columns = await connection.run_sync(_columns, "task_runs")
+            task_columns = await connection.run_sync(_columns, "scheduled_tasks")
+    finally:
+        await engine.dispose()
+
+    assert typed[digest_run].result_message_id == message
+    assert typed[digest_run].research_run_id is None
+    assert typed[excerpt_run].result_message_id is None
+    assert typed[excerpt_run].result_excerpt is None
+    assert typed[excerpt_run].result_ref == "The midterm moved."
+    assert typed[lost_run].failure_code is None
+    assert typed[launched_run].research_run_id == in_flight
+    assert typed[launched_run].result_message_id is None
+    assert typed[reported_run].research_run_id == finished
+    assert typed[reported_run].result_message_id == report
+    assert last_runs[monitoring_task] == last
+    assert last_runs[research_task] == last
+    assert kept == len(rows)
+    assert not {"failure_code", "result_message_id", "research_run_id", "result_excerpt"} & columns
+    assert not {"idempotency_key", "rescheduled_at"} & task_columns

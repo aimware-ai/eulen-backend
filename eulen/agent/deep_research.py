@@ -114,6 +114,7 @@ from eulen.agent.models import (
     DeepResearchStatus,
     DeepResearchStopReason,
     TaskRun,
+    TaskRunFailure,
 )
 from eulen.agent.research_tools import (
     ResearchBudget,
@@ -725,6 +726,11 @@ async def _report_origin(
     A completed run gives its occurrence its result; a failed one gives it the reason, so the
     occurrence's history never reads as a launch that went nowhere. A run the student cancelled
     reports nothing: the student's own Cancel is not news to the student.
+
+    The typed facts move with the prose (`task_runs.result_message_id`, `failure_code`): the
+    report's message replaces the run's id in `result_ref`, as it always has, while
+    `research_run_id` — written when the occurrence launched this run — is left as it is, so
+    the occurrence still names the run it launched after the run has ended.
     """
     if not origin or status not in ("completed", "failed"):
         return None
@@ -733,9 +739,11 @@ async def _report_origin(
     if task_run is not None:
         if degraded:
             task_run.failure_reason = RESEARCH_FAILED_REASON
+            task_run.failure_code = TaskRunFailure.RESEARCH_FAILED
         else:
             task_run.surfaced = True
             task_run.result_ref = str(message_id)
+            task_run.result_message_id = message_id
     return {
         "task_id": origin["task_id"],
         "task": origin["label"],
