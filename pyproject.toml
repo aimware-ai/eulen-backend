@@ -323,7 +323,7 @@ dependencies = [
     # module imports it directly. Licence: BSD-3-Clause (§28's standing check).
     "babel>=2.18",
     # `fsrs` (py-fsrs, Open Spaced Repetition — the algorithm's own authors) schedules each
-    # card's next review from what the student did (§16.3, `eulen/workspace/scheduling.py`).
+    # card's next review from what the student did (§16.3, `eulen/workspace/card_scheduling.py`).
     # Adopted rather than hand-rolled for the same reason as `babel`: FSRS-6 is a published,
     # versioned model with fitted default parameters, and a copy written here would be a second,
     # unreviewed implementation of the reference one. Pure Python, one runtime dependency

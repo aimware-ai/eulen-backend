@@ -106,6 +106,10 @@ def _validate_card(kind: CardKind, prompt: str, answer: str, choices: list[str] 
             raise CardShapeError("a multiple-choice card needs at least two choices")
         if answer not in choices:
             raise CardShapeError("a multiple-choice card's answer must be one of its choices")
+        # Two options that grade as the same answer (`verdict`) would make one of them right
+        # and the other wrong while reading alike.
+        if len({_normalise(choice) for choice in choices}) != len(choices):
+            raise CardShapeError("a multiple-choice card's choices must all be different")
     elif choices is not None:
         raise CardShapeError(f"a {kind.value} card does not take `choices`")
 
@@ -348,6 +352,9 @@ async def delete_set(
     its chunks. Each card's schedule goes for the same reason.
     """
     card_set = await get_set(session, owner_user_id, card_set_id)
+    # Under the lock a review takes, so a review in flight finishes before its cards go — or
+    # finds the set gone — rather than writing a schedule for a card being deleted.
+    await _lock_sets(session, owner_user_id, (card_set_id,))
     await session.execute(
         delete(CardSchedule).where(
             CardSchedule.card_id.in_(select(Card.id).where(Card.card_set_id == card_set_id))
@@ -557,10 +564,13 @@ async def record_attempt(
     The attempt, its per-card verdicts and the schedules are written in the caller's
     transaction, so a failure anywhere leaves none of them.
     """
+    # The lock first, so the cards read below are the ones still there when the attempt is
+    # written — a delete racing this review either finishes first (and the set is not found)
+    # or waits for it.
+    await _lock_sets(session, owner_user_id, (card_set_id,))
     cards = await list_cards(session, owner_user_id, card_set_id)
     if chosen_cards and retake_of is not None:
         raise AttemptError("a review of chosen cards names its own scope and cannot also retake.")
-    await _lock_sets(session, owner_user_id, (card_set_id,))
     if idempotency_key:
         stored = await _stored(session, owner_user_id, idempotency_key, card_set_id=card_set_id)
         if stored:

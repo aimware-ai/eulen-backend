@@ -9,6 +9,7 @@ the student reviewed it that much earlier.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -713,6 +714,48 @@ async def test_deleting_a_set_takes_its_schedules_with_it(
 
     assert deleted.status_code == status.HTTP_204_NO_CONTENT
     assert set(await _schedules(workspace)) == {uuid.UUID(kept[0])}
+
+
+async def test_a_delete_racing_a_review_leaves_no_schedule_and_no_server_error(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """Both take the set's lock: whichever runs first, the other either finds the set gone or
+    runs after it, so the set and every schedule end up gone and nothing answers `500`."""
+    card_set_id, ids = await _set(api, _flashcards(3))
+
+    reviewed, deleted = await asyncio.gather(
+        _review(api, card_set_id, [{"card_id": card_id, "correct": True} for card_id in ids]),
+        api.delete(f"/v1/card-sets/{card_set_id}", headers=bearer(TOKEN)),
+    )
+
+    assert reviewed.status_code in {status.HTTP_201_CREATED, status.HTTP_404_NOT_FOUND}
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT
+    assert await _schedules(workspace) == {}
+    assert await _attempt_count(workspace) == 0
+
+
+async def test_a_quiz_whose_choices_read_alike_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    response = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Alike",
+            "kind": "quiz",
+            "cards": [
+                {
+                    "kind": "multiple_choice",
+                    "prompt": "Which?",
+                    "answer": "The cell",
+                    "choices": ["The cell", "the  cell."],
+                }
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == "invalid_scope"
 
 
 # --------------------------------------------------------------- generating from sources ---
