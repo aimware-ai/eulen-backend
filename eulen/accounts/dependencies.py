@@ -88,6 +88,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions/{institution_id}",
         "/internal/v1/admin/institutions/{institution_id}/lapse",
         "/internal/v1/admin/institutions/{institution_id}/renew",
+        "/internal/v1/admin/institutions/{institution_id}/admin",
         "/internal/v1/admin/announcements",
         "/internal/v1/admin/announcements/{announcement_id}/withdraw",
         "/internal/v1/admin/accounts/{user_id}/picture",

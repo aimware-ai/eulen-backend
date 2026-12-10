@@ -36,6 +36,7 @@ from eulen.accounts.dependencies import (
     runtime_of,
 )
 from eulen.accounts.entitlements import permits_reasoning
+from eulen.accounts.institutions import administered_by
 from eulen.accounts.models import Language, PictureSource, ProfilePicture, Role, User
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.schemas import (
@@ -108,12 +109,16 @@ async def _me(
     row is one thing, its presentation is two (§22.1). They are the only text in the body
     resolved into a language, so the languages returned are theirs (`Content-Language`,
     `content_language`): none when the account names neither.
+
+    `institution_admin` is read in the same session, through the index on
+    `institutions.admin_user_id`, so every route that returns the account says it the same way.
     """
     async with database.session() as session:
         university, major = await load_reference_names(
             session, user, arabic=user.preferred_language is Language.AR
         )
         picture = (await pictures.shown(session, [user.id])).get(user.id)
+        institution_admin = await administered_by(session, user.id) is not None
 
     languages = frozenset(name.language for name in (university, major) if name is not None)
     return MeResponse(
@@ -139,6 +144,7 @@ async def _me(
         reasoning_default=levels.resolve(user.reasoning_default),
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
+        institution_admin=institution_admin,
         created_at=user.created_at,
     ), languages
 

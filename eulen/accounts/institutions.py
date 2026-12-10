@@ -82,6 +82,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -148,6 +149,11 @@ class InstitutionEventKind(StrEnum):
     RENEWED = "renewed"
     """The term was extended — and, where the institution had lapsed, reinstated; the row's
     `from_status` says which."""
+
+    ADMIN_DESIGNATED = "admin_designated"
+    """The institution's one admin account was designated, or moved to another account
+    (`designate_admin`). An operator's kind: it names who acted and on what evidence, because
+    it grants an account sight of every seat holder's address and usage (§19.6)."""
 
     INVOICE_PAID = "invoice_paid"
     INVOICE_PAYMENT_FAILED = "invoice_payment_failed"
@@ -268,7 +274,9 @@ class Institution(Base):
 
     Nullable because provisioning happens when the deal closes and the admin may not
     have signed in yet — an institution that could not exist until its admin had an
-    account would make seat delivery wait on one person's inbox.
+    account would make seat delivery wait on one person's inbox. Linked later, or moved to
+    another account, by an operator (`designate_admin`). One account administers at most
+    one institution.
     """
 
     stripe_customer_id: Mapped[str | None] = mapped_column(default=None)
@@ -524,6 +532,9 @@ async def provision(
         )
         if held_by_student is not None:
             raise ValueError("That Stripe customer is a student's, not an institution's.")
+
+    if admin_user_id is not None and await _administering(session, admin_user_id) is not None:
+        raise ValueError(ADMINISTERS_ANOTHER)
 
     institution = Institution(
         name=name,
@@ -929,6 +940,145 @@ async def renew(
         reinstated=previous is InstitutionStatus.LAPSED,
         holders_resumed=len(paused),
     )
+
+
+ADMINISTERS_ANOTHER: Final = (
+    "That account already administers another institution. One account administers at most "
+    "one (§19.6); designate a different account, or move this one's institution to someone "
+    "else first."
+)
+"""What an operator is told when the account they named is another institution's admin."""
+
+
+class AccountNotFoundError(LookupError):
+    """No live account signs in with the address an operator named."""
+
+
+class DesignationConflictError(Exception):
+    """The address names more than one live account, or an account that already administers
+    another institution. The message is for the operator."""
+
+
+async def administered_by(session: AsyncSession, user_id: uuid.UUID) -> Institution | None:
+    """The institution this account administers, or `None` (§19.6).
+
+    One row at most: `admin_user_id` is the entire authorization model, and `designate_admin`
+    and `provision` refuse to make an account the admin of a second institution.
+    """
+    found = await session.execute(
+        select(Institution).where(Institution.admin_user_id == user_id).limit(1)
+    )
+    return found.scalars().first()
+
+
+async def _administering(session: AsyncSession, user_id: uuid.UUID) -> Institution | None:
+    """`administered_by`, read under a lock on the account's row.
+
+    The lock is what makes "at most one institution" hold under concurrency: two operators
+    designating one account to two institutions at once would each lock only their own
+    institution, find the account free, and both write. Locking the account serialises
+    them, and the second reads the first's committed designation and is refused.
+    """
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    return await administered_by(session, user_id)
+
+
+async def _account_for(session: AsyncSession, email: str) -> uuid.UUID:
+    """The one live account that signs in with `email`, compared case-insensitively.
+
+    Case-insensitively because an operator types the address from a contract or an email
+    thread, and the identity provider stores whatever case the person signed up with; both
+    sides are lowered by Postgres, so the comparison is one function rather than Python's
+    and the database's two. A deleted account is not a candidate — it cannot sign in, so it
+    could never reach the page it would be given.
+
+    `users.email` is not unique (`User.email` says why), so two live accounts can share an
+    address. That is refused rather than resolved: picking one would hand a university's
+    seat list to whichever account the database happened to return first.
+    """
+    found = (
+        (
+            await session.execute(
+                select(User.id)
+                .where(func.lower(User.email) == func.lower(email))
+                .where(User.deleted_at.is_(None))
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not found:
+        raise AccountNotFoundError
+    if len(found) > 1:
+        raise DesignationConflictError(
+            "More than one account signs in with that address, so it does not name one "
+            "account. Nothing was changed."
+        )
+    return found[0]
+
+
+@dataclass(frozen=True, slots=True)
+class Designation:
+    """What a designation did. `changed` is false when the account was already the admin."""
+
+    institution: Institution
+    changed: bool
+
+
+async def designate_admin(
+    session: AsyncSession,
+    institution_id: uuid.UUID,
+    *,
+    email: str,
+    actor: str,
+    evidence: str,
+    at: datetime,
+) -> Designation | None:
+    """Make the account that signs in with `email` the institution's one admin, on an
+    operator's word (§19.6). Does not commit.
+
+    **Why it exists.** `provision` can name the admin only if the account already exists, and
+    a deal usually closes before the person who will run the page has signed up — without
+    this, such an institution could never reach its own dashboard. It also moves the role
+    when the person changes: the new account becomes the admin and the old one stops being
+    one in the same write, because there is one `admin_user_id` and no list (§19.6: no
+    multi-admin, no roles).
+
+    **Refused** with `AccountNotFoundError` when no live account uses the address, and with
+    `DesignationConflictError` when the address names two accounts or the account already
+    administers another institution. **Idempotent**: designating the current admin changes
+    and records nothing. `None` for an institution that does not exist.
+
+    Locks the institution, then the account — and nothing else locks the two in the other
+    order.
+    """
+    institution = await session.get(Institution, institution_id, with_for_update=True)
+    if institution is None:
+        return None
+    user_id = await _account_for(session, email)
+    administered = await _administering(session, user_id)
+    if administered is not None and administered.id != institution.id:
+        raise DesignationConflictError(ADMINISTERS_ANOTHER)
+    if institution.admin_user_id == user_id:
+        return Designation(institution=institution, changed=False)
+
+    institution.admin_user_id = user_id
+    await session.flush()
+    await _record(
+        session,
+        institution,
+        InstitutionEventKind.ADMIN_DESIGNATED,
+        from_status=institution.status,
+        actor=actor,
+        evidence=evidence,
+        at=at,
+    )
+    logger.info(
+        "Institution admin designated",
+        extra={"institution_id": str(institution.id), "user_id": str(user_id)},
+    )
+    return Designation(institution=institution, changed=True)
 
 
 async def record_signal(
