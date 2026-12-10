@@ -52,15 +52,21 @@ def _digest() -> str:
     return uuid.uuid4().hex * 2
 
 
-async def _library_upload(session: AsyncSession, owner: uuid.UUID) -> uuid.UUID:
+async def _library_upload(
+    session: AsyncSession,
+    owner: uuid.UUID,
+    *,
+    title: str = "cell-biology.pdf",
+    mime: str = "application/pdf",
+) -> uuid.UUID:
     """A ready Library upload and the corpus document it was ingested into, one id for both."""
     digest = _digest()
     item = LibraryItem(
         user_id=owner,
         kind=LibraryItemKind.UPLOAD,
-        title="cell-biology.pdf",
+        title=title,
         tags=[],
-        mime="application/pdf",
+        mime=mime,
         bytes=10,
         sha256=digest,
         storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
@@ -179,6 +185,7 @@ async def test_a_citation_of_the_students_own_library_upload_names_the_item(
     assert response.json() == {
         "kind": "library_item",
         "id": str(item),
+        "mime": "application/pdf",
         "page": 3,
         "bbox": BBOX,
         "quote": QUOTE,
@@ -198,12 +205,29 @@ async def test_a_citation_of_the_students_own_attachment_names_the_attachment(
 
     assert response.status_code == status.HTTP_200_OK, response.text
     body = response.json()
-    assert (body["kind"], body["id"], body["page"], body["bbox"]) == (
+    assert (body["kind"], body["id"], body["mime"], body["page"], body["bbox"]) == (
         "attachment",
         str(attachment),
+        "application/pdf",
         3,
         BBOX,
     )
+
+
+async def test_a_citation_of_the_students_own_image_upload_names_its_type(
+    api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+) -> None:
+    """The type is what tells a client a picture from a PDF it can open at a page, without a
+    second read of the item."""
+    async with workspace.database.session() as session:
+        item = await _library_upload(session, student, title="whiteboard.png", mime="image/png")
+        citation = await _cited(session, thread_owner=student, document_id=item)
+
+    response = await _source(api, citation)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    body = response.json()
+    assert (body["kind"], body["id"], body["mime"]) == ("library_item", str(item), "image/png")
 
 
 async def test_a_removed_library_item_is_not_found_and_its_restoration_brings_it_back(

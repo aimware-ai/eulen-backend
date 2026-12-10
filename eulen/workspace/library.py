@@ -633,6 +633,8 @@ class CitedSource:
     kind: CitedSourceKind
     id: uuid.UUID
     """The Library item's or the attachment's id, which is the cited corpus document's id."""
+    mime: str
+    """The file's own type, as the item or the attachment records it."""
     page: int | None
     bbox: dict[str, float] | None
     quote: str
@@ -702,30 +704,34 @@ async def cited_source(
     await chat_service.readable(session, message.thread_id, viewer_id, entitled=entitled)
 
     kind: CitedSourceKind
-    if await session.scalar(
-        select(LibraryItem.id).where(
+    mime = await session.scalar(
+        select(LibraryItem.mime).where(
             LibraryItem.id == row.document_id,
             LibraryItem.user_id == viewer_id,
             LibraryItem.kind == LibraryItemKind.UPLOAD,
             LibraryItem.deleted_at.is_(None),
             LibraryItem.ingest_status == LibraryIngestStatus.READY,
             LibraryItem.storage_key.is_not(None),
+            LibraryItem.mime.is_not(None),
         )
-    ):
+    )
+    if mime is not None:
         kind = "library_item"
-    elif await session.scalar(
-        select(Attachment.id).where(
-            Attachment.id == row.document_id,
-            Attachment.owner_user_id == viewer_id,
-            Attachment.ingest_status == IngestStatus.READY,
-        )
-    ):
-        kind = "attachment"
     else:
-        raise errors.not_found()
+        mime = await session.scalar(
+            select(Attachment.mime).where(
+                Attachment.id == row.document_id,
+                Attachment.owner_user_id == viewer_id,
+                Attachment.ingest_status == IngestStatus.READY,
+            )
+        )
+        if mime is None:
+            raise errors.not_found()
+        kind = "attachment"
     return CitedSource(
         kind=kind,
         id=row.document_id,
+        mime=mime,
         page=row.page,
         bbox=dict(row.bbox) if row.bbox is not None else None,
         quote=row.quote,

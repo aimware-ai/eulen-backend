@@ -877,6 +877,8 @@ class CitedSourceResponse(BaseModel):
 
     kind: library.CitedSourceKind
     id: uuid.UUID
+    mime: str
+    """The file's own type, so a client chooses how to show it without a second read."""
     page: int | None
     """The 1-based page the passage is on, or null where the file has no pages."""
     bbox: dict[str, float] | None
@@ -910,6 +912,7 @@ async def read_cited_source(
     return CitedSourceResponse(
         kind=found.kind,
         id=found.id,
+        mime=found.mime,
         page=found.page,
         bbox=found.bbox,
         quote=found.quote,
