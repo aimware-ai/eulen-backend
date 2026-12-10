@@ -155,8 +155,8 @@ assistant at all, not a premium add-on. Idle gets:
 ### 3.3 What Plus ($9) adds
 
 Elevated usage multiplier, priority queue, higher attachment/web-search caps,
-limited deep-research escalation, document/spreadsheet/slide working support in the
-Writer surface, every reasoning level, a basic Dashboard.
+limited deep-research escalation, Eulen's drafting and document/spreadsheet/slide
+working support in the Writer surface, every reasoning level, a basic Dashboard.
 The step from Idle to Plus is "the same Eulen, with more room" — not new
 capabilities gated for their own sake.
 
@@ -253,11 +253,14 @@ actually working on rather than being two separate tools. Concretely:
   navigation shell, the same citation/grounding plumbing, and the same
   Eulen-drafts-with-you interaction model as the document editor.
 - **Tier gate, per the founder's decision:** Idle gets the document canvas only —
-  prose drafting and academic writing, no spreadsheet or slide sub-editor. Plus,
-  Pro and Max unlock all three sub-editors (§7.1–§7.3, §10.2).
-- Eulen drafts *with* the student inline — suggestions, autocomplete, and edits
-  appear in the document, attributable and reversible, never a silent full
-  replacement.
+  the student's own prose and academic writing, with no Eulen drafting and no
+  spreadsheet or slide sub-editor (founder decision, 2026-12-10, consistent with
+  `EULEN_BACKEND_ARCHITECTURE.md` §32.110: Idle's one free session is a chat turn,
+  so a draft is a paid plan's action). Plus, Pro and Max unlock all three
+  sub-editors and Eulen's drafting (§7.1–§7.3, §10.2).
+- On Plus, Pro and Max, Eulen drafts *with* the student inline — suggestions,
+  autocomplete, and edits appear in the document, attributable and reversible,
+  never a silent full replacement.
 - When a claim in the document needs support, Eulen can pull a cited source in from
   the baseline knowledge layer or Library — the same grounding mechanism as Chat,
   surfaced as an inline citation rather than a chat citation card.
@@ -628,15 +631,15 @@ doesn't explicitly scope.
 
 Conversational chat with always-on grounded retrieval (`AIMWARE_CONCEPT.md`
 §4.4.2), memory panel, Library (personal uploads + saved sources + reference-manager
-import), Writer (document canvas only — prose and academic writing, per §4.3's tier
-gate), every reasoning level but the most intensive, capped web search, all of Eulen's skills, standard
+import), Writer (document canvas only — the student's own prose and academic writing,
+with no Eulen drafting, per §4.3's tier gate), every reasoning level but the most intensive, capped web search, all of Eulen's skills, standard
 queue.
 
 ### 7.2 Plus adds
 
 Elevated usage multiplier and priority queue, higher attachment/web-search caps,
-*limited* deep-research escalation access, the spreadsheet and slide sub-editors in
-Writer (full document/spreadsheet/slide throughput),
+*limited* deep-research escalation access, Eulen's drafting and the spreadsheet and
+slide sub-editors in Writer (full document/spreadsheet/slide throughput),
 every reasoning level, basic Dashboard, and joining a study group by invite (§7.7).
 
 ### 7.3 Pro and Max add
@@ -939,7 +942,7 @@ tier-comparison view described above.
 | Attachment caps | Base | Increased | Increased | Highest |
 | Web search | Included, capped | Higher cap | About twice Plus's cap | Highest cap |
 | Deep research escalation | Not included | Limited (1 run per 5 days) | Limited (2 runs per 5 days) | Full |
-| Writer | Document canvas only | + spreadsheet/slide sub-editors | + spreadsheet/slide sub-editors | + higher throughput |
+| Writer | Document canvas only, no Eulen drafting (founder decision, 2026-12-10) | + spreadsheet/slide sub-editors, Eulen drafting | + spreadsheet/slide sub-editors, Eulen drafting | + higher throughput |
 | Export (§13) | Included | Included | Included | Included |
 | Reference-manager import (§4.2) | Included | Included | Included | Included |
 | Agent tasks (§7.4) | Not included | Not included | Not included | Included |
