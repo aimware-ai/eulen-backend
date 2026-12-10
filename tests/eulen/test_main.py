@@ -134,6 +134,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # §16.1 — a removed item's undo, and the tags the Library's items carry.
         "/v1/library/items/{item_id}/restore",
         "/v1/library/tags",
+        # The student's own file a verified citation quotes, to read it at the passage (§6.2).
+        "/v1/citations/{citation_id}/source",
         # §16.1's bounds a client validates against before it asks: tags, notes, titles and
         # queries, EndNote's file limits, and the storage allowance with what is used of it.
         "/v1/capabilities/library",
