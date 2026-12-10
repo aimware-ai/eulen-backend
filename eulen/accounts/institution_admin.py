@@ -8,8 +8,8 @@ this module has no roles, no grants and no membership table — and adding one "
 is how a permission system arrives without anyone deciding to build it.
 
 **The admin sees who holds each seat and how much they use** (§19.6's dashboard), and
-that is a real disclosure of student data to a third party. Three limits follow, and all
-three are enforced here rather than trusted to the client:
+that is a real disclosure of student data to a third party. Four limits follow, and all
+four are enforced here rather than trusted to the client:
 
 1. **Only seats of the caller's own institution.** Every query below filters on the
    institution resolved from the caller, never on an id the request supplied — there is
@@ -19,6 +19,8 @@ three are enforced here rather than trusted to the client:
    students asked.
 3. **Aggregate per seat, never per turn.** A per-turn feed would be an activity log of a
    named student's study habits, which is a different product and one nobody agreed to.
+4. **Only what the seat covered.** Use before the seat was redeemed, after its term, or
+   paid from credits the student bought themselves is the student's own (`read_usage`).
 
 **A non-admin gets the same answer as a stranger.** The route resolves the caller's
 institution and finds none, so it refuses identically whether the caller is on a seat, on
@@ -36,11 +38,15 @@ from decimal import Decimal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
-from eulen.accounts.institutions import Institution, InstitutionSeat, SeatStatus
+from eulen.accounts.institutions import (
+    InstitutionSeat,
+    InstitutionStatus,
+    SeatStatus,
+    administered_by,
+)
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
@@ -78,21 +84,35 @@ class SeatsResponse(BaseModel):
     institution_id: uuid.UUID
     institution_name: str
     tier: Tier
+    status: InstitutionStatus
+    """Whether the licence is in good standing (`active`) or an operator has lapsed it
+    (`lapsed`: no new key can be redeemed, and seats already held run to their own term)."""
+
+    paid_through: datetime | None
+    """The term end: the latest seat's `paid_through`, the date a renewal extends — the
+    same value the operator's view reads. Null only for an institution with no seats, which
+    provisioning does not create."""
+
     seats_purchased: int
     seats_redeemed: int
     seats: tuple[SeatResponse, ...]
 
 
 class SeatUsageResponse(BaseModel):
-    """One seat holder's usage — aggregate, never per turn."""
+    """One seat's usage — aggregate, never per turn."""
 
     model_config = ConfigDict(frozen=True)
+
+    seat_id: uuid.UUID
+    """The seat this usage is of, so a client joins it to the seat list exactly rather than
+    by address."""
 
     user_id: uuid.UUID
     email: str
     actions: int
     credits_spent: Decimal
-    """Settled credits across every metered action this student has completed.
+    """Settled credits across the metered actions this seat covered (`read_usage` says
+    which those are).
 
     Settled rather than estimated, so a reservation that was released after a failure
     does not appear as spend a student never made (§18.5). Reserved-but-unsettled work
@@ -107,19 +127,12 @@ class UsageResponse(BaseModel):
 
     institution_id: uuid.UUID
     seats: tuple[SeatUsageResponse, ...]
+    total_actions: int
+    """`actions` summed over `seats`."""
 
-
-async def _administered(session: AsyncSession, user_id: uuid.UUID) -> Institution | None:
-    """The institution this account administers, or `None` (§19.6).
-
-    One row at most: `admin_user_id` is the entire authorization model, and there is no
-    case where an account administers two institutions. Returning `None` rather than
-    raising keeps the two routes' refusal identical and in one place.
-    """
-    found = await session.execute(
-        select(Institution).where(Institution.admin_user_id == user_id).limit(1)
-    )
-    return found.scalars().first()
+    total_credits_spent: Decimal
+    """`credits_spent` summed over `seats`, exactly — computed here so a client never adds
+    decimals it received as strings."""
 
 
 @router.get("/seats", summary="Seats and who holds them")
@@ -127,7 +140,7 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
     """§19.6's seat view, for the one designated admin account."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        institution = await _administered(session, principal.user_id)
+        institution = await administered_by(session, principal.user_id)
         if institution is None:
             raise errors.not_entitled()
 
@@ -154,6 +167,10 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
             institution_id=institution.id,
             institution_name=institution.name,
             tier=institution.tier,
+            status=institution.status,
+            # Every seat of the institution is in `rows`, so this is the operator view's
+            # `max(paid_through)` without a second query.
+            paid_through=max((seat.paid_through for seat, _ in rows), default=None),
             seats_purchased=institution.seat_count,
             seats_redeemed=sum(1 for seat in seats if seat.status is SeatStatus.REDEEMED),
             seats=seats,
@@ -162,54 +179,74 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
 
 @router.get("/usage", summary="Usage statistics per seat")
 async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse:
-    """§19.6's usage view — aggregate per seat holder, and nothing finer.
+    """§19.6's usage view — aggregate per seat, and nothing finer.
+
+    **Only what the seat covered.** A seat holder's account has a life before and after the
+    seat: a plan they paid for themselves before they redeemed it, the personal-card
+    fallback or another institution's seat after its term. None of that is the
+    institution's, and reporting it would disclose a student's own use to a third party. So
+    an action counts toward a seat only when it was:
+
+    - **settled** — a released reservation is work that did not happen, and a reserved one
+      has not happened yet (§18.5);
+    - **begun inside the seat's window** — at or after `redeemed_at` and before the seat's
+      `paid_through`, the term the institution paid for;
+    - **not paid from purchased credits** (`from_overage`). §19.6's overage row makes extra
+      usage the student's own purchase on their own card, so it is theirs rather than use of
+      the institution's seat. This is the privacy-minimising reading of §19.6's "usage
+      statistics", and reversible by the founders: dropping the predicate reports it.
+
+    A holder with nothing that qualifies is still a row, at zero — an unused seat is the most
+    useful row on the page for an institution deciding whether to renew.
 
     One grouped query rather than a per-seat loop: a 500-seat institution would otherwise
-    be 500 round trips on an endpoint an admin refreshes.
+    be 500 round trips on an endpoint an admin refreshes. The ledger side is served by
+    `ix_credit_ledger_user_id_created_at`.
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        institution = await _administered(session, principal.user_id)
+        institution = await administered_by(session, principal.user_id)
         if institution is None:
             raise errors.not_entitled()
 
-        holders = (
-            select(InstitutionSeat.redeemed_by_user_id.label("user_id"))
-            .where(InstitutionSeat.institution_id == institution.id)
-            .where(InstitutionSeat.redeemed_by_user_id.is_not(None))
-            .subquery()
-        )
         rows = (
             await session.execute(
                 select(
+                    InstitutionSeat.id,
                     User.id,
                     User.email,
                     func.count(CreditLedgerEntry.id),
                     func.coalesce(func.sum(CreditLedgerEntry.charged_credits), 0),
                 )
-                .join(holders, holders.c.user_id == User.id)
+                .join(User, User.id == InstitutionSeat.redeemed_by_user_id)
                 .outerjoin(
                     CreditLedgerEntry,
-                    (CreditLedgerEntry.user_id == User.id)
-                    # Settled only. A released reservation is work that did not happen,
-                    # and billing an institution's report for it would misrepresent both
-                    # the student and the seat.
-                    & (CreditLedgerEntry.status == LedgerStatus.SETTLED),
+                    (CreditLedgerEntry.user_id == InstitutionSeat.redeemed_by_user_id)
+                    & (CreditLedgerEntry.status == LedgerStatus.SETTLED)
+                    & (CreditLedgerEntry.created_at >= InstitutionSeat.redeemed_at)
+                    & (CreditLedgerEntry.created_at < InstitutionSeat.paid_through)
+                    & CreditLedgerEntry.from_overage.is_(False),
                 )
-                .group_by(User.id, User.email)
-                .order_by(User.email)
+                .where(InstitutionSeat.institution_id == institution.id)
+                .where(InstitutionSeat.redeemed_by_user_id.is_not(None))
+                .group_by(InstitutionSeat.id, User.id, User.email)
+                .order_by(User.email, InstitutionSeat.id)
             )
         ).all()
 
+    seats = tuple(
+        SeatUsageResponse(
+            seat_id=seat_id,
+            user_id=user_id,
+            email=email,
+            actions=actions,
+            credits_spent=Decimal(str(settled)),
+        )
+        for seat_id, user_id, email, actions, settled in rows
+    )
     return UsageResponse(
         institution_id=institution.id,
-        seats=tuple(
-            SeatUsageResponse(
-                user_id=user_id,
-                email=email,
-                actions=actions,
-                credits_spent=Decimal(str(settled)),
-            )
-            for user_id, email, actions, settled in rows
-        ),
+        seats=seats,
+        total_actions=sum(seat.actions for seat in seats),
+        total_credits_spent=sum((seat.credits_spent for seat in seats), Decimal(0)),
     )
