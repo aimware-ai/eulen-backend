@@ -585,6 +585,12 @@ class DocumentRevision(Base):
     foreign key, for the reason `deep_research_runs.message_id` is not one: this row
     must remain queryable regardless of what retention later does to `generations`."""
 
+    restored_from_revision_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """For a revert, the revision whose content it restored; null for every other write
+    (migration 0077). What lets a history say "restored the version of 14:02" rather than show
+    a revert as an unexplained change. Not a foreign key, for `generation_id`'s reason: the
+    record of what a revert restored is history, and history here outlives nothing."""
+
 
 class DocumentCitation(Base):
     """§4.2's `document_citations`: `message_citations`, anchored to a revision instead
@@ -655,6 +661,13 @@ class EditRequestStatus(StrEnum):
     REFUSED = "refused"
     """The assistant's answer could not be used, and nothing was written. `error_reason` says
     why, and it is the same reason a retry returns."""
+    PROPOSED = "proposed"
+    """The assistant answered and the answer passed every gate a write would, but the document
+    is unchanged: `proposed_content` waits for the student to accept or discard it (§16.2's
+    "drafts with the student", migration 0077)."""
+    DISCARDED = "discarded"
+    """The student declined a proposal. Nothing was written, and the row stays as the record
+    that it was asked for and answered."""
 
 
 class DocumentEditRequest(Base, UserScopedMixin):
@@ -722,8 +735,26 @@ class DocumentEditRequest(Base, UserScopedMixin):
 
     applied_skills: Mapped[list[str] | None] = mapped_column(ARRAY(Text), default=None)
     """The skills the draft followed — the student's, then any Eulen picked for a category left
-    free — once it was applied; null until then (§15.6). What makes a revision written in a
+    free — once it was answered; null until then (§15.6). What makes a revision written in a
     citation style attributable to the choice that asked for it."""
+
+    proposed_content: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), default=None
+    )
+    """For a proposal, the whole content the document would hold once it is accepted, in the
+    canonical stored form (`writer_content.serialise`); null for a draft written straight into
+    the document (migration 0077). Whole rather than a region, so accepting it is one write of
+    known content and a review can diff it against the version it was made from."""
+
+    base_version: Mapped[int | None] = mapped_column(Integer, default=None)
+    """For a proposal, the document's `version` the proposal was made against; null for a draft
+    written straight into the document. What marks the row as a proposal, and what an accept is
+    checked against: a document that has moved on is not the one Eulen proposed a change to."""
+
+    @property
+    def is_proposal(self) -> bool:
+        """Whether this request asked for a proposal rather than a written draft."""
+        return self.base_version is not None
 
 
 # --------------------------------------------------------------- Flashcards & quizzes ---

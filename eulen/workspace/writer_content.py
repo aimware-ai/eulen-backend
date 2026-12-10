@@ -1051,6 +1051,57 @@ def _block_line(index: int, block: Block) -> str:
     return f"{index}: diagram({block.format}), {len(block.spec)} characters"
 
 
+def _canonical(unit: BaseModel) -> str:
+    """One unit of content as the string two units are compared by: its full JSON, defaults
+    included, with sorted keys — so a run sent with `"bold": false` and one stored without it
+    are the same run, and key order is never a difference."""
+    return json.dumps(
+        unit.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+
+
+def _units(content: BaseModel) -> dict[str, str]:
+    """Every unit `content` is composed of, by canonical value, each with where it sits.
+
+    The unit is what a review accepts or declines one at a time: a `doc`'s block, a deck's
+    slide, and a spreadsheet's cell — `(tab, address, cell)` — beside each tab's name, so a tab
+    is only ever one a source already has."""
+    if isinstance(content, DocContent):
+        return {
+            _canonical(block): f"block {index + 1}" for index, block in enumerate(content.blocks)
+        }
+    if isinstance(content, SlidesContent):
+        return {
+            _canonical(slide): f"slide {index + 1}" for index, slide in enumerate(content.slides)
+        }
+    assert isinstance(content, SheetContent)
+    units: dict[str, str] = {}
+    for tab in content.sheets:
+        units[json.dumps(["tab", tab.name], ensure_ascii=False)] = f"tab {tab.name!r}"
+        for reference, cell in tab.cells.items():
+            key = json.dumps(["cell", tab.name, reference, _canonical(cell)], ensure_ascii=False)
+            units[key] = f"cell {reference} of tab {tab.name!r}"
+    return units
+
+
+def foreign_unit(candidate: BaseModel, *sources: BaseModel) -> str | None:
+    """Where `candidate` holds a unit none of `sources` holds, or `None` where it holds none.
+
+    What a partly accepted proposal is checked with (§16.2): the content a student accepts may be
+    composed of the document's own units and the proposal's, in any order and with any of them
+    left out, but of nothing else — so a revision written under Eulen's name carries only what the
+    student had already saved or Eulen had proposed. Compared by canonical value (`_canonical`),
+    never by position: moving a block is composition, rewording one is not.
+    """
+    known: set[str] = set()
+    for source in sources:
+        known.update(_units(source))
+    for key, where in _units(candidate).items():
+        if key not in known:
+            return where
+    return None
+
+
 def _tab_line(tab: SheetTab) -> str:
     if not tab.cells:
         return f"{tab.name!r}: empty"
@@ -1115,6 +1166,7 @@ __all__ = [
     "citations_in",
     "column_number",
     "diagram_blocks",
+    "foreign_unit",
     "gate",
     "is_dangerous_formula",
     "layout_of",

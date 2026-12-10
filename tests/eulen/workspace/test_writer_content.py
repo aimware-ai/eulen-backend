@@ -454,3 +454,73 @@ def test_the_validator_is_the_one_the_gate_uses() -> None:
         content.validate_formula('WEBSERVICE("http://evil.test")')
     assert content.is_dangerous_formula('WEBSERVICE("http://evil.test")') is True
     assert content.is_dangerous_formula("SUM(A1:A9)") is False
+
+
+# ------------------------------------------------ what a partly accepted proposal may hold ---
+
+
+def _paragraph(text: str) -> dict[str, object]:
+    return {"type": "paragraph", "runs": [{"text": text}]}
+
+
+def test_a_doc_composed_of_the_documents_blocks_and_the_proposals_is_its_own() -> None:
+    """The unit is a block, compared by value: moving one, dropping one, and taking one from each
+    side is composition; a block sent with its defaults written out is the same block."""
+    stored = _validate(EditorKind.DOC, {"blocks": [_paragraph("Mine."), _paragraph("Kept.")]})
+    proposed = _validate(EditorKind.DOC, {"blocks": [_paragraph("Eulen's."), _paragraph("Kept.")]})
+    accepted = _validate(
+        EditorKind.DOC,
+        {
+            "blocks": [
+                {"type": "paragraph", "runs": [{"text": "Kept.", "bold": False}]},
+                _paragraph("Eulen's."),
+                _paragraph("Mine."),
+            ]
+        },
+    )
+
+    assert content.foreign_unit(accepted, stored, proposed) is None
+
+
+def test_a_block_neither_side_holds_is_named() -> None:
+    stored = _validate(EditorKind.DOC, {"blocks": [_paragraph("Mine.")]})
+    proposed = _validate(EditorKind.DOC, {"blocks": [_paragraph("Eulen's.")]})
+    accepted = _validate(
+        EditorKind.DOC, {"blocks": [_paragraph("Mine."), _paragraph("Eulen's, reworded.")]}
+    )
+
+    assert content.foreign_unit(accepted, stored, proposed) == "block 2"
+
+
+def test_a_deck_is_composed_by_slide() -> None:
+    stored = _validate(EditorKind.SLIDES, {"slides": [{"title": "One"}, {"title": "Two"}]})
+    proposed = _validate(EditorKind.SLIDES, {"slides": [{"title": "One", "bullets": ["New"]}]})
+
+    taken = _validate(EditorKind.SLIDES, {"slides": [{"title": "One", "bullets": ["New"]}]})
+    invented = _validate(EditorKind.SLIDES, {"slides": [{"title": "Three"}]})
+
+    assert content.foreign_unit(taken, stored, proposed) is None
+    assert content.foreign_unit(invented, stored, proposed) == "slide 1"
+
+
+def test_a_sheet_is_composed_by_cell_and_only_of_tabs_a_side_has() -> None:
+    stored = _validate(
+        EditorKind.SHEET, {"sheets": [{"name": "Data", "cells": {"A1": {"value": 1}}}]}
+    )
+    proposed = _validate(
+        EditorKind.SHEET,
+        {"sheets": [{"name": "Data", "cells": {"A1": {"value": 2}, "B1": {"value": 3}}}]},
+    )
+
+    mixed = _validate(
+        EditorKind.SHEET,
+        {"sheets": [{"name": "Data", "cells": {"A1": {"value": 1}, "B1": {"value": 3}}}]},
+    )
+    changed_cell = _validate(
+        EditorKind.SHEET, {"sheets": [{"name": "Data", "cells": {"A1": {"value": 9}}}]}
+    )
+    new_tab = _validate(EditorKind.SHEET, {"sheets": [{"name": "Other", "cells": {}}]})
+
+    assert content.foreign_unit(mixed, stored, proposed) is None
+    assert content.foreign_unit(changed_cell, stored, proposed) == "cell A1 of tab 'Data'"
+    assert content.foreign_unit(new_tab, stored, proposed) == "tab 'Other'"

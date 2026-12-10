@@ -103,7 +103,7 @@ async def test_a_true_citation_inside_a_list_item_is_accepted_and_recorded(
         max_content_bytes=CONTENT_BOUND,
     )
 
-    revision = (await writer.list_revisions(session, user.id, document.id))[0]
+    revision = (await writer.list_revisions(session, user.id, document.id)).items[0].revision
     recorded = await session.execute(
         select(DocumentCitation.chunk_id, DocumentCitation.quote).where(
             DocumentCitation.revision_id == revision.id
@@ -158,7 +158,9 @@ async def test_a_citation_already_verified_survives_its_sources_deletion(
         max_content_bytes=CONTENT_BOUND,
     )
 
-    revisions = await writer.list_revisions(session, user.id, edited.id)
+    revisions = [
+        entry.revision for entry in (await writer.list_revisions(session, user.id, edited.id)).items
+    ]
     assert len(revisions) == 2  # create, edit — the edit was not refused
 
 
