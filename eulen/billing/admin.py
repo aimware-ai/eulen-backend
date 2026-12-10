@@ -40,6 +40,12 @@ paid-through, reinstates a lapsed institution and resumes the holders its seats'
 paused; the read returns the institution's whole history. Every change names the operator
 and the evidence they acted on, because institutional money may arrive by invoice, transfer
 or cash, and the record of a human decision is what an audit reads afterwards.
+
+**The institution's one admin account is designated here too** (§19.6), by the address the
+person signs in with — provisioning can name the admin only if the account already exists, and
+the person who will run the institution's page usually signs up after the deal closes. It is an
+authorization grant (that account sees every seat holder's address and usage), so it takes the
+same signature, operator and evidence as a lapse, and is recorded the same way.
 """
 
 from __future__ import annotations
@@ -56,17 +62,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.dependencies import runtime_of
 from eulen.accounts.institutions import (
+    AccountNotFoundError,
+    DesignationConflictError,
     Institution,
     InstitutionEvent,
     InstitutionEventKind,
     InstitutionSeat,
     InstitutionStatus,
     SeatStatus,
+    designate_admin,
     discount_for,
     lapse,
     provision,
     renew,
 )
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
 from eulen.security.signed_requests import operator_signature
 
@@ -166,6 +176,20 @@ class RenewRequest(BaseModel):
     evidence: Evidence
 
 
+class DesignateAdminRequest(BaseModel):
+    """Make an account the institution's one admin, or move the role to it (§19.6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
+    """The address the admin signs in with, matched case-insensitively against live accounts.
+    Bounded at 320, the longest address the mail standards allow; shaped only enough to refuse
+    what cannot be one — the match against an account is the real check."""
+
+    operator: Operator
+    evidence: Evidence
+
+
 class InstitutionEventResponse(BaseModel):
     """One row of an institution's history (`institution_events`)."""
 
@@ -196,6 +220,9 @@ class InstitutionResponse(BaseModel):
     paid_through: datetime | None
     """The latest seat's paid-through — the term a renewal has to extend."""
 
+    admin_email: str | None
+    """The address the designated admin account signs in with, or null while none is."""
+
     events: tuple[InstitutionEventResponse, ...]
     """Oldest first. An institution's history grows by a provisioning, a renewal a year and
     the invoices around them, so it is returned whole rather than paged."""
@@ -212,6 +239,17 @@ class LifecycleResponse(BaseModel):
 
     holders_resumed: int
     """Holders a renewal put back on their seat after its end had paused them."""
+
+    institution: InstitutionResponse
+
+
+class DesignationResponse(BaseModel):
+    """What a designation did, and the institution as it now stands."""
+
+    model_config = ConfigDict(frozen=True)
+
+    changed: bool
+    """False when the account was already the admin, which records nothing."""
 
     institution: InstitutionResponse
 
@@ -425,6 +463,43 @@ async def renew_institution(
     return response
 
 
+@router.put(
+    "/institutions/{institution_id}/admin",
+    summary="Designate the institution's admin account",
+    dependencies=[SignedRequest],
+)
+async def designate_institution_admin(
+    request: Request, institution_id: uuid.UUID, body: DesignateAdminRequest
+) -> DesignationResponse:
+    """Make the account that signs in with `email` the institution's one admin, replacing any
+    other (§19.6). `404` for an unknown institution or an address no live account uses; `409`
+    for an address two accounts share or an account that administers another institution.
+    Repeating it changes and records nothing."""
+    async with runtime_of(request).database.session() as session:
+        try:
+            outcome = await designate_admin(
+                session,
+                institution_id,
+                email=body.email,
+                actor=body.operator,
+                evidence=body.evidence,
+                at=datetime.now(UTC),
+            )
+        except AccountNotFoundError as error:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No account signs in with that address. Nothing was changed.",
+            ) from error
+        except DesignationConflictError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        if outcome is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        response = DesignationResponse(
+            changed=outcome.changed, institution=await _view(session, outcome.institution)
+        )
+    return response
+
+
 async def _view(session: AsyncSession, institution: Institution) -> InstitutionResponse:
     """The operator's view of one institution, read in the caller's transaction."""
     seats = InstitutionSeat.institution_id == institution.id
@@ -434,6 +509,11 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         .where(InstitutionSeat.status == SeatStatus.REDEEMED)
     )
     paid_through = await session.scalar(select(func.max(InstitutionSeat.paid_through)).where(seats))
+    admin_email = (
+        None
+        if institution.admin_user_id is None
+        else await session.scalar(select(User.email).where(User.id == institution.admin_user_id))
+    )
     events = (
         (
             await session.execute(
@@ -453,6 +533,7 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         seats=institution.seat_count,
         seats_redeemed=redeemed or 0,
         paid_through=paid_through,
+        admin_email=admin_email,
         events=tuple(
             InstitutionEventResponse(
                 kind=event.kind,

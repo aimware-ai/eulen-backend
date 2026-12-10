@@ -13,6 +13,8 @@ what evidence. The assertions here are the three things that has to mean in prac
   to `active` without re-provisioning, and the holders its seats' end had paused are put
   back on the seats.
 - **The history is complete and in order**, operator actions named and evidenced.
+- **The admin account is designated here** (§19.6), by the address it signs in with, once
+  per account and institution, recorded like any other operator action.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from sqlalchemy import select
 
 from eulen.accounts.institutions import (
     HeldSeat,
+    Institution,
     InstitutionSeat,
     SeatStatus,
     cover,
@@ -64,6 +67,11 @@ def _signed(method: str, target: str, body: dict[str, Any] | None) -> tuple[byte
 async def _post(api: httpx2.AsyncClient, path: str, body: dict[str, Any]) -> httpx2.Response:
     payload, headers = _signed("POST", path, body)
     return await api.post(path, content=payload, headers=headers)
+
+
+async def _put(api: httpx2.AsyncClient, path: str, body: dict[str, Any]) -> httpx2.Response:
+    payload, headers = _signed("PUT", path, body)
+    return await api.put(path, content=payload, headers=headers)
 
 
 async def _read(api: httpx2.AsyncClient, institution_id: str) -> httpx2.Response:
@@ -369,5 +377,206 @@ async def test_a_signed_read_cannot_be_replayed_as_a_lapse(api: httpx2.AsyncClie
     payload, headers = _signed("PUT", path, body)
 
     replayed = await api.post(path, content=payload, headers=headers)
+
+    assert replayed.status_code == 401
+
+
+# ------------------------------------------------------------ admin designation ---
+
+
+async def _account(database: Database, email: str) -> uuid.UUID:
+    async with database.session() as session:
+        user = User(email=email)
+        session.add(user)
+        await session.flush()
+        return user.id
+
+
+def _admin_path(institution_id: str) -> str:
+    return f"{PROVISION}/{institution_id}/admin"
+
+
+async def test_an_admin_is_designated_by_the_address_they_sign_in_with(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """An institution whose admin signed up after the deal reaches its page: the operator
+    names the address, matched whatever its case, and the designation is on the record with
+    who made it and on what evidence."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    admin = await _account(database, "Registrar@JU.edu.jo")
+
+    response = await _put(
+        api,
+        _admin_path(institution_id),
+        _operation(email="registrar@ju.EDU.jo", evidence="Order form ORD-0001 names the registrar"),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["changed"] is True
+    assert body["institution"]["admin_email"] == "Registrar@JU.edu.jo"
+    designated = body["institution"]["events"][-1]
+    assert designated["kind"] == "admin_designated"
+    assert (designated["from_status"], designated["to_status"]) == ("active", "active")
+    assert designated["actor"] == OPERATOR
+    assert designated["evidence"] == "Order form ORD-0001 names the registrar"
+    async with database.session() as session:
+        stored = await session.get(Institution, uuid.UUID(institution_id))
+    assert stored is not None
+    assert stored.admin_user_id == admin
+    assert (await _read(api, institution_id)).json()["admin_email"] == "Registrar@JU.edu.jo"
+
+
+async def test_designating_the_current_admin_again_changes_and_records_nothing(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """An operator's retry after a timeout must not write a second designation."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    path = _admin_path(institution_id)
+
+    first = await _put(api, path, _operation(email="registrar@ju.edu.jo"))
+    again = await _put(api, path, _operation(email="REGISTRAR@ju.edu.jo", evidence="Retried"))
+
+    assert first.json()["changed"] is True
+    assert again.status_code == 200
+    assert again.json()["changed"] is False
+    kinds = [event["kind"] for event in again.json()["institution"]["events"]]
+    assert kinds == ["provisioned", "admin_designated"]
+
+
+async def test_a_new_designation_replaces_the_admin(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """One admin account per institution (§19.6): designating another moves the role, and
+    each move is its own recorded event."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    successor = await _account(database, "dean@ju.edu.jo")
+    path = _admin_path(institution_id)
+
+    await _put(api, path, _operation(email="registrar@ju.edu.jo"))
+    moved = await _put(api, path, _operation(email="dean@ju.edu.jo"))
+
+    assert moved.json()["changed"] is True
+    assert moved.json()["institution"]["admin_email"] == "dean@ju.edu.jo"
+    kinds = [event["kind"] for event in moved.json()["institution"]["events"]]
+    assert kinds == ["provisioned", "admin_designated", "admin_designated"]
+    async with database.session() as session:
+        stored = await session.get(Institution, uuid.UUID(institution_id))
+    assert stored is not None
+    assert stored.admin_user_id == successor
+
+
+async def test_an_address_no_account_uses_is_not_found(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """A person who has not signed up yet cannot be designated, and nothing is recorded —
+    the operator retries once they have. A deleted account is not a candidate either: it
+    cannot sign in to reach the page."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    departed = await _account(database, "former@ju.edu.jo")
+    async with database.session() as session:
+        user = await session.get(User, departed)
+        assert user is not None
+        user.deleted_at = datetime.now(UTC)
+
+    unknown = await _put(api, _admin_path(institution_id), _operation(email="nobody@ju.edu.jo"))
+    deleted = await _put(api, _admin_path(institution_id), _operation(email="former@ju.edu.jo"))
+
+    assert unknown.status_code == 404
+    assert deleted.status_code == 404
+    events = (await _read(api, institution_id)).json()["events"]
+    assert [event["kind"] for event in events] == ["provisioned"]
+
+
+async def test_an_address_two_accounts_share_is_refused(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """`users.email` is not unique, and picking one of two accounts would hand the seat
+    list to whichever the database returned first."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "shared@ju.edu.jo")
+    await _account(database, "Shared@ju.edu.jo")
+
+    response = await _put(api, _admin_path(institution_id), _operation(email="shared@ju.edu.jo"))
+
+    assert response.status_code == 409
+    assert "More than one account" in response.json()["detail"]
+
+
+async def test_an_account_administering_another_institution_is_refused(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """One account administers at most one institution: the dashboard resolves the
+    caller's institution from the account alone, so a second would be unreachable."""
+    first = (await _provisioned(api))["institution_id"]
+    second = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    await _put(api, _admin_path(first), _operation(email="registrar@ju.edu.jo"))
+
+    response = await _put(api, _admin_path(second), _operation(email="registrar@ju.edu.jo"))
+
+    assert response.status_code == 409
+    assert "already administers another institution" in response.json()["detail"]
+    assert (await _read(api, second)).json()["admin_email"] is None
+
+
+async def test_designating_an_unknown_institution_is_not_found(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    await _account(database, "registrar@ju.edu.jo")
+
+    response = await _put(
+        api, _admin_path(str(uuid.uuid4())), _operation(email="registrar@ju.edu.jo")
+    )
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("missing", ["email", "operator", "evidence"])
+async def test_a_designation_needs_the_address_the_operator_and_the_evidence(
+    api: httpx2.AsyncClient, missing: str
+) -> None:
+    institution_id = (await _provisioned(api))["institution_id"]
+    body = _operation(email="registrar@ju.edu.jo")
+    del body[missing]
+
+    response = await _put(api, _admin_path(institution_id), body)
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("email", ["not-an-address", " registrar@ju.edu.jo", "a@b@c"])
+async def test_a_value_that_cannot_be_an_address_is_refused(
+    api: httpx2.AsyncClient, email: str
+) -> None:
+    institution_id = (await _provisioned(api))["institution_id"]
+
+    response = await _put(api, _admin_path(institution_id), _operation(email=email))
+
+    assert response.status_code == 422
+
+
+async def test_an_unsigned_designation_is_refused_before_its_body_is_read(
+    api: httpx2.AsyncClient,
+) -> None:
+    """Granting an account sight of every seat holder is as consequential as minting the
+    seats: an unsigned caller is refused `401`, never told whether the body was valid."""
+    response = await api.put(_admin_path(str(uuid.uuid4())), json={"nonsense": 1})
+
+    assert response.status_code == 401
+
+
+async def test_a_signed_designation_cannot_be_replayed_against_another_institution(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """The institution is in the path, and the path is signed (§32.101)."""
+    first = (await _provisioned(api))["institution_id"]
+    second = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    payload, headers = _signed("PUT", _admin_path(first), _operation(email="registrar@ju.edu.jo"))
+
+    replayed = await api.put(_admin_path(second), content=payload, headers=headers)
 
     assert replayed.status_code == 401

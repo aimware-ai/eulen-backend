@@ -18,6 +18,7 @@ guarantees are check constraints — both are the database's to keep.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -26,6 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from eulen.accounts.institutions import (
+    DesignationConflictError,
     HeldSeat,
     Institution,
     InstitutionEvent,
@@ -34,6 +36,7 @@ from eulen.accounts.institutions import (
     InstitutionStatus,
     ProvisionedSeats,
     cover,
+    designate_admin,
     held_seat,
     lapse,
     provision,
@@ -53,6 +56,7 @@ from eulen.accounts.subscriptions import (
     transition,
 )
 from eulen.data.engine import Database
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
 
 # ------------------------------------------------------------------------ helpers ---
@@ -695,3 +699,76 @@ async def test_the_history_refuses_a_stripe_report_without_its_event(
             )
         )
     assert count == 0
+
+
+# -------------------------------------------------------------- the one admin ---
+
+
+async def test_provisioning_refuses_an_admin_who_administers_another_institution(
+    database: Database,
+) -> None:
+    """One account administers at most one institution, from whichever side it is set: the
+    dashboard resolves the caller's institution from the account alone (§19.6)."""
+    admin = await _account(database, "registrar@ju.edu.jo")
+    async with database.session() as session:
+        await provision(
+            session, **contract(), name="First", tier=Tier.PLUS, seats=1, admin_user_id=admin
+        )
+
+    with pytest.raises(ValueError, match="already administers another institution"):
+        async with database.session() as session:
+            await provision(
+                session, **contract(), name="Second", tier=Tier.PLUS, seats=1, admin_user_id=admin
+            )
+
+    async with database.session() as session:
+        names = (await session.execute(select(Institution.name))).scalars().all()
+    assert names == ["First"]
+
+
+async def test_two_designations_of_one_account_at_once_leave_it_one_institution(
+    database: Database,
+) -> None:
+    """Each designation locks only its own institution, so without the lock on the account
+    two operators racing could both find it free and both write. The second waits on the
+    first, reads its committed designation, and is refused."""
+    await _account(database, "registrar@ju.edu.jo")
+    first = (await _institution(database)).institution.id
+    second = (await _institution(database)).institution.id
+
+    async def racing_designation() -> None:
+        async with database.session() as session:
+            await designate_admin(
+                session,
+                second,
+                email="registrar@ju.edu.jo",
+                actor=OPERATOR,
+                evidence=EVIDENCE,
+                at=datetime.now(UTC),
+            )
+
+    async with database.session() as session:
+        outcome = await designate_admin(
+            session,
+            first,
+            email="registrar@ju.edu.jo",
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=datetime.now(UTC),
+        )
+        assert outcome is not None
+        assert outcome.changed is True
+        racing = asyncio.create_task(racing_designation())
+        await until_waiting_on_a_lock(database)
+
+    with pytest.raises(DesignationConflictError, match="already administers"):
+        await racing
+
+    async with database.session() as session:
+        admins = dict(
+            (await session.execute(select(Institution.id, Institution.admin_user_id)))
+            .tuples()
+            .all()
+        )
+    assert admins[first] is not None
+    assert admins[second] is None
