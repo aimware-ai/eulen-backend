@@ -8,9 +8,10 @@ refusal rather than a bare `404`, because the two are different facts with diffe
 remedies (§26.3, §18.8) — the dashboard is not missing, it is not part of this plan.
 
 **Every list endpoint distinguishes empty, not-entitled and error** (§17.5, §26.3). A
-Dashboard with no recent threads returns `recent_threads: []`; a student with no dashboard
-gets the typed refusal; a failure is a typed error. All three are distinguishable without
-reading prose.
+Dashboard with no recent threads returns `recent_threads: []`, one with nothing to review
+`cards_due: 0` and one who has not studied lately `activity.days: []`; a student with no
+dashboard gets the typed refusal; a failure is a typed error. All three are distinguishable
+without reading prose.
 
 **Nothing here re-derives a tier rule.** `dashboard.build` reads `entitlements_for`, which
 is the same resolver every other gate in the product reads (§5.3).
@@ -109,6 +110,9 @@ class ThreadCardResponse(BaseModel):
     id: uuid.UUID
     title: str | None
     created_at: datetime
+    last_activity_at: datetime
+    """The conversation's latest activity. `recent_threads` is ordered by it, newest first, as
+    `GET /v1/threads` is."""
 
 
 class DeadlineCardResponse(BaseModel):
@@ -126,6 +130,30 @@ class MonitoringCardResponse(BaseModel):
     instruction: str
     finished_at: datetime
     result_ref: str | None
+    thread_id: uuid.UUID | None
+    message_id: uuid.UUID | None
+    """Where the result leads: the message it was posted as and the thread it is in, both set
+    only where the student may open that message right now — the rule a notification's
+    `thread_id` follows (`chat.service.openable_threads`), an archived thread included. Both null
+    for a result delivered as no message, and for one the student has since deleted or may no
+    longer read."""
+
+
+class ActivityResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    today: date
+    """The student's own date now, in the zone their streak is counted in (`users.timezone`,
+    UTC where none is set)."""
+
+    since: date
+    """The first day covered: `today` minus 62 days, so the window holds the week in progress
+    and the eight whole weeks before it, whichever day a client's week starts on. A client may
+    chart fewer."""
+
+    days: list[date]
+    """The days in `[since, today]` with a study interaction, oldest first; `[]` for none. Days
+    only, never how much was studied on them."""
 
 
 class RecapResponse(BaseModel):
@@ -134,6 +162,11 @@ class RecapResponse(BaseModel):
     id: uuid.UUID
     week_start: date
     summary: str
+    language: Language | None
+    """The language `summary` is written in — the account's when the recap was phrased, which
+    may not be the interface's now — so a client can mark the paragraph's language and
+    direction. Null only for a recap phrased before this was recorded."""
+
     facts: dict[str, object]
     """The measured facts beside the phrasing (§17.3).
 
@@ -153,6 +186,11 @@ class DashboardResponse(BaseModel):
     usage: UsageResponse
     recent_threads: list[ThreadCardResponse]
     latest_recap: RecapResponse | None
+    cards_due: int
+    """Flashcard and quiz cards due now across every set: `GET /v1/card-reviews/due`'s
+    `total_due` at the same instant. `0` when nothing is due."""
+
+    activity: ActivityResponse
     upcoming_deadlines: list[DeadlineCardResponse]
     monitoring_results: list[MonitoringCardResponse]
 
@@ -161,7 +199,11 @@ def _recap(recap: Recap | None) -> RecapResponse | None:
     if recap is None:
         return None
     return RecapResponse(
-        id=recap.id, week_start=recap.week_start, summary=recap.summary, facts=dict(recap.facts)
+        id=recap.id,
+        week_start=recap.week_start,
+        summary=recap.summary,
+        language=recap.language,
+        facts=dict(recap.facts),
     )
 
 
@@ -179,6 +221,7 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
         built = await dashboards.build(
             session,
             runtime.credits,
+            runtime.cards,
             user=principal.user,
             subscription=principal.entitlements.subscription,
             now=datetime.now(UTC),
@@ -215,10 +258,21 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             overage_credits=str(built.usage.overage_credits),
         ),
         recent_threads=[
-            ThreadCardResponse(id=card.id, title=card.title, created_at=card.created_at)
+            ThreadCardResponse(
+                id=card.id,
+                title=card.title,
+                created_at=card.created_at,
+                last_activity_at=card.last_activity_at,
+            )
             for card in built.recent_threads
         ],
         latest_recap=latest,
+        cards_due=built.cards_due,
+        activity=ActivityResponse(
+            today=built.activity.today,
+            since=built.activity.since,
+            days=list(built.activity.days),
+        ),
         upcoming_deadlines=[
             DeadlineCardResponse(
                 task_id=card.task_id, instruction=card.instruction, due_at=card.due_at
@@ -231,6 +285,8 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
                 instruction=card.instruction,
                 finished_at=card.finished_at,
                 result_ref=card.result_ref,
+                thread_id=card.thread_id,
+                message_id=card.message_id,
             )
             for card in built.monitoring_results
         ],
@@ -298,19 +354,12 @@ class MarkReadThrough(BaseModel):
 def _result_message(row: Notification) -> uuid.UUID | None:
     """The message an `agent_task_result` names as its result, if it names one.
 
-    A task's `result_ref` is the id of the message its result was posted as; a run that
-    posted nothing carries null, and a run with no thread to post in records the result
-    itself in the run rather than a message id. Anything that is not an id is therefore no
-    pointer, rather than an error."""
+    The payload carries the run's `result_ref`, read by the rule the Dashboard's monitoring
+    cards read it by (`dashboard.result_message`): only an id can name a message, so a run that
+    posted nothing, or recorded its result as text, is no pointer rather than an error."""
     if row.category is not NotificationCategory.AGENT_TASK_RESULT:
         return None
-    reference = row.payload.get("result_ref")
-    if not isinstance(reference, str):
-        return None
-    try:
-        return uuid.UUID(reference)
-    except ValueError:
-        return None
+    return dashboards.result_message(row.payload.get("result_ref"))
 
 
 async def _notifications(

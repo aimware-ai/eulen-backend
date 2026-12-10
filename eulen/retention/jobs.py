@@ -562,7 +562,9 @@ async def _generate_one(
         return False
 
     async with jobs.database.session() as session:
-        stored = await recaps.store(session, user_id, facts=facts, summary=summary)
+        stored = await recaps.store(
+            session, user_id, facts=facts, summary=summary, language=language
+        )
         if stored is None:
             return False
         notice = await jobs.notifier.record_for(

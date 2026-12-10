@@ -433,8 +433,12 @@ async def test_a_second_store_for_the_same_week_is_declined(session: AsyncSessio
         milestones=(),
     )
 
-    first = await recaps.store(session, user.id, facts=facts, summary="You studied four days.")
-    second = await recaps.store(session, user.id, facts=facts, summary="A second attempt.")
+    first = await recaps.store(
+        session, user.id, facts=facts, summary="You studied four days.", language=Language.EN
+    )
+    second = await recaps.store(
+        session, user.id, facts=facts, summary="A second attempt.", language=Language.EN
+    )
 
     assert first is not None
     assert second is None
@@ -457,7 +461,9 @@ async def test_the_stored_facts_are_what_the_summary_must_be_checkable_against(
         milestones=(7,),
     )
 
-    stored = await recaps.store(session, user.id, facts=facts, summary="You studied four days.")
+    stored = await recaps.store(
+        session, user.id, facts=facts, summary="You studied four days.", language=Language.EN
+    )
 
     assert stored is not None
     assert stored.facts["days_studied"] == 4
@@ -485,7 +491,9 @@ async def test_the_full_recap_is_the_students_and_is_never_gated_behind_a_share(
         task_results=(),
         milestones=(),
     )
-    stored = await recaps.store(session, user.id, facts=facts, summary="Two days this week.")
+    stored = await recaps.store(
+        session, user.id, facts=facts, summary="Two days this week.", language=Language.EN
+    )
 
     assert stored is not None
     assert stored.summary == "Two days this week."

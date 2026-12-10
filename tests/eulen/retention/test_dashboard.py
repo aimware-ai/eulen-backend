@@ -16,10 +16,11 @@ and zeroed — a "0 tasks found" card for a student with no tasks is a card abou
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import httpx2
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -50,9 +51,14 @@ from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.retention import dashboard as dashboards
+from eulen.retention import streak as streaks
 from eulen.retention.streak import local_day, resolve_zone
 from eulen.services.labels import MAX_LABEL_CHARACTERS, label
 from eulen.services.models import DailyActivity, Recap
+from eulen.workspace import cards
+from eulen.workspace.cards import DueCards
+from eulen.workspace.models import Card, CardKind, CardSchedule, CardScheduleState, CardSetKind
+from tests.eulen.retention.test_streak import turn
 
 AMMAN = "Asia/Amman"
 NOW = datetime.now(UTC)
@@ -110,6 +116,7 @@ async def test_idle_receives_no_dashboard_payload_at_all(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -131,6 +138,7 @@ async def test_a_paused_max_subscriber_resolves_to_idle_and_gets_none(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -156,6 +164,7 @@ async def test_plus_gets_the_basic_widget_set_and_no_agent_widgets(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -201,6 +210,7 @@ async def test_max_gets_its_deadlines_and_monitoring_results(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -210,6 +220,9 @@ async def test_max_gets_its_deadlines_and_monitoring_results(
     assert built.access is DashboardAccess.FULL
     assert [card.task_id for card in built.upcoming_deadlines] == [task.id]
     assert [card.task_id for card in built.monitoring_results] == [task.id]
+    # A reference that is not a message id leads nowhere.
+    assert built.monitoring_results[0].thread_id is None
+    assert built.monitoring_results[0].message_id is None
 
 
 async def test_a_monitoring_run_that_surfaced_nothing_is_not_a_result(
@@ -247,6 +260,7 @@ async def test_a_monitoring_run_that_surfaced_nothing_is_not_a_result(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -268,6 +282,7 @@ async def test_a_widget_with_no_source_is_absent_rather_than_zeroed(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -297,6 +312,7 @@ async def test_an_archived_thread_stays_off_the_dashboard(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -342,6 +358,7 @@ async def test_a_shared_conversation_the_student_takes_part_in_is_theirs_to_come
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -369,6 +386,7 @@ async def test_the_streak_widget_reads_the_roll_in_the_students_own_day(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -405,6 +423,7 @@ async def test_the_latest_recap_is_the_one_the_student_already_has(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -432,6 +451,7 @@ async def test_the_usage_widget_reads_both_pools_live(
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=user,
         subscription=await subscription_of(session, user),
         now=NOW,
@@ -461,6 +481,7 @@ async def test_an_unknown_account_cannot_be_read_through_another_students_dashbo
     built = await dashboards.build(
         session,
         metering(api_settings),
+        DueCards(),
         user=stranger,
         subscription=await subscription_of(session, stranger),
         now=NOW,
@@ -477,3 +498,286 @@ def test_a_dashboard_card_names_a_task_the_same_way_the_recap_does() -> None:
 
     assert len(label(overlong)) == MAX_LABEL_CHARACTERS
     assert label("  spaced   out  ") == "spaced out"
+
+
+# ------------------------------------------------------------- the recent threads ---
+
+
+async def test_recent_threads_are_the_most_recently_active_first(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """ "Continue where you left off" means the conversation the student was last in: an old
+    thread with fresh activity comes before a newer one left idle, as in `GET /v1/threads`."""
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+    old = Thread(
+        user_id=user.id,
+        title="Old, active again",
+        created_at=NOW - timedelta(days=30),
+        last_activity_at=NOW - timedelta(minutes=5),
+    )
+    idle = Thread(
+        user_id=user.id,
+        title="Newer, idle",
+        created_at=NOW - timedelta(days=1),
+        last_activity_at=NOW - timedelta(days=1),
+    )
+    session.add_all([idle, old])
+    await session.flush()
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert [card.title for card in built.recent_threads] == ["Old, active again", "Newer, idle"]
+    assert built.recent_threads[0].last_activity_at == NOW - timedelta(minutes=5)
+    assert built.recent_threads[0].created_at == NOW - timedelta(days=30)
+
+
+# ----------------------------------------------------------------------- cards due ---
+
+
+async def _scheduled(session: AsyncSession, user: User, due: list[datetime]) -> None:
+    """One set of the student's with a reviewed card per entry, each due at its instant."""
+    card_set = await cards.create_set(
+        session,
+        user.id,
+        title="Cells",
+        kind=CardSetKind.FLASHCARDS,
+        cards=[
+            (CardKind.FLASHCARD, f"Prompt {index}", "Answer", None) for index in range(len(due))
+        ],
+    )
+    stored = (
+        (await session.execute(select(Card).where(Card.card_set_id == card_set.id))).scalars().all()
+    )
+    for card, at in zip(stored, due, strict=True):
+        session.add(
+            CardSchedule(
+                card_id=card.id,
+                user_id=user.id,
+                state=CardScheduleState.REVIEW,
+                due_at=at,
+                last_reviewed_at=NOW - timedelta(days=10),
+                reps=1,
+                lapses=0,
+            )
+        )
+    await session.flush()
+
+
+async def test_cards_due_is_the_review_queues_total_and_zero_is_a_number(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """The count the review queue reports as `total_due`, at the same instant, across every set;
+    a card not yet due and another student's card are not counted, and nothing due is `0`."""
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+    other = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+
+    async def built_due() -> int:
+        built = await dashboards.build(
+            session,
+            metering(api_settings),
+            DueCards(),
+            user=user,
+            subscription=await subscription_of(session, user),
+            now=NOW,
+        )
+        assert built is not None
+        return built.cards_due
+
+    assert await built_due() == 0
+    assert (await cards.due_queue(session, user.id, limit=50, now=NOW))[1] == 0
+
+    await _scheduled(session, user, [NOW - timedelta(days=2), NOW, NOW + timedelta(seconds=1)])
+    await _scheduled(session, user, [NOW - timedelta(hours=1)])
+    await _scheduled(session, other, [NOW - timedelta(days=1)])
+
+    _, total = await cards.due_queue(session, user.id, limit=1, now=NOW)
+    assert total == 3
+    assert await built_due() == total
+
+
+# ----------------------------------------------------------------------- study days ---
+
+
+def test_the_study_days_window_holds_eight_whole_weeks_whatever_day_they_start_on() -> None:
+    """The week in progress plus the eight whole weeks before it reach back
+    `into_week + 56` days, at most 62 when today is the week's last day — so 63 days is the
+    least that holds them whichever day a client's week starts on."""
+    reaches = [into_week + 8 * 7 for into_week in range(7)]
+
+    assert max(reaches) == dashboards.STUDY_DAYS - 1
+    assert dashboards.STUDY_DAYS == 63
+
+
+async def test_study_days_are_the_students_own_days_inside_the_window(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """The window is `[today - 62, today]` in the student's own days; a day outside either
+    edge is not listed, and the list is oldest first with no volume attached."""
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+    today = local_day(NOW, resolve_zone(AMMAN))
+    since = today - timedelta(days=62)
+    for day, turns in (
+        (since - timedelta(days=1), 3),
+        (since, 1),
+        (today - timedelta(days=10), 9),
+        (today, 2),
+        (today + timedelta(days=1), 1),
+    ):
+        session.add(DailyActivity(user_id=user.id, local_day=day, turns=turns, timezone=AMMAN))
+    await session.flush()
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert built.activity.today == today
+    assert built.activity.since == since
+    assert built.activity.days == (since, today - timedelta(days=10), today)
+
+
+async def test_a_turn_at_one_in_the_morning_counts_on_the_students_own_day(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """§17.2's local day reaching the chart: 01:00 in Amman is still the previous day in UTC,
+    and the student studied on their date, not UTC's."""
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+    zone = resolve_zone(AMMAN)
+    one_am = datetime(2026, 12, 10, 1, 0, tzinfo=zone)
+    assert one_am.astimezone(UTC).date() == date(2026, 12, 9)
+    await turn(session, user, at=one_am)
+    await streaks.record_turn(session, user.id, at=one_am, timezone_name=AMMAN)
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=one_am + timedelta(minutes=30),
+    )
+
+    assert built is not None
+    assert built.activity.today == date(2026, 12, 10)
+    assert built.activity.days == (date(2026, 12, 10),)
+    assert built.streak.active_today is True
+
+
+async def test_a_student_who_has_not_studied_has_no_study_days(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """An empty list, not an absent widget: "you have not studied in these weeks" is true."""
+    user = await account(session, Tier.PLUS, status=SubscriptionStatus.ACTIVE)
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert built.activity.days == ()
+    assert built.activity.since == built.activity.today - timedelta(days=62)
+
+
+# ------------------------------------------------------- where a monitoring result leads ---
+
+
+async def test_a_monitoring_result_leads_to_its_message_only_while_the_student_may_open_it(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """Resolved as `GET /v1/notifications` resolves an `agent_task_result`: a result posted as
+    a message the student may open gives its id and its thread; a result they deleted, and one
+    recorded as text, give null for both. `result_ref` is kept as it was."""
+    user = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
+    thread = Thread(user_id=user.id, title="Syllabus watch")
+    session.add(thread)
+    await session.flush()
+    posted, deleted = (
+        Message(
+            thread_id=thread.id,
+            role=MessageRole.ASSISTANT,
+            author_user_id=None,
+            content=content,
+            branch_root_id=uuid.uuid4(),
+            sequence=sequence,
+            deleted_at=deleted_at,
+        )
+        for sequence, content, deleted_at in ((0, "The exam moved.", None), (1, "Gone.", NOW))
+    )
+    session.add_all([posted, deleted])
+    task = ScheduledTask(
+        user_id=user.id,
+        kind=TaskKind.RECURRING_MONITORING,
+        instruction="Watch the syllabus page",
+        schedule_kind=ScheduleKind.RECURRING,
+        rrule="FREQ=DAILY",
+        timezone=AMMAN,
+        next_run_at=NOW + timedelta(hours=1),
+        status=TaskStatus.ACTIVE,
+        thread_id=thread.id,
+    )
+    session.add(task)
+    await session.flush()
+    references = {
+        str(posted.id): 1,
+        str(deleted.id): 2,
+        "The page now lists the exam date.": 3,
+    }
+    for reference, hours in references.items():
+        session.add(
+            TaskRun(
+                task_id=task.id,
+                scheduled_instant=NOW - timedelta(hours=hours),
+                started_at=NOW - timedelta(hours=hours),
+                finished_at=NOW - timedelta(hours=hours),
+                status=TaskRunStatus.SUCCEEDED,
+                surfaced=True,
+                result_ref=reference,
+            )
+        )
+    await session.flush()
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert [
+        (card.result_ref, card.thread_id, card.message_id) for card in built.monitoring_results
+    ] == [
+        (str(posted.id), thread.id, posted.id),
+        (str(deleted.id), None, None),
+        ("The page now lists the exam date.", None, None),
+    ]
+
+
+def test_a_result_reference_names_a_message_only_when_it_is_an_id() -> None:
+    """The one rule the Dashboard and the notifications read `result_ref` by."""
+    identifier = uuid.uuid4()
+
+    assert dashboards.result_message(str(identifier)) == identifier
+    assert dashboards.result_message("The page now lists the exam date.") is None
+    assert dashboards.result_message(None) is None
+    assert dashboards.result_message(42) is None

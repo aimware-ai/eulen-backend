@@ -35,6 +35,12 @@
       "current": "30aa277316105c7089e760ff29a2a37ed60f2fa84d9ab21fff5625b3e356952d",
       "commit": "2c8caa93137c63f50544016bfd1c1c974fbdb0df",
       "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
+    },
+    "eulen/retention/recap.py": {
+      "measured": "ba6f8ee1dca01f008c10b77cab79e51aa45d0930253760a544c3aaaed6246c44",
+      "current": "8cb8cce87c7d3209871b7889a555e9510afbf287a1b8b7ac1f2627c4ad1ee9d6",
+      "commit": "2c8caa93137c63f50544016bfd1c1c974fbdb0df",
+      "surface": "71a7eadad3c53f0e6aca7d590655d70c7e0bc9dd1342737d33b833980fd020b2"
     }
   }
 }

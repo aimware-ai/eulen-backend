@@ -20,6 +20,7 @@ from fastapi import FastAPI
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
 from eulen.accounts.dependencies import AccountsRuntime
+from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.retention.streak import local_day, resolve_zone
@@ -30,6 +31,7 @@ from eulen.services.models import (
     NotificationChannel,
     Recap,
 )
+from eulen.workspace.models import CardSchedule, CardScheduleState
 from tests.conftest import StubIdentityProvider, bearer
 
 AMMAN = "Asia/Amman"
@@ -111,6 +113,9 @@ async def test_an_empty_widget_is_an_empty_list_and_a_missing_one_is_null(
     assert body["recent_threads"] == []
     assert body["latest_recap"] is None
     assert "suggested_skill" not in body
+    # A zero and an empty list that are true, rather than absent widgets.
+    assert body["cards_due"] == 0
+    assert body["activity"]["days"] == []
 
 
 async def test_the_dashboard_carries_the_streak_and_the_recap_the_student_already_has(
@@ -129,7 +134,8 @@ async def test_the_dashboard_carries_the_streak_and_the_recap_the_student_alread
                 user_id=user_id,
                 week_start=today - timedelta(days=7),
                 facts={"days_studied": 5, "turns": 21},
-                summary="You studied five days.",
+                summary="درست خمسة أيام.",
+                language=Language.AR,
             )
         )
         await session.commit()
@@ -138,8 +144,102 @@ async def test_the_dashboard_carries_the_streak_and_the_recap_the_student_alread
 
     assert body["streak"]["days"] == 1
     assert body["streak"]["active_today"] is True
-    assert body["latest_recap"]["summary"] == "You studied five days."
+    assert body["latest_recap"]["summary"] == "درست خمسة أيام."
+    assert body["latest_recap"]["language"] == "ar"
     assert body["latest_recap"]["facts"]["days_studied"] == 5
+    assert body["activity"] == {
+        "today": today.isoformat(),
+        "since": (today - timedelta(days=62)).isoformat(),
+        "days": [today.isoformat()],
+    }
+
+
+async def test_a_recap_from_before_its_language_was_recorded_says_null(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A language that was never recorded is not guessed from the account's language today."""
+    user_id = await signed_in(api, identity)
+    await on_plan(api_app, user_id, Tier.PLUS)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        session.add(
+            Recap(
+                user_id=user_id,
+                week_start=datetime.now(UTC).date() - timedelta(days=7),
+                facts={"days_studied": 2},
+                summary="You studied two days.",
+            )
+        )
+        await session.commit()
+
+    body = (await api.get("/v1/dashboard", headers=bearer("student"))).json()
+
+    assert body["latest_recap"]["language"] is None
+
+
+async def test_cards_due_is_what_the_review_queue_reports(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The Dashboard's `cards_due` and `GET /v1/card-reviews/due`'s `total_due` are one number."""
+    user_id = await signed_in(api, identity)
+    await on_plan(api_app, user_id, Tier.PLUS)
+    created = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Cells",
+            "kind": "flashcards",
+            "cards": [
+                {"kind": "flashcard", "prompt": f"Prompt {index}", "answer": "Answer"}
+                for index in range(3)
+            ],
+        },
+        headers=bearer("student"),
+    )
+    assert created.status_code == 201, created.text
+    listed = await api.get(f"/v1/card-sets/{created.json()['id']}/cards", headers=bearer("student"))
+    now = datetime.now(UTC)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        for card, due_at in zip(
+            listed.json(), (now - timedelta(days=1), now - timedelta(minutes=1)), strict=False
+        ):
+            session.add(
+                CardSchedule(
+                    card_id=uuid.UUID(card["id"]),
+                    user_id=user_id,
+                    state=CardScheduleState.REVIEW,
+                    due_at=due_at,
+                    last_reviewed_at=now - timedelta(days=5),
+                    reps=1,
+                    lapses=0,
+                )
+            )
+        await session.commit()
+
+    dashboard = (await api.get("/v1/dashboard", headers=bearer("student"))).json()
+    queue = (await api.get("/v1/card-reviews/due", headers=bearer("student"))).json()
+
+    assert queue["total_due"] == 2
+    assert dashboard["cards_due"] == queue["total_due"]
+
+
+async def test_recent_threads_carry_when_they_were_last_active(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The order's key travels with each card, so a client can say when."""
+    user_id = await signed_in(api, identity)
+    await on_plan(api_app, user_id, Tier.PLUS)
+    active = datetime.now(UTC) - timedelta(hours=2)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        session.add(Thread(user_id=user_id, title="Organic chemistry", last_activity_at=active))
+        await session.commit()
+
+    body = (await api.get("/v1/dashboard", headers=bearer("student"))).json()
+
+    [card] = body["recent_threads"]
+    assert card["title"] == "Organic chemistry"
+    assert datetime.fromisoformat(card["last_activity_at"]) == active
 
 
 async def test_the_dashboard_requires_a_principal(api: httpx2.AsyncClient) -> None:
