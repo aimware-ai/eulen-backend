@@ -35,7 +35,7 @@ from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
-from eulen.chat.attachment_context import reassembled
+from eulen.chat.attachment_context import reassemble
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import Message, MessageCitation
 from eulen.data.locks import lock_content_address
@@ -701,8 +701,15 @@ async def _find_in_file(
     **The page and its two neighbours**, because a selection that runs over a page break
     starts on one page and ends on the next, and a client may name either; chunks never span
     a page (`ingestion/chunking.py`), so the three pages' chunks in document order, overlap
-    removed (`chat.attachment_context.reassembled`), are the text such a selection lies in. A
-    chunk with no page — a file whose format has none — is in every window.
+    removed by the one rule every reader of a file's chunks uses
+    (`chat.attachment_context.reassemble`), are the text such a selection lies in. A chunk with
+    no page — a file whose format has none — is in every window.
+
+    **Which chunk a match opens in** is read off the same function rather than a second copy of
+    its rule: reassembly only ever appends, so chunk `i`'s part of the text starts where the
+    reassembly of the chunks before it ends. The blank line set before a chunk that repeats
+    nothing falls inside that chunk's part, which is harmless — a match never opens or closes on
+    white space (`knowledge.text.selection_spans`).
 
     Compared in `knowledge.text.selection_form`, so the white space, line-end hyphenation,
     ligatures and quotation marks a viewer's text layer differs by do not refuse a true
@@ -722,7 +729,9 @@ async def _find_in_file(
     rows = found.all()
     if not rows:
         return None
-    whole, starts = reassembled([(row.text, row.carried_characters) for row in rows])
+    pieces = [(row.text, row.carried_characters) for row in rows]
+    whole = reassemble(pieces)
+    starts = [len(reassemble(pieces[:index])) for index in range(len(pieces))]
     best: tuple[int, int, int] | None = None
     for start, end in knowledge_text.selection_spans(whole, selection):
         opening = bisect_right(starts, start) - 1
