@@ -2201,7 +2201,7 @@ async def _grounded_on_one_chunk(agent: AgentRuntime, monkeypatch: pytest.Monkey
             body=PREP_PASSAGE,
             order_index=0,
             page=12,
-            bbox={"x0": 72.0, "y0": 108.0, "x1": 523.0, "y1": 141.0},
+            bbox={"top": 0.05, "left": 0.1, "width": 0.6, "height": 0.015},
             english_configuration="english",
             arabic_configuration="arabic",
         )
