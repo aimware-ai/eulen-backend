@@ -106,7 +106,7 @@ async def _cited(
         token_count=8,
         order_index=0,
         page=page,
-        bbox={"x0": 72.0, "y0": 108.0, "x1": 523.0, "y1": 141.0},
+        bbox={"top": 0.05, "left": 0.1, "width": 0.6, "height": 0.015},
     )
     session.add(chunk)
     if with_image:

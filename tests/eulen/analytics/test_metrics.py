@@ -101,7 +101,7 @@ async def chunk(session: AsyncSession, *, language: str) -> CorpusChunk:
         token_count=12,
         order_index=0,
         page=41,
-        bbox={"x0": 72.0, "y0": 108.0, "x1": 523.0, "y1": 141.0},
+        bbox={"top": 0.05, "left": 0.1, "width": 0.6, "height": 0.015},
     )
     session.add(row)
     await session.flush()

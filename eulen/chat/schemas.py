@@ -135,7 +135,8 @@ class CitationResponse(BaseModel):
     """The page the passage came from, or null for a source that has none."""
 
     bbox: dict[str, float] | None
-    """The rectangle on that page, in PDF points (§10.4, §32.38).
+    """The rectangle on that page: `{"top","left","width","height"}` as fractions of the
+    visible, rotated page with a top-left origin (`knowledge.geometry.normalise`; §10.4, §32.38).
 
     What turns "the passage, not just a title" into a highlight the student can see. Null
     where the source is not paginated, which is the same condition as a null `page`.
