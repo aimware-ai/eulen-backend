@@ -358,6 +358,11 @@ def validate_formula(formula: str) -> str:
         tokens = Tokenizer(f"={_without_spacing(stripped)}").items
     except TokenizerError as error:
         raise ValueError(f"the formula could not be parsed: {error}") from error
+    except Exception as error:
+        # The lexer reports some malformed input by failing rather than by `TokenizerError` —
+        # an unbalanced `)` or `}` pops an empty stack (`IndexError`). Whatever it raises, it
+        # could not read the formula, and a formula that cannot be read is refused.
+        raise ValueError("the formula could not be parsed") from error
     for token in tokens:
         if token.type == "FUNC":
             called = _function_name(token.value)

@@ -181,6 +181,29 @@ async def test_content_that_is_too_large_or_invalid_is_refused_on_create_and_edi
     assert _text(unchanged.json()["content"]) == "First draft."
 
 
+async def test_a_formula_the_lexer_cannot_read_is_refused_not_a_server_error(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    subscribe: Subscribe,
+) -> None:
+    """A mistyped formula with one closing parenthesis too many is the student's input to fix,
+    answered `422` with the cell named; never a `500` the client would retry as an outage."""
+    await subscribe(student, Tier.PLUS)
+    document_id = (await _create(api, "sheet", SHEET)).json()["id"]
+
+    for formula in ("A1)", "SUM(A1))"):
+        mistyped = {"sheets": [{"name": "Sheet1", "cells": {"A1": {"formula": formula}}}]}
+        patched = await api.patch(
+            f"/v1/documents/{document_id}", json={"content": mistyped}, headers=bearer(TOKEN)
+        )
+        assert patched.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, patched.text
+        assert "could not be parsed" in patched.text
+
+    unchanged = await api.get(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
+    assert unchanged.json()["content"]["sheets"][0]["cells"]["A1"] == {"value": 1}
+
+
 # ---------------------------------------------------------------------- undoing a delete ---
 
 
