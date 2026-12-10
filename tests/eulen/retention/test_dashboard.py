@@ -607,7 +607,7 @@ async def test_cards_due_is_the_review_queues_total_and_zero_is_a_number(
 
 
 def test_the_study_days_window_holds_eight_whole_weeks_whatever_day_they_start_on() -> None:
-    """The current week's days so far plus the eight whole weeks before it reach back
+    """The week in progress plus the eight whole weeks before it reach back
     `into_week + 56` days, at most 62 when today is the week's last day — so 63 days is the
     least that holds them whichever day a client's week starts on."""
     reaches = [into_week + 8 * 7 for into_week in range(7)]

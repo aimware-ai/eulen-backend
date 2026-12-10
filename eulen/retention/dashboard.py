@@ -84,11 +84,12 @@ they want the whole list.
 STUDY_DAYS: Final = 63
 """How many of the student's own days the study-days widget covers, today included.
 
-Nine weeks. The widget charts the days studied week by week — the current week so far and the
-eight whole weeks before it — and a client buckets them by its own first day of the week, which
-the locale decides. Those reach back the days of the current week already passed (at most 6)
-plus 8 × 7, so at most 62 days before today whichever day the week starts on, and 63 days is the
-smallest window that holds them for every starting day.
+Nine weeks of room: the window holds the week in progress and the eight whole weeks before it,
+whichever day a client's week starts on — the locale decides that, and a client buckets the days
+itself. A client may chart fewer weeks (the web app charts the week in progress and the seven
+before it). The week in progress reaches back at most 6 days and eight whole weeks 8 × 7 more,
+so at most 62 days before today, and 63 days is the smallest window that holds them for every
+starting day.
 """
 
 

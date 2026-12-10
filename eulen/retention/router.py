@@ -147,8 +147,9 @@ class ActivityResponse(BaseModel):
     UTC where none is set)."""
 
     since: date
-    """The first day covered: `today` minus 62 days, so the window holds nine weeks — eight
-    whole weeks and the current one, whichever day a client's week starts on."""
+    """The first day covered: `today` minus 62 days, so the window holds the week in progress
+    and the eight whole weeks before it, whichever day a client's week starts on. A client may
+    chart fewer."""
 
     days: list[date]
     """The days in `[since, today]` with a study interaction, oldest first; `[]` for none. Days
