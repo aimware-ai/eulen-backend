@@ -32,7 +32,7 @@ from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
-from eulen.chat.attachments import Attachment
+from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import Message, MessageCitation
 from eulen.data.locks import lock_content_address
 from eulen.knowledge import corpus, lifecycle
@@ -47,6 +47,7 @@ from eulen.workspace.bibliography import author_name
 from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     DocumentCitation,
+    LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
     ReferenceImportRecord,
@@ -617,6 +618,122 @@ async def pin_passage(
     return Saved(item=item, outcome="created")
 
 
+# ------------------------------------------------------- the file a citation quotes ---
+
+
+CitedSourceKind = Literal["library_item", "attachment"]
+"""Which of the student's two doors a cited file came in through, and so which read signs its
+URL: `GET /v1/library/items/{id}` or `GET /v1/attachments/{id}`."""
+
+
+@dataclass(frozen=True, slots=True)
+class CitedSource:
+    """The viewer's own file behind one verified citation, and where in it the passage is."""
+
+    kind: CitedSourceKind
+    id: uuid.UUID
+    """The Library item's or the attachment's id, which is the cited corpus document's id."""
+    page: int | None
+    bbox: dict[str, float] | None
+    quote: str
+    char_start: int
+    char_end: int
+
+
+async def cited_source(
+    session: AsyncSession, viewer_id: uuid.UUID, citation_id: uuid.UUID, *, entitled: bool
+) -> CitedSource:
+    """The student's own file a verified citation quotes, for reading it at the passage (§6.2).
+
+    **Why this exists.** §6.2 promises "exactly where the claim came from", and for a
+    born-digital upload no page is rendered (`knowledge/ingestion/upload.py`
+    `_store_page_images`: the student's own file is what a highlight is drawn over), so
+    `GET /v1/citations/{id}/page` has nothing to serve. The file is the page: a client opens
+    it at `page` and draws `bbox` over it. This says which file, and nothing that would let
+    anyone read it — the URL is signed by the item's or the attachment's own read, after that
+    read's own ownership check.
+
+    **Here rather than in `chat`**, beside `chat.service.cited_page_image`, because the answer
+    turns on `library_items`, and `chat` sits beneath `workspace` (`pyproject.toml`'s `layers`
+    contract) — the direction `_owned_citation` already reads citations in.
+
+    **The viewer's own files only.** A shared answer may quote another participant's private
+    upload; the group saw the quoted span, not the file (`cited_page_image`'s rule, and
+    `_owned_citation`'s). A book or any other document nobody owns has no file a student
+    holds, so it is refused too; its page, where one was rendered, is `/page`'s.
+
+    **Only a file the student can open now**: a live, ready Library upload, or a ready
+    attachment of theirs. A removed Library item hides its document (`remove_item`), so the
+    document's own `deleted_at` refuses both doors at once — including an attachment whose
+    duplicate migration 0034 hid. A Library item is preferred where both rows somehow name
+    one document, since the Library is where the student keeps it. A superseded chunk is not
+    refused: both doors' files are immutable and content-addressed, so its rectangle still
+    describes the bytes the student holds.
+
+    Every refusal is `not_found`, so a prober learns nothing from which they got (§21.2), except
+    `readable`'s own `not_entitled` for a thread that visibly exists to a member whose plan no
+    longer admits them (§16.5) — the answer the thread itself gives them.
+    """
+    found = await session.execute(
+        select(
+            MessageCitation.message_id,
+            MessageCitation.quote,
+            MessageCitation.char_start,
+            MessageCitation.char_end,
+            CorpusChunk.document_id,
+            CorpusChunk.page,
+            CorpusChunk.bbox,
+        )
+        .join(CorpusChunk, CorpusChunk.id == MessageCitation.chunk_id)
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(
+            MessageCitation.id == citation_id,
+            MessageCitation.verified.is_(True),
+            CorpusDocument.owner_user_id == viewer_id,
+            CorpusDocument.deleted_at.is_(None),
+        )
+    )
+    row = found.first()
+    if row is None:
+        raise errors.not_found()
+    message = await session.get(Message, row.message_id)
+    if message is None or message.deleted_at is not None:
+        raise errors.not_found()
+    await chat_service.readable(session, message.thread_id, viewer_id, entitled=entitled)
+
+    kind: CitedSourceKind
+    if await session.scalar(
+        select(LibraryItem.id).where(
+            LibraryItem.id == row.document_id,
+            LibraryItem.user_id == viewer_id,
+            LibraryItem.kind == LibraryItemKind.UPLOAD,
+            LibraryItem.deleted_at.is_(None),
+            LibraryItem.ingest_status == LibraryIngestStatus.READY,
+            LibraryItem.storage_key.is_not(None),
+        )
+    ):
+        kind = "library_item"
+    elif await session.scalar(
+        select(Attachment.id).where(
+            Attachment.id == row.document_id,
+            Attachment.owner_user_id == viewer_id,
+            Attachment.ingest_status == IngestStatus.READY,
+        )
+    ):
+        kind = "attachment"
+    else:
+        raise errors.not_found()
+    return CitedSource(
+        kind=kind,
+        id=row.document_id,
+        page=row.page,
+        bbox=dict(row.bbox) if row.bbox is not None else None,
+        quote=row.quote,
+        char_start=row.char_start,
+        char_end=row.char_end,
+    )
+
+
 # ------------------------------------------------------------- what an item carries ---
 
 
@@ -734,12 +851,15 @@ __all__ = [
     "MAX_LISTED_TAGS",
     "UNCHANGED",
     "CitationNotOwnedError",
+    "CitedSource",
+    "CitedSourceKind",
     "Details",
     "NotBookmarkableError",
     "Passage",
     "Reference",
     "SaveOutcome",
     "Saved",
+    "cited_source",
     "create_bookmark",
     "details",
     "erase_item",

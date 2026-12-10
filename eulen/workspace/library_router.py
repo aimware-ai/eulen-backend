@@ -1,6 +1,7 @@
 """§26.2's Library routes (§16.1): a flat, searchable, taggable list; a presigned upload
 exactly like an attachment's; bookmarking a source without copying it; pinning a passage
-out of a chat answer; putting back what was removed; and the limits all of these enforce.
+out of a chat answer; putting back what was removed; the student's own file a citation quotes;
+and the limits all of these enforce.
 """
 
 from __future__ import annotations
@@ -861,6 +862,60 @@ async def create_pin(
     except library.CitationNotOwnedError as error:
         raise errors.not_found() from error
     return _saved(response, saved, details)
+
+
+class CitedSourceResponse(BaseModel):
+    """The student's own file a verified citation quotes, and where in it the passage is (§6.2).
+
+    What lets a client open the file itself at the cited passage: `kind` and `id` name the read
+    that signs its URL (`GET /v1/library/items/{id}` for `library_item`, `GET
+    /v1/attachments/{id}` for `attachment`), and the rest is the citation's own placement, so a
+    client holding only the citation's id can still find the sentence. No URL, no storage key:
+    the file is reached through its own read, after that read's own ownership check (§4.3)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: library.CitedSourceKind
+    id: uuid.UUID
+    page: int | None
+    """The 1-based page the passage is on, or null where the file has no pages."""
+    bbox: dict[str, float] | None
+    """The passage's rectangle on `page`, as `CitationResponse.bbox` carries it: fractions of
+    the visible, rotated page with a top-left origin. Null exactly where `page` is."""
+    quote: str
+    char_start: int
+    char_end: int
+    """Where `quote` sits inside the passage, as `CitationResponse` carries them."""
+
+
+@router.get("/citations/{citation_id}/source", summary="The student's own file a citation quotes")
+async def read_cited_source(
+    request: Request, principal: PrincipalDep, citation_id: uuid.UUID
+) -> CitedSourceResponse:
+    """§6.2's "exactly where the claim came from", in the student's own file.
+
+    For a born-digital upload no page is rendered, so `GET /v1/citations/{id}/page` has nothing
+    to serve, and the file the student holds is what the highlight is drawn over. `not_found`
+    for every citation that is not of the viewer's own live, ready Library upload or attachment
+    in an answer they can read — another participant's file in a shared answer included
+    (`library.cited_source`)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = await library.cited_source(
+            session,
+            principal.user_id,
+            citation_id,
+            entitled=principal.entitlements.capabilities.study_group_membership,
+        )
+    return CitedSourceResponse(
+        kind=found.kind,
+        id=found.id,
+        page=found.page,
+        bbox=found.bbox,
+        quote=found.quote,
+        char_start=found.char_start,
+        char_end=found.char_end,
+    )
 
 
 __all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]
