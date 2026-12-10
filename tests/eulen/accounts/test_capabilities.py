@@ -122,6 +122,8 @@ def _expected(tier: Tier, name: str) -> Any:
         return list(permitted_levels(MATRIX[tier], levels))
     if name == "card_generation":
         return permits(MATRIX[tier], GENERATION_ACTION)
+    if name == "writer_drafting":
+        return permits(MATRIX[tier], Action.WRITER_DRAFT)
     return getattr(MATRIX[tier], name)
 
 
@@ -141,6 +143,25 @@ async def test_card_generation_is_published_from_the_gate_generation_is_admitted
         Tier.MAX.value: True,
     }
     assert {row["card_sets"] for row in body["tiers"].values()} == {True}
+
+
+async def test_writer_drafting_is_published_from_the_gate_a_draft_is_admitted_by(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Idle has the document canvas but not drafting into it (§32.110: its one free session is a
+    chat turn); every paid plan drafts. Read from the same `permits` call `reserve` makes for
+    `writer_draft`, so a client showing "Ask Eulen" locked is told exactly what a draft would be
+    refused."""
+    body = await _capabilities(api)
+
+    assert body["capabilities"]["writer_drafting"] is False
+    assert body["capabilities"]["writer"] == "document"
+    assert {tier: row["writer_drafting"] for tier, row in body["tiers"].items()} == {
+        Tier.IDLE.value: False,
+        Tier.PLUS.value: True,
+        Tier.PRO.value: True,
+        Tier.MAX.value: True,
+    }
 
 
 async def test_the_callers_own_row_is_their_tiers_row(
