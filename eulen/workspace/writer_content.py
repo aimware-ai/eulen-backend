@@ -1054,10 +1054,30 @@ def _block_line(index: int, block: Block) -> str:
 def _canonical(unit: BaseModel) -> str:
     """One unit of content as the string two units are compared by: its full JSON, defaults
     included, with sorted keys — so a run sent with `"bold": false` and one stored without it
-    are the same run, and key order is never a difference."""
+    are the same run, and key order is never a difference. A whole float is the int it equals
+    (`_whole`), for this comparison only: a browser cannot keep `5.0` apart from `5`."""
     return json.dumps(
-        unit.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        _whole(unit.model_dump(mode="json")),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
     )
+
+
+def _whole(value: Any) -> Any:
+    """`value` with every float that has no fraction made the int it equals, at any depth.
+
+    A spreadsheet cell stored or proposed as `5.0` (JSONB keeps the text it was given) comes back
+    from a browser as `5`, which parses as an `int`; both are the same cell. A `bool` is never
+    touched — it is not a `float` — so `true` stays apart from `1`, and a non-finite float is
+    no whole number (`check_sheet` refuses one anyway)."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _whole(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_whole(item) for item in value]
+    return value
 
 
 def _units(content: BaseModel) -> dict[str, str]:

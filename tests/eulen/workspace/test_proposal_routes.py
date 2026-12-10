@@ -368,6 +368,34 @@ async def test_part_of_a_proposal_may_be_accepted(
     ]
 
 
+async def test_a_spreadsheets_whole_numbers_come_back_as_the_same_cells(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """A cell saved and a cell proposed as `5.0` and `2.0` are kept that way in the store, and a
+    browser sends them back as `5` and `2`: the same cells, so the student's choice is accepted."""
+    sheet = {"sheets": [{"name": "Data", "cells": {"A1": {"value": 5.0}, "B1": {"value": 1}}}]}
+    document_id = await _create(api, kind="sheet", content=sheet)
+    answering.say(PURPOSE, answer(json.dumps({"cells": {"B1": {"value": 2.0}}})))
+    proposal = await _proposed(
+        api, document_id, target={"type": "sheet_range", "tab": "Data", "range": "B1"}
+    )
+    stored_cells = (await _document(api, document_id))["content"]["sheets"][0]["cells"]
+    assert repr(stored_cells["A1"]["value"]) == "5.0"
+    assert repr(proposal["content"]["sheets"][0]["cells"]["B1"]["value"]) == "2.0"
+    chosen = {"sheets": [{"name": "Data", "cells": {"A1": {"value": 5}, "B1": {"value": 2}}}]}
+
+    accepted = await _accept(api, document_id, proposal["id"], content=chosen)
+
+    assert accepted.status_code == status.HTTP_200_OK, accepted.text
+    assert accepted.json()["content"]["sheets"][0]["cells"] == {
+        "A1": {"value": 5},
+        "B1": {"value": 2},
+    }
+
+
 async def test_an_accept_carrying_what_neither_side_holds_is_refused(
     api: httpx2.AsyncClient,
     student: uuid.UUID,
