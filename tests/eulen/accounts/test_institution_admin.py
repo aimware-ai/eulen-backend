@@ -11,27 +11,41 @@ tests are mostly about what it refuses to say:
   sum and there is deliberately nothing finer to return.
 - **Settled only.** A released reservation is work that did not happen; billing an
   institution's report for it would misrepresent both the student and the seat (§18.5).
+- **Only what the seat covered.** Use before the seat was redeemed, after its term, or
+  paid from credits the student bought themselves is the student's own, and never appears.
 - **A non-admin gets a stranger's answer.** Asserted as byte equality between the two
   refusals, because a distinct refusal for "you are on a seat but not the admin" would
   confirm which institutions exist.
+
+`GET /v1/me`'s `institution_admin` is asserted here too, beside the routes it tells a client
+it may call.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx2
 import pytest
+from sqlalchemy import select
 
-from eulen.accounts.institutions import ProvisionedSeats, provision, redeem
+from eulen.accounts.institutions import (
+    InstitutionSeat,
+    ProvisionedSeats,
+    designate_admin,
+    lapse,
+    provision,
+    redeem,
+    renew,
+)
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
 from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.accounts.institution_terms import contract
+from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
 
 ADMIN_TOKEN = "admin-token"
 SEATS = "/v1/institution/seats"
@@ -76,10 +90,13 @@ async def _student(
     return uuid.UUID(response.json()["id"])
 
 
-async def _claim(database: Database, key: str, user_id: uuid.UUID) -> None:
+async def _claim(database: Database, key: str, user_id: uuid.UUID) -> InstitutionSeat:
+    """Redeem `key` for the account, returning the seat with its `redeemed_at` and term."""
     async with database.session() as session:
         seat = await redeem(session, key=key, user_id=user_id, now=datetime.now(UTC))
         assert seat is not None
+        session.expunge(seat)
+        return seat
 
 
 async def _spend(
@@ -89,9 +106,16 @@ async def _spend(
     status: LedgerStatus,
     estimated: str,
     settled: str | None,
+    at: datetime | None = None,
+    from_overage: bool = False,
 ) -> None:
     """One ledger row, written directly: this module is about what the dashboard reads,
-    not about how a reservation gets there."""
+    not about how a reservation gets there.
+
+    Stamped from this process's clock (now, unless `at` says otherwise) rather than left to
+    the database's `now()`, because the seat's `redeemed_at` is stamped from the same clock
+    and the usage window compares the two.
+    """
     async with database.session() as session:
         session.add(
             CreditLedgerEntry(
@@ -102,6 +126,8 @@ async def _spend(
                 status=status,
                 held_credits=Decimal(estimated),
                 charged_credits=None if settled is None else Decimal(settled),
+                from_overage=from_overage,
+                created_at=at or datetime.now(UTC),
             )
         )
 
@@ -240,6 +266,49 @@ async def test_the_seat_view_needs_authentication(api: httpx2.AsyncClient) -> No
     assert response.status_code == 401
 
 
+async def test_the_seat_view_states_the_standing_and_the_term(
+    api: httpx2.AsyncClient, database: Database, institution: ProvisionedSeats
+) -> None:
+    """The page shows the plan's term and whether it has lapsed, as the backend holds them:
+    the latest seat's `paid_through` (what a renewal extends) and the operator-set status,
+    through a lapse and the renewal that reverses it (§32.100, §32.101)."""
+    institution_id = institution.institution.id
+    async with database.session() as session:
+        term = max(
+            seat.paid_through
+            for seat in (
+                await session.execute(
+                    select(InstitutionSeat).where(InstitutionSeat.institution_id == institution_id)
+                )
+            ).scalars()
+        )
+
+    active = (await api.get(SEATS, headers=bearer(ADMIN_TOKEN))).json()
+    async with database.session() as session:
+        await lapse(
+            session, institution_id, actor=OPERATOR, evidence=EVIDENCE, at=datetime.now(UTC)
+        )
+    lapsed = (await api.get(SEATS, headers=bearer(ADMIN_TOKEN))).json()
+    renewed_to = term + timedelta(days=365)
+    async with database.session() as session:
+        await renew(
+            session,
+            institution_id,
+            paid_through=renewed_to,
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=datetime.now(UTC),
+        )
+    renewed = (await api.get(SEATS, headers=bearer(ADMIN_TOKEN))).json()
+
+    assert active["status"] == "active"
+    assert datetime.fromisoformat(active["paid_through"]) == term
+    assert lapsed["status"] == "lapsed"
+    assert datetime.fromisoformat(lapsed["paid_through"]) == term
+    assert renewed["status"] == "active"
+    assert datetime.fromisoformat(renewed["paid_through"]) == renewed_to
+
+
 # --------------------------------------------------- GET /v1/institution/usage ---
 
 
@@ -324,7 +393,13 @@ async def test_usage_discloses_no_content_and_nothing_per_turn(
 
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
-    assert set(response.json()["seats"][0]) == {"user_id", "email", "actions", "credits_spent"}
+    assert set(response.json()["seats"][0]) == {
+        "seat_id",
+        "user_id",
+        "email",
+        "actions",
+        "credits_spent",
+    }
     assert Action.REASONING_MESSAGE.value not in response.text
 
 
@@ -373,3 +448,227 @@ async def test_the_usage_view_needs_authentication(api: httpx2.AsyncClient) -> N
     response = await api.get(USAGE)
 
     assert response.status_code == 401
+
+
+async def test_usage_from_before_the_seat_was_redeemed_is_not_the_institutions(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """A student's account has a life before the seat — a plan they paid for themselves —
+    and that use is theirs. The window opens at `redeemed_at`, inclusive."""
+    student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
+    seat = await _claim(database, institution.keys[0], student)
+    assert seat.redeemed_at is not None
+    before = seat.redeemed_at - timedelta(days=30)
+    await _spend(
+        database, student, status=LedgerStatus.SETTLED, estimated="9", settled="9", at=before
+    )
+    await _spend(
+        database,
+        student,
+        status=LedgerStatus.SETTLED,
+        estimated="1",
+        settled="1",
+        at=seat.redeemed_at,
+    )
+
+    response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
+
+    row = response.json()["seats"][0]
+    assert row["actions"] == 1
+    assert Decimal(row["credits_spent"]) == Decimal(1)
+
+
+async def test_usage_after_the_seats_term_is_not_the_institutions(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """Past its `paid_through` the seat no longer covers the student — the personal-card
+    fallback or another institution's seat does — so the window closes there, exclusive."""
+    student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
+    seat = await _claim(database, institution.keys[0], student)
+    await _spend(
+        database,
+        student,
+        status=LedgerStatus.SETTLED,
+        estimated="2",
+        settled="2",
+        at=seat.paid_through - timedelta(seconds=1),
+    )
+    await _spend(
+        database,
+        student,
+        status=LedgerStatus.SETTLED,
+        estimated="7",
+        settled="7",
+        at=seat.paid_through,
+    )
+    await _spend(
+        database,
+        student,
+        status=LedgerStatus.SETTLED,
+        estimated="8",
+        settled="8",
+        at=seat.paid_through + timedelta(days=10),
+    )
+
+    response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
+
+    row = response.json()["seats"][0]
+    assert row["actions"] == 1
+    assert Decimal(row["credits_spent"]) == Decimal(2)
+
+
+async def test_credits_the_student_bought_are_their_own(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """§19.6's overage row: usage beyond the seat is paid individually, on the student's own
+    card. An action paid from those purchased credits is not use of the institution's seat."""
+    student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
+    await _claim(database, institution.keys[0], student)
+    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="3", settled="3")
+    await _spend(
+        database,
+        student,
+        status=LedgerStatus.SETTLED,
+        estimated="5",
+        settled="5",
+        from_overage=True,
+    )
+
+    response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
+
+    body = response.json()
+    assert body["seats"][0]["actions"] == 1
+    assert Decimal(body["seats"][0]["credits_spent"]) == Decimal(3)
+    assert body["total_actions"] == 1
+    assert Decimal(body["total_credits_spent"]) == Decimal(3)
+
+
+async def test_the_totals_are_the_sum_of_the_seats_and_each_row_names_its_seat(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """The totals are summed here, exactly, so a client never re-adds decimals; and each row
+    carries the seat it is of, so a client joins usage to the seat list without matching
+    addresses. Ordered by address."""
+    first = await _student(api, identity, token="s1", email="b-student@ju.edu.jo")
+    second = await _student(api, identity, token="s2", email="a-student@ju.edu.jo")
+    first_seat = await _claim(database, institution.keys[0], first)
+    second_seat = await _claim(database, institution.keys[1], second)
+    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.1")
+    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.2")
+    await _spend(database, second, status=LedgerStatus.SETTLED, estimated="1", settled="1.05")
+    await _spend(database, second, status=LedgerStatus.RELEASED, estimated="4", settled=None)
+
+    response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
+
+    body = response.json()
+    assert [row["email"] for row in body["seats"]] == ["a-student@ju.edu.jo", "b-student@ju.edu.jo"]
+    assert [row["seat_id"] for row in body["seats"]] == [str(second_seat.id), str(first_seat.id)]
+    assert body["total_actions"] == 3
+    assert Decimal(body["total_credits_spent"]) == Decimal("1.35")
+    assert body["total_actions"] == sum(row["actions"] for row in body["seats"])
+    assert Decimal(body["total_credits_spent"]) == sum(
+        (Decimal(row["credits_spent"]) for row in body["seats"]), Decimal(0)
+    )
+    listed = (await api.get(SEATS, headers=bearer(ADMIN_TOKEN))).json()["seats"]
+    assert {row["seat_id"] for row in body["seats"]} <= {seat["seat_id"] for seat in listed}
+
+
+async def test_an_institution_with_no_holders_reports_zero_totals(
+    api: httpx2.AsyncClient, institution: ProvisionedSeats
+) -> None:
+    response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
+
+    body = response.json()
+    assert body["seats"] == []
+    assert body["total_actions"] == 0
+    assert Decimal(body["total_credits_spent"]) == Decimal(0)
+
+
+# ------------------------------------------------- GET /v1/me: institution_admin ---
+
+
+async def test_an_ordinary_account_is_not_an_institution_admin(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """A seat holder is not the admin: holding a seat grants nothing on the admin routes."""
+    holder = await _student(api, identity, token="s1", email="student@ju.edu.jo")
+    await _claim(database, institution.keys[0], holder)
+
+    response = await api.get("/v1/me", headers=bearer("s1"))
+
+    assert response.json()["institution_admin"] is False
+
+
+async def test_the_designated_admin_is_told_so(
+    api: httpx2.AsyncClient, institution: ProvisionedSeats
+) -> None:
+    """The flag and the routes agree: the account it is true for is the one they answer."""
+    me = await api.get("/v1/me", headers=bearer(ADMIN_TOKEN))
+    seats = await api.get(SEATS, headers=bearer(ADMIN_TOKEN))
+
+    assert me.json()["institution_admin"] is True
+    assert seats.status_code == 200
+
+
+async def test_redesignating_the_admin_moves_the_flag(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """One admin account, so designating another one takes the role from the first — the
+    flag and the routes both move with it."""
+    successor = await _student(api, identity, token="next", email="dean@ju.edu.jo")
+    async with database.session() as session:
+        designation = await designate_admin(
+            session,
+            institution.institution.id,
+            email="Dean@JU.edu.jo",
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=datetime.now(UTC),
+        )
+        assert designation is not None
+        assert designation.changed is True
+
+    former = await api.get("/v1/me", headers=bearer(ADMIN_TOKEN))
+    current = await api.get("/v1/me", headers=bearer("next"))
+
+    assert former.json()["institution_admin"] is False
+    assert current.json()["id"] == str(successor)
+    assert current.json()["institution_admin"] is True
+    assert (await api.get(SEATS, headers=bearer(ADMIN_TOKEN))).status_code == 403
+    assert (await api.get(SEATS, headers=bearer("next"))).status_code == 200
+
+
+async def test_the_profile_and_preference_edits_carry_the_flag(
+    api: httpx2.AsyncClient, institution: ProvisionedSeats
+) -> None:
+    """Every route that returns the account renders it in one place (`_me`), so an edit's
+    response never tells a client the admin page has gone."""
+    profile = await api.patch(
+        "/v1/me/profile", headers=bearer(ADMIN_TOKEN), json={"display_name": "Registrar"}
+    )
+    preferences = await api.patch(
+        "/v1/me/preferences", headers=bearer(ADMIN_TOKEN), json={"sounds_enabled": False}
+    )
+
+    assert profile.status_code == 200
+    assert profile.json()["me"]["institution_admin"] is True
+    assert preferences.status_code == 200
+    assert preferences.json()["institution_admin"] is True
