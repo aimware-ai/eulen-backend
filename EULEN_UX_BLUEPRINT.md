@@ -281,7 +281,7 @@ elsewhere in this document:
 | Recent threads / continue where you left off | — | ✓ | ✓ | ✓ |
 | Weekly study recap (§11.4) | — | ✓ | ✓ | ✓ |
 | Upcoming deadlines (from deadline-prep agent tasks, §7.4) | — | — | — | ✓ |
-| Recurring-monitoring task results (§7.4) | — | — | — | ✓ |
+| Agent-task results — every surfaced task result, not recurring monitoring only (§7.4; founder decision D18, 2026-12-10) | — | — | — | ✓ |
 
 The Dashboard is deliberately absent on Idle — not as a punishment, but because
 until agent tasks and a real usage history exist, there's nothing genuine to put on
@@ -1092,9 +1092,10 @@ already governing the streak (§9.7), applies here without exception:
 - **What got covered** — which courses/topics the student's actual conversations
   touched that week, drawn from real thread activity, never a generic "keep
   studying" filler line.
-- **What the recurring-monitoring agent tasks surfaced** (§7.4, point 1) —
-  Max only, since Plus and Pro don't have agent tasks to report on at all (see the
-  tier reasoning below).
+- **What the student's agent tasks surfaced** (§7.4) — every task result that
+  surfaced that week, whichever kind of task produced it, not recurring monitoring
+  only (founder decision D18, 2026-12-10). Max only, since Plus and Pro don't have
+  agent tasks to report on at all (see the tier reasoning below).
 - **Notable milestones** — a real, checkable event: a first deep-research session
   (§6.3), a deadline-prep plan (§7.4, point 2) completed, a new memory-panel
   entry, and similar. Never an invented "insight" — only something the
@@ -1120,7 +1121,7 @@ founder, so the reasoning is stated explicitly rather than assumed: the recap's
 actual *content* varies between Plus or Pro and Max the same way the Dashboard's own
 widget table already varies by tier — a Plus or Pro student's recap has streak, topics
 covered, and milestones; a Max student's recap has all of that plus the
-recurring-monitoring section, because only Max has agent tasks (§7.3)
+agent-task section, because only Max has agent tasks (§7.3)
 generating that data in the first place. This isn't a new gating rule invented
 for the recap — it falls directly out of what each tier already has to draw on.
 

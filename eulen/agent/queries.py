@@ -133,7 +133,8 @@ class AgentQueries(AgentReads):
         since: datetime,
         limit: int,
     ) -> tuple[TaskResult, ...]:
-        """Recent recurring-monitoring runs that surfaced something (§14.3, §17.1)."""
+        """Recent task runs that surfaced something, of every task kind (§17.1; founder
+        decision D18, 2026-12-10): filtered on `surfaced`, never on the task's kind."""
         rows = await session.execute(
             select(ScheduledTask, TaskRun)
             .join(TaskRun, TaskRun.task_id == ScheduledTask.id)
@@ -164,7 +165,7 @@ class AgentQueries(AgentReads):
         until: datetime,
         limit: int,
     ) -> tuple[str, ...]:
-        """What this student's monitoring tasks actually surfaced (§17.3, §14.3).
+        """What this student's tasks actually surfaced, of every task kind (§17.3; D18).
 
         Named by the task's own instruction: a `scheduled_tasks` row carries an
         instruction rather than a title (§14.2), and the student's own words for what they
