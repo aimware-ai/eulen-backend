@@ -1,7 +1,7 @@
 """Expand: Writer drafts as proposals, and a revision history that says what it restored
 
-Revision ID: 0077
-Revises: 0076
+Revision ID: 0078
+Revises: 0077
 Created: 2026-12-10
 
 Frontend-driven enhancements (2026-12-10; `eulen-frontend` `docs/design/31-writer-architecture.md`):
@@ -45,8 +45,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0077"
-down_revision: str | None = "0076"
+revision: str = "0078"
+down_revision: str | None = "0077"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
