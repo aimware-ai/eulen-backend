@@ -463,6 +463,9 @@ class TestSavingAPassage:
             {"text": "   \n "},
             {"text": "x" * (library.MAX_PASSAGE_CHARACTERS + 1)},
             {"page": 0},
+            # Past any page a file has and past the column's `integer`: refused, not a 500.
+            {"page": 100_001},
+            {"page": 2**31},
             {"file": {"kind": "book", "id": str(uuid.uuid4())}},
             {"tags": [""]},
             {"unexpected": True},
@@ -891,11 +894,21 @@ class TestAReadingPlace:
         [
             {"page": 13, "read_at": "2026-12-01T10:00:00+00:00"},
             {"page": 0, "read_at": "2026-12-01T10:00:00+00:00"},
+            {"page": 100_001, "read_at": "2026-12-01T10:00:00+00:00"},
+            {"page": 2**31, "read_at": "2026-12-01T10:00:00+00:00"},
             {"page": 2, "read_at": "2026-12-01T10:00:00"},
             {"page": 2},
             {"page": 2, "read_at": "2026-12-01T10:00:00+00:00", "extra": 1},
         ],
-        ids=["past-last-page", "page-zero", "no-offset", "no-time", "extra-field"],
+        ids=[
+            "past-last-page",
+            "page-zero",
+            "past-max-page",
+            "past-integer",
+            "no-offset",
+            "no-time",
+            "extra-field",
+        ],
     )
     async def test_a_place_the_file_cannot_have_is_refused(
         self,
@@ -912,6 +925,23 @@ class TestAReadingPlace:
         if body["page"] == 13:
             assert refused.json()["error"]["details"]["code"] == "page_out_of_range"
         assert (await api.get(path, headers=bearer(TOKEN))).json()["page"] is None
+
+    @pytest.mark.parametrize("page", [100_001, 2**31])
+    async def test_a_page_past_any_file_is_refused_where_the_page_count_is_unknown(
+        self, api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID, page: int
+    ) -> None:
+        """Without a page count nothing but the request's own bound stands between the value and
+        the column's `integer` — past which Postgres would refuse the write with a 500."""
+        item = await _upload(workspace, student, page_count=None)
+
+        position = await _put(api, _position_path("library_item", item), page, datetime.now(UTC))
+        passage = await _save(api, _body(item, "Folding follows", page=page))
+
+        for refused in (position, passage):
+            assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, refused.text
+        async with workspace.database.session() as session:
+            stored = await session.scalar(select(func.count()).select_from(ReadingPosition))
+        assert stored == 0
 
     async def test_a_file_whose_page_count_is_unknown_takes_any_page(
         self, api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID

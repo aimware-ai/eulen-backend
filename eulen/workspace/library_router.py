@@ -92,6 +92,12 @@ MAX_TITLE_CHARACTERS: Final = 200
 """A Library item's title ceiling — the bound an upload's file name is already cut to when it
 becomes the title (`create_upload`), so a renamed item and an uploaded one obey one rule."""
 
+MAX_PAGE: Final = 100_000
+"""The highest page a passage or a reading position may name. Where a file's page count is known
+it is the bound (`library.require_page`); where it is not, this keeps the value inside the
+column's `integer` — no file Eulen reads has this many pages — and is the ceiling the client's
+own address check uses."""
+
 MAX_QUERY_CHARACTERS: Final = 200
 """The search parameter's ceiling: as long as the longest title it could be typed to find."""
 
@@ -920,7 +926,7 @@ class PassageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     file: FileReference
-    page: int = Field(ge=1)
+    page: int = Field(ge=1, le=MAX_PAGE)
     """The 1-based page the selection is on — where it starts, or where it ends if it runs on
     from the page before."""
     text: PassageText
@@ -1033,7 +1039,7 @@ class PositionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    page: int = Field(ge=1)
+    page: int = Field(ge=1, le=MAX_PAGE)
     read_at: AwareDatetime
     """When the student was on `page`, by their device's clock, with its offset."""
 

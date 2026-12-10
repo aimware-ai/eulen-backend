@@ -16,10 +16,11 @@ reader repeats every few seconds is one statement on one primary-key row.
 the server is stored as the moment it arrived: left as it was, it would win against every honest
 write that followed until the real clock caught up with it, pinning the student to one page.
 
-**Within the default per-student request limit.** A reader saves after the student has
-settled on a page, not on every scroll event, so even a fast reader stays far below
-`rate_limit_per_user_per_minute` (120 a minute, §6.4); no limit of its own is needed, and none
-is exempted.
+**Within the default per-student request limit, by the client's own throttle.** The reader
+sends at most one position write every ten seconds, plus one when the page is hidden, so a
+student reading steadily spends about six of `rate_limit_per_user_per_minute`'s 120 requests a
+minute (§6.4) on it. These routes therefore carry no limit of their own and are not exempted
+from the shared one; a client that wrote faster would be refused `rate_limited` like any other.
 """
 
 from __future__ import annotations
