@@ -1,11 +1,13 @@
 """The Library service: flat, searchable, taggable — search-first, never a folder tree
 (§16.1).
 
-**Three ways a `library_items` row is born**, and this module owns all three write paths
+**Four ways a `library_items` row is born**, and this module owns three of the write paths
 beyond the upload one (`ingestion.py` owns that, because it is asynchronous):
 
 - `create_bookmark` — a pointer at a document already in the corpus, never a copy.
 - `pin_passage` — a specific chat citation, copied into a new personal document.
+- `save_passage` — words the student selected while reading their own file, copied the same
+  way once they are found in the file's own text.
 - Reference-manager import lands its own rows through
   `reference_manager/service.py`, which this module does not call.
 
@@ -17,6 +19,7 @@ which `_bookmarkable` refuses before a row is written.
 from __future__ import annotations
 
 import uuid
+from bisect import bisect_right
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,10 +35,12 @@ from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
+from eulen.chat.attachment_context import reassembled
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import Message, MessageCitation
 from eulen.data.locks import lock_content_address
 from eulen.knowledge import corpus, lifecycle
+from eulen.knowledge import text as knowledge_text
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
@@ -50,6 +55,7 @@ from eulen.workspace.models import (
     LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
+    ReadingPosition,
     ReferenceImportRecord,
 )
 
@@ -342,8 +348,9 @@ async def erase_item(
     are nulled by the foreign key (the citation row and the student's own quotation survive —
     they are their content, not the source's), `message_citations` to the purged chunks go,
     chunks, chunk vectors, page vectors, page-address rows and the OCR checkpoint go, the
-    document row goes, the bibliographic record backing a `reference_import` goes (so the entry
-    can be imported again, §16.1), and the item row goes.
+    student's place in the file (`reading_positions`) goes, the document row goes, the
+    bibliographic record backing a `reference_import` goes (so the entry can be imported again,
+    §16.1), and the item row goes.
 
     **The stored bytes go only when nothing else names them.** User uploads are content-addressed
     (`att/<sha256>`), so two students who uploaded the same file share one object, and a stored
@@ -361,6 +368,7 @@ async def erase_item(
     if item.kind is not LibraryItemKind.BOOKMARK:
         orphaned.extend(await lifecycle.forget_pages(session, item.id))
         await lifecycle.purge(session, item.id)
+        await session.execute(delete(ReadingPosition).where(ReadingPosition.document_id == item.id))
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
     record_id = item.source_record_id
     upload_key = item.storage_key
@@ -443,23 +451,43 @@ async def _already_saved(
 
     Taken with the row's write lock, so a concurrent removal or restoration of the same item waits
     for this to decide.
+
+    **A pin is the whole chunk it names.** A passage saved from the reader (`save_passage`) also
+    names the chunk it starts in, but it may be one sentence of it; pinning a citation of that
+    chunk asks for the chunk's whole text, so only a pinned passage whose own text *is* that
+    chunk's is the same passage. Every pin `pin_passage` ever wrote is such a copy.
     """
     await lock_content_address(session, str(owner_user_id), kind.value, str(target))
-    column = (
-        LibraryItem.bookmarked_document_id
-        if kind is LibraryItemKind.BOOKMARK
-        else LibraryItem.source_chunk_id
+    statement = select(LibraryItem).where(
+        LibraryItem.user_id == owner_user_id, LibraryItem.kind == kind
     )
+    if kind is LibraryItemKind.BOOKMARK:
+        statement = statement.where(LibraryItem.bookmarked_document_id == target)
+    else:
+        own, source = aliased(CorpusChunk), aliased(CorpusChunk)
+        statement = statement.where(
+            LibraryItem.source_chunk_id == target,
+            select(literal(1))
+            .select_from(own)
+            .join(source, source.id == LibraryItem.source_chunk_id)
+            .where(own.document_id == LibraryItem.id, own.text == source.text)
+            .exists(),
+        )
     found = await session.execute(
-        select(LibraryItem)
-        .where(LibraryItem.user_id == owner_user_id, LibraryItem.kind == kind, column == target)
-        .order_by(
+        statement.order_by(
             LibraryItem.deleted_at.is_not(None), LibraryItem.created_at.desc(), LibraryItem.id
         )
         .limit(1)
-        .with_for_update()
+        .with_for_update(of=LibraryItem)
     )
-    item = found.scalars().first()
+    return await _kept(session, owner_user_id, found.scalars().first())
+
+
+async def _kept(
+    session: AsyncSession, owner_user_id: uuid.UUID, item: LibraryItem | None
+) -> Saved | None:
+    """What finding the student's own copy of something means: nothing to save where there is
+    none, the item itself where it is live, and the item put back where they had removed it."""
     if item is None:
         return None
     if item.deleted_at is None:
@@ -581,7 +609,38 @@ async def pin_passage(
     saved = await _already_saved(session, owner_user_id, LibraryItemKind.PINNED_PASSAGE, chunk.id)
     if saved is not None:
         return saved
+    item = await _copy_passage(
+        session,
+        owner_user_id,
+        source_document=source_document,
+        source_chunk_id=chunk.id,
+        body=chunk.text,
+        tags=tags,
+        note=note,
+        english_configuration=english_configuration,
+        arabic_configuration=arabic_configuration,
+        indexing=indexing,
+    )
+    return Saved(item=item, outcome="created")
 
+
+async def _copy_passage(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    source_document: CorpusDocument,
+    source_chunk_id: uuid.UUID,
+    body: str,
+    tags: tuple[str, ...],
+    note: str | None,
+    english_configuration: str,
+    arabic_configuration: str,
+    indexing: Indexing | None,
+) -> LibraryItem:
+    """`body` as a new `pinned_passage`: its own personal corpus document holding one
+    unpaginated chunk, lexed in the source's language and embedded through `indexing` where
+    there is one, named by the source's own title — the one write `pin_passage` and
+    `save_passage` share."""
     document_id = uuid.uuid4()
     document = await corpus.add_document(
         session,
@@ -595,7 +654,7 @@ async def pin_passage(
     written = await corpus.add_chunk(
         session,
         document,
-        body=chunk.text,
+        body=body,
         order_index=0,
         english_configuration=english_configuration,
         arabic_configuration=arabic_configuration,
@@ -611,26 +670,288 @@ async def pin_passage(
         tags=list(tags),
         note=note,
         source_document_id=source_document.id,
-        source_chunk_id=chunk.id,
+        source_chunk_id=source_chunk_id,
     )
     session.add(item)
     await session.flush()
+    return item
+
+
+MAX_PASSAGE_CHARACTERS: Final = 2_000
+"""The longest selection `save_passage` accepts, trimmed: about a page of prose. A passage is a
+few sentences worth keeping, and a selection longer than a page is a student who wanted the
+file, which is already in their Library."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Found:
+    """Where a selection is in its file's stored text."""
+
+    text: str
+    """The stored text the selection matched, exactly as the file holds it."""
+    chunk_id: uuid.UUID
+    """The chunk the match opens in."""
+
+
+async def _find_in_file(
+    session: AsyncSession, document_id: uuid.UUID, page: int, selection: str
+) -> _Found | None:
+    """`selection` in the file's current text on `page` or a page beside it, or `None`.
+
+    **The page and its two neighbours**, because a selection that runs over a page break
+    starts on one page and ends on the next, and a client may name either; chunks never span
+    a page (`ingestion/chunking.py`), so the three pages' chunks in document order, overlap
+    removed (`chat.attachment_context.reassembled`), are the text such a selection lies in. A
+    chunk with no page — a file whose format has none — is in every window.
+
+    Compared in `knowledge.text.selection_form`, so the white space, line-end hyphenation,
+    ligatures and quotation marks a viewer's text layer differs by do not refuse a true
+    selection. **Where it occurs more than once, the occurrence opening on `page` wins**, then
+    the first that reaches `page` at all; one lying wholly on a neighbour is not what the
+    student was reading, and is not accepted.
+    """
+    found = await session.execute(
+        select(CorpusChunk.id, CorpusChunk.text, CorpusChunk.carried_characters, CorpusChunk.page)
+        .where(
+            CorpusChunk.document_id == document_id,
+            CorpusChunk.superseded_at.is_(None),
+            or_(CorpusChunk.page.between(page - 1, page + 1), CorpusChunk.page.is_(None)),
+        )
+        .order_by(CorpusChunk.order_index)
+    )
+    rows = found.all()
+    if not rows:
+        return None
+    whole, starts = reassembled([(row.text, row.carried_characters) for row in rows])
+    best: tuple[int, int, int] | None = None
+    for start, end in knowledge_text.selection_spans(whole, selection):
+        opening = bisect_right(starts, start) - 1
+        closing = bisect_right(starts, end - 1) - 1
+        pages = {rows[index].page for index in range(opening, closing + 1)}
+        if rows[opening].page in (page, None):
+            best = (start, end, opening)
+            break
+        if page in pages and best is None:
+            best = (start, end, opening)
+    if best is None:
+        return None
+    start, end, opening = best
+    return _Found(text=whole[start:end], chunk_id=rows[opening].id)
+
+
+async def save_passage(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    kind: FileKind,
+    file_id: uuid.UUID,
+    page: int,
+    text: str,
+    tags: tuple[str, ...] = (),
+    note: str | None = None,
+    english_configuration: str,
+    arabic_configuration: str,
+    indexing: Indexing | None = None,
+) -> Saved:
+    """Save words the student selected while reading their own file, as a pinned passage
+    (§16.1).
+
+    **Only words the file really holds.** The selection is looked for in the file's own stored
+    text on `page` and the pages beside it (`_find_in_file`); a selection that is not there is
+    refused with `passage_not_in_file` and nothing is written. The passage kept is **the stored
+    text that matched, not the client's string**: the two are the same words, but the stored
+    text is what the file's citations quote and what retrieval reads, while the selection
+    carries a viewer's artefacts — a hyphen split across a line end, a ligature, a space
+    inserted between two runs of glyphs. A passage the student later sees quoted in an answer
+    then reads as the same words.
+
+    **The student's own live, ready file only** (`own_file`), and `page` within its pages where
+    their number is known (`invalid_scope`, code `page_out_of_range`, otherwise).
+
+    **Once per file and passage.** The same words saved from the same file — compared in the
+    same tolerant form, and including a citation of that file pinned whole — answer with the
+    student's item, or put back the one they removed, and write and charge nothing. Serialised
+    per student and file (`data/locks.py`), so two taps cannot save the passage twice.
+
+    Written exactly as `pin_passage` writes (`_copy_passage`): its source is the file's
+    document, its source chunk the one the match opens in — which is the page the Library
+    then shows for it — and it is embedded through `indexing`, charged to the student.
+    """
+    file = await own_file(session, owner_user_id, kind, file_id)
+    require_page(file, page)
+    source_document = await session.get(CorpusDocument, file.id)
+    if source_document is None:  # pragma: no cover — `own_file` joined it
+        raise errors.not_found()
+    found = await _find_in_file(session, file.id, page, text)
+    if found is None:
+        raise errors.passage_not_in_file()
+
+    await lock_content_address(
+        session, str(owner_user_id), LibraryItemKind.PINNED_PASSAGE.value, "file", str(file.id)
+    )
+    wanted = knowledge_text.selection_form(found.text)
+    own = aliased(CorpusChunk)
+    candidates = await session.execute(
+        select(LibraryItem, own.text)
+        .join(own, own.document_id == LibraryItem.id)
+        .where(
+            LibraryItem.user_id == owner_user_id,
+            LibraryItem.kind == LibraryItemKind.PINNED_PASSAGE,
+            LibraryItem.source_document_id == file.id,
+        )
+        .order_by(
+            LibraryItem.deleted_at.is_not(None), LibraryItem.created_at.desc(), LibraryItem.id
+        )
+        .with_for_update(of=LibraryItem)
+    )
+    same = next(
+        (
+            item
+            for item, kept in candidates.tuples()
+            if knowledge_text.selection_form(kept) == wanted
+        ),
+        None,
+    )
+    saved = await _kept(session, owner_user_id, same)
+    if saved is not None:
+        return saved
+    item = await _copy_passage(
+        session,
+        owner_user_id,
+        source_document=source_document,
+        source_chunk_id=found.chunk_id,
+        body=found.text,
+        tags=tags,
+        note=note,
+        english_configuration=english_configuration,
+        arabic_configuration=arabic_configuration,
+        indexing=indexing,
+    )
     return Saved(item=item, outcome="created")
 
 
+# ----------------------------------------------------------- the student's own files ---
+
+
+FileKind = Literal["library_item", "attachment"]
+"""Which of the student's two doors a file came in through, and so which read signs its URL:
+`GET /v1/library/items/{id}` or `GET /v1/attachments/{id}`."""
+
+
+@dataclass(frozen=True, slots=True)
+class FileRef:
+    """One of the student's own files, by the door it came in through and its id."""
+
+    kind: FileKind
+    id: uuid.UUID
+    """The Library item's or the attachment's id, which is the file's corpus document id."""
+
+
+@dataclass(frozen=True, slots=True)
+class OwnFile:
+    """A file the student can open now, and what a reader of it needs to know."""
+
+    kind: FileKind
+    id: uuid.UUID
+    mime: str
+    page_count: int | None
+    """How many pages it has, or null where that is not known or it has none."""
+
+
+async def _own_files(
+    session: AsyncSession, viewer_id: uuid.UUID, document_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, OwnFile]:
+    """Which of `document_ids` are files the viewer can open now, in two queries whatever
+    their number.
+
+    **A live, ready Library upload of theirs, or a ready attachment of theirs** — and in both
+    cases a corpus document of theirs that is not removed. A removed Library item hides its
+    document (`remove_item`), so the document's own `deleted_at` refuses both doors at once,
+    including an attachment whose duplicate migration 0034 hid. A Library item is preferred
+    where both rows somehow name one document, since the Library is where the student keeps
+    it.
+    """
+    if not document_ids:
+        return {}
+    live = (
+        CorpusDocument.owner_user_id == viewer_id,
+        CorpusDocument.deleted_at.is_(None),
+    )
+    files: dict[uuid.UUID, OwnFile] = {}
+    uploads = await session.execute(
+        select(LibraryItem.id, LibraryItem.mime, LibraryItem.page_count)
+        .join(CorpusDocument, CorpusDocument.id == LibraryItem.id)
+        .where(
+            LibraryItem.id.in_(tuple(document_ids)),
+            LibraryItem.user_id == viewer_id,
+            LibraryItem.kind == LibraryItemKind.UPLOAD,
+            LibraryItem.deleted_at.is_(None),
+            LibraryItem.ingest_status == LibraryIngestStatus.READY,
+            LibraryItem.storage_key.is_not(None),
+            LibraryItem.mime.is_not(None),
+            *live,
+        )
+    )
+    for upload in uploads:
+        files[upload.id] = OwnFile(
+            kind="library_item", id=upload.id, mime=str(upload.mime), page_count=upload.page_count
+        )
+    remaining = tuple(identifier for identifier in document_ids if identifier not in files)
+    if remaining:
+        attachments = await session.execute(
+            select(Attachment.id, Attachment.mime, Attachment.page_count)
+            .join(CorpusDocument, CorpusDocument.id == Attachment.id)
+            .where(
+                Attachment.id.in_(remaining),
+                Attachment.owner_user_id == viewer_id,
+                Attachment.ingest_status == IngestStatus.READY,
+                *live,
+            )
+        )
+        for attachment in attachments:
+            files[attachment.id] = OwnFile(
+                kind="attachment",
+                id=attachment.id,
+                mime=attachment.mime,
+                page_count=attachment.page_count,
+            )
+    return files
+
+
+async def own_file(
+    session: AsyncSession, viewer_id: uuid.UUID, kind: FileKind, file_id: uuid.UUID
+) -> OwnFile:
+    """The viewer's own file through the door `kind` names, or `not_found` (§21.2).
+
+    The same predicate `cited_source` reads by (`_own_files`), so the reader can do with a file
+    exactly what a citation may open: another student's file, a removed item, one not ready
+    yet, a pinned passage, an imported reference, a bookmark — and a file named through the
+    other door — are all one answer, which says nothing about which it was.
+    """
+    found = (await _own_files(session, viewer_id, (file_id,))).get(file_id)
+    if found is None or found.kind != kind:
+        raise errors.not_found()
+    return found
+
+
+def require_page(file: OwnFile, page: int) -> None:
+    """`page` is a page of `file`, where how many it has is known (`invalid_scope`, code
+    `page_out_of_range`, otherwise): a passage or a place on a page the file does not have
+    describes nothing."""
+    if file.page_count is not None and page > file.page_count:
+        raise errors.invalid_scope(
+            f"page {page} is beyond the file's {file.page_count} pages", code="page_out_of_range"
+        )
+
+
 # ------------------------------------------------------- the file a citation quotes ---
-
-
-CitedSourceKind = Literal["library_item", "attachment"]
-"""Which of the student's two doors a cited file came in through, and so which read signs its
-URL: `GET /v1/library/items/{id}` or `GET /v1/attachments/{id}`."""
 
 
 @dataclass(frozen=True, slots=True)
 class CitedSource:
     """The viewer's own file behind one verified citation, and where in it the passage is."""
 
-    kind: CitedSourceKind
+    kind: FileKind
     id: uuid.UUID
     """The Library item's or the attachment's id, which is the cited corpus document's id."""
     mime: str
@@ -664,13 +985,10 @@ async def cited_source(
     `_owned_citation`'s). A book or any other document nobody owns has no file a student
     holds, so it is refused too; its page, where one was rendered, is `/page`'s.
 
-    **Only a file the student can open now**: a live, ready Library upload, or a ready
-    attachment of theirs. A removed Library item hides its document (`remove_item`), so the
-    document's own `deleted_at` refuses both doors at once — including an attachment whose
-    duplicate migration 0034 hid. A Library item is preferred where both rows somehow name
-    one document, since the Library is where the student keeps it. A superseded chunk is not
-    refused: both doors' files are immutable and content-addressed, so its rectangle still
-    describes the bytes the student holds.
+    **Only a file the student can open now** (`_own_files`): a live, ready Library upload, or a
+    ready attachment of theirs. A superseded chunk is not refused: both doors' files are
+    immutable and content-addressed, so its rectangle still describes the bytes the student
+    holds.
 
     Every refusal is `not_found`, so a prober learns nothing from which they got (§21.2), except
     `readable`'s own `not_entitled` for a thread that visibly exists to a member whose plan no
@@ -703,35 +1021,13 @@ async def cited_source(
         raise errors.not_found()
     await chat_service.readable(session, message.thread_id, viewer_id, entitled=entitled)
 
-    kind: CitedSourceKind
-    mime = await session.scalar(
-        select(LibraryItem.mime).where(
-            LibraryItem.id == row.document_id,
-            LibraryItem.user_id == viewer_id,
-            LibraryItem.kind == LibraryItemKind.UPLOAD,
-            LibraryItem.deleted_at.is_(None),
-            LibraryItem.ingest_status == LibraryIngestStatus.READY,
-            LibraryItem.storage_key.is_not(None),
-            LibraryItem.mime.is_not(None),
-        )
-    )
-    if mime is not None:
-        kind = "library_item"
-    else:
-        mime = await session.scalar(
-            select(Attachment.mime).where(
-                Attachment.id == row.document_id,
-                Attachment.owner_user_id == viewer_id,
-                Attachment.ingest_status == IngestStatus.READY,
-            )
-        )
-        if mime is None:
-            raise errors.not_found()
-        kind = "attachment"
+    file = (await _own_files(session, viewer_id, (row.document_id,))).get(row.document_id)
+    if file is None:
+        raise errors.not_found()
     return CitedSource(
-        kind=kind,
-        id=row.document_id,
-        mime=mime,
+        kind=file.kind,
+        id=file.id,
+        mime=file.mime,
         page=row.page,
         bbox=dict(row.bbox) if row.bbox is not None else None,
         quote=row.quote,
@@ -752,6 +1048,9 @@ class Passage:
     """The 1-based page the source chunk starts on — the page a chat citation of that passage
     names — or null where the source has no pages or the chunk is gone."""
     source_title: str
+    source_file: FileRef | None = None
+    """The student's own file the passage came from, where its source is one they can open now
+    (`_own_files`) — so a client can offer to read it there; null for any other source."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -778,15 +1077,18 @@ class Details:
 
 
 async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[uuid.UUID, Details]:
-    """`Details` for every item in `items`, in three queries whatever their number.
+    """`Details` for every item in `items`, in at most five queries whatever their number.
 
     A page of the Library is rendered at once, so this reads by the page — one query for the
-    pinned passages, one for the imported records, one for the stored reference lists — rather
-    than per item, which would be a page of round trips on the Library's busiest read.
+    pinned passages and two for which of their sources are the student's own files, one for the
+    imported records, one for the stored reference lists — rather than per item, which would be
+    a page of round trips on the Library's busiest read.
 
     **Nothing here reaches past what the student already has.** A pinned passage's text and title
     are its own document's (the copy made when it was pinned, `pin_passage`); the source chunk is
-    read for its page number alone.
+    read for its page number alone, and the source document only for whether it is a file of
+    the item's owner they can open now (`_own_files`) — the same rule every read of a file
+    applies.
     """
     if not items:
         return {}
@@ -800,6 +1102,15 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
 
     passages: dict[uuid.UUID, Passage] = {}
     if pinned:
+        files: dict[uuid.UUID, FileRef] = {}
+        owners: dict[uuid.UUID, set[uuid.UUID]] = {}
+        for item in items:
+            if item.kind is LibraryItemKind.PINNED_PASSAGE and item.source_document_id is not None:
+                owners.setdefault(item.user_id, set()).add(item.source_document_id)
+        for owner, sources in owners.items():
+            for found_file in (await _own_files(session, owner, sources)).values():
+                files[found_file.id] = FileRef(kind=found_file.kind, id=found_file.id)
+        source_of = {item.id: item.source_document_id for item in items}
         source = aliased(CorpusChunk)
         found = await session.execute(
             select(CorpusChunk.document_id, CorpusChunk.text, CorpusDocument.title, source.page)
@@ -810,9 +1121,17 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
             .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
         )
         for row in found:
+            source_document_id = source_of.get(row.document_id)
             passages.setdefault(
                 row.document_id,
-                Passage(text=row.text, page=row.page, source_title=row.title),
+                Passage(
+                    text=row.text,
+                    page=row.page,
+                    source_title=row.title,
+                    source_file=files.get(source_document_id)
+                    if source_document_id is not None
+                    else None,
+                ),
             )
 
     references: dict[uuid.UUID, Reference] = {}
@@ -855,12 +1174,15 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
 
 __all__ = [
     "MAX_LISTED_TAGS",
+    "MAX_PASSAGE_CHARACTERS",
     "UNCHANGED",
     "CitationNotOwnedError",
     "CitedSource",
-    "CitedSourceKind",
     "Details",
+    "FileKind",
+    "FileRef",
     "NotBookmarkableError",
+    "OwnFile",
     "Passage",
     "Reference",
     "SaveOutcome",
@@ -871,9 +1193,12 @@ __all__ = [
     "erase_item",
     "get_item",
     "list_items",
+    "own_file",
     "pin_passage",
     "remove_item",
+    "require_page",
     "restore_item",
+    "save_passage",
     "tag_counts",
     "update",
 ]

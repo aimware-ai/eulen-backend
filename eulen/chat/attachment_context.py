@@ -95,15 +95,31 @@ def reassemble(chunks: Sequence[tuple[str, int]]) -> str:
     two chunks comes back with its line ends and indentation where the file had them. A chunk
     that repeats nothing is set off from the one before by a blank line.
     """
+    return reassembled(chunks)[0]
+
+
+def reassembled(chunks: Sequence[tuple[str, int]]) -> tuple[str, tuple[int, ...]]:
+    """`reassemble`'s text, and where in it each chunk's own contribution starts, in order.
+
+    The offsets are what let a span found in the whole be traced to the chunk it opens in
+    (`workspace.library.save_passage`): a position belongs to the last chunk whose contribution
+    starts at or before it. A blank line set before a chunk is not that chunk's text, so its
+    contribution starts after it.
+    """
     parts: list[str] = []
+    starts: list[int] = []
+    length = 0
     for text, carried in chunks:
         if not parts:
-            parts.append(text)
+            piece, lead = text, 0
         elif carried:
-            parts.append(text[carried:])
+            piece, lead = text[carried:], 0
         else:
-            parts.append(f"\n\n{text}")
-    return "".join(parts)
+            piece, lead = f"\n\n{text}", 2
+        starts.append(length + lead)
+        parts.append(piece)
+        length += len(piece)
+    return "".join(parts), tuple(starts)
 
 
 async def attached_ids(session: AsyncSession, message_id: uuid.UUID) -> list[uuid.UUID]:
@@ -279,6 +295,7 @@ __all__ = [
     "owned",
     "pending_count",
     "reassemble",
+    "reassembled",
     "wait_until_read",
     "wire_attachments",
 ]

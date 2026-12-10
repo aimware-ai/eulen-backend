@@ -292,6 +292,8 @@ class TestWhatAnItemCarries:
             "text": "Mitosis separates the chromosomes into two identical sets.",
             "page": 12,
             "source_title": "Molecular Biology of the Cell",
+            # A book is nobody's own file, so there is no file of the student's to read it in.
+            "source_file": None,
         }
         assert (passage["mime"], passage["bytes"], passage["reference"]) == (None, None, None)
         assert passage == pinned.json() | {"existing": False}
@@ -780,6 +782,7 @@ async def test_the_library_publishes_the_limits_its_routes_enforce(
         "max_note_length": MAX_NOTE_CHARACTERS,
         "max_title_length": MAX_TITLE_CHARACTERS,
         "max_query_length": MAX_QUERY_CHARACTERS,
+        "max_passage_length": library.MAX_PASSAGE_CHARACTERS,
         "endnote": {
             "max_bytes": file_import.MAX_FILE_BYTES,
             "extensions": [".ris", ".bib", ".xml"],

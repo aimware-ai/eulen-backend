@@ -476,6 +476,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "reference_file_imports",
         # 0075 — §16.3: when each card is next due, by FSRS.
         "card_schedules",
+        # 0080 — §16.1: the page a student was last on in each of their own files.
+        "reading_positions",
     }
 
 

@@ -547,6 +547,7 @@ def extracts(
             select(UserMemory).where(UserMemory.user_id == subject_user_id),
         ),
         contributed.take("library_items"),
+        contributed.take("reading_positions"),
         # The Library's own material: the document a Library item points at, the passages a turn
         # was allowed to ground on, and the bibliography read out of it.
         (

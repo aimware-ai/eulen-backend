@@ -1,18 +1,20 @@
 """§26.2's Library routes (§16.1): a flat, searchable, taggable list; a presigned upload
 exactly like an attachment's; bookmarking a source without copying it; pinning a passage
-out of a chat answer; putting back what was removed; the student's own file a citation quotes;
-and the limits all of these enforce.
+out of a chat answer, or saving one selected while reading the student's own file; putting back
+what was removed; the student's own file a citation quotes; where the student is in each of their
+files; and the limits all of these enforce.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,7 +38,8 @@ from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.services import pagination
-from eulen.workspace import library
+from eulen.workspace import library, reading
+from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.reference_export import (
     ReferenceFormat,
@@ -104,6 +107,18 @@ Title = Annotated[
 """A title as a student renames an item: trimmed, non-empty, bounded."""
 
 
+class FileReference(BaseModel):
+    """One of the student's own files: which door it came in through, and its id.
+
+    `kind` names the read that opens it — `GET /v1/library/items/{id}` for `library_item`,
+    `GET /v1/attachments/{id}` for `attachment`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: library.FileKind
+    id: uuid.UUID
+
+
 class PassageResponse(BaseModel):
     """A pinned passage's own words and where they came from."""
 
@@ -115,6 +130,10 @@ class PassageResponse(BaseModel):
     """The page of the source it starts on, as a citation of it names; null where the source
     has none."""
     source_title: str
+    source_file: FileReference | None = None
+    """The student's own file the passage came from, where it is one they can open now — a
+    live, ready Library upload or attachment of theirs — so a client can offer to read it
+    there, at `page`. Null for every other source, and once that file is removed."""
 
 
 class ReferenceResponse(BaseModel):
@@ -155,9 +174,9 @@ class LibraryItemResponse(BaseModel):
     has_references: bool = False
     """Whether `GET /v1/library/items/{id}/references` has a reference list to give."""
     existing: bool = False
-    """On the three doors that save something — upload, bookmark, pin — whether the answer is an
-    item that was already in the Library rather than one this call created or put back. False on
-    every other route."""
+    """On the four doors that save something — upload, bookmark, pin, passage — whether the
+    answer is an item that was already in the Library rather than one this call created or put
+    back. False on every other route."""
     upload: dict[str, str] | None = None
     url: str | None = None
     """A short-lived read URL for a `ready` upload's file, on `GET /v1/library/items/{id}` only;
@@ -191,7 +210,12 @@ def _response(
         passage=None
         if passage is None
         else PassageResponse(
-            text=passage.text, page=passage.page, source_title=passage.source_title
+            text=passage.text,
+            page=passage.page,
+            source_title=passage.source_title,
+            source_file=None
+            if passage.source_file is None
+            else FileReference(kind=passage.source_file.kind, id=passage.source_file.id),
         ),
         reference=None
         if reference is None
@@ -306,6 +330,8 @@ class LibraryCapabilities(BaseModel):
     max_note_length: int
     max_title_length: int
     max_query_length: int
+    max_passage_length: int
+    """The longest selection `POST /v1/library/items/passage` saves, after trimming."""
     endnote: ReferenceFileLimits
     storage: StorageUse
 
@@ -325,6 +351,7 @@ async def read_library_capabilities(
         max_note_length=MAX_NOTE_CHARACTERS,
         max_title_length=MAX_TITLE_CHARACTERS,
         max_query_length=MAX_QUERY_CHARACTERS,
+        max_passage_length=library.MAX_PASSAGE_CHARACTERS,
         endnote=ReferenceFileLimits(
             max_bytes=file_import.MAX_FILE_BYTES, extensions=file_import.EXTENSIONS
         ),
@@ -795,7 +822,7 @@ async def create_bookmark_route(
 def _saved(
     response: Response, saved: library.Saved, details: library.Details
 ) -> LibraryItemResponse:
-    """A bookmark or pin's answer: `201` only where this call wrote the item."""
+    """A bookmark, pin or passage's answer: `201` only where this call wrote the item."""
     if saved.outcome != "created":
         response.status_code = status.HTTP_200_OK
     return _response(saved.item, details, existing=saved.outcome == "existing")
@@ -807,6 +834,38 @@ class PinRequest(BaseModel):
     message_citation_id: uuid.UUID
     tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
     note: Note | None = None
+
+
+SaveWrite = Callable[[AsyncSession, Indexing | None], Awaitable[library.Saved]]
+"""One passage door's write, given the session and the indexing action to embed through."""
+
+
+async def _save_passage_with(
+    request: Request, response: Response, principal: PrincipalDep, write: SaveWrite
+) -> LibraryItemResponse:
+    """Run a passage door's write, charged as every passage is (§16.1).
+
+    Saving is free; the passage's embedding is the student's cost, charged through one indexing
+    action (`eulen.workspace.indexing`). An account that may not consume credits (§6.2) still
+    saves, and its passage is lexically rankable only. The session commits before the indexing
+    action closes, so the student is charged only for a vector that was kept — and an answer
+    with the item they already had wrote and embedded nothing, so charges nothing.
+    """
+    runtime = runtime_of(request)
+    if not principal.entitlements.may_consume_credits:
+        async with runtime.database.session() as session:
+            saved = await write(session, None)
+            details = await _detailed(session, saved.item)
+            session.expunge_all()
+        return _saved(response, saved, details)
+    async with (
+        runtime.indexer.charging(principal.entitlements.subscription) as indexing,
+        runtime.database.session() as session,
+    ):
+        saved = await write(session, indexing)
+        details = await _detailed(session, saved.item)
+        session.expunge_all()
+    return _saved(response, saved, details)
 
 
 @router.post(
@@ -826,42 +885,90 @@ async def create_pin(
     writes or embeds anything, so neither is charged.
     """
     runtime = runtime_of(request)
+
+    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+        return await library.pin_passage(
+            session,
+            principal.user_id,
+            message_citation_id=body.message_citation_id,
+            tags=body.tags,
+            note=body.note,
+            english_configuration=runtime.ingestor.english_configuration,
+            arabic_configuration=runtime.ingestor.arabic_configuration,
+            indexing=indexing,
+        )
+
     try:
-        if not principal.entitlements.may_consume_credits:
-            async with runtime.database.session() as session:
-                saved = await library.pin_passage(
-                    session,
-                    principal.user_id,
-                    message_citation_id=body.message_citation_id,
-                    tags=body.tags,
-                    note=body.note,
-                    english_configuration=runtime.ingestor.english_configuration,
-                    arabic_configuration=runtime.ingestor.arabic_configuration,
-                )
-                details = await _detailed(session, saved.item)
-                session.expunge_all()
-            return _saved(response, saved, details)
-        # The session commits before the indexing action closes, so the student is charged
-        # only for a vector that was kept.
-        async with (
-            runtime.indexer.charging(principal.entitlements.subscription) as indexing,
-            runtime.database.session() as session,
-        ):
-            saved = await library.pin_passage(
-                session,
-                principal.user_id,
-                message_citation_id=body.message_citation_id,
-                tags=body.tags,
-                note=body.note,
-                english_configuration=runtime.ingestor.english_configuration,
-                arabic_configuration=runtime.ingestor.arabic_configuration,
-                indexing=indexing,
-            )
-            details = await _detailed(session, saved.item)
-            session.expunge_all()
+        return await _save_passage_with(request, response, principal, write)
     except library.CitationNotOwnedError as error:
         raise errors.not_found() from error
-    return _saved(response, saved, details)
+
+
+PassageText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=library.MAX_PASSAGE_CHARACTERS
+    ),
+]
+"""A selection as the reader sends it: trimmed, non-empty, at most a page of prose."""
+
+
+class PassageRequest(BaseModel):
+    """`POST /v1/library/items/passage`: words selected while reading one of the student's own
+    files, and the page they were selected on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: FileReference
+    page: int = Field(ge=1)
+    """The 1-based page the selection is on — where it starts, or where it ends if it runs on
+    from the page before."""
+    text: PassageText
+    """The selected text, as the viewer's text layer gives it."""
+    tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
+    note: Note | None = None
+
+
+@router.post(
+    "/library/items/passage",
+    status_code=status.HTTP_201_CREATED,
+    summary="Save a passage selected in the student's own file",
+)
+async def create_passage(
+    request: Request, response: Response, principal: PrincipalDep, body: PassageRequest
+) -> LibraryItemResponse:
+    """Save words selected while reading the student's own file as a pinned passage (§16.1).
+
+    The file is the student's own live, ready Library upload or attachment (`not_found`
+    otherwise), `page` one of its pages where their number is known (`422 invalid_scope`,
+    `details.code` `page_out_of_range`), and the text has to be in the file's own text on that
+    page or the next or previous one — compared without regard to white space, line-end
+    hyphens, ligatures or curly quotation marks — or nothing is saved (`422
+    passage_not_in_file`). The passage kept is the file's own text where it matched.
+
+    `201` for a new passage, charged exactly as a pin is. The same passage of the same file
+    already saved answers `200` with that item (`existing: true`), or puts back the one the
+    student removed (`existing: false`); neither writes or charges anything. The item's
+    `passage.source_file` names the file, so it can be read there again.
+    """
+    runtime = runtime_of(request)
+
+    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+        return await library.save_passage(
+            session,
+            principal.user_id,
+            kind=body.file.kind,
+            file_id=body.file.id,
+            page=body.page,
+            text=body.text,
+            tags=body.tags,
+            note=body.note,
+            english_configuration=runtime.ingestor.english_configuration,
+            arabic_configuration=runtime.ingestor.arabic_configuration,
+            indexing=indexing,
+        )
+
+    return await _save_passage_with(request, response, principal, write)
 
 
 class CitedSourceResponse(BaseModel):
@@ -875,7 +982,7 @@ class CitedSourceResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: library.CitedSourceKind
+    kind: library.FileKind
     id: uuid.UUID
     mime: str
     """The file's own type, so a client chooses how to show it without a second read."""
@@ -919,6 +1026,113 @@ async def read_cited_source(
         char_start=found.char_start,
         char_end=found.char_end,
     )
+
+
+class PositionRequest(BaseModel):
+    """`PUT .../position`: the page the student is on, and when they were on it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page: int = Field(ge=1)
+    read_at: AwareDatetime
+    """When the student was on `page`, by their device's clock, with its offset."""
+
+
+class PositionResponse(BaseModel):
+    """The page the student was last on in a file, and when — both null where none is stored."""
+
+    model_config = ConfigDict(frozen=True)
+
+    page: int | None
+    read_at: datetime | None
+
+
+def _position(found: reading.Position) -> PositionResponse:
+    return PositionResponse(page=found.page, read_at=found.read_at)
+
+
+async def _read_position(
+    request: Request, principal: PrincipalDep, kind: library.FileKind, file_id: uuid.UUID
+) -> PositionResponse:
+    async with runtime_of(request).database.session() as session:
+        return _position(await reading.position(session, principal.user_id, kind, file_id))
+
+
+async def _write_position(
+    request: Request,
+    principal: PrincipalDep,
+    kind: library.FileKind,
+    file_id: uuid.UUID,
+    body: PositionRequest,
+) -> PositionResponse:
+    async with runtime_of(request).database.session() as session:
+        stored = await reading.record(
+            session,
+            principal.user_id,
+            kind,
+            file_id,
+            page=body.page,
+            read_at=body.read_at,
+            now=datetime.now(UTC),
+        )
+    return _position(stored)
+
+
+_POSITION_READ = """Where the student was last reading this file of theirs (§16.1): `page` and
+`read_at`, both null where no place is stored. `not_found` for anything but the student's own
+live, ready file."""
+
+_POSITION_WRITE = """Store the page the student is on (§16.1). **Last read wins**: the place is
+kept only if `read_at` is later than the one stored, so a device that syncs late does not move
+the student back; a `read_at` more than two minutes ahead of the server is taken as now. The
+answer is what is stored after the write — the client's own place if it won, the newer one if
+not. `page` past the file's last page, where that is known, is `422 invalid_scope` with
+`details.code` `page_out_of_range`; anything but the student's own live, ready file is
+`not_found`."""
+
+
+@router.get(
+    "/library/items/{item_id}/position",
+    summary="Where the student was reading a Library file",
+    description=_POSITION_READ,
+)
+async def read_library_item_position(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> PositionResponse:
+    return await _read_position(request, principal, "library_item", item_id)
+
+
+@router.put(
+    "/library/items/{item_id}/position",
+    summary="Save where the student is reading a Library file",
+    description=_POSITION_WRITE,
+)
+async def write_library_item_position(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID, body: PositionRequest
+) -> PositionResponse:
+    return await _write_position(request, principal, "library_item", item_id, body)
+
+
+@router.get(
+    "/attachments/{attachment_id}/position",
+    summary="Where the student was reading an attachment",
+    description=_POSITION_READ,
+)
+async def read_attachment_position(
+    request: Request, principal: PrincipalDep, attachment_id: uuid.UUID
+) -> PositionResponse:
+    return await _read_position(request, principal, "attachment", attachment_id)
+
+
+@router.put(
+    "/attachments/{attachment_id}/position",
+    summary="Save where the student is reading an attachment",
+    description=_POSITION_WRITE,
+)
+async def write_attachment_position(
+    request: Request, principal: PrincipalDep, attachment_id: uuid.UUID, body: PositionRequest
+) -> PositionResponse:
+    return await _write_position(request, principal, "attachment", attachment_id, body)
 
 
 __all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]
