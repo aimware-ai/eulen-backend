@@ -31,6 +31,7 @@ MANIFEST: Final = BlockManifest(
     schedules=(ensure_retention_schedules,),
     prompts=("eulen/retention/recap.py",),
     # Imported: the conversation models the streak counts, and the agent query interface the
-    # Dashboard and the recap read tasks through.
-    needs=frozenset({"chat"}),
+    # Dashboard and the recap read tasks through. Handed in: workspace's count of cards due,
+    # which the Dashboard shows (D3).
+    needs=frozenset({"chat", "workspace"}),
 )
