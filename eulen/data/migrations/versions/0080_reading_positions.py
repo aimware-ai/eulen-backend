@@ -1,7 +1,7 @@
 """Expand: `reading_positions`
 
 Revision ID: 0080
-Revises: 0077
+Revises: 0079
 Created: 2026-12-10
 
 Frontend-driven enhancement (2026-12-10), so a student's place in their own file follows them
@@ -32,7 +32,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0080"
-down_revision: str | None = "0077"
+down_revision: str | None = "0079"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
