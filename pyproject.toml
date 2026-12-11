@@ -1870,6 +1870,10 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.chat.attachment_references",
     "eulen.analytics.** -> eulen.chat.attachments",
     "eulen.workspace.** -> eulen.chat.attachments",
+    # A file's text put back together from its chunks, overlap removed: the reader's saved passage
+    # is looked for in it (`library.save_passage`), and one rule for undoing the overlap is the
+    # only way the two readers agree on what a file says.
+    "eulen.workspace.** -> eulen.chat.attachment_context",
     "eulen.agent.** -> eulen.chat.conductor",
     "eulen.agent.** -> eulen.chat.models",
     "eulen.analytics.** -> eulen.chat.models",

@@ -77,6 +77,7 @@ from eulen.workspace.models import (
     DocumentEditRequest,
     EditorKind,
     EditRequestStatus,
+    ReadingPosition,
     ReferenceImportRecord,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
@@ -111,6 +112,7 @@ EXPECTED_TABLES = {
     # What it knows about itself, and what it put in the Library.
     "user_memories",
     "library_items",
+    "reading_positions",
     "corpus_documents",
     "corpus_chunks",
     "corpus_document_references",
@@ -811,6 +813,34 @@ async def test_a_librarys_passages_are_exported_without_the_text_index(
     assert chunk["text"] == "Enthalpy is the heat content of a system."
     assert "search_vector" not in chunk
     assert chunk["has_search_vector"] is True
+
+
+async def test_a_students_reading_positions_are_theirs_and_nobody_elses(
+    session: AsyncSession,
+) -> None:
+    """The page the subject was last on in each of their files is their record (§16.1); another
+    account's place in its own file is not, though the shape is the same one id apart."""
+    subject_id = await seed(session)
+    other = User(email="reader@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    for owner, page in ((subject_id, 12), (other.id, 40)):
+        document = CorpusDocument(
+            kind=DocumentKind.USER_UPLOAD, title="Lecture 5", language="en", owner_user_id=owner
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            ReadingPosition(
+                user_id=owner, document_id=document.id, page=page, read_at=datetime.now(UTC)
+            )
+        )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
+
+    [position] = rows(files["reading_positions.jsonl"])
+    assert (position["page"], position["user_id"]) == (12, str(subject_id))
 
 
 # ------------------------------------------------------------- audit before execution ---

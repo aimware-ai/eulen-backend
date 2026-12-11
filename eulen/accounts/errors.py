@@ -60,6 +60,7 @@ from eulen.accounts.copy import (
     NOT_FOUND,
     NOT_GROUP_OWNER,
     OVERAGE_UNAVAILABLE,
+    PASSAGE_NOT_IN_FILE,
     PICTURE_REJECTED,
     PICTURE_SUSPENDED,
     PICTURE_TOO_LARGE,
@@ -392,6 +393,13 @@ class ErrorCode(StrEnum):
     `details.category` names the category and `details.skills` the two that collided. Refused
     rather than resolved by picking one: a client that let a student choose both has to be told,
     and an answer in a style the student did not end up meaning is worse than a refusal."""
+
+    PASSAGE_NOT_IN_FILE = "passage_not_in_file"
+    """A passage a student asked to save from their own file is not in that file's text on the
+    page they named or a page beside it (§16.1, `workspace.library.save_passage`). Nothing was
+    saved. `422`: the file is theirs and the request is well formed, but what it asks the
+    Library to keep is not what the file says, and a saved passage is only ever words the file
+    really holds."""
 
     SCOPE_UNAVAILABLE = "scope_unavailable"
     """§10.6's scope names Library items this student cannot use: they do not exist, were
@@ -903,6 +911,16 @@ def invalid_scope(reason: str, *, code: str | None = None) -> ApiError:
         ErrorCode.INVALID_SCOPE,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         details=details,
+    )
+
+
+def passage_not_in_file() -> ApiError:
+    """§16.1: the text a student selected could not be found in their file's own text, so it
+    was not saved (`ErrorCode.PASSAGE_NOT_IN_FILE`). `422`, with copy: the student hears it."""
+    return ApiError(
+        ErrorCode.PASSAGE_NOT_IN_FILE,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        copy=PASSAGE_NOT_IN_FILE,
     )
 
 

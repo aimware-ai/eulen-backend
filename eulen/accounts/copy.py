@@ -770,6 +770,15 @@ PICTURE_TOO_LARGE: Final = LocalisedText(
 remedy is the same smaller picture. The byte limit is in `details` and published by
 `GET /v1/capabilities/pictures`, for `ATTACHMENT_TOO_LARGE`'s reason."""
 
+PASSAGE_NOT_IN_FILE: Final = LocalisedText(
+    en="I couldn't match that selection to the text of your file, so I didn't save it.",
+    ar="لم أستطع مطابقة النص الذي حددته مع نص ملفك، لذلك لم أحفظه.",
+)
+"""A passage selected in the student's own file that is not in the file's text on that page or
+a page beside it (§16.1). Says what happened and that nothing was saved, and no more: why the
+two texts differ is not something the student can act on, and naming how the file is read would
+describe Eulen's internals."""
+
 PICTURE_TOO_SMALL: Final = LocalisedText(
     en="That picture is too small to show clearly. Choose a larger one.",
     ar="هذه الصورة أصغر من أن تظهر بوضوح. اختر صورة أكبر.",

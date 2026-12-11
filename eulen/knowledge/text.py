@@ -28,6 +28,12 @@ because a model writes "robot's" where the page printed "robot’s". Each is the
 reader, and a check that failed on them would send Eulen into a corrective regeneration (§18.9
 Group B) over an encoding.
 
+**A student's selection in their own file is checked in a wider form, `selection_form`**, and the
+two are kept apart on purpose: that one answers whether text a PDF viewer's text layer produced
+is in the stored text of the same file (§16.1), not whether a model quoted a source word for
+word, and its tolerance — white space, line-end hyphenation, ligatures — must never reach
+§10.12's check.
+
 **Where a chunk may be cut is that same question, asked on the way in.** A cut made at a
 character count lands inside a word about as often as not, and the pieces either side of it put
 back with a separator invented at the seam give the chunk a word the document does not contain —
@@ -282,6 +288,91 @@ def contains(haystack: str, needle: str) -> int:
     return found
 
 
+_SELECTION_QUOTES: Final = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201a": "'",
+        "\u201b": "'",
+        "\u02bc": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u201f": '"',
+    }
+)
+"""The typographic single and double quotation marks, each read as its keyboard form."""
+
+_SELECTION_DROPPED: Final = frozenset("-\u2010\u2011\u0640")
+"""The hyphen-minus, the Unicode hyphen and non-breaking hyphen, and the Arabic tatweel: what a
+selection is compared without besides white space and the characters `_INVISIBLE` names."""
+
+
+def _selection_folded(value: str) -> tuple[str, tuple[int, ...]]:
+    """`value` in `selection_form`, and for each of its characters the index in `value` it
+    came from — so a match found in the folded form is a span of the original."""
+    folded: list[str] = []
+    origins: list[int] = []
+    for index, character in enumerate(value):
+        for piece in unicodedata.normalize("NFKD", character).translate(_SELECTION_QUOTES):
+            if not (piece.isspace() or piece in _SELECTION_DROPPED or _INVISIBLE.match(piece)):
+                folded.append(piece)
+                origins.append(index)
+    return "".join(folded), tuple(origins)
+
+
+def selection_form(value: str) -> str:
+    """One string, in the form a reader's selection is compared to a file's stored text in.
+
+    **A different question from `comparable`'s, so a different and wider form.** `comparable`
+    checks that a model quoted a source word for word, and widening it would weaken what a
+    verified citation promises. This checks that text a student selected in their own file
+    really is in that file, when the selection comes from a PDF viewer's text layer rather
+    than from what ingestion stored: the two are the same words drawn from the same page by
+    two different extractors, and they disagree in exactly the ways a printed page is
+    ambiguous about —
+
+    - **white space**: a line break against a space, a space the layer put between two glyph
+      runs inside a word, or none where the layout implied one;
+    - **hyphenation at a line end**: `exam-` / `ple` in the layer against `example` stored, or
+      the reverse, and a compound's own hyphen kept by one and not the other;
+    - **ligatures and presentation forms**: `ﬁ` against `fi`, an Arabic presentation form
+      against its letter, a full-width form against the ordinary one (compatibility
+      decomposition, applied to both sides);
+    - **quotation marks**: a curly quotation mark against the keyboard one;
+    - **the tatweel and the invisible characters** a layout inserts and a reader cannot see.
+
+    So the form drops every white-space character, every hyphen (`-`, U+2010, U+2011, the soft
+    hyphen) and those invisible marks, decomposes each character by NFKD and reads the curly
+    quotation marks as straight ones. **Nothing else is equated**: letters, digits, case, the
+    dashes and every other punctuation mark must agree, so what matches is the same characters
+    in the same order — the selection is in the file, which is the whole claim.
+    """
+    return _selection_folded(value)[0]
+
+
+def selection_spans(haystack: str, needle: str) -> tuple[tuple[int, int], ...]:
+    """Every place `needle` occurs in `haystack` compared in `selection_form`, as `[start, end)`
+    spans of `haystack` itself, in order.
+
+    A span of the original rather than of the folded form, so a caller can keep the text the
+    file actually holds there. It runs from the first character that matched to the last, so
+    it never opens or closes on white space or a hyphen the comparison skipped. An empty
+    needle — or one that is only white space and hyphens — occurs nowhere: a match at every
+    position would make anything "in the file".
+    """
+    target = selection_form(needle)
+    if not target:
+        return ()
+    folded, origins = _selection_folded(haystack)
+    spans: list[tuple[int, int]] = []
+    found = folded.find(target)
+    while found >= 0:
+        spans.append((origins[found], origins[found + len(target) - 1] + 1))
+        found = folded.find(target, found + 1)
+    return tuple(spans)
+
+
 def word_boundaries(value: str) -> tuple[int, ...]:
     """Where `value` may be cut: the end of every run of whitespace, in order.
 
@@ -349,6 +440,8 @@ __all__ = [
     "dominant_language",
     "is_arabic",
     "query_language",
+    "selection_form",
+    "selection_spans",
     "to_tsquery",
     "to_tsvector",
     "word_boundaries",

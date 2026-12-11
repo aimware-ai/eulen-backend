@@ -1,4 +1,4 @@
-"""The workspace schema of §4.2: `library_items`, `reference_import_records`,
+"""The workspace schema of §4.2: `library_items`, `reading_positions`, `reference_import_records`,
 `reference_manager_connections`, `reference_file_imports`, `documents`, `document_revisions`,
 `document_citations`, `card_sets`, `cards`, `card_schedules`, `exports` (§16.1–§16.4).
 
@@ -72,6 +72,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
 )
@@ -262,6 +263,55 @@ class LibraryItem(Base, UserScopedMixin):
     sat `pending` or `processing` for longer than any job can legitimately run is a row whose
     worker died, whose job was lost or whose time limit expired, and it needs a terminal state
     rather than a spinner. Written wherever the status is, by the ingestion store."""
+
+
+class ReadingPosition(Base, UserScopedMixin):
+    """`reading_positions`: the page a student was last on in one of their own files (§16.1).
+
+    **The student's place, kept where every device can read it.** A student who closes a
+    chapter on a laptop and opens it on a phone should land on the page they left, which a
+    position held in one browser cannot give them. One row per student per file, written by
+    `PUT /v1/library/items/{id}/position` or `PUT /v1/attachments/{id}/position` and read by
+    their `GET` (`eulen/workspace/reading.py`).
+
+    **Keyed on the file's corpus document**, which is the Library upload's id or the
+    attachment's id alike (this module's docstring; `Attachment.id`), so one table serves both
+    doors and a key cannot name a file that has no text behind it.
+
+    **Last read wins, by the time the student was on the page** (`read_at`), not by the order
+    writes arrive: a device that was offline and syncs late must not take a student back to
+    where they were an hour ago. `updated_at` is when the row was last written, for an
+    operator.
+
+    **The primary key is `(document_id, user_id)`** — the same key as `(user_id, document_id)` —
+    ordered so that §4.2's own index on `user_id` (`UserScopedMixin`) is not a second copy of
+    the primary key's on a table a reader writes to every few seconds.
+    """
+
+    __tablename__ = "reading_positions"
+    __table_args__ = (
+        PrimaryKeyConstraint("document_id", "user_id", name="pk_reading_positions"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_reading_positions_user_id_users"),
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_reading_positions_document_id_corpus_documents",
+        ),
+        CheckConstraint("page >= 1", name="page_is_positive"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The file's corpus document — its Library item's or its attachment's own id."""
+
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The 1-based page the student was on."""
+
+    read_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the student was on `page`, as their device reported it — never later than the
+    moment it was stored, give or take `reading.CLOCK_SKEW`."""
+
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
+    """When this row was last written."""
 
 
 class ReferenceImportRecord(Base, UserScopedMixin):
@@ -1122,6 +1172,7 @@ __all__ = [
     "LibraryIngestStatus",
     "LibraryItem",
     "LibraryItemKind",
+    "ReadingPosition",
     "ReferenceFileImport",
     "ReferenceFileImportReason",
     "ReferenceFileImportStatus",

@@ -136,6 +136,11 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/tags",
         # The student's own file a verified citation quotes, to read it at the passage (§6.2).
         "/v1/citations/{citation_id}/source",
+        # The reader: a passage selected in the student's own file saved to the Library, and the
+        # page they were last on in each of their files, on either door (§16.1).
+        "/v1/library/items/passage",
+        "/v1/library/items/{item_id}/position",
+        "/v1/attachments/{attachment_id}/position",
         # §16.1's bounds a client validates against before it asks: tags, notes, titles and
         # queries, EndNote's file limits, and the storage allowance with what is used of it.
         "/v1/capabilities/library",
