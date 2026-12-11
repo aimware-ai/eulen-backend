@@ -655,6 +655,44 @@ async def test_a_stored_fact_is_queued_for_its_embedding(
     assert enqueued == [("embed_memory", JobQueue.POST_TURN.value)]
 
 
+async def test_every_fact_one_message_states_is_remembered_and_embedded(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """D13: one message, two durable facts, two rows — each with its own embedding job, so a
+    vector that fails to land costs that fact alone its vector arm."""
+    answer = json.dumps(
+        {
+            "operations": [
+                {"action": "add", "content": "Decided to write the thesis on soil erosion"},
+                {"action": "add", "content": "Wants every source cited in APA"},
+            ]
+        }
+    )
+    installed = install(api_app, _transport(answer))
+    enqueued: list[tuple[str, tuple[str, ...]]] = []
+
+    class _Queue:
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+            enqueued.append((name, args))
+
+    runtime = replace(_with_embedder(installed, _vector), queue=cast("ArqRedis", _Queue()))
+    _, message_id = await _turn(
+        api, identity, "I've settled on soil erosion for my thesis, and please always use APA"
+    )
+
+    outcome = await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert outcome == "add+add"
+    async with runtime.database.session() as session:
+        stored = (await session.execute(select(UserMemory.id, UserMemory.content))).all()
+    assert sorted(row.content for row in stored) == [
+        "Decided to write the thesis on soil erosion",
+        "Wants every source cited in APA",
+    ]
+    assert sorted(args for _, args in enqueued) == sorted((str(row.id),) for row in stored)
+    assert {name for name, _ in enqueued} == {"embed_memory"}
+
+
 async def test_a_fact_the_judge_retires_is_never_queued_for_a_vector(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
