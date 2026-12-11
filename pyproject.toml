@@ -690,7 +690,12 @@ constraint-dependencies = [
 # judge (`tools/evaluation/tier2.py`) builds its metrics with no cache, so nothing Eulen runs
 # reaches it. Excluded rather than accepted, so the advisory has nothing to apply to — and a
 # release that ever imported it eagerly would fail `tests/tools/test_evaluation.py` at once.
-exclude-dependencies = ["diskcache"]
+# **`orjson` is never installed either** (PYSEC-2026-4403 to -4406, published 2026-12-08 and -10:
+# memory corruption and a key-substituting hash collision, through 3.13.0, the latest release).
+# Only `dev` reached it: `ragas` requires `langchain`, whose `langsmith` and `langgraph-sdk` ask
+# for it, the one to send traces and the other to call a LangGraph server. Eulen does neither, and
+# the judge runs without it, which the same test module proves.
+exclude-dependencies = ["diskcache", "orjson"]
 # **No `exclude-newer` dependency cooldown, deliberately** (decided 2026-10-28). A cooldown is
 # an established supply-chain control, and uv supports it as a relative value since 0.9.17
 # (CI pins 0.11.21; verified). But it gates every resolution, security fixes included: re-locking

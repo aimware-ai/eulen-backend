@@ -626,7 +626,8 @@ jobs:
       # **No accepted advisories, in either run.** The last two were resolved on 2026-11-16:
       # `ragas` moved to 0.4.4, which fixes PYSEC-2026-3046 and is now the floor in
       # `pyproject.toml`, and `diskcache` (PYSEC-2026-2447, no fixed release) is excluded from
-      # resolution there because nothing Eulen runs imports it. So any finding fails this job,
+      # resolution there because nothing Eulen runs imports it. `orjson` (PYSEC-2026-4403 to
+      # -4406, no fixed release) joined it on 2026-12-11 for the same reason. So any finding fails this job,
       # and an exception, if one is ever needed again, has to be added here with its reason and
       # a review date.
       - name: pip-audit every dependency group
