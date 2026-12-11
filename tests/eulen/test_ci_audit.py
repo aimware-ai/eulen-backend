@@ -9,6 +9,7 @@ that `build` cannot run without it.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -99,12 +100,62 @@ def test_both_audits_read_every_package_and_use_the_pinned_scanner() -> None:
         assert "--no-deps --disable-pip" in command, name
 
 
-def test_neither_audit_carries_an_exception() -> None:
-    """Every dependency group fails on any finding too, since 2026-11-16: the last two accepted
-    advisories were resolved rather than renewed (`test_the_two_resolved_advisories_stay_so`)."""
-    command = _command("audit", "pip-audit every dependency group")
+ORJSON_ADVISORIES = ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"]
 
-    assert "--ignore-vuln" not in command
+
+def test_the_exceptions_are_the_four_orjson_advisories_and_each_is_dated() -> None:
+    """Accepted by the founders on 2026-12-11 (§32.119): `orjson` has no fixed release and is
+    reachable only from the development group. Each ignore needs its reason beside it, and the
+    four need a review date and the condition that removes them."""
+    command = _command("audit", "pip-audit every dependency group")
+    ignored = re.findall(r"--ignore-vuln (\S+)", command)
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert ignored == ORJSON_ADVISORIES
+    for advisory in ignored:
+        assert re.search(rf"#   {advisory}  orjson ", text), f"{advisory} has no reason beside it"
+    assert re.search(r"Review all four by 20\d\d-\d\d-\d\d", text), "no review date"
+    assert re.search(r"as soon as `orjson` publishes a\s+#\s+fixed release", text), "no end"
+
+
+def _reachable(lock: dict[str, Any], roots: list[dict[str, Any]]) -> set[str]:
+    """Every package a set of lock edges can install, on any platform: markers are not read, so
+    the answer can only be wider than what one machine installs, never narrower. An edge that
+    names no version follows every locked entry of that name (`torch` is locked twice)."""
+    entries: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for package in lock["package"]:
+        entries[package["name"]].append(package)
+    visited: set[tuple[str, str, str]] = set()
+    pending = list(roots)
+    while pending:
+        edge = pending.pop()
+        for package in entries[edge["name"]]:
+            if edge.get("version", package["version"]) != package["version"]:
+                continue
+            for extra in ["", *edge.get("extra", [])]:
+                node = (package["name"], package["version"], extra)
+                if node in visited:
+                    continue
+                visited.add(node)
+                if extra:
+                    pending.extend(package.get("optional-dependencies", {}).get(extra, []))
+                else:
+                    pending.extend(package.get("dependencies", []))
+    return {name for name, _, _ in visited}
+
+
+def test_orjson_is_reachable_from_the_development_group_only() -> None:
+    """The exceptions hold only while this does: the deployed images install the base set and
+    `ingest` (`test_the_deployed_set_is_what_the_images_install`), and neither reaches `orjson`."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    project = next(package for package in lock["package"] if package["name"] == "eulen-backend")
+    groups = project["dev-dependencies"]
+
+    deployed = _reachable(lock, project["dependencies"] + groups["ingest"])
+    development = _reachable(lock, groups["dev"])
+
+    assert "orjson" not in deployed
+    assert "orjson" in development
 
 
 def test_the_two_resolved_advisories_stay_so() -> None:
