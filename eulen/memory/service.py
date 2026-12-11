@@ -61,8 +61,9 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import case, func, literal, null, select, text
+from sqlalchemy import case, func, literal, null, select, text, tuple_
 from sqlalchemy import delete as sql_delete
+from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -671,6 +672,49 @@ async def comparison_set(
     return [memory for (memory, _), _ in ordered[:limit]]
 
 
+async def review_set(session: AsyncSession, user_id: uuid.UUID) -> list[UserMemory]:
+    """The facts the store's review reads (`memory.consolidation`): every active fact that holds
+    in the student's present context, oldest said first, without vectors.
+
+    **No fact from another context**, for `comparison_set`'s reason (§11.7): a fact set aside by a
+    move is not stale and must not be retired for disagreeing with what is true of the student
+    now — it is the record of where they were, and applies again if they go back. Read whole, not
+    ranked: what the review looks for is two facts that never met in one comparison set.
+    """
+    rows = await _in_context(session, user_id, None, None)
+    return sorted(
+        (memory for memory, _ in rows), key=lambda memory: (memory.updated_at, str(memory.id))
+    )
+
+
+async def mark_reviewed(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    read: Sequence[tuple[uuid.UUID, str]],
+    *,
+    at: datetime,
+) -> None:
+    """Record that a review read these facts, each as `(id, the words it read)` (`reviewed_at`).
+
+    One statement, and only for a fact still active and still worded as it was read: one the
+    student or the judge rewrote during the review is unread again (`edit`), and stays so. Moves
+    nothing but `reviewed_at` — not `updated_at`, which says when the fact was last *said*.
+    """
+    if not read:
+        return
+    await session.execute(
+        sql_update(UserMemory)
+        .where(
+            UserMemory.user_id == user_id,
+            UserMemory.status == MemoryStatus.ACTIVE,
+            tuple_(UserMemory.id, UserMemory.content).in_(list(read)),
+        )
+        .values(reviewed_at=at)
+        .execution_options(synchronize_session=False)
+    )
+    await session.flush()
+
+
 async def add(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -786,6 +830,8 @@ async def edit(
         memory.content = content
         memory.embedding = None
         memory.embedding_model = None
+        # A review read the words this replaces; the new ones are unread (`reviewed_at`).
+        memory.reviewed_at = None
     if standing is not None:
         memory.standing = standing
     if anchored_to is not None:

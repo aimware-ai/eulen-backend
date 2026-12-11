@@ -266,6 +266,17 @@ class UserMemory(Base, UserScopedMixin):
     it learns such a preference and by the student in the panel.
     """
 
+    reviewed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the store's consolidation last read this fact as it now reads, or null if it never
+    has (§11.3, `memory.consolidation`).
+
+    What makes a review due, and so what keeps it rare: a review reads every fact that applies,
+    which is worth one call only once enough facts are new to it, or once the oldest reading is
+    old enough for something dated to have passed. Cleared when the words change (`service.edit`),
+    because a reading of words that are no longer there says nothing about the ones that are.
+    Bookkeeping, like a vector landing: setting it never moves `updated_at`.
+    """
+
     embedding_model: Mapped[str | None] = mapped_column(default=None)
     """The model that produced `embedding`, or null where it is unknown (§32.14).
 

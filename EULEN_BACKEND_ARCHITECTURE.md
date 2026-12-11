@@ -678,6 +678,8 @@ Long-lived threads are compacted: older history spans are replaced by a summary.
 
 **What a summary loses is still in the thread, and a turn gets back the part it needs** (`eulen/chat/recall.py`, §32.120). Each message is compared with the summarised span by the words they share (`eulen/knowledge/lexical.py`: both languages, no model call). Where a stretch of an earlier message accounts for enough of the question, its original words go into that turn, numbered and attributed, at most 1,200 tokens. Most turns get nothing. The measurements are in `eval/context/README.md`.
 
+**A new conversation starts from the student's earlier ones** (§32.122). While a conversation has fewer than six messages, and so no summary, the same comparison runs over the latest messages of the student's eight most recent other conversations: their own, private and not archived, and holding no one else's words. What accounts for enough of the message comes back, at most 1,000 tokens, named by its conversation's title and date, in the slot the in-thread recall uses. The two never share a turn. Shared, snapshot and scoped turns read nothing from other conversations.
+
 Compaction is `purpose`-tagged (§9.4) so its cost is separable in the ledger, and it is charged to the turn that triggered it at its exact catalogued cost (§18.6).
 
 ### 8.7 Token accounting
@@ -1360,6 +1362,8 @@ After a turn completes — **never blocking the response** — an LLM call (`pur
 
 - **The facts it compares against** are the `COMPARISON_LIMIT` (10) applicable facts the §11.5 ranking puts closest to the student's message — the message is embedded for it, charged to the turn's retention. **It is never asked to retire a fact the profile has moved past**: it decides what the student's message changes, and a stale fact retires by context instead (§11.7). **[ARCHITECTURE — §32.79]**
 - **Its answer is refused unless production can carry it out**: an `add` or `update` carries the fact's text, an `update` or `delete` names the fact. A refused answer takes §9.6's one retry rather than being dropped without a trace. It also says whether a preference applies to every answer, which sets `standing`. **[ARCHITECTURE — §32.79]**
+- **One message may change several facts**: the answer is a list of at most four operations (`MAX_OPERATIONS`), never two about the same fact, empty when nothing is new, each carried out as a single answer always was. What it treats as durable includes the student's decisions, the approaches that did not work for them and why, and work they are partway through. **[DECIDED — founder, 2026-12-12; §32.122]**
+- **The store is reviewed as a whole now and then** (`eulen/memory/consolidation.py`): after the judge, in the same job and on the same retention, when eight facts are unread by a review or thirty days have passed (`reviewed_at`), one more call reads every fact that applies and may retire a duplicate, a fact a newer one contradicts, or a dated fact that has passed. It only supersedes, never writes, and never retires a fact the student wrote or corrected. **[DECIDED — founder, 2026-12-12; §32.122]**
 
 - A **user-initiated** delete from the panel is always a real, immediate `DELETE`.
 - A **system-initiated** staleness resolution sets `status = 'superseded'`, preserving an audit trail for exactly the question a student might later raise ("why does it think I'm still in my old major"). It means the fact **stopped being true**. A fact that is true but belongs to a university or major the student has left is not superseded — it is set aside by its anchors (§11.7).
@@ -4384,6 +4388,26 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **Ruled out.** (a) *A second, "multi-agent" mode* — §12.2 decides there is one. (b) *Asking a model whether to stop* — §12.3 decides that nothing does. (c) *A critic model over the notes* — a call per task for what a string comparison settles better. (d) *Cancelling a round's other tasks when one fails* — the provider bills a call cancelled in flight, for nothing kept.
 
 **Governs.** §12.3, §12.5, `eulen/agent/deep_research.py`, `eulen/agent/findings.py`, `eulen/agent/research_tools.py`, `eulen/agent/checkpoint.py`, `eulen/inference/metered.py`.
+
+### 32.122 Memory accumulates: several facts a message, earlier conversations at the start of a new one, and a review of the whole store
+**Decision** (2026-12-12, founder: strengthen the existing memory rather than add a second system; build three of the four proposed changes; defer every paid measurement). The memory of §11 and the recall of §8.6 are kept, with their boundaries: only the student's own turns are extraction candidates (§11.8), a system change is a supersede, the store is bounded (§11.5) and the event outbox never carries a fact's text.
+
+**What was wrong.**
+1. The judge answered with one operation, so a message that stated a decision and corrected a fact kept one and lost the other.
+2. Nothing it was told to remember covered the student's own work: what they decided, what did not work for them, what they are partway through.
+3. A new conversation started from zero. Recall (§32.120) reached only the conversation it was in, and memory held facts, not the work itself.
+4. Nothing ever read the store whole. The judge compares a message against the ten facts closest to it, so two facts saying one thing, a fact a later one contradicts, and a fact about last month's exam stayed until the ceiling evicted the oldest.
+
+**What was built.**
+- 1 and 2: `lifecycle.MemoryJudgements`, at most four operations, refused whole if two name one fact; the instruction names decisions, failed approaches and unfinished work.
+- 3: `recall.across` over `chat.service.earlier_conversations` (§8.6), without a model call.
+- 4: `memory.consolidation` and `user_memories.reviewed_at` (migration 0082), §11.3. Every retirement is checked against the rows under the student's lock, as the judge's is: a fact changed while the reviewer read it, the student's own fact, or one it was not shown is left as it is.
+
+**Ruled out for now.** The fourth proposal, showing a fact's provenance in the panel and searching it, was not chosen.
+
+**What is not established.** None of it is measured. B6's sealed read covers the one-operation prompt (P1e), not this one (P2, `eval/memory/PREREGISTRATION.md` D13). How often reviews fire and what they retire, and whether earlier conversations help an answer, are unknown. The hold record predates all three **[DECIDED — founder, 2026-12-12]** (`eval/economics/holds/deferred_remeasurement.json`): a turn whose judge writes several facts, or whose job runs a review, can cost more than its retention, and the difference is debited (§18.6). The uncalibrated bound counts the review (`POST_TURN_CALLS`, 5). A review reads about 340 tokens plus about 50 a fact, at most about 10,400 at the ceiling. Earlier conversations fit inside `TURN_CONTEXT_TOKENS`, unchanged.
+
+**Governs.** §8.6, §11.3, `eulen/memory/lifecycle.py`, `eulen/memory/consolidation.py`, `eulen/memory/service.py`, `eulen/chat/jobs.py`, `eulen/chat/recall.py`, `eulen/chat/service.py`, `eulen/chat/turn.py`, `eulen/accounts/pricing/holds.py`.
 
 ---
 

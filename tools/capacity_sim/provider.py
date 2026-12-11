@@ -246,11 +246,12 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
     """A valid instance of the backend's response model `name` (`StructuredOutput.parse`).
 
     One answer per model the backend parses — `RoutingDecision` (`eulen/knowledge/routing.py`),
-    `MemoryJudgements` (`eulen/memory/lifecycle.py`), and `DeepResearchPlan` and `NextTasks`
+    `MemoryJudgements` (`eulen/memory/lifecycle.py`), `ReviewJudgement`
+    (`eulen/memory/consolidation.py`), and `DeepResearchPlan` and `NextTasks`
     (`eulen/agent/deep_research.py`) — each tested against the model itself
     (`tests/tools/test_capacity_sim_provider.py`). The router asks for retrieval at the
-    behaviour's `retrieval_share`; the memory judge remembers nothing, which is the outcome that
-    adds no write the evidence does not measure.
+    behaviour's `retrieval_share`; the memory judge remembers nothing and the review retires
+    nothing, which are the outcomes that add no write the evidence does not measure.
     """
     if name == "RoutingDecision":
         retrieve = rng.random() < behaviour.retrieval_share
@@ -268,6 +269,8 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
         )
     if name == "MemoryJudgements":
         return json.dumps({"operations": []})
+    if name == "ReviewJudgement":
+        return json.dumps({"retire": []})
     if name == "DeepResearchPlan":
         angles = ["mechanism", "evidence", "open questions"]
         # A round at its widest: the load a run puts on the provider at once.

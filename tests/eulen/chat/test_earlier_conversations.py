@@ -14,10 +14,9 @@ from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from tests.eulen.chat.test_dag import _beside, _exchange, _thread, student
 
-pytestmark = pytest.mark.usefixtures("database")
-
 __all__ = ["student"]
-"""The fixture, re-exported so pytest finds it in this module."""
+
+pytestmark = pytest.mark.usefixtures("database")
 
 
 async def _read(

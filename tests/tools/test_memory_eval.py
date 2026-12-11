@@ -244,7 +244,9 @@ def test_the_shipped_arm_asks_the_product_s_own_judge() -> None:
     assert memory_eval.Arm.parse(f"{memory_eval.SHIPPED}-ranked").name == "P2-ranked"
 
 
-def _shipped(*operations: dict[str, object], shown: tuple[str, ...] = ("f1", "f2")) -> dict:
+def _shipped(
+    *operations: dict[str, object], shown: tuple[str, ...] = ("f1", "f2")
+) -> dict[str, object]:
     return {"error": None, "shown": list(shown), "operations": list(operations)}
 
 
