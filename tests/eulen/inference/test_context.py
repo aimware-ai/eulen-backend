@@ -694,6 +694,35 @@ def test_the_estimate_stays_exact_when_the_turn_instant_does_not_fit() -> None:
     assert all(message.content != clock_message(moment).content for message in assembled.messages)
 
 
+def test_earlier_words_sit_behind_the_history_and_ahead_of_the_passages() -> None:
+    """They change with every question, so nothing cacheable may sit behind them."""
+    history = _long_history(4)
+
+    assembled = _assemble(
+        history_messages=history,
+        recalled="earlier words",
+        grounding=lambda count: "passages",
+        passage_count=1,
+    )
+
+    contents = [message.content for message in assembled.messages]
+    assert contents.index(history[-1].content) < contents.index("earlier words")
+    assert contents.index("earlier words") < contents.index("passages") == len(contents) - 2
+    assert assembled.estimated_tokens == count_messages(
+        serialise(assembled.messages, attachment_byte_budget=1 << 62)
+    )
+
+
+def test_earlier_words_are_whole_or_absent() -> None:
+    without = _assemble(budget=BUDGET)
+    recalled = "earlier words " * 200
+
+    assembled = _assemble(recalled=recalled, budget=without.estimated_tokens + 50)
+
+    assert all("earlier words" not in message.content for message in assembled.messages)
+    assert assembled.estimated_tokens == without.estimated_tokens
+
+
 def test_what_was_dropped_is_recorded() -> None:
     """§8.4: "what was dropped is recorded on the generation row".
 

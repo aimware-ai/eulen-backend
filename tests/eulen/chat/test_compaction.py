@@ -13,8 +13,11 @@ code can make, because there is no parameter through which one could be expresse
 from __future__ import annotations
 
 import inspect
+import threading
 import uuid
+from dataclasses import replace
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -24,6 +27,7 @@ from eulen.chat import compaction, titles
 from eulen.chat.compaction import (
     CACHE_SEGMENT,
     COMPACTION_THRESHOLD,
+    COMPACTION_TOKENS,
     CURRENT_SEGMENT,
     SUMMARY_TTL,
     Span,
@@ -37,6 +41,7 @@ from eulen.inference import context as assembly
 from eulen.inference.client import Completion, InferenceRequest, ProviderError, Usage
 from eulen.inference.context import VERBATIM_TAIL
 from eulen.inference.reasoning import effort_for
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
 from eulen.knowledge.silos import Silo
 from eulen.memory.service import Lexing
@@ -120,6 +125,78 @@ def test_a_short_thread_is_not_compacted() -> None:
     assert span is None
     assert compaction.due(_thread(5)) is False
     assert compaction.due(_thread(COMPACTION_THRESHOLD + 1)) is True
+
+
+def _long_messages(count: int, words: int) -> list[MessageRow]:
+    rows = _thread(count)
+    for row in rows:
+        row.content = "word " * words
+    return rows
+
+
+def test_a_few_long_messages_are_compacted_before_they_are_dropped() -> None:
+    """Counting messages alone let thirty long ones pass the whole context budget, and the
+    assembler then dropped the oldest with no summary standing in for them."""
+    rows = _long_messages(20, COMPACTION_TOKENS // 10)
+
+    assert len(rows) < COMPACTION_THRESHOLD
+    sources, span = compaction.sources_for(rows)
+
+    assert sources == tuple(rows[:-VERBATIM_TAIL])
+    assert span is not None
+
+
+def test_text_that_could_not_be_compacted_does_not_ask_for_it() -> None:
+    """The tail is never summarised, so however long it is it cannot make a thread due: every
+    later turn would pay for a compaction that shortens nothing."""
+    rows = _thread(20)
+    for row in rows[-VERBATIM_TAIL:]:
+        row.content = "word " * COMPACTION_TOKENS
+
+    assert compaction.due(rows) is False
+    assert compaction.due(rows[-VERBATIM_TAIL:]) is False
+
+
+def test_the_text_is_weighed_in_tokens_and_not_in_bytes() -> None:
+    """Past the byte count that settles it cheaply, the tokens decide."""
+    rows = _long_messages(20, COMPACTION_TOKENS // 40)
+    older = sum(len(row.content) for row in rows[:-VERBATIM_TAIL])
+
+    assert older > COMPACTION_TOKENS
+    assert compaction.due(rows) is False
+
+
+async def test_a_long_thread_is_never_counted_on_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counting a long thread takes long enough to stall every other request of the process."""
+    counted_on: set[int] = set()
+
+    def counting(text: str) -> int:
+        counted_on.add(threading.get_ident())
+        return count_text(text)
+
+    monkeypatch.setattr(compaction, "count_text", counting)
+
+    _, _, pending = await _plan(_long_messages(20, COMPACTION_TOKENS // 10), _summaries())
+
+    assert pending is not None
+    assert counted_on
+    assert threading.get_ident() not in counted_on
+
+
+async def test_a_summary_restarts_the_weighing() -> None:
+    """What a held summary covers no longer counts, so a long thread is compacted once per
+    stretch of new text and not on every turn."""
+    rows = _long_messages(24, COMPACTION_TOKENS // 10)
+    summaries = _summaries()
+    await summaries.set(
+        Span(thread_id=str(rows[0].thread_id), through_sequence=rows[14].sequence), "held"
+    )
+
+    summary, covered, pending = await _plan(rows, summaries)
+
+    assert (summary, covered, pending) == ("held", 15, None)
 
 
 def test_the_instruction_is_appended_never_prepended() -> None:
@@ -317,9 +394,11 @@ async def _no_queue() -> None:
     return None
 
 
-def _prepared(rows: list[MessageRow], pending: compaction.Pending) -> Prepared:
+def _prepared(
+    rows: list[MessageRow], pending: compaction.Pending | None, **overrides: Any
+) -> Prepared:
     """The smallest `Prepared` the compaction call reads: dialogue, dial and the pending."""
-    return Prepared(
+    prepared = Prepared(
         thread=Thread(id=rows[0].thread_id, user_id=uuid.uuid4()),
         user_message_id=rows[-1].id,
         assistant_message_id=uuid.uuid4(),
@@ -338,6 +417,7 @@ def _prepared(rows: list[MessageRow], pending: compaction.Pending) -> Prepared:
         depth=1,
         compaction=pending,
     )
+    return replace(prepared, **overrides)
 
 
 async def test_the_compaction_call_carries_the_turn_s_own_dial() -> None:

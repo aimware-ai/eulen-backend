@@ -6,7 +6,7 @@
 **Model-visible text:** `COMPACTION_INSTRUCTION`, appended as one trailing user message
 after the spans being summarised.
 
-**Token effect:** about 70 tokens of instruction, plus the spans themselves, paid once per
+**Token effect:** about 230 tokens of instruction, plus the spans themselves, paid once per
 compaction rather than per turn — which is the whole economics of the feature: it spends
 one call to stop paying for a growing history on every call after it.
 
@@ -38,9 +38,10 @@ term should not be recompacted next term.
 the newest summary and the span it covers; while that summary still covers a prefix of the
 turn's history, the turn sends it plus what came after, and nothing is computed. A new
 summary is written when the messages *beyond* the covered prefix grow past
-`COMPACTION_THRESHOLD` again — not on every turn, because merge-never-copy-forward means
-each new summary re-reads the originals from the thread's first message, and a thread that
-re-summarised itself every turn would pay for its whole history on every turn. The
+`COMPACTION_THRESHOLD`, or their text past `COMPACTION_TOKENS`, again — not on every turn,
+because merge-never-copy-forward means each new summary re-reads the originals from the
+thread's first message, and a thread that re-summarised itself every turn would pay for its
+whole history on every turn. The
 `Pending` a turn carries is that decision, already made: which span, and how many of the
 messages it is about to send it will replace.
 """
@@ -56,6 +57,7 @@ from typing import Final
 from eulen.chat.models import Message as MessageRow
 from eulen.data.redis import Cache
 from eulen.inference.context import VERBATIM_TAIL
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
 
 logger = logging.getLogger(__name__)
@@ -69,6 +71,21 @@ earliest messages still earn their place on every turn, and comfortably inside t
 so that compaction is an economy rather than a rescue. It fires long before §8.4's
 truncation would, which is the intended order: summarising is a better answer than
 dropping, and dropping is what happens if nothing summarised first.
+"""
+
+COMPACTION_TOKENS: Final = 64_000
+"""How much text a thread's older messages may hold before they are compacted, however few.
+
+Counting messages alone missed the threads that need this most. A student working through a
+thesis chapter writes and receives thousands of tokens at a time: thirty such messages can pass
+the whole context budget, and what did not fit was then dropped oldest first with nothing standing
+in for it, because forty had not been reached. A quarter of the budget (`context_budget_tokens`)
+leaves room for the tail, the files a thread carries and the turn's passages.
+
+Only what is older than the verbatim tail is counted, because only that can be compacted: six long
+messages at the end of a thread must not make every turn pay for a summary that cannot shorten
+them. Attachments are not counted either. They have a byte budget of their own (§9.3), and one
+large file would otherwise have its whole discussion summarised from the second question on.
 """
 
 SUMMARY_TTL: Final = timedelta(days=30)
@@ -90,13 +107,27 @@ this holds only the sequence that names it, so the two can never disagree about 
 only about which span is newest, and a stale answer there costs one recomputation."""
 
 COMPACTION_INSTRUCTION: Final = (
-    "Summarise the conversation above for your own future reference. Keep what would "
-    "change how you answer later: what the student is working on, decisions reached, "
-    "facts established, and anything they asked you to do or avoid. Drop pleasantries "
-    "and anything already superseded. Write it as compact notes, not as prose, and do "
-    "not address the student — they will never see this."
+    "Write working notes on the conversation above for your own future reference. You will "
+    "continue from these notes and the last few messages alone, so keep what would change how "
+    "you answer later. Use these headings, leaving out any that has nothing under it:\n"
+    "Working on: what the student is trying to produce or understand, and how far they have got.\n"
+    "Asked of you: how they want you to work, and anything to do or avoid.\n"
+    "Decided: each choice made, and the reason given for it.\n"
+    "Established: the facts, figures, names, dates, definitions and wording that later work "
+    "depends on, exactly as stated, each with the source it came from where one was named. Say "
+    "which were only suggested or left unconfirmed.\n"
+    "Set aside: what was tried or considered and rejected, and why, so it is not proposed again.\n"
+    "Still open: unanswered questions and the next step.\n"
+    "Write compact notes, not prose. Drop pleasantries and anything already superseded, and add "
+    "nothing the conversation does not say. Do not address the student — they will never see this."
 )
 """§8.6's instruction.
+
+**Headings, because a long piece of work is resumed from these notes and little else.** Asked only
+for "facts" and "decisions", a summary keeps conclusions and loses what makes them usable: the
+source a figure came from, whether it was confirmed, and what was already ruled out, which is then
+suggested again. Each heading is one of those. What they still compress away is brought back word
+for word when a message asks about it (`chat/recall.py`).
 
 "They will never see this" is load-bearing: without it the model writes a summary as a
 message *to* the student, which then reads as Eulen inexplicably recapping the
@@ -123,8 +154,15 @@ class Span:
 
 
 def due(path: Sequence[MessageRow]) -> bool:
-    """Whether this thread has grown enough to compact (§8.6)."""
-    return len(path) > COMPACTION_THRESHOLD
+    """Whether this thread has grown enough to compact (§8.6): by how many messages it holds, or
+    by how much they say (`COMPACTION_TOKENS`)."""
+    if len(path) > COMPACTION_THRESHOLD:
+        return True
+    older = [row.content for row in path[:-VERBATIM_TAIL]]
+    # A token is at least one byte, so most threads are settled without counting anything.
+    if sum(len(content.encode("utf-8", "surrogatepass")) for content in older) <= COMPACTION_TOKENS:
+        return False
+    return sum(count_text(content) for content in older) > COMPACTION_TOKENS
 
 
 def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Span | None]:

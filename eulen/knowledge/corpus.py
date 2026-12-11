@@ -34,7 +34,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, bindparam, literal, or_, select, update
 from sqlalchemy import text as sql_text
@@ -721,7 +721,9 @@ async def chunk_texts(
 
 @dataclass(frozen=True, slots=True)
 class CitableChunk:
-    """A passage a Writer document may cite, with the source it belongs to (§10.12, §16.2).
+    """A passage a new citation may point at, with the source it belongs to (§10.12, §16.2):
+    one a Writer document quotes, or one an earlier answer cited and a later turn is given again
+    (`retrieval.recover`).
 
     The source's id and title travel with the text because a citation keeps a **snapshot** of
     them: when the source is later deleted its chunks are purged and the citation's pointer to
@@ -733,6 +735,10 @@ class CitableChunk:
     page: int | None
     document_id: uuid.UUID
     document_title: str
+    document_kind: DocumentKind
+    preprint: bool
+    bbox: dict[str, Any] | None
+    token_count: int
 
 
 async def chunk_texts_readable(
@@ -764,8 +770,12 @@ async def chunk_texts_readable(
             CorpusChunk.id.label("chunk_id"),
             CorpusChunk.text,
             CorpusChunk.page,
+            CorpusChunk.bbox,
+            CorpusChunk.token_count,
             CorpusDocument.id.label("document_id"),
             CorpusDocument.title,
+            CorpusDocument.kind,
+            CorpusDocument.preprint,
         )
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(
@@ -785,6 +795,10 @@ async def chunk_texts_readable(
             page=row.page,
             document_id=row.document_id,
             document_title=row.title,
+            document_kind=row.kind,
+            preprint=row.preprint,
+            bbox=row.bbox,
+            token_count=row.token_count,
         )
         for row in rows
     }

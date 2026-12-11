@@ -73,6 +73,37 @@ def test_a_finding_its_passages_do_not_say_is_dropped_and_counted(line: str) -> 
     assert note.dropped == 1
 
 
+@pytest.mark.parametrize(
+    ("claim", "marked"),
+    [
+        ("In adults aged 18 to 30, sleep helps by 20%", None),
+        ("لدى البالغين من ١٨ إلى ٣٠ عاما", None),
+        ("Sleep helps by 45% in adults aged 18 to 30", "45"),
+        ("In 1,200 adults followed for 2.5 years", "1,200, 2.5"),
+        ("Trial 20 says “200 percent” loosely", None),
+    ],
+    ids=["all-stated", "arabic-digits", "one-invented", "two-invented", "a-quoted-term-is-not-it"],
+)
+def test_a_figure_the_source_does_not_state_is_marked_and_the_finding_kept(
+    claim: str, marked: str | None
+) -> None:
+    """A conversion can be fair and an invention is not; the report is told which to check."""
+    [found] = findings.read_note(
+        f'- {claim}: "improved recall by 20 percent"', [SLEEP, NAPS]
+    ).findings
+
+    expected = "" if marked is None else f" (not in the quoted source: {marked})"
+    assert found.text == f'{claim}: "improved recall by 20 percent"{expected}'
+
+
+def test_thousands_are_one_figure_however_they_are_separated() -> None:
+    source = _passage("The survey reached 1200 households and cost 3,5 million.")
+    note = findings.read_note(
+        '- It reached 1,200 homes for 3.5 million: "The survey reached 1200 households"', [source]
+    )
+    assert "not in the quoted source" not in note.findings[0].text
+
+
 def test_an_arabic_finding_is_held_to_the_same_rule() -> None:
     kept = findings.read_note("- النوم مفيد: «النوم بعد التعلم يحسن القدرة على التذكر»", [ARABIC])
     invented = findings.read_note(

@@ -1,6 +1,22 @@
 """What a Deep Research run has been asked to find, and what it has actually established
 (§12.3).
 
+## Model Experience
+
+**Model-visible text:** the field names of `ResearchTask`, which the plan and every next plan
+answer with, and `FIGURES_NOT_FOUND`, the mark on a finding that states a figure its source does
+not. The findings themselves are the model's own lines, shown again by
+`deep_research.research_record`.
+
+**Token effect:** sets how much there is to show. At most `TASKS_PER_ROUND` tasks a round,
+`MAX_ANGLES` sub-questions and `FINDINGS_PER_TASK` findings of `MAX_LINE_CHARACTERS` each; the
+record built from them is kept near `deep_research.RECORD_CHARACTERS`.
+
+**KV cache effect:** none of its own. The record is rewritten each round and trails the prefix
+every call of a run shares (`deep_research`).
+
+---
+
 A run's question is split into sub-questions ("angles"), and the work into **tasks**, each
 serving one of them. A task ends in a note. This module reads that note against the passages the
 task was shown and keeps only what they literally say, so everything a later task, the next plan
@@ -12,14 +28,17 @@ findings, for the reason §12.3 computes the stop condition: a model asked wheth
 complete says yes.
 
 **What the check proves, and what it does not.** A kept finding's quotation is in the passage it
-is attributed to (`text.contains`, the report's own citation rule, §10.12). Whether the sentence
-around it is a fair reading of those words is not something a substring can show, so the report is
-always written from the passages, with the findings as its map to them.
+is attributed to (`text.contains`, the report's own citation rule, §10.12). A figure in the words
+around it that the source does not contain is marked, not dropped: it may be a fair conversion or
+an invention, and the report is told to look. Whether the rest of the sentence is a fair reading is
+not something a comparison of strings can show, so the report is always written from the passages,
+with the findings as its map to them.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -142,6 +161,30 @@ _MARKER: Final = re.compile(r"\s*\[\s*\d[^\]\n]*\]")
 wrote means nothing outside it; the quotation is what identifies the passage."""
 
 
+_FIGURE: Final = re.compile(r"\d+(?:[.,\u066b\u066c]\d+)*")
+_GROUPED: Final = re.compile(r"[,\u066c](?=\d{3}(?!\d))")
+"""A separator of thousands, as against a decimal comma."""
+
+FIGURES_NOT_FOUND: Final = "(not in the quoted source: {figures})"
+
+
+def _figures(text: str) -> dict[str, str]:
+    """The numbers in `text` by value, each with how it was written: `1,200` and `١٢٠٠` are one."""
+    found: dict[str, str] = {}
+    for match in _FIGURE.finditer(text):
+        value = re.sub(r"[,\u066b]", ".", _GROUPED.sub("", match.group()))
+        digits = "".join(c if c == "." else str(unicodedata.decimal(c)) for c in value)
+        found.setdefault(digits, match.group())
+    return found
+
+
+def _unsupported_figures(line: str, sources: Sequence[Passage]) -> tuple[str, ...]:
+    """The figures a finding states in its own words that nothing it quotes from contains."""
+    stated = _figures(_QUOTED.sub(" ", line))
+    present = _figures(" ".join(f"{source.document_title} {source.text}" for source in sources))
+    return tuple(written for value, written in stated.items() if value not in present)
+
+
 def quotations(line: str) -> tuple[str, ...]:
     """The spans of a line that are quoted as evidence, in order."""
     found = (next(group for group in match.groups() if group) for match in _QUOTED.finditer(line))
@@ -172,21 +215,23 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
         if not quoted:
             dropped += _BULLET.match(raw) is not None
             continue
-        sources = [_source_of(quote, shown) for quote in quoted]
+        sources = [source for quote in quoted if (source := _source_of(quote, shown)) is not None]
         if (
             len(line) > MAX_LINE_CHARACTERS
             or len(findings) >= FINDINGS_PER_TASK
-            or any(source is None for source in sources)
+            or len(sources) < len(quoted)
         ):
             dropped += 1
             continue
+        unsupported = _unsupported_figures(line, sources)
+        if unsupported:
+            line = f"{line} {FIGURES_NOT_FOUND.format(figures=', '.join(unsupported))}"
         findings.append(
             Finding(
                 text=line,
                 quotes=tuple(
                     Quote(text=quote, chunk_id=source.chunk_id)
                     for quote, source in zip(quoted, sources, strict=True)
-                    if source is not None
                 ),
             )
         )
@@ -308,6 +353,7 @@ def tasks_for_gaps(states: Sequence[AngleState]) -> list[ResearchTask]:
 
 __all__ = [
     "ATTEMPTS_PER_ANGLE",
+    "FIGURES_NOT_FOUND",
     "FINDINGS_PER_TASK",
     "MAX_ANGLES",
     "MAX_LINE_CHARACTERS",

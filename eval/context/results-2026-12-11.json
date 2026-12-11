@@ -1,0 +1,132 @@
+{
+  "en": {
+    "coverage": {
+      "tune": {
+        "probes": 12,
+        "found": {
+          "tail": 0,
+          "recall": 11,
+          "whole": 12
+        },
+        "missed": [
+          "cx-en-08"
+        ],
+        "tokens": {
+          "tail": 1036,
+          "recall": 1407,
+          "whole": 15048
+        }
+      },
+      "held_out": {
+        "probes": 12,
+        "found": {
+          "tail": 1,
+          "recall": 12,
+          "whole": 12
+        },
+        "missed": [],
+        "tokens": {
+          "tail": 1036,
+          "recall": 1410,
+          "whole": 15048
+        }
+      }
+    },
+    "restraint": {
+      "conversational": {
+        "messages": 50,
+        "excerpts_shown": 3,
+        "evidence_shown": 3,
+        "average_tokens": 47.9
+      },
+      "new_subject": {
+        "messages": 65,
+        "excerpts_shown": 0,
+        "evidence_shown": 1,
+        "average_tokens": 2.5
+      }
+    },
+    "evidence": {
+      "probes": 12,
+      "source_back": 10,
+      "passages_shown": 15,
+      "passages_from_that_answer": 14
+    },
+    "short_thread": {
+      "probes": 12,
+      "source_back": 10,
+      "other_messages": 690,
+      "evidence_shown": 1
+    },
+    "latency": {
+      "median_ms": 22.1,
+      "longest_ms": 22.4
+    }
+  },
+  "ar": {
+    "coverage": {
+      "tune": {
+        "probes": 12,
+        "found": {
+          "tail": 0,
+          "recall": 11,
+          "whole": 12
+        },
+        "missed": [
+          "cx-ar-18"
+        ],
+        "tokens": {
+          "tail": 1266,
+          "recall": 1816,
+          "whole": 25095
+        }
+      },
+      "held_out": {
+        "probes": 12,
+        "found": {
+          "tail": 1,
+          "recall": 11,
+          "whole": 12
+        },
+        "missed": [
+          "cx-ar-07"
+        ],
+        "tokens": {
+          "tail": 1266,
+          "recall": 1661,
+          "whole": 25095
+        }
+      }
+    },
+    "restraint": {
+      "conversational": {
+        "messages": 50,
+        "excerpts_shown": 3,
+        "evidence_shown": 2,
+        "average_tokens": 45.5
+      },
+      "new_subject": {
+        "messages": 64,
+        "excerpts_shown": 3,
+        "evidence_shown": 5,
+        "average_tokens": 63.0
+      }
+    },
+    "evidence": {
+      "probes": 13,
+      "source_back": 12,
+      "passages_shown": 15,
+      "passages_from_that_answer": 13
+    },
+    "short_thread": {
+      "probes": 13,
+      "source_back": 11,
+      "other_messages": 912,
+      "evidence_shown": 25
+    },
+    "latency": {
+      "median_ms": 38.1,
+      "longest_ms": 39.8
+    }
+  }
+}
