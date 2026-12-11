@@ -189,6 +189,11 @@ async def claim(session: AsyncSession, message_id: uuid.UUID, at: datetime) -> b
 async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     """§11.3's ADD / UPDATE / DELETE / NOOP judge, for one turn.
 
+    **One message may change several facts** (`lifecycle.MAX_OPERATIONS`): every operation the
+    judge gives is applied in one transaction, each new or rewritten fact queues its own
+    embedding, and what it returns is `lifecycle.summary` of them — `noop`, one action, or
+    several joined by `+`.
+
     **Claims the turn before spending anything.** The conditional `UPDATE` is the whole
     idempotency guarantee: a retried job finds nothing to claim and returns, so neither a
     duplicate fact nor a duplicated model call is possible.
@@ -298,7 +303,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             reservation_id=reservation_id,
             dimensions=_dimensions(path, language),
         ) as attributed:
-            result = await attributed.parse(request, lifecycle.MemoryJudgement)
+            result = await attributed.parse(request, lifecycle.MemoryJudgements)
     except InferenceError:
         logger.warning("Memory extraction failed; nothing was remembered", exc_info=True)
         return "failed"
@@ -312,7 +317,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             # opens. The call was made and is charged: it was work the turn caused (§18.9).
             logger.info("Memory extraction dropped; the student's context changed mid-call")
             return "context_changed"
-        outcome = await lifecycle.apply(
+        outcomes = await lifecycle.apply_all(
             session,
             user_id,
             result.value,
@@ -320,16 +325,23 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             existing=existing,
             context=context,
         )
-        stored_id = _to_embed(outcome, runtime.settings.embedding_model)
+        stored_ids = [
+            stored_id
+            for outcome in outcomes
+            if (stored_id := _to_embed(outcome, runtime.settings.embedding_model)) is not None
+        ]
 
-    if stored_id is not None and runtime.queue is not None and runtime.queue_of is not None:
-        # Named through the registry the worker injected (`ChatRuntime.queue_of`), as every
-        # other dispatch is, rather than left to whichever queue the pool defaults to.
-        await runtime.queue.enqueue_job(
-            "embed_memory", str(stored_id), _queue_name=runtime.queue_of("embed_memory")
-        )
-    logger.info("Memory lifecycle resolved", extra={"memory_action": outcome.action.value})
-    return outcome.action.value
+    if runtime.queue is not None and runtime.queue_of is not None:
+        for stored_id in stored_ids:
+            # Named through the registry the worker injected (`ChatRuntime.queue_of`), as every
+            # other dispatch is, rather than left to whichever queue the pool defaults to. One
+            # job per fact, so a vector that fails to land costs that fact its vector arm only.
+            await runtime.queue.enqueue_job(
+                "embed_memory", str(stored_id), _queue_name=runtime.queue_of("embed_memory")
+            )
+    resolved = lifecycle.summary(outcomes)
+    logger.info("Memory lifecycle resolved", extra={"memory_action": resolved})
+    return resolved
 
 
 def _to_embed(outcome: lifecycle.Outcome, model: str | None) -> uuid.UUID | None:

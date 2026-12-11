@@ -40,7 +40,7 @@ from eulen.inference.client import (
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message
 from eulen.knowledge.routing import RoutingDecision
-from eulen.memory.lifecycle import MemoryJudgement
+from eulen.memory.lifecycle import MemoryJudgements
 from tests.eulen.inference.conftest import LEVELS
 from tools.capacity_sim.evidence import Empirical, TimingModel, load
 from tools.capacity_sim.identity import AUDIENCE, ISSUER, SigningKey
@@ -149,7 +149,7 @@ async def test_a_truncated_stream_says_length() -> None:
     ("model", "purpose"),
     [
         (RoutingDecision, Purpose.ROUTER),
-        (MemoryJudgement, Purpose.MEMORY_LIFECYCLE),
+        (MemoryJudgements, Purpose.MEMORY_LIFECYCLE),
         (DeepResearchPlan, Purpose.DEEP_RESEARCH_PLAN),
         (NextTasks, Purpose.DEEP_RESEARCH_PLAN),
     ],

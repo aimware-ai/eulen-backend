@@ -246,7 +246,7 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
     """A valid instance of the backend's response model `name` (`StructuredOutput.parse`).
 
     One answer per model the backend parses — `RoutingDecision` (`eulen/knowledge/routing.py`),
-    `MemoryJudgement` (`eulen/memory/lifecycle.py`), and `DeepResearchPlan` and `NextTasks`
+    `MemoryJudgements` (`eulen/memory/lifecycle.py`), and `DeepResearchPlan` and `NextTasks`
     (`eulen/agent/deep_research.py`) — each tested against the model itself
     (`tests/tools/test_capacity_sim_provider.py`). The router asks for retrieval at the
     behaviour's `retrieval_share`; the memory judge remembers nothing, which is the outcome that
@@ -266,8 +266,8 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
                 "retrieval_phrases": ["how does mitosis work"] if retrieve else [],
             }
         )
-    if name == "MemoryJudgement":
-        return json.dumps({"action": "noop"})
+    if name == "MemoryJudgements":
+        return json.dumps({"operations": []})
     if name == "DeepResearchPlan":
         angles = ["mechanism", "evidence", "open questions"]
         # A round at its widest: the load a run puts on the provider at once.

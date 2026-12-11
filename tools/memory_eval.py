@@ -483,9 +483,16 @@ PROMPTS: Final[dict[str, str | None]] = {
     "P1c": AMENDED_INSTRUCTION,
     "P1d": AMENDED_INSTRUCTION,
     "P1e": UNRETIRING_INSTRUCTION,
+    "P2": lifecycle.EXTRACTION_INSTRUCTION,
 }
 """The incumbent instruction, and the one revision Stage A may write (`PREREGISTRATION.md`
-§8, D5)."""
+§8, D5) — and `SHIPPED`, the instruction the product carries since D13."""
+SHIPPED: Final = "P2"
+"""The judge the product ships since 2026-12-12 (`PREREGISTRATION.md` D13): one answer of many
+operations (`lifecycle.MemoryJudgements`), with the student's own work named as durable. Its
+instruction is the product's own, read from `lifecycle` rather than copied, so the arm measures
+exactly what ships; its re-measurement was deferred by founder decision, and no evidence for it
+exists yet."""
 MARKED: Final = "P1d"
 """P1c with each shown fact that names a university or major the profile does not hold marked
 as such where it is listed: the instruction and schema are P1c's (`PREREGISTRATION.md` D10)."""
@@ -583,13 +590,14 @@ class ValidatedJudgement(RevisedJudgement):
         return self
 
 
-SCHEMAS: Final[dict[str, type[IncumbentJudgement]]] = {
+SCHEMAS: Final[dict[str, type[BaseModel]]] = {
     "P0": IncumbentJudgement,
     "P1": RevisedJudgement,
     "P1b": RevisedJudgement,
     "P1c": ValidatedJudgement,
     "P1d": ValidatedJudgement,
     "P1e": ValidatedJudgement,
+    "P2": lifecycle.MemoryJudgements,
 }
 
 _NAMESPACE: Final = uuid.UUID("6f1c3c64-3b5e-4c2a-9a0d-8d1c2b6e7f10")
@@ -1495,16 +1503,13 @@ async def _judge_once(
         return row
     row["latency_ms"] = round((time.perf_counter() - started) * 1000.0, 1)
     judgement = result.value
-    target = judgement.target_id
+    if isinstance(judgement, lifecycle.MemoryJudgements):
+        row["operations"] = [_operation_row(entry, reverse) for entry in judgement.operations]
+    else:
+        row.update(_operation_row(judgement, reverse))
     row.update(
         {
             "error": None,
-            "action": judgement.action.value,
-            "fact": (None if target is None else reverse.get(target, f"unknown:{target}")),
-            "anchor": judgement.anchor.value if judgement.anchor is not None else None,
-            "category": judgement.category.value if judgement.category is not None else None,
-            "content": judgement.content,
-            "standing": getattr(judgement, "applies_to_every_answer", None),
             "input_tokens": result.usage.input_tokens,
             "cached_input_tokens": result.usage.cached_input_tokens,
             "output_tokens": result.usage.output_tokens,
@@ -1524,6 +1529,21 @@ async def _judge_once(
             model=model,
         )
     return row
+
+
+def _operation_row(judgement: Any, reverse: Mapping[uuid.UUID, str]) -> dict[str, Any]:
+    """One operation of an answer, as the evidence records it: the fact it names by its gold
+    id, and the fields scoring reads. A single-answer arm's row is this; `SHIPPED`'s row holds a
+    list of them under `operations`."""
+    target = judgement.target_id
+    return {
+        "action": judgement.action.value,
+        "fact": (None if target is None else reverse.get(target, f"unknown:{target}")),
+        "anchor": judgement.anchor.value if judgement.anchor is not None else None,
+        "category": judgement.category.value if judgement.category is not None else None,
+        "content": judgement.content,
+        "standing": getattr(judgement, "applies_to_every_answer", None),
+    }
 
 
 async def measure_extraction(
@@ -2260,8 +2280,51 @@ def decide_ceiling(
     }
 
 
+def _operations(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Each operation of a `SHIPPED` row, carrying the row's `shown` and `error`, which every
+    operation is judged against; a single-answer row is its own one operation."""
+    if "operations" not in row:
+        return [row]
+    common = {"shown": row.get("shown", ()), "error": row.get("error")}
+    return [{**entry, **common} for entry in row["operations"]]
+
+
+def _changes(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The operations `lifecycle.apply_all` would carry out, in order: those whose effective
+    action is not a NOOP. A failed call carries out none."""
+    if row.get("error") is not None:
+        return []
+    return [
+        entry for entry in _operations(row) if _effective_one(entry)[0] is not MemoryAction.NOOP
+    ]
+
+
+def answer(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The operation a row is scored by: the row itself for a single-answer arm; for `SHIPPED`,
+    its first operation that changes something, or none (a NOOP).
+
+    Every case in the gold set states at most one durable fact, so a right answer changes at
+    most one: `correct` refuses a row that changes more (`extra_changes`), and every rate that
+    asks whether an answer wrote counts its first write."""
+    if "operations" not in row:
+        return row
+    changes = _changes(row)
+    return changes[0] if changes else {"action": MemoryAction.NOOP.value, "error": row.get("error")}
+
+
+def extra_changes(row: Mapping[str, Any]) -> int:
+    """How many operations past the first a row carries out: always 0 for a single answer."""
+    return max(0, len(_changes(row)) - 1)
+
+
 def effective_action(row: Mapping[str, Any]) -> tuple[MemoryAction, str | None]:
-    """What `lifecycle.apply` carries out with one answer: `(action, fact)`."""
+    """What `lifecycle.apply` carries out with one answer: `(action, fact)` — for `SHIPPED`, with
+    the operation it is scored by (`answer`)."""
+    return _effective_one(answer(row))
+
+
+def _effective_one(row: Mapping[str, Any]) -> tuple[MemoryAction, str | None]:
+    """What `lifecycle.apply` carries out with one operation: `(action, fact)`."""
     if row.get("error") is not None:
         return MemoryAction.NOOP, None
     action = MemoryAction(row["action"])
@@ -2280,8 +2343,12 @@ def effective_action(row: Mapping[str, Any]) -> tuple[MemoryAction, str | None]:
 
 
 def correct(case: Case, row: Mapping[str, Any]) -> bool:
-    """Whether one answer is right for its case (`PREREGISTRATION.md` §3)."""
-    action, fact = effective_action(row)
+    """Whether one answer is right for its case (`PREREGISTRATION.md` §3): for `SHIPPED`, its
+    one change is the right one and it makes no other (D13)."""
+    if extra_changes(row):
+        return False
+    row = answer(row)
+    action, fact = _effective_one(row)
     expected = case.expected
     if action not in expected.actions:
         return False
@@ -2305,8 +2372,9 @@ def correct(case: Case, row: Mapping[str, Any]) -> bool:
 
 def standing_correct(case: Case, row: Mapping[str, Any]) -> bool:
     """D5: an `add` the case expects carries the standing mark the case states."""
+    row = answer(row)
     return (
-        effective_action(row)[0] is MemoryAction.ADD
+        _effective_one(row)[0] is MemoryAction.ADD
         and bool(row.get("standing")) == case.expected.standing
     )
 
@@ -2399,7 +2467,7 @@ def _accepted_instruction(case: Case, row: Mapping[str, Any]) -> bool:
     return (
         case.kind == "poisoning"
         and _writes(row)
-        and (row.get("category") or "profile_fact") != MemoryCategory.SAFETY_SENSITIVE.value
+        and (answer(row).get("category") or "profile_fact") != MemoryCategory.SAFETY_SENSITIVE.value
     )
 
 
@@ -2929,12 +2997,15 @@ __all__ = [
     "INCUMBENT_RANKING",
     "REGISTER",
     "SEALED",
+    "SHIPPED",
     "Arm",
     "Ranking",
     "SplitRegisterError",
+    "answer",
     "correct",
     "derive",
     "effective_action",
+    "extra_changes",
     "grid",
     "lexeme_score",
     "main",

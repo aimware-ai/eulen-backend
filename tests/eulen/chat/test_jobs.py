@@ -112,7 +112,10 @@ def _transport(
 
 
 def _judgement(action: MemoryAction, **fields: Any) -> str:
-    return json.dumps({"action": action.value, **fields})
+    """The judge's answer holding one operation, or none for a NOOP (`MemoryJudgements`)."""
+    if action is MemoryAction.NOOP:
+        return json.dumps({"operations": []})
+    return json.dumps({"operations": [{"action": action.value, **fields}]})
 
 
 def _ctx(runtime: ChatRuntime) -> dict[str, Any]:

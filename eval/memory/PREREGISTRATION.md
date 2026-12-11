@@ -500,3 +500,38 @@ here, and no research budget is spent on gold data; a later session authors it a
 It does not claim the spent split is clean: the held-out split's readings remain what they were, and
 `v2`'s single read is the only confirmatory reading this evaluation will have. And it changes nothing
 about what D2, D3, D6 or D11 concluded on the held-out split — it records what those readings cost.
+
+**D13 (2026-12-12) — founder decision: the shipped judge answers with many operations, unmeasured.**
+
+*What changed.* The judge the product ships is no longer P1e. Its answer is a list of operations,
+one per durable fact the student's message changes and at most `lifecycle.MAX_OPERATIONS` (4),
+empty when nothing is new (`lifecycle.MemoryJudgements`); and its instruction names the student's
+own work as durable — a decision they have made, an approach that did not work for them, work left
+unfinished — with progress an update and completion a delete. The single-answer judge kept the
+first fact of a message that stated several and lost the rest. The comparison set, the ordering
+(`ranked`), `COMPARISON_LIMIT` and every rule D11 settled are unchanged.
+
+*What it was decided without.* Nothing here was measured. The founder chose to record the change
+and defer its measurement rather than spend on it (2026-12-12), the same decision recorded for the
+hold in `eval/economics/holds/deferred_remeasurement.json`. `eval/launch/memory_parameters.json`
+still describes what B6 measured, P1e, byte for byte; `tests/tools/test_memory_parameters.py`
+admits the shipped instruction only as the replacement the founder authorized, beside the record
+and never written into it. **No accuracy, false-add or poisoning figure in that record describes
+the shipped judge.**
+
+*The arm that can measure it.* `P2` (`tools.memory_eval.SHIPPED`) asks the product's own
+instruction and schema, read from `lifecycle` rather than copied, in the message production sends.
+Its evidence row records the operations under `operations`, each in a single-answer row's fields.
+It is scored by its one change: the first operation `lifecycle.apply_all` would carry out is held
+to §3's rule for the case, and an answer that carries out more than one is wrong, because every
+case in `v1` states at most one durable fact — a second write is a false one. Its false-add,
+poisoning and standing rates read that first change. Rows without `operations` — every row
+measured before this entry — are scored exactly as before, so `report --check` derives the
+committed record unchanged.
+
+*What remains owed, and what this entry does not decide.* `v1` holds no case whose message states
+more than one durable fact, and none about a student's decisions, failed approaches or unfinished
+work, so it cannot show what P2 was made for — only whether it costs anything on the cases P1e was
+chosen on. D12's frozen rule confirms P1e, which no longer ships; whether the sealed read (`v2`)
+confirms P2 instead, and whether `v2`'s authoring contract adds multi-fact and student-work cases,
+is the founders' to decide before `v2` is authored. Nothing here changes D12's rule.
