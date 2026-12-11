@@ -16,8 +16,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
-from eulen.knowledge import corpus, lifecycle
-from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.knowledge import corpus, lifecycle, retrieval
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -112,3 +112,46 @@ async def test_no_ids_is_no_work(session: AsyncSession) -> None:
     me = await _user(session)
 
     assert await corpus.chunk_texts_readable(session, user_id=me, chunk_ids=()) == {}
+
+
+async def test_evidence_read_back_is_the_passage_the_answer_had(session: AsyncSession) -> None:
+    """`retrieval.recover`: in the order asked for, described as what it is (§22.4)."""
+    me = await _user(session)
+    book = await _chunk(session, kind=DocumentKind.BOOK)
+    mine = await _chunk(session, owner=me)
+
+    found = await retrieval.recover(
+        session, user_id=me, chunk_ids=(mine.id, book.id, mine.id, uuid.uuid4())
+    )
+
+    assert [passage.chunk_id for passage in found] == [mine.id, book.id]
+    assert [passage.text for passage in found] == [BODY, BODY]
+    assert {passage.document_title for passage in found} == {"A source"}
+    assert found[0].disclosure != found[1].disclosure
+    assert found[0].token_count == mine.token_count
+
+
+async def test_evidence_the_reader_may_not_cite_is_not_read_back(session: AsyncSession) -> None:
+    """A member's private file does not reach a shared thread's turn, which reads as nobody, and
+    a source removed from the Library does not come back to its own student."""
+    me = await _user(session)
+    mine = await _chunk(session, owner=me)
+    uncleared = await _chunk(session, owner=me, cleared=False)
+    theirs = await _chunk(session, owner=await _user(session))
+    book = await _chunk(session, kind=DocumentKind.BOOK)
+    every = (mine.id, uncleared.id, theirs.id, book.id)
+
+    assert [p.chunk_id for p in await retrieval.recover(session, user_id=me, chunk_ids=every)] == [
+        mine.id,
+        book.id,
+    ]
+    assert [
+        p.chunk_id for p in await retrieval.recover(session, user_id=None, chunk_ids=every)
+    ] == [book.id]
+
+    document = await session.get(CorpusDocument, mine.document_id)
+    assert document is not None
+    document.deleted_at = datetime.now(UTC)
+    await session.flush()
+
+    assert await retrieval.recover(session, user_id=me, chunk_ids=(mine.id,)) == ()

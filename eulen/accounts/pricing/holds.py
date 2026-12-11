@@ -157,6 +157,17 @@ reads from cache. A turn whose student chose a skill in every category is not se
 and is held for it anyway — the hold is taken before that is known to matter, and what is not
 spent is given back at settlement."""
 
+TURN_CONTEXT_TOKENS: Final = 3_500
+"""The most a turn's own earlier conversation is predicted to add to its answer: the original
+messages brought back (`chat.recall.RECALL_TOKENS`) and the passages an earlier answer cited
+(`CITED_PASSAGES`), with the framing of both.
+
+**Stated here for `TURN_SKILL_TOKENS`' reason, and held to the two bounds by
+`tests/eulen/chat/test_recall.py`.** The hold record measured turns that brought nothing back, so
+**a measured turn's hold adds it** (`HoldPolicy.turn_usd`), at the uncached input price: what is
+brought back differs from turn to turn, so no call reads it from cache. Most turns bring back
+nothing, and what is not spent is given back at settlement."""
+
 POST_TURN_CALLS: Final = 4
 """The calls a turn's retention covers (§11.3): the memory judge, the title, the message
 embedding the judge compares against, and the embedding of the fact it remembers.
@@ -509,15 +520,18 @@ class HoldPolicy:
         """The predicted cost a turn at reasoning `level` holds, in dollars.
 
         A record that measured `level` predicts it, with the most skill text the answer could
-        still be given (`TURN_SKILL_TOKENS`) and the skill choice its router call carries
-        (`TURN_SKILL_CHOICE_TOKENS`) on top; otherwise the turn holds every call it can
+        still be given (`TURN_SKILL_TOKENS`), the skill choice its router call carries
+        (`TURN_SKILL_CHOICE_TOKENS`) and what it may bring back from earlier in its conversation
+        (`TURN_CONTEXT_TOKENS`) on top; otherwise the turn holds every call it can
         make at its hard bound — including when the record is for this model but measured a
         different set of levels, because a level it never saw has no measurement to stand on.
         """
         if calibration is not None and level in calibration.turns:
             return held_quantile(
                 [shape.cost_usd(price) for shape in calibration.turns[level]]
-            ) + price.cost_usd(input_tokens=TURN_SKILL_TOKENS + TURN_SKILL_CHOICE_TOKENS)
+            ) + price.cost_usd(
+                input_tokens=TURN_SKILL_TOKENS + TURN_SKILL_CHOICE_TOKENS + TURN_CONTEXT_TOKENS
+            )
         internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens
         answer = call_bound_usd(

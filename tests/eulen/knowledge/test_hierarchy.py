@@ -431,3 +431,39 @@ async def test_an_ungrounded_turn_records_nothing() -> None:
 
     assert grounding.consultation.outcomes == ()
     assert grounding.states() == ()
+
+
+async def test_one_rung_may_ground_a_turn_on_several_passages_of_one_document() -> None:
+    """A question about one textbook is answered from that textbook's passages, plural.
+
+    The deduplication above is between rungs. Applied inside a rung it kept one passage per
+    document, so a turn scoped to a single upload was grounded on one passage however many
+    the ranking had chosen, and the descent then walked on to fill the gap from elsewhere.
+    """
+    book = uuid.uuid4()
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, count=8, document_ids=(book,) * 8))
+    lower = Stub(SourceKind.ACADEMIC)
+    registry.register(lower)
+
+    grounding = await walk(registry)
+
+    assert len(grounding.passages) == 8
+    assert {passage.document_id for passage in grounding.passages} == {book}
+    assert lower.consulted == []
+
+
+async def test_a_lower_rung_adds_nothing_from_a_document_a_higher_one_gave() -> None:
+    """The cross-rung half still holds where the lower rung brings several passages of it."""
+    shared = uuid.uuid4()
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.ACADEMIC, count=2, document_ids=(shared, shared)))
+    registry.register(Stub(SourceKind.PAPER_PASSAGES, count=3, document_ids=(shared, shared)))
+
+    grounding = await walk(registry)
+
+    assert [p.document_title for p in grounding.passages] == [
+        "academic-0",
+        "academic-1",
+        "paper_passages-2",
+    ]

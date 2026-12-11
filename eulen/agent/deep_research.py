@@ -7,9 +7,9 @@
 region A and the triggering query, with `PLAN_SKILL_LEAD`, `services.skills.MENU` and its
 selection rule where the student left a skill category free), `BATCH_INSTRUCTION_TEMPLATE`
 (appended once per batch, naming the plan's angles), and `SYNTHESIS_INSTRUCTION` (the final
-write-up call, carrying the run's whole
-deduplicated bibliography exactly as a grounded chat turn's passage block does, behind the
-instructions of the skills the run follows).
+write-up call, carrying the run's research notes (`BRIEF_TEMPLATE`: the plan's angles and what
+each round noted) and its whole deduplicated bibliography exactly as a grounded chat turn's
+passage block does, behind the instructions of the skills the run follows).
 
 **Token effect:** the largest single generation this backend produces — up to
 `deep_research_batch_ceiling` batches, each a tool-calling loop whose searches are bounded by
@@ -17,7 +17,8 @@ the run's hidden budgets (`research_tools.py`), plus one synthesis pass over the
 bibliography. Charged exactly what every call it made cost at catalogued prices (§18.6), like
 an ordinary turn. The plan's skill choice adds 274 tokens to the planning call (measured with
 `inference/tokens.py`, 2026-11-12), and each skill the run follows adds its body — 468 to 550
-tokens — to the synthesis and its corrective regeneration only.
+tokens — to the synthesis and its corrective regeneration only. The research notes add at most
+`BRIEF_TOKENS` to the same two calls.
 
 **KV cache effect:** each batch's own tool-calling loop appends only (§9.4,
 `toolloop.py`); across batches, each batch's instruction is itself appended to the
@@ -157,7 +158,9 @@ from eulen.inference.metered import (
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
+from eulen.inference.wire import WireRole
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
@@ -220,6 +223,65 @@ SYNTHESIS_INSTRUCTION: Final = (
 recall is well below its marketed figure, so the same "well-evidenced, never
 exhaustive" posture governs a Deep Research report exactly as it governs any other
 grounded answer that drew on academic sources."""
+
+
+BRIEF_TEMPLATE: Final = (
+    "[your research notes]\n"
+    "These are your own notes on this search, for planning the answer: cover each angle, and say "
+    "where the evidence stayed thin. They are not sources. State a fact only from the passages "
+    "below, and cite only those.\n"
+    "Angles to cover:\n{angles}\n"
+    "{noted}[end of research notes]"
+)
+"""What the report's writer is told about the research besides its passages (§12.3).
+
+The passages alone say what was found and nothing of what was looked for. The plan's angles and
+each round's closing note, which says what is still thin, existed only in the rounds' transcript,
+and the report is written without it: an angle that found nothing was therefore left out in
+silence, where `SYNTHESIS_INSTRUCTION` asks for it to be said. The transcript itself is not sent.
+It is every search and every result, and what matters in it is these few lines."""
+
+BRIEF_TOKENS: Final = 2_000
+"""The most the notes may cost the report's prompt, held for in `synthesis_reserve`. Held to by
+keeping the angles and then the latest notes, because a later round's note is written knowing what
+the earlier ones found."""
+
+NOTE_CHARACTERS: Final = 1_000
+"""The most of one angle or one round's note that is kept. Both are asked for as a sentence or
+two; a model that wrote more must not spend the whole bound on one of them."""
+
+
+def research_brief(plan: DeepResearchPlan, transcript: Sequence[WireMessage]) -> str | None:
+    """The run's notes for its own report, or `None` where the run planned nothing and noted
+    nothing. A round's note is the answer that ended it: the only assistant message in the
+    transcript that calls no tool."""
+
+    def line(text: str) -> str:
+        return " ".join(text.split())[:NOTE_CHARACTERS]
+
+    angles = [f"- {line(angle)}" for angle in plan.angles if angle.strip()]
+    notes = [
+        f"- Round {number}: {line(message.content)}"
+        for number, message in enumerate(
+            (m for m in transcript if m.role is WireRole.ASSISTANT and not m.tool_calls), start=1
+        )
+        if message.content.strip()
+    ]
+    if not angles and not notes:
+        return None
+
+    def written() -> str:
+        noted = "What each round noted:\n" + "\n".join(notes) + "\n" if notes else ""
+        return BRIEF_TEMPLATE.format(
+            angles="\n".join(angles) or "- the question itself", noted=noted
+        )
+
+    while (angles or notes) and count_text(written()) > BRIEF_TOKENS:
+        if notes:
+            notes.pop(0)
+        else:
+            angles.pop()
+    return written() if angles or notes else None
 
 
 def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
@@ -320,8 +382,8 @@ def synthesis_reserve(
     at most `deep_research_search_result_budget` passages. Refunded when the run settles.
 
     A measured report carries the most skill text a report can (`services.skills.
-    WORST_CASE_TOKENS`) on top: which skills it follows is decided as the run goes (§15.6), and
-    the reports that were measured followed none.
+    WORST_CASE_TOKENS`) and the longest research notes (`BRIEF_TOKENS`) on top: both are decided
+    as the run goes (§12.3, §15.6), and the reports that were measured carried neither.
     """
     effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels)
     measured = metering.predicted_input(Purpose.DEEP_RESEARCH_SYNTHESIS.value, effort, at)
@@ -329,7 +391,7 @@ def synthesis_reserve(
         metering,
         client,
         input_tokens=(
-            measured + skill_library.WORST_CASE_TOKENS
+            measured + skill_library.WORST_CASE_TOKENS + BRIEF_TOKENS
             if measured is not None
             else metering.settings.context_budget_tokens
         ),
@@ -1259,6 +1321,9 @@ class _Execution:
         gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
         rendered = passages.block(list(gathered))
         body = rendered if rendered is not None else "No passages were retrieved."
+        brief = research_brief(self.plan, checkpoint.transcript)
+        if brief is not None:
+            body = f"{brief}\n\n{body}"
         instruction = skill_library.fold(
             skill_library.recall(checkpoint.skills), SYNTHESIS_INSTRUCTION
         )
@@ -1525,6 +1590,8 @@ async def execute(
 
 __all__ = [
     "BATCH_INSTRUCTION_TEMPLATE",
+    "BRIEF_TEMPLATE",
+    "BRIEF_TOKENS",
     "PLANNING_INSTRUCTION",
     "SYNTHESIS_INSTRUCTION",
     "Channels",
@@ -1535,6 +1602,7 @@ __all__ = [
     "execute",
     "opening_hold",
     "request_cancel",
+    "research_brief",
     "skills_of",
     "start",
     "synthesis_reserve",

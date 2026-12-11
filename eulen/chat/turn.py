@@ -82,7 +82,7 @@ from eulen.accounts.metering import AbsorbedCause, Action, FailureCause
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import attachment_context, compaction, service, streaming
+from eulen.chat import attachment_context, compaction, recall, service, streaming
 from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.service import wire_history
@@ -341,6 +341,14 @@ class Prepared:
     where the cache can be asked what a previous turn already summarised — and *made* inside
     the turn's hold, because it is a provider call charged to this turn (§18.6, §9.4).
     """
+
+    recalled: str | None = None
+    """The original words this message needs from the span `summary` stands in for, or `None`
+    (`_recalled`). Chosen once the turn has been classified, so it is `run` that sets it."""
+
+    answers: tuple[uuid.UUID, ...] = ()
+    """This conversation's latest answers, newest first, at most `recall.CITED_ANSWERS`: where a
+    turn looks for evidence already cited that its message needs again (`_cited`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -872,6 +880,9 @@ class TurnRunner:
             summary=summary,
             summarised_prefix=summarised,
             compaction=pending,
+            answers=tuple(row.id for row in reversed(answered) if row.content)[
+                : recall.CITED_ANSWERS
+            ],
         )
 
     async def prepare(
@@ -1020,9 +1031,84 @@ class TurnRunner:
         an ordinary conversational exchange has no rungs to report on, and five
         `not_checked` rows about a decision nobody acted on would make §25.3's distribution
         mostly noise about greetings.
+
+        **Either way, what this conversation already found is looked through too** (`_cited`).
+        A question about a source cited two messages ago needs that passage and no search; and
+        one that does search, to compare, needs the old passage beside the new ones. They go
+        last, so a tight budget drops them first.
         """
-        if not decision.needs_retrieval:
-            return retrieval.Grounding(needed=False)
+        if decision.needs_retrieval:
+            grounding = await self._descend(prepared, decision, reservation_id)
+        else:
+            grounding = retrieval.Grounding(needed=False)
+        again = await self._cited(
+            prepared, decision, held=[passage.chunk_id for passage in grounding.passages]
+        )
+        if not again:
+            return grounding
+        return replace(grounding, passages=(*grounding.passages, *again), needed=True)
+
+    async def _cited(
+        self, prepared: Prepared, decision: routing.RoutingDecision, *, held: Sequence[uuid.UUID]
+    ) -> tuple[passages.Passage, ...]:
+        """The passages earlier answers here cited that this message needs again
+        (`recall.evidence`).
+
+        **Nothing where the student named what to answer from** (`Prepared.scope`): that choice
+        covers the whole turn. **In a shared thread, only what belongs to no one student**
+        (§16.5.1): the group has seen an answer's quotation from a member's file, which is less
+        than the passage around it.
+
+        Degrades, never fails: a turn that cannot read its old evidence answers without it.
+        """
+        if not prepared.answers or prepared.scope is not None:
+            return ()
+        try:
+            async with self._database.session() as session:
+                chunks = await service.cited_chunks(session, prepared.answers)
+                rested = [chunks[answer] for answer in prepared.answers if answer in chunks]
+                ago = {
+                    chunk: index
+                    for index in reversed(range(len(rested)))
+                    for chunk in rested[index]
+                }
+                found = await retrieval.recover(
+                    session,
+                    user_id=None if prepared.shared else prepared.user_id,
+                    chunk_ids=sorted(ago, key=ago.__getitem__),
+                )
+        except Exception:
+            logger.warning(
+                "Earlier evidence unavailable for this turn; answering without it", exc_info=True
+            )
+            return ()
+        return recall.evidence(
+            prepared.content,
+            (*decision.retrieval_phrases, *decision.retrieval_terms),
+            [recall.Cited(passage, ago[passage.chunk_id]) for passage in found],
+            held=held,
+        )
+
+    async def _recalled(self, prepared: Prepared, decision: routing.RoutingDecision) -> str | None:
+        """The original words this message needs from the span a summary stands in for
+        (`recall.excerpts`), or `None`. On a worker thread: it reads the whole span, and a long
+        one takes tens of milliseconds every other request on the loop would wait through."""
+        if prepared.summary is None:
+            return None
+        return await asyncio.to_thread(
+            recall.excerpts,
+            prepared.content,
+            (*decision.retrieval_phrases, *decision.retrieval_terms),
+            prepared.history[: prepared.summarised_prefix],
+        )
+
+    async def _descend(
+        self,
+        prepared: Prepared,
+        decision: routing.RoutingDecision,
+        reservation_id: uuid.UUID | None,
+    ) -> retrieval.Grounding:
+        """One walk down the sources this turn's classification allows (§10.1.1)."""
         request = SourceRequest(
             query=prepared.content,
             hint=decision.scope_hint,
@@ -1091,6 +1177,7 @@ class TurnRunner:
             situation=prepared.situation,
             moment=prepared.moment,
             summary=prepared.summary,
+            recalled=prepared.recalled,
         )
 
     # ------------------------------------------------------------------ compaction ---
@@ -1324,6 +1411,7 @@ class TurnRunner:
                         prepared.skills, skill_library.automatic(decision.skills)
                     )
                     record.skills = skill_library.identifiers(applied)
+                    prepared = replace(prepared, recalled=await self._recalled(prepared, decision))
                     assembled = self.assemble(prepared, grounding, applied)
                     await self._record_preflight(prepared, assembled, grounding, decision)
 

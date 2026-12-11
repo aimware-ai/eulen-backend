@@ -1437,6 +1437,29 @@ async def citations_for(
     return {message_id: tuple(rows) for message_id, rows in grouped.items()}
 
 
+async def cited_chunks(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[uuid.UUID, ...]]:
+    """The chunks each of these answers cited and proved it quoted, in the answer's own order and
+    once each — what a later turn may need in front of it again (`chat.recall`). An answer that
+    cited nothing is absent."""
+    if not message_ids:
+        return {}
+    found = await session.execute(
+        select(MessageCitation.message_id, MessageCitation.chunk_id)
+        .where(
+            MessageCitation.message_id.in_(tuple(message_ids)),
+            MessageCitation.verified.is_(True),
+            MessageCitation.chunk_id.is_not(None),
+        )
+        .order_by(MessageCitation.ordinal, MessageCitation.created_at, MessageCitation.id)
+    )
+    grouped: dict[uuid.UUID, dict[uuid.UUID, None]] = {}
+    for message_id, chunk_id in found.all():
+        grouped.setdefault(message_id, {})[chunk_id] = None
+    return {message_id: tuple(chunks) for message_id, chunks in grouped.items()}
+
+
 @dataclass(frozen=True, slots=True)
 class CitedMarker:
     """One citation marker in an answer, resolved to the verified citations it names.

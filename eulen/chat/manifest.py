@@ -49,6 +49,7 @@ MANIFEST: Final = BlockManifest(
     prompts=(
         "eulen/chat/attachment_context.py",
         "eulen/chat/compaction.py",
+        "eulen/chat/recall.py",
         "eulen/chat/titles.py",
     ),
     actions=frozenset({Action.REASONING_MESSAGE}),

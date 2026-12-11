@@ -1,0 +1,48 @@
+{"id": "cx-en-00", "language": "en", "split": "tune", "about": "en-000", "question": "What was the nanodecoy for the diabetic wounds actually made from?", "needle": "gallic acid"}
+{"id": "cx-en-01", "language": "en", "split": "held_out", "about": "en-002", "question": "How many land mollusc species did you say are reported for Costa Rica?", "needle": "183"}
+{"id": "cx-en-02", "language": "en", "split": "tune", "about": "en-003", "question": "Which two things shaped the water mite communities in those springs?", "needle": "intermittency"}
+{"id": "cx-en-03", "language": "en", "split": "held_out", "about": "en-006", "question": "Why do in-wheel motors make road-holding harder in the suspension paper?", "needle": "unsprung mass"}
+{"id": "cx-en-04", "language": "en", "split": "tune", "about": "en-008", "question": "Where in DEMO would they put the material to make the isotopes?", "needle": "equatorial port plug"}
+{"id": "cx-en-05", "language": "en", "split": "held_out", "about": "en-009", "question": "What fault type did most of the earlier bearing CNN studies use?", "needle": "artificial pitting"}
+{"id": "cx-en-06", "language": "en", "split": "tune", "about": "en-012", "question": "Which lice were looked at in the mitochondrial transcription study?", "needle": "Pediculus"}
+{"id": "cx-en-07", "language": "en", "split": "held_out", "about": "en-013", "question": "What was wrong with the existing TLR3 agonists before TL-532?", "needle": "structural heterogeneity"}
+{"id": "cx-en-08", "language": "en", "split": "tune", "about": "en-014", "question": "How many fish were collected at the El Rodeo lagoon?", "needle": "1 421"}
+{"id": "cx-en-09", "language": "en", "split": "held_out", "about": "en-017", "question": "Which ESCRT complex is Hrs a component of?", "needle": "ESCRT-0"}
+{"id": "cx-en-10", "language": "en", "split": "tune", "about": "en-018", "question": "From what depth were the two new red coral species collected?", "needle": "1697"}
+{"id": "cx-en-11", "language": "en", "split": "held_out", "about": "en-019", "question": "Which fixative did the mouse eye paper recommend?", "needle": "Davidson"}
+{"id": "cx-en-12", "language": "en", "split": "tune", "about": "en-020", "question": "Remind me of the order of events in the negative selection timeline", "needle": "calcium flux"}
+{"id": "cx-en-13", "language": "en", "split": "held_out", "about": "en-022", "question": "Which sensor picks up triphosphorylated RNA in the poxvirus paper?", "needle": "RIG-I"}
+{"id": "cx-en-14", "language": "en", "split": "tune", "about": "en-024", "question": "What rotational speeds did they test for removing the gutta-percha?", "needle": "400 and 800 rpm"}
+{"id": "cx-en-15", "language": "en", "split": "held_out", "about": "en-025", "question": "What does chilling injury look like on the grapefruit peel?", "needle": "pits"}
+{"id": "cx-en-16", "language": "en", "split": "tune", "about": "en-026", "question": "What physically causes the warping in the 3D printing study?", "needle": "residual stress"}
+{"id": "cx-en-17", "language": "en", "split": "held_out", "about": "en-027", "question": "How old were the mice in the intervertebral disc proteomics?", "needle": "8-week-old"}
+{"id": "cx-en-18", "language": "en", "split": "tune", "about": "en-032", "question": "Can seasonality on its own account for the COVID waves?", "needle": "alone cannot"}
+{"id": "cx-en-19", "language": "en", "split": "held_out", "about": "en-033", "question": "What was the glassy carbon electrode modified with for hydroquinone?", "needle": "manganese dioxide"}
+{"id": "cx-en-20", "language": "en", "split": "tune", "about": "en-034", "question": "What class of antibiotic is the cephalexin that binds albumin?", "needle": "cephalosporin"}
+{"id": "cx-en-21", "language": "en", "split": "held_out", "about": "en-035", "question": "Which parasite was the acetyl-CoA pools paper about?", "needle": "Toxoplasma"}
+{"id": "cx-en-22", "language": "en", "split": "tune", "about": "en-036", "question": "In which samples could they detect the hEPO transgene?", "needle": "blood and stool"}
+{"id": "cx-en-23", "language": "en", "split": "held_out", "about": "en-041", "question": "Which proteins were named as racially disparate in the mTOR review?", "needle": "VEGFR"}
+{"id": "cx-ar-00", "language": "ar", "split": "tune", "about": "ar-003", "question": "كم بحثا حللوا في تصور أصول التربية؟", "needle": "141"}
+{"id": "cx-ar-01", "language": "ar", "split": "held_out", "about": "ar-005", "question": "شو المحاور اللي ترتكز عليها سياسات مصر مع دول حوض النيل؟", "needle": "ربط الشبكات الكهربائية"}
+{"id": "cx-ar-02", "language": "ar", "split": "tune", "about": "ar-008", "question": "ما رقم قانون الإدارة المحلية الحالي في مصر؟", "needle": "43 لسنة 1979"}
+{"id": "cx-ar-03", "language": "ar", "split": "held_out", "about": "ar-009", "question": "ما المعايير التي تصنف بها أنماط المماثلة؟", "needle": "درجة التأثير"}
+{"id": "cx-ar-04", "language": "ar", "split": "tune", "about": "ar-010", "question": "من أي سلالة كان بيض التفقيس المحقون بحامض الريتينويك؟", "needle": "ROSS"}
+{"id": "cx-ar-05", "language": "ar", "split": "held_out", "about": "ar-012", "question": "على كم شق يقوم بحث أسباب سقوط الدول؟", "needle": "شقّين"}
+{"id": "cx-ar-06", "language": "ar", "split": "tune", "about": "ar-013", "question": "كم بلغ السعر العادل في دراسة تأمين التوقف عن العمل؟", "needle": "0.006"}
+{"id": "cx-ar-07", "language": "ar", "split": "held_out", "about": "ar-014", "question": "كم كان متوسط عمر التلاميذ في دراسة نموذج باركلي؟", "needle": "115.3"}
+{"id": "cx-ar-08", "language": "ar", "split": "tune", "about": "ar-015", "question": "متى اعتمدت الأمم المتحدة اتفاقية التمييز العنصري؟", "needle": "21 ديسمبر 1965"}
+{"id": "cx-ar-09", "language": "ar", "split": "held_out", "about": "ar-016", "question": "كم طالبا كان في المجموعة التجريبية بدراسة الواقع المعزز؟", "needle": "20"}
+{"id": "cx-ar-10", "language": "ar", "split": "tune", "about": "ar-018", "question": "شو المنهج اللي اتبعه البحث عن ترجمة اللص والكلاب؟", "needle": "منهج التحليل التداولي"}
+{"id": "cx-ar-11", "language": "ar", "split": "held_out", "about": "ar-019", "question": "كم كانت أعمار الطلاب الموهوبين في برنامج المناعة النفسية؟", "needle": "15–16"}
+{"id": "cx-ar-12", "language": "ar", "split": "tune", "about": "ar-021", "question": "كم ناشئا شملت عينة جمباز الموانع؟", "needle": "13"}
+{"id": "cx-ar-13", "language": "ar", "split": "held_out", "about": "ar-022", "question": "ذكرني بتعريف أصالة التخيير", "needle": "حكم العقل بالتخيير"}
+{"id": "cx-ar-14", "language": "ar", "split": "tune", "about": "ar-025", "question": "كم استمارة وزعوا في بحث الاستشراف الاستراتيجي؟", "needle": "144"}
+{"id": "cx-ar-15", "language": "ar", "split": "held_out", "about": "ar-028", "question": "لأي صف أعدت الباحثة قائمة مهارات القراءة الإلكترونية؟", "needle": "الصف الثاني الإعدادي"}
+{"id": "cx-ar-16", "language": "ar", "split": "tune", "about": "ar-029", "question": "هل النص المتاح عن برنامج اليوجا فيه نتائج؟", "needle": "مقطوع"}
+{"id": "cx-ar-17", "language": "ar", "split": "held_out", "about": "ar-030", "question": "وين كانت مدرسة دراسة الاستقصاء القائم على الجدل؟", "needle": "كوم أمبو"}
+{"id": "cx-ar-18", "language": "ar", "split": "tune", "about": "ar-031", "question": "ليش بتتآكل مرونة التريبس حسب المادة؟", "needle": "الطعن"}
+{"id": "cx-ar-19", "language": "ar", "split": "held_out", "about": "ar-032", "question": "كم مبحوثا شارك في دراسة قرية ميت عاصم؟", "needle": "300"}
+{"id": "cx-ar-20", "language": "ar", "split": "tune", "about": "ar-035", "question": "مين أعد مقياس التمكين النفسي في دراسة سابك؟", "needle": "Sousa"}
+{"id": "cx-ar-21", "language": "ar", "split": "held_out", "about": "ar-036", "question": "شو صنف البطاطا اللي زرعوه في تجربة الري؟", "needle": "إيفرست"}
+{"id": "cx-ar-22", "language": "ar", "split": "tune", "about": "ar-037", "question": "كيف اختاروا عينة دراسة الإشراف الأكاديمي في السودان؟", "needle": "القصدية"}
+{"id": "cx-ar-23", "language": "ar", "split": "held_out", "about": "ar-038", "question": "على أي منهج يقوم تحليل الشخصية في رواية سيرة حمى؟", "needle": "المنهج البنيوي"}

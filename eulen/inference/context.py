@@ -70,6 +70,7 @@ same total and §8.4's strict priority order decides what is dropped:
 | 2 | The current user turn | Never dropped |
 | 3 | The user-specific prompt | Never dropped; it is small and bounded |
 | 4 | Retrieved passages | Capped by rank, lowest first |
+| 4a | Earlier messages brought back word for word (`chat/recall.py`) | Dropped whole |
 | 5 | Memory output | Capped top-k before it reaches here (§11.5) |
 | 6 | Conversation history | Oldest-first; the verbatim tail is compaction's (`VERBATIM_TAIL`) |
 
@@ -627,6 +628,7 @@ def assemble(
     passage_count: int = 0,
     situation: Situation | None = None,
     moment: Moment | None = None,
+    recalled: str | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -640,7 +642,9 @@ def assemble(
        and bounded, so reserving it costs almost nothing and guarantees a student is
        recognised on a turn where everything else had to give.
     3. **Retrieved passages** (priority 4) take what is left, trimmed from the
-       lowest-ranked end.
+       lowest-ranked end. Behind them, `recalled`: the original words of earlier messages this
+       one needs, which `history_messages` holds only in summary. It was chosen for this
+       question, as the passages were, and it is all or nothing.
     4. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
     5. **History** (priority 6) is evicted oldest-first: as much of the newest end as fits.
 
@@ -699,6 +703,16 @@ def assemble(
     if passages is not None:
         state.spent += count_message(_wire(passages))
 
+    # Behind the passages and ahead of memory: already bounded where it was chosen, so it is
+    # whole or absent rather than trimmed, and half a quotation is not the original words.
+    earlier = Message.user(recalled) if recalled is not None else None
+    if earlier is not None:
+        earlier_cost = count_message(_wire(earlier))
+        if earlier_cost > state.remaining:
+            earlier = None
+        else:
+            state.spent += earlier_cost
+
     # Priority 5. Memory is already capped at top-k before it arrives (§11.5); this grows
     # the reserved profile back into a full snapshot with whatever room is left, which is
     # why the profile's own reservation is handed back to the budget it came from.
@@ -743,6 +757,8 @@ def assemble(
         assembled.append(snapshot)
     if instant is not None:
         assembled.append(instant)
+    if earlier is not None:
+        assembled.append(earlier)
     if passages is not None:
         assembled.append(passages)
     assembled.append(current)
