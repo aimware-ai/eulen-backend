@@ -20,7 +20,7 @@ when it has `top_k` passages; every rung beneath that is recorded `not_checked` 
 `satisfied_higher`, which is §10.1.1's "descent stops at the first rung that satisfies the
 turn" made auditable.
 
-**Accumulation is by distinct document, not by rung.** Two rungs can genuinely surface the
+**No document is accumulated from two rungs.** Two rungs can genuinely surface the
 same paper in one turn — rung 3's academic stack and rung 4's paper index both key a
 DOI-identified work under `document_identity(f"doi:{doi}")` (§33.1 item 6), and rung 4 is
 only ever consulted *because* rung 3 did not already fill `top_k`, which is exactly the
@@ -31,7 +31,9 @@ since priority order already decided which of two sources' view of one paper the
 sees. Without this, one paper could be cited twice under two numbers in one answer, which is
 precisely the duplicate-evidence failure §10.1.1's single hierarchy exists to prevent one
 layer up; this is that same principle applied to what two rungs are allowed to accumulate
-together, rather than to which rung is consulted at all.
+together, rather than to which rung is consulted at all. **It says nothing about one rung's own
+passages**: several passages of one textbook are several pieces of evidence, chosen by that
+rung's ranking, and a turn scoped to a single upload has nowhere else to get them.
 
 **The router narrows which external rungs are eligible; it never reorders them, and it never
 narrows away the internal two** (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21).
@@ -48,6 +50,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.knowledge import corpus
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import (
@@ -58,6 +63,7 @@ from eulen.knowledge.sources import (
     SourceOutcome,
     SourceRegistry,
     SourceRequest,
+    disclosure_for,
     selected,
 )
 
@@ -86,7 +92,8 @@ class Grounding:
     passages: tuple[Passage, ...] = ()
     consultation: Consultation = field(default_factory=Consultation)
     needed: bool = False
-    """Whether §10.2's classification said this turn needed grounding at all.
+    """Whether §10.2's classification said this turn needed grounding at all, or it was given
+    evidence an earlier answer cited (`chat.turn.TurnRunner.ground`).
 
     `False` is an ordinary conversational turn — a greeting, a follow-up, a request to
     rephrase — and it is why an ungrounded turn has no outcomes to record rather than five
@@ -180,15 +187,46 @@ async def descend(
         descent.record_consultation()
         outcome = replace(outcome, rung=registration.rung)
         outcomes.append(outcome)
-        for passage in outcome.passages:
-            if passage.document_id in seen_documents:
-                continue
-            seen_documents.add(passage.document_id)
-            gathered.append(passage)
+        added = [p for p in outcome.passages if p.document_id not in seen_documents]
+        gathered.extend(added)
+        seen_documents.update(passage.document_id for passage in added)
 
     consultation = Consultation(outcomes=tuple(outcomes))
     _log(consultation, gathered)
     return Grounding(passages=tuple(gathered[:top_k]), consultation=consultation, needed=True)
+
+
+async def recover(
+    session: AsyncSession, *, user_id: uuid.UUID | None, chunk_ids: Sequence[uuid.UUID]
+) -> tuple[Passage, ...]:
+    """The passages with these ids that `user_id` may still cite, in the order asked for.
+
+    For evidence an earlier answer rested on and a later turn needs again (`chat.recall`): read
+    back by id rather than searched for, so it is the same passage, under the same description of
+    what it is (§22.4). `corpus.chunk_texts_readable` decides who may read it, as for any new
+    citation, and a passage it withholds is simply absent. `None` reads only what belongs to no
+    one student.
+    """
+    found = await corpus.chunk_texts_readable(session, user_id=user_id, chunk_ids=chunk_ids)
+    return tuple(
+        Passage(
+            chunk_id=chunk_id,
+            document_id=chunk.document_id,
+            document_title=chunk.document_title,
+            text=chunk.text,
+            disclosure=disclosure_for(
+                chunk.document_kind,
+                default=SourceKind.BOOK_LIBRARY.disclosure,
+                preprint=chunk.preprint,
+            ),
+            score=0.0,
+            page=chunk.page,
+            bbox=chunk.bbox,
+            token_count=chunk.token_count,
+        )
+        for chunk_id in dict.fromkeys(chunk_ids)
+        if (chunk := found.get(chunk_id)) is not None
+    )
 
 
 async def _consult(source: Source, request: SourceRequest) -> SourceOutcome:
@@ -241,4 +279,4 @@ def _log(consultation: Consultation, gathered: Sequence[Passage]) -> None:
     )
 
 
-__all__ = ["MINIMUM_RUNG_SECONDS", "Grounding", "descend"]
+__all__ = ["MINIMUM_RUNG_SECONDS", "Grounding", "descend", "recover"]

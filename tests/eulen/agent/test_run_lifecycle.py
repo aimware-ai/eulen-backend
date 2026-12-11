@@ -53,7 +53,7 @@ from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import GROUNDING_OPEN, Passage
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
@@ -984,6 +984,21 @@ async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_
     assert reported.surfaced is False
     [notice] = world.notifier.raised
     assert notice["payload"]["degraded"] is True
+
+
+async def test_the_report_is_written_knowing_what_was_looked_for(world: World) -> None:
+    """The passages say what was found and nothing of what was not: the plan's angles and each
+    round's note go to the report, ahead of the passages."""
+    _script_two_rounds(world)
+    world.client.script[ROUND_PURPOSE].extend([Say("note three")])
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    prompt = world.client.calls(SYNTHESIS_PURPOSE)[0].messages[-1].content
+    assert "- what mitosis separates\n- how the nuclei form" in prompt
+    assert "- Round 1: note one\n- Round 2: note two" in prompt
+    assert prompt.index("note one") < prompt.index(GROUNDING_OPEN)
 
 
 async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(

@@ -25,7 +25,9 @@ import httpx2
 import pytest
 from fastapi import FastAPI, status
 
-from eulen.chat.models import MessageCitation
+from eulen.accounts.subscriptions import Tier
+from eulen.chat import service
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
 from eulen.knowledge import corpus
@@ -134,6 +136,12 @@ async def _thread(api: httpx2.AsyncClient, token: str) -> str:
     created = await api.post("/v1/threads", headers=bearer(token))
     assert created.status_code == status.HTTP_201_CREATED
     return str(created.json()["id"])
+
+
+async def _on_plus(api: httpx2.AsyncClient, subscribe: Any, token: str) -> None:
+    """Put this student on Plus, for a test of more than one turn: Idle's allowance is one."""
+    me = await api.get("/v1/me", headers=bearer(token))
+    await subscribe(uuid.UUID(me.json()["id"]), Tier.PLUS)
 
 
 # ------------------------------------------------------------------ the happy path ---
@@ -1003,6 +1011,144 @@ async def test_an_ungrounded_turn_streams_without_buffering(
     kinds = [kind for kind, _ in frames(answered.text)]
     assert "grounding" not in kinds
     assert "delta" in kinds
+
+
+def _searching_once(
+    answers: list[str], prompts: list[str]
+) -> Callable[[httpx.Request], httpx.Response]:
+    """A provider whose classifier asks for a search on the first turn and on no later one, and
+    which keeps the text of every answer's prompt."""
+    plain = responding(routing=RoutingDecision(needs_retrieval=False), answers=answers)
+    searching = responding(
+        routing=RoutingDecision(needs_retrieval=True, detected_language="en"), answers=answers
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if body.get("stream"):
+            prompts.append(
+                "\n".join(str(message.get("content", "")) for message in body["messages"])
+            )
+        return (plain if prompts else searching)(request)
+
+    return respond
+
+
+async def test_a_follow_up_about_a_cited_source_has_the_source_in_front_of_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
+) -> None:
+    """The passage was sent on the turn that found it and on no other, so a question about it one
+    message later was answered from the answer. It is read back, and can be cited again."""
+    prompts: list[str] = []
+    runtime = install(
+        api_app,
+        _searching_once(
+            [
+                'It says "separates the chromosomes" [1, p. 41].',
+                'Into "two identical sets in two nuclei" [1, p. 41].',
+            ],
+            prompts,
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("again", email="again@example.edu.jo")
+    await _on_plus(api, subscribe, "again")
+    thread = await _thread(api, "again")
+    path = f"/v1/threads/{thread}/messages"
+    await api.post(
+        path,
+        headers=bearer("again"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    answered = await api.post(
+        path, headers=bearer("again"), json={"content": "How many sets of chromosomes result?"}
+    )
+
+    assert "grounding" in [kind for kind, _ in frames(answered.text)]
+    assert PASSAGE in prompts[1]
+    assert await _sources_beneath_the_answer(api, thread, "again") == [
+        "two identical sets in two nuclei"
+    ]
+
+
+async def test_a_follow_up_about_nothing_cited_carries_no_passage(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
+) -> None:
+    """Keeping evidence is not showing it: a thank you costs what it always did, and streams."""
+    prompts: list[str] = []
+    runtime = install(
+        api_app,
+        _searching_once(
+            ['It says "separates the chromosomes" [1, p. 41].', "You are welcome."], prompts
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("polite", email="polite@example.edu.jo")
+    await _on_plus(api, subscribe, "polite")
+    thread = await _thread(api, "polite")
+    path = f"/v1/threads/{thread}/messages"
+    await api.post(
+        path,
+        headers=bearer("polite"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    answered = await api.post(path, headers=bearer("polite"), json={"content": "thanks a lot!"})
+
+    kinds = [kind for kind, _ in frames(answered.text)]
+    assert "grounding" not in kinds
+    assert "delta" in kinds
+    assert PASSAGE not in prompts[1]
+
+
+async def test_a_long_thread_still_has_the_words_its_summary_lost(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
+) -> None:
+    """Past the threshold the model is sent notes and the tail. A figure the notes left out is in
+    the prompt when the student asks about it, and only then."""
+    prompts: list[str] = []
+    answers = ["Working on: the cohort study.", "It was 4.7 nanograms.", "You are welcome."]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if body.get("stream"):
+            prompts.append(
+                "\n".join(str(message.get("content", "")) for message in body["messages"])
+            )
+        return responding(routing=RoutingDecision(needs_retrieval=False), answers=answers)(request)
+
+    runtime = install(api_app, respond)
+    identity.issue("long", email="long@example.edu.jo")
+    await _on_plus(api, subscribe, "long")
+    thread = await _thread(api, "long")
+    async with runtime.database.session() as session:
+        row = await session.get(Thread, uuid.UUID(thread))
+        assert row is not None
+        tip: Message | None = None
+        for index in range(50):
+            tip = await service.append(
+                session,
+                row,
+                role=MessageRole.USER if index % 2 == 0 else MessageRole.ASSISTANT,
+                content={
+                    8: "What cortisol cutoff does the cohort study use?",
+                    9: "The cohort study sets the cortisol cutoff at 4.7 nanograms.",
+                }.get(index, f"filler {index}"),
+                parent=tip,
+                author=row.user_id,
+            )
+    path = f"/v1/threads/{thread}/messages"
+
+    await api.post(
+        path, headers=bearer("long"), json={"content": "Remind me of the cortisol cutoff"}
+    )
+    await api.post(path, headers=bearer("long"), json={"content": "thanks!"})
+
+    assert "Working on: the cohort study." in prompts[0]
+    assert "Message 10, your answer:\nThe cohort study sets" in prompts[0]
+    assert "filler 2" not in prompts[0]
+    assert "Message 10, your answer:" not in prompts[1]
 
 
 async def test_an_ungrounded_turn_records_no_retrieval_events(
