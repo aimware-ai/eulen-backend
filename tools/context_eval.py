@@ -249,6 +249,34 @@ def evidence(language: str) -> dict[str, Any]:
     }
 
 
+def short_thread(language: str) -> dict[str, Any]:
+    """The same two questions of a conversation that has only begun: one answer, and what it
+    cited. Each probe follows the answer it is about; each other message follows every third."""
+    held = conversation(language)
+    answers = [pair for pair in held.pairs if held.cited[pair]]
+    asked = [
+        probe
+        for probe in _read(PROBES)
+        if probe["language"] == language and probe["about"] in answers
+    ]
+
+    def back(message: str, pair: str) -> bool:
+        cited = [recall.Cited(passage, 0) for passage in held.cited[pair]]
+        return bool(recall.evidence(message, (), cited))
+
+    others = [c["text"] for c in _read(CONVERSATIONAL) if c["language"] == language] + [
+        answer["question"]
+        for answer in _read(ANSWERS)
+        if answer["language"] == language and _number(answer["pair_id"]) >= THREAD_PAIRS
+    ]
+    return {
+        "probes": len(asked),
+        "source_back": sum(back(probe["question"], probe["about"]) for probe in asked),
+        "other_messages": len(others) * len(answers[::3]),
+        "evidence_shown": sum(back(message, pair) for message in others for pair in answers[::3]),
+    }
+
+
 def latency(language: str) -> dict[str, float]:
     """Milliseconds to look through the whole conversation once, on this machine."""
     held = conversation(language)
@@ -267,6 +295,7 @@ def measure() -> dict[str, Any]:
             "coverage": {split: coverage(language, split) for split in ("tune", "held_out")},
             "restraint": restraint(language),
             "evidence": evidence(language),
+            "short_thread": short_thread(language),
             "latency": latency(language),
         }
         for language in LANGUAGES

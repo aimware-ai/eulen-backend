@@ -4323,7 +4323,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **What was built.** §8.6's recall and length trigger, §10.12's cited evidence, §12.3's research notes, the fix of 4, and a compaction instruction with headings: what is being worked on, asked of Eulen, decided and why, established and from what source, set aside and why, and still open.
 
-**Measured** (`eval/context/README.md`): over an 82-message conversation in each language, the exact words a question needs were in front of the model for 45 of 48 questions, against 2 with the tail alone, for 371 to 550 tokens more per question where sending the whole conversation costs 15,048 (English) and 25,095 (Arabic). It takes 23 ms in English and 42 ms in Arabic, with no model call.
+**Measured** (`eval/context/README.md`): over an 82-message conversation in each language, the exact words a question needs were in front of the model for 45 of 48 questions, against 2 with the tail alone, for 371 to 550 tokens more per question where sending the whole conversation costs 15,048 (English) and 25,095 (Arabic). It takes 22 ms in English and 38 ms in Arabic, with no model call.
 
 **Words and not vectors.** A follow-up names what it is about in the conversation's own words, the comparison is free, and it gives the same answer every time. A question that shares no word with what it refers to finds nothing, and its turn is what it was before. The classifier's search terms carry an Arabic question to an English answer.
 

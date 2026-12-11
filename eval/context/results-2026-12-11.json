@@ -52,9 +52,15 @@
       "passages_shown": 15,
       "passages_from_that_answer": 14
     },
+    "short_thread": {
+      "probes": 12,
+      "source_back": 10,
+      "other_messages": 690,
+      "evidence_shown": 1
+    },
     "latency": {
-      "median_ms": 23.4,
-      "longest_ms": 26.7
+      "median_ms": 22.1,
+      "longest_ms": 22.4
     }
   },
   "ar": {
@@ -112,9 +118,15 @@
       "passages_shown": 15,
       "passages_from_that_answer": 13
     },
+    "short_thread": {
+      "probes": 13,
+      "source_back": 11,
+      "other_messages": 912,
+      "evidence_shown": 25
+    },
     "latency": {
-      "median_ms": 42.3,
-      "longest_ms": 47.9
+      "median_ms": 38.1,
+      "longest_ms": 39.8
     }
   }
 }

@@ -47,6 +47,11 @@ LENGTH_WEIGHT: Final = 0.75
 """BM25's two constants, at the values the literature settled on. Nothing here is measured
 finely enough to justify others."""
 
+SMALLEST_COLLECTION: Final = 10
+"""How many texts a word's rarity is judged against, at least. Beside one or two texts every word
+they hold looks common and every word they lack looks rare, so a question that plainly names the
+only source there is would score nothing for it. Measured in `eval/context`, on short threads."""
+
 _IGNORED: Final[frozenset[str]] = frozenset(
     fold(word).casefold() for word in FUNCTION_WORDS | SCAFFOLDING
 )
@@ -90,8 +95,9 @@ def match(question: Sequence[str], texts: Sequence[Sequence[str]]) -> tuple[Matc
     if not asked or not texts:
         return tuple(Match(0.0, 0.0) for _ in texts)
     counts = [Counter(text) for text in texts]
+    size = max(len(texts), SMALLEST_COLLECTION)
     weights = {
-        word: math.log(1 + (len(texts) - held + 0.5) / (held + 0.5))
+        word: math.log(1 + (size - held + 0.5) / (held + 0.5))
         for word in asked
         for held in (sum(1 for count in counts if word in count),)
     }

@@ -25,6 +25,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI, status
 
+from eulen.accounts.subscriptions import Tier
 from eulen.chat import service
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
@@ -135,6 +136,12 @@ async def _thread(api: httpx2.AsyncClient, token: str) -> str:
     created = await api.post("/v1/threads", headers=bearer(token))
     assert created.status_code == status.HTTP_201_CREATED
     return str(created.json()["id"])
+
+
+async def _on_plus(api: httpx2.AsyncClient, subscribe: Any, token: str) -> None:
+    """Put this student on Plus, for a test of more than one turn: Idle's allowance is one."""
+    me = await api.get("/v1/me", headers=bearer(token))
+    await subscribe(uuid.UUID(me.json()["id"]), Tier.PLUS)
 
 
 # ------------------------------------------------------------------ the happy path ---
@@ -1028,7 +1035,7 @@ def _searching_once(
 
 
 async def test_a_follow_up_about_a_cited_source_has_the_source_in_front_of_it(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
 ) -> None:
     """The passage was sent on the turn that found it and on no other, so a question about it one
     message later was answered from the answer. It is read back, and can be cited again."""
@@ -1045,6 +1052,7 @@ async def test_a_follow_up_about_a_cited_source_has_the_source_in_front_of_it(
     )
     await _corpus(runtime)
     identity.issue("again", email="again@example.edu.jo")
+    await _on_plus(api, subscribe, "again")
     thread = await _thread(api, "again")
     path = f"/v1/threads/{thread}/messages"
     await api.post(
@@ -1065,7 +1073,7 @@ async def test_a_follow_up_about_a_cited_source_has_the_source_in_front_of_it(
 
 
 async def test_a_follow_up_about_nothing_cited_carries_no_passage(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
 ) -> None:
     """Keeping evidence is not showing it: a thank you costs what it always did, and streams."""
     prompts: list[str] = []
@@ -1077,6 +1085,7 @@ async def test_a_follow_up_about_nothing_cited_carries_no_passage(
     )
     await _corpus(runtime)
     identity.issue("polite", email="polite@example.edu.jo")
+    await _on_plus(api, subscribe, "polite")
     thread = await _thread(api, "polite")
     path = f"/v1/threads/{thread}/messages"
     await api.post(
@@ -1094,7 +1103,7 @@ async def test_a_follow_up_about_nothing_cited_carries_no_passage(
 
 
 async def test_a_long_thread_still_has_the_words_its_summary_lost(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
 ) -> None:
     """Past the threshold the model is sent notes and the tail. A figure the notes left out is in
     the prompt when the student asks about it, and only then."""
@@ -1111,6 +1120,7 @@ async def test_a_long_thread_still_has_the_words_its_summary_lost(
 
     runtime = install(api_app, respond)
     identity.issue("long", email="long@example.edu.jo")
+    await _on_plus(api, subscribe, "long")
     thread = await _thread(api, "long")
     async with runtime.database.session() as session:
         row = await session.get(Thread, uuid.UUID(thread))

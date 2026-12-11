@@ -43,6 +43,12 @@ a turn had before, not a measurement of it.
 something: 10 of 12 in English and 12 of 13 in Arabic. Of 30 passages shown, 27 were from the
 answer the question was about.
 
+**And in a conversation that has only begun?** One answer, what it cited, and then the probe: the
+source came back for 10 of 12 in English and 11 of 13 in Arabic. The other 229 messages, each after
+every third answer, brought a source back 26 times in 1,602. Before a word's rarity was judged
+against at least ten texts (`lexical.SMALLEST_COLLECTION`), these were 9 of 25 and 25 in 1,602: the
+first version was measured on long conversations only, and missed this.
+
 **Does a message that needs nothing get nothing?**
 
 | | Earlier messages shown | Cited passages shown | Average tokens added |
@@ -55,7 +61,7 @@ answer the question was about.
 Some of these are not mistakes: "hello, how does the immune system recognise viruses?" is
 counted here, and the conversation had discussed immunity.
 
-**How long does it take?** One pass over the compacted span: median 23 ms in English and 42 ms in
+**How long does it take?** One pass over the compacted span: median 22 ms in English and 38 ms in
 Arabic on a developer machine, on a worker thread.
 
 ## Choosing the threshold

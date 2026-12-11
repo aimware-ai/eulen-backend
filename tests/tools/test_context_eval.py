@@ -37,6 +37,7 @@ def test_the_recorded_numbers_are_the_shipped_code_s(
         assert context_eval.coverage(language, split) == recorded[language]["coverage"][split]
     assert context_eval.restraint(language) == recorded[language]["restraint"]
     assert context_eval.evidence(language) == recorded[language]["evidence"]
+    assert context_eval.short_thread(language) == recorded[language]["short_thread"]
 
 
 @pytest.mark.parametrize("language", context_eval.LANGUAGES)

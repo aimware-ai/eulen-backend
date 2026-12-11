@@ -197,6 +197,17 @@ def test_a_message_about_a_source_gets_that_source() -> None:
     assert recall.evidence("what melatonin dosage did they use?", (), cited) == (cited[1].passage,)
 
 
+def test_the_only_source_cited_so_far_comes_back_for_a_question_about_it() -> None:
+    """Most threads are short. Beside one passage alone every word it holds looks common, and the
+    words of the question it lacks outweighed the ones that plainly name it."""
+    [land, _] = _evidence()
+
+    question = "who could register land individually under the code?"
+
+    assert recall.evidence(question, (), [land]) == (land.passage,)
+    assert recall.evidence("what causes inflation?", (), [land]) == ()
+
+
 @pytest.mark.parametrize("message", ["quote the source for that", "ما مصدر هذا الكلام؟"])
 def test_a_message_about_the_evidence_itself_gets_the_last_answer_s(message: str) -> None:
     cited = _evidence()
