@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,7 +18,13 @@ from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
 from eulen.workspace import drafting, writer, writer_content
-from eulen.workspace.models import Document, EditorKind, RevisionOrigin
+from eulen.workspace.models import (
+    Document,
+    DocumentEditRequest,
+    EditorKind,
+    EditRequestStatus,
+    RevisionOrigin,
+)
 from eulen.workspace.runtime import runtime_of
 from eulen.workspace.writer_content import (
     ContentTooLargeError,
@@ -209,9 +215,29 @@ async def update_document(
 async def delete_document(
     request: Request, principal: PrincipalDep, document_id: uuid.UUID
 ) -> None:
+    """Hide the document (§4.6). It is kept, and `POST …/restore` brings it back."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         await writer.delete_document(session, principal.user_id, document_id)
+
+
+@router.post("/documents/{document_id}/restore", summary="Restore a deleted Writer document")
+async def restore_document(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+) -> DocumentResponse:
+    """Undo a delete: the document, its content, version and history, exactly as they were.
+
+    Nothing purges a deleted document (user content is kept indefinitely, `AIMWARE_CONCEPT.md`
+    §4.17), so an undo works for as long as the student has the id. A document that is not
+    deleted answers `200` with itself, so a retried undo is answered rather than refused; one that
+    is not this student's, or never existed, is `not_found`. Not gated by tier: a dormant sheet or
+    deck comes back as readable as it was before it was deleted (§10.8).
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        document = await writer.restore_document(session, principal.user_id, document_id)
+        session.expunge_all()
+    return _response(document)
 
 
 class DraftRequest(BaseModel):
@@ -260,6 +286,13 @@ async def draft_into_document(
     dropped connection must not buy a second one; with a key the retry is handed the revision the
     first attempt wrote. A key still being answered is `too_many_actions` — two requests under one
     key are one request, and a running action is exactly what that answer already means (§18.5).
+    A key that already names another request — a proposal, or an ask about another document — is
+    `invalid_scope` with `details.code` `idempotency_key_reused`.
+
+    **Written against the version it was asked of.** A document the student saved while Eulen was
+    answering refuses the draft (`invalid_scope`, uncharged) rather than having their save
+    overwritten. A client that wants the student to review the change before it lands asks for a
+    proposal instead (`POST …/proposals`).
     """
     runtime = runtime_of(request)
     try:
@@ -284,6 +317,8 @@ async def draft_into_document(
             session.expunge_all()
     except drafting.DraftInFlightError as error:
         raise errors.too_many_actions() from error
+    except drafting.EditRequestRefusedError as error:
+        raise errors.invalid_scope(error.reason, code=error.code.value) from error
     except (
         ContentValidationError,
         writer.CitationVerificationError,
@@ -298,26 +333,288 @@ async def draft_into_document(
     return _response(document)
 
 
+ProposalStatus = Literal["proposed", "applied", "discarded"]
+"""Where a proposal stands: waiting for the student, accepted into the document, or declined."""
+
+_PROPOSAL_STATUS: dict[EditRequestStatus, ProposalStatus] = {
+    EditRequestStatus.PROPOSED: "proposed",
+    EditRequestStatus.APPLIED: "applied",
+    EditRequestStatus.DISCARDED: "discarded",
+}
+
+
+class DraftProposalResponse(BaseModel):
+    """One of Eulen's proposed changes to a document, for the student to review (§16.2)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    """The proposal's id — what `…/accept` and `…/discard` name."""
+    document_id: uuid.UUID
+    status: ProposalStatus
+    instruction: str
+    """What the student asked for, as they wrote it."""
+    target: dict[str, object] | None
+    """The part of the document the ask was scoped to, as the request carried it, or null for the
+    whole document."""
+    base_version: int
+    """The document version the proposal was made against. Only a document still at this version
+    accepts it; one that has moved on answers `version_conflict`."""
+    content: dict[str, object]
+    """The whole content the document would hold once the proposal is accepted — the document at
+    `base_version` with Eulen's change made — in the document's own shape."""
+    applied_skills: list[str]
+    """The skills the proposal followed (§15.6): the student's, then any Eulen picked."""
+    created_at: datetime
+
+
+def _proposal_response(row: DocumentEditRequest) -> DraftProposalResponse:
+    base_version = row.base_version
+    content = row.proposed_content
+    # `drafting` hands back only an answered proposal, which carries both.
+    assert base_version is not None and content is not None
+    return DraftProposalResponse(
+        id=row.id,
+        document_id=row.document_id,
+        status=_PROPOSAL_STATUS[row.status],
+        instruction=row.instruction,
+        target=row.target,
+        base_version=base_version,
+        content=content,
+        applied_skills=list(row.applied_skills or ()),
+        created_at=row.created_at,
+    )
+
+
+@router.post(
+    "/documents/{document_id}/proposals",
+    status_code=status.HTTP_201_CREATED,
+    summary="Ask Eulen to propose a change to a document, for the student to review",
+)
+async def propose_change(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    document_id: uuid.UUID,
+    body: DraftRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> DraftProposalResponse:
+    """§16.2's drafting, as a proposal: Eulen's change, returned for review and **not** written.
+
+    The same request as `POST …/drafts`, gated, held, charged and refused exactly as a draft is —
+    the editor's tier, a principal that may spend, one `writer_draft` charge for the model call
+    (charged now, because the call is the cost), and every check the write would make, including
+    citations against the corpus. What differs is the outcome: the document, its version and its
+    history are unchanged, and the answer is the proposal — the whole content the document would
+    hold, and the version it was made against. The student accepts it (`…/accept`), in whole or in
+    part, or discards it (`…/discard`).
+
+    A sibling route rather than a flag on `…/drafts`, so each route has one response type: a
+    client reading a `DocumentResponse` never has to ask whether it was written.
+
+    **`Idempotency-Key`** works as on `…/drafts`: a retry is handed the same proposal — in whatever
+    state it has reached — with no second call and no second charge; a key still being answered is
+    `too_many_actions`; one naming another request is `invalid_scope` (`idempotency_key_reused`).
+    """
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            existing = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
+            proposal = await drafting.propose_document(
+                runtime.database,
+                session,
+                metered=runtime.metered,
+                subscription=principal.entitlements.subscription,
+                owner_user_id=principal.user_id,
+                document_id=document_id,
+                instruction=body.instruction,
+                language=principal.user.preferred_language,
+                diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
+                target=body.target,
+                idempotency_key=idempotency_key,
+                skills=skill_library.checked(body.skills),
+            )
+            response = _proposal_response(proposal)
+    except drafting.DraftInFlightError as error:
+        raise errors.too_many_actions() from error
+    except drafting.EditRequestRefusedError as error:
+        raise errors.invalid_scope(error.reason, code=error.code.value) from error
+    except (ContentValidationError, writer_content.TargetMismatchError) as error:
+        raise errors.invalid_scope(str(error)) from error
+    except drafting.DraftRefusedError as error:
+        # As for a draft: the answer could not be used, nothing was kept, the charge released.
+        raise errors.invalid_scope(error.reason) from error
+    return response
+
+
+@router.get(
+    "/documents/{document_id}/proposals",
+    summary="A document's proposals waiting for review",
+)
+async def list_proposals(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+) -> list[DraftProposalResponse]:
+    """The proposals still waiting for the student, newest first — what restores a review that a
+    reload interrupted.
+
+    Only `proposed` ones, at most `drafting.OPEN_PROPOSALS_LIMIT` (20); one accepted or discarded
+    is no longer waiting. A proposal whose `base_version` is behind the document's `version` is
+    listed too: it can no longer be accepted, and the client offers to discard it or ask again.
+    A deleted document has none to list, and is `not_found`.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        rows = await drafting.open_proposals(session, principal.user_id, document_id)
+        return [_proposal_response(row) for row in rows]
+
+
+class AcceptProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: dict[str, object] | None = None
+    """The content to write, where the student accepted only some of the changes; null or absent
+    to accept the proposal whole.
+
+    In the document's own shape, and made only of units — a document's blocks, a deck's slides, a
+    spreadsheet's cells — that the document holds now or the proposal holds, in any order and with
+    any left out. Anything else is `invalid_scope` (`content_not_proposed`): what is written under
+    Eulen's name is what Eulen proposed or what the student had already saved."""
+
+
+@router.post(
+    "/documents/{document_id}/proposals/{proposal_id}/accept",
+    summary="Accept a proposal into its document",
+)
+async def accept_proposal(
+    request: Request,
+    principal: PrincipalDep,
+    document_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    body: AcceptProposalRequest | None = None,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> DocumentResponse:
+    """Write a proposal — whole, or the part the student accepted — as one revision with
+    `origin=assistant`, and mark it `applied` in the same transaction (§16.2).
+
+    Gated as `PATCH` is: a spreadsheet or deck on an account that has dropped to Idle is dormant
+    (§10.8) and refuses it. Nothing is charged; the proposal's call was charged when it was made.
+
+    **Only into the document it was made against.** A document whose version is no longer the
+    proposal's `base_version` — or not the `If-Match` version, where one is sent — answers `409
+    version_conflict`, and nothing is written: the client offers to discard the proposal or ask
+    again. The write itself is `PATCH`'s, with its size bound (`context_too_large`), its gate and
+    its citation checks (`invalid_scope`).
+
+    **Idempotent.** Accepting an accepted proposal answers with the document as it is; a discarded
+    one is `invalid_scope` (`proposal_discarded`). A proposal that is not this student's, not this
+    document's, or not a proposal is `not_found`.
+    """
+    runtime = runtime_of(request)
+    expected_version = _expected_version(if_match)
+    try:
+        async with runtime.database.session() as session:
+            existing = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
+            document = await drafting.accept_proposal(
+                session,
+                owner_user_id=principal.user_id,
+                document_id=document_id,
+                proposal_id=proposal_id,
+                expected_version=expected_version,
+                content=body.content if body is not None else None,
+                diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
+            )
+            session.expunge_all()
+    except writer.VersionConflictError as error:
+        raise errors.version_conflict() from error
+    except drafting.EditRequestRefusedError as error:
+        raise errors.invalid_scope(error.reason, code=error.code.value) from error
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
+    except (ContentValidationError, writer.CitationVerificationError) as error:
+        raise errors.invalid_scope(str(error)) from error
+    return _response(document)
+
+
+@router.post(
+    "/documents/{document_id}/proposals/{proposal_id}/discard",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Discard a proposal",
+)
+async def discard_proposal(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID, proposal_id: uuid.UUID
+) -> None:
+    """Decline a proposal: it is marked `discarded`, and the document is untouched.
+
+    Idempotent: a discarded proposal answers `204` again. An accepted one is `invalid_scope`
+    (`proposal_applied`) — its change is in the document, and undoing it is a revert of the
+    revision it wrote. Not gated by tier: declining a change writes nothing.
+    """
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            await drafting.discard_proposal(
+                session,
+                owner_user_id=principal.user_id,
+                document_id=document_id,
+                proposal_id=proposal_id,
+            )
+    except drafting.EditRequestRefusedError as error:
+        raise errors.invalid_scope(error.reason, code=error.code.value) from error
+
+
 class RevisionResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: uuid.UUID
     origin: RevisionOrigin
     created_at: datetime
+    sequence: int
+    """The revision's place in the document's history — the document's `version` when it was
+    written. Higher is newer."""
+    instruction: str | None
+    """For a revision Eulen wrote, what the student asked for, in their own words; null for the
+    student's own edit and for a revert."""
+    restored_from: uuid.UUID | None
+    """For a revert, the revision whose content it restored; null otherwise, and for a revert
+    written before this was recorded."""
+
+
+def _revision_response(entry: writer.RevisionEntry) -> RevisionResponse:
+    revision = entry.revision
+    return RevisionResponse(
+        id=revision.id,
+        origin=revision.origin,
+        created_at=revision.created_at,
+        sequence=revision.sequence,
+        instruction=entry.instruction,
+        restored_from=revision.restored_from_revision_id,
+    )
 
 
 @router.get("/documents/{document_id}/revisions", summary="A document's revision history")
 async def list_revisions(
-    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    document_id: uuid.UUID,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
 ) -> list[RevisionResponse]:
+    """A page of the history, newest first by `sequence`. The next page, if there is one, is
+    announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`); the cursor is
+    this list's own, and one from another list is refused (`422`)."""
+    position = pagination.parse_sequence(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        revisions = await writer.list_revisions(session, principal.user_id, document_id)
+        page = await writer.list_revisions(
+            session, principal.user_id, document_id, limit=limit, cursor=position
+        )
         session.expunge_all()
-    return [
-        RevisionResponse(id=revision.id, origin=revision.origin, created_at=revision.created_at)
-        for revision in revisions
-    ]
+    pagination.announce(request, response, page.next)
+    return [_revision_response(entry) for entry in page.items]
 
 
 @router.post(
@@ -351,12 +648,7 @@ async def revert_document(
     return _response(document)
 
 
-class RevisionDetail(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    id: uuid.UUID
-    origin: RevisionOrigin
-    created_at: datetime
+class RevisionDetail(RevisionResponse):
     content: dict[str, object]
 
 
@@ -371,14 +663,9 @@ async def read_revision(
     (§16.2), rather than only the id and origin the list gives."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        revision = await writer.get_revision(session, principal.user_id, document_id, revision_id)
+        entry = await writer.get_revision(session, principal.user_id, document_id, revision_id)
         session.expunge_all()
-    return RevisionDetail(
-        id=revision.id,
-        origin=revision.origin,
-        created_at=revision.created_at,
-        content=revision.content,
-    )
+    return RevisionDetail(**_revision_response(entry).model_dump(), content=entry.revision.content)
 
 
 class RevisionDiff(BaseModel):

@@ -4,6 +4,7 @@ revisions, and a revert that adds rather than deletes (§32.54).
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import UTC, datetime
@@ -14,11 +15,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
+from eulen.data.engine import Database
 from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge import lifecycle
 from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace import writer, writer_content
 from eulen.workspace.models import Document, DocumentCitation, EditorKind, RevisionOrigin
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.workspace.test_writer_content import DIAGRAM_BOUND
 
 pytestmark = pytest.mark.usefixtures("database")
@@ -66,7 +69,10 @@ async def test_creating_a_document_writes_its_first_revision(session: AsyncSessi
         max_content_bytes=CONTENT_BOUND,
     )
 
-    revisions = await writer.list_revisions(session, user.id, document.id)
+    revisions = [
+        entry.revision
+        for entry in (await writer.list_revisions(session, user.id, document.id)).items
+    ]
     assert len(revisions) == 1
     assert revisions[0].origin is RevisionOrigin.USER
 
@@ -191,7 +197,9 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
         diagram_max_characters=DIAGRAM_BOUND,
         max_content_bytes=CONTENT_BOUND,
     )
-    first_revision_id = (await writer.list_revisions(session, user.id, document.id))[0].id
+    first_revision_id = (
+        (await writer.list_revisions(session, user.id, document.id)).items[0].revision.id
+    )
 
     updated_content = {"blocks": [{"type": "paragraph", "runs": [{"text": "Edited text."}]}]}
     await writer.update_document(
@@ -208,7 +216,10 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
     )
 
     assert reverted.content == DOC_CONTENT
-    revisions = await writer.list_revisions(session, user.id, document.id)
+    revisions = [
+        entry.revision
+        for entry in (await writer.list_revisions(session, user.id, document.id)).items
+    ]
     assert len(revisions) == 3  # create, update, revert — nothing removed
 
 
@@ -328,7 +339,7 @@ async def test_a_verified_citation_survives_its_source_being_deleted(
     user = await _user(session)
     source_id, chunk_id = await _chunk(session, owner=user)
     document = await _create(session, user, _list_with(chunk_id, QUOTE))
-    first = (await writer.list_revisions(session, user.id, document.id))[0]
+    first = (await writer.list_revisions(session, user.id, document.id)).items[0].revision
 
     await lifecycle.purge(session, source_id)
 
@@ -467,7 +478,9 @@ async def test_an_older_sheet_revision_can_be_restored(session: AsyncSession) ->
         diagram_max_characters=DIAGRAM_BOUND,
         max_content_bytes=CONTENT_BOUND,
     )
-    stored = (await writer.list_revisions(session, user.id, document.id))[0]  # newest first
+    stored = (
+        (await writer.list_revisions(session, user.id, document.id)).items[0].revision
+    )  # newest first
     stored.content = legacy
     await session.flush()
     await writer.update_document(
@@ -560,7 +573,9 @@ async def test_reverting_after_the_cited_source_is_purged_restores_the_document(
         max_content_bytes=CONTENT_BOUND,
     )
     document_id = document.id
-    first_revision_id = (await writer.list_revisions(session, user_id, document_id))[0].id
+    first_revision_id = (
+        (await writer.list_revisions(session, user_id, document_id)).items[0].revision.id
+    )
     await writer.update_document(
         session,
         user_id,
@@ -590,7 +605,7 @@ async def test_reverting_after_the_cited_source_is_purged_restores_the_document(
     )
 
     assert reverted.content["blocks"][0]["runs"][0]["citation"]["chunk_id"] == chunk_id
-    latest = (await writer.list_revisions(session, user_id, document_id))[0]
+    latest = (await writer.list_revisions(session, user_id, document_id)).items[0].revision
     rows = (
         (
             await session.execute(
@@ -694,7 +709,7 @@ async def test_a_document_that_cited_a_deleted_source_stays_editable(
     )
 
     assert edited.version == 2
-    latest = (await writer.list_revisions(session, user_id, document_id))[0]
+    latest = (await writer.list_revisions(session, user_id, document_id)).items[0].revision
     rows = (
         (
             await session.execute(
@@ -772,7 +787,7 @@ async def test_a_revision_is_inspectable_and_diffable(session: AsyncSession) -> 
         diagram_max_characters=DIAGRAM_BOUND,
         max_content_bytes=CONTENT_BOUND,
     )
-    first = (await writer.list_revisions(session, user.id, document.id))[0]
+    first = (await writer.list_revisions(session, user.id, document.id)).items[0].revision
     await writer.update_document(
         session,
         user.id,
@@ -781,10 +796,10 @@ async def test_a_revision_is_inspectable_and_diffable(session: AsyncSession) -> 
         diagram_max_characters=DIAGRAM_BOUND,
         max_content_bytes=CONTENT_BOUND,
     )
-    second = (await writer.list_revisions(session, user.id, document.id))[0]
+    second = (await writer.list_revisions(session, user.id, document.id)).items[0].revision
 
     inspected = await writer.get_revision(session, user.id, document.id, first.id)
-    assert inspected.content["blocks"][0]["runs"][0]["text"] == "Original sentence."
+    assert inspected.revision.content["blocks"][0]["runs"][0]["text"] == "Original sentence."
 
     text = await writer.diff(session, user.id, document.id, second.id, first.id)
     assert "-Original sentence." in text
@@ -824,6 +839,55 @@ async def test_a_save_at_a_stale_version_is_refused(session: AsyncSession) -> No
             max_content_bytes=CONTENT_BOUND,
             expected_version=1,
         )
+
+
+async def test_two_saves_from_one_version_are_one_save_and_one_conflict(
+    database: Database,
+) -> None:
+    """Two devices save at once, each from the version it loaded. The check holds only if the
+    second save reads the version *after* the first commits: it waits on the document's row lock,
+    and is then refused — rather than both passing the check on the same stale read and the
+    second silently replacing the first."""
+    async with database.session() as setup:
+        user = await _user(setup)
+        document = await writer.create_document(
+            setup,
+            user.id,
+            kind=EditorKind.DOC,
+            title="Essay",
+            content=DOC_CONTENT,
+            diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
+        )
+        user_id, document_id = user.id, document.id
+
+    async def save(session: AsyncSession, text: str) -> Document:
+        return await writer.update_document(
+            session,
+            user_id,
+            document_id,
+            content=_content(text),
+            diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
+            expected_version=1,
+        )
+
+    async with database.session() as laptop:
+        await save(laptop, "From the laptop.")
+
+        async def from_the_phone() -> None:
+            async with database.session() as phone:
+                await save(phone, "From the phone.")
+
+        phone_save = asyncio.create_task(from_the_phone())
+        await until_waiting_on_a_lock(database)
+    # The laptop's transaction has committed; the phone's save now reads version 2.
+    with pytest.raises(writer.VersionConflictError):
+        await phone_save
+
+    async with database.session() as check:
+        stored = await writer.get_document(check, user_id, document_id)
+        assert (stored.version, stored.content) == (2, _content("From the laptop."))
 
 
 async def test_a_save_at_the_current_version_succeeds_and_bumps_it(
@@ -881,7 +945,13 @@ async def test_revisions_are_append_only_and_nothing_is_ever_pruned(
             max_content_bytes=CONTENT_BOUND,
         )
 
-    revisions = await writer.list_revisions(session, user.id, document.id)
+    # Paged: the history is unbounded, so it is read a page at a time, and the second page starts
+    # exactly where the first ended.
+    first = await writer.list_revisions(session, user.id, document.id, limit=100)
+    assert first.next is not None
+    rest = await writer.list_revisions(session, user.id, document.id, limit=100, cursor=first.next)
+    assert rest.next is None
+    revisions = [entry.revision for entry in (*first.items, *rest.items)]
     assert len(revisions) == 101  # the creation plus every one of the hundred edits
     # Newest first, by the document's own counter rather than by a shared transaction instant.
     assert [revision.sequence for revision in revisions] == list(range(101, 0, -1))

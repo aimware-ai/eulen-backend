@@ -152,6 +152,12 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/documents/{document_id}/revisions/{revision_id}",
         "/v1/documents/{document_id}/revisions/{revision_id}/diff",
         "/v1/documents/{document_id}/revisions/{revision_id}/revert",
+        # §16.2's review before a change lands: Eulen's proposals, accepted or discarded, and
+        # the undo of a delete.
+        "/v1/documents/{document_id}/proposals",
+        "/v1/documents/{document_id}/proposals/{proposal_id}/accept",
+        "/v1/documents/{document_id}/proposals/{proposal_id}/discard",
+        "/v1/documents/{document_id}/restore",
         # §16.4.1's diagram contract and preview — every client's Mermaid and every chart.
         "/v1/capabilities/diagrams",
         "/v1/diagrams/preview",

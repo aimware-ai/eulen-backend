@@ -145,6 +145,13 @@ class CapabilityMatrix(BaseModel):
     writer: WriterAccess
     export: bool
     reference_manager_import: bool
+    writer_drafting: bool
+    """Whether this tier may ask Eulen to draft into a Writer document or propose a change to one
+    (§16.2) — what a client shows "Ask Eulen" locked by, rather than discovering a refusal.
+    Computed from the gate a draft is admitted by (`permits` on `writer_draft`), as
+    `card_generation` is. Idle has the document canvas (`writer`) but not drafting: its one free
+    session is a chat turn (§32.110). Which sub-editors may be drafted into is `writer`'s."""
+
     card_sets: bool
     """Writing, studying and reviewing card sets — every plan."""
 
@@ -351,6 +358,7 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
         weekly_recap=entitlements.weekly_recap,
         dashboard=entitlements.dashboard,
         writer=entitlements.writer,
+        writer_drafting=permits(entitlements, Action.WRITER_DRAFT),
         export=entitlements.export,
         reference_manager_import=entitlements.reference_manager_import,
         card_sets=entitlements.card_sets,

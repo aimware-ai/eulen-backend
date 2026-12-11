@@ -182,8 +182,8 @@ class AgentReads(Protocol):
         since: datetime,
         limit: int,
     ) -> tuple[TaskResult, ...]:
-        """Recurring-monitoring runs that surfaced something since `since`, newest
-        first (§14.3, §17.1)."""
+        """Task runs of every kind that surfaced something since `since`, newest first
+        (§17.1, D18)."""
 
     async def surfaced_instructions(
         self,

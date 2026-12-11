@@ -179,3 +179,143 @@ async def test_content_that_is_too_large_or_invalid_is_refused_on_create_and_edi
     assert patched_invalid.status_code == 422
     unchanged = await api.get(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
     assert _text(unchanged.json()["content"]) == "First draft."
+
+
+async def test_a_formula_the_lexer_cannot_read_is_refused_not_a_server_error(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    subscribe: Subscribe,
+) -> None:
+    """A mistyped formula with one closing parenthesis too many is the student's input to fix,
+    answered `422` with the cell named; never a `500` the client would retry as an outage."""
+    await subscribe(student, Tier.PLUS)
+    document_id = (await _create(api, "sheet", SHEET)).json()["id"]
+
+    for formula in ("A1)", "SUM(A1))"):
+        mistyped = {"sheets": [{"name": "Sheet1", "cells": {"A1": {"formula": formula}}}]}
+        patched = await api.patch(
+            f"/v1/documents/{document_id}", json={"content": mistyped}, headers=bearer(TOKEN)
+        )
+        assert patched.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, patched.text
+        assert "could not be parsed" in patched.text
+
+    unchanged = await api.get(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
+    assert unchanged.json()["content"]["sheets"][0]["cells"]["A1"] == {"value": 1}
+
+
+# ---------------------------------------------------------------------- undoing a delete ---
+
+
+async def test_a_deleted_document_is_restored_exactly_as_it_was(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    identity: StubIdentityProvider,
+) -> None:
+    document_id = (await _create(api)).json()["id"]
+    edited = await api.patch(
+        f"/v1/documents/{document_id}",
+        json={"content": {"blocks": [{"type": "paragraph", "runs": [{"text": "Edited."}]}]}},
+        headers=bearer(TOKEN),
+    )
+    assert edited.status_code == status.HTTP_200_OK, edited.text
+    assert (
+        await api.delete(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
+    ).status_code == (status.HTTP_204_NO_CONTENT)
+
+    restored = await api.post(f"/v1/documents/{document_id}/restore", headers=bearer(TOKEN))
+
+    assert restored.status_code == status.HTTP_200_OK, restored.text
+    assert (restored.json()["content"], restored.json()["version"]) == (
+        edited.json()["content"],
+        edited.json()["version"],
+    )
+    read = await api.get(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK
+    listed = await api.get("/v1/documents", headers=bearer(TOKEN))
+    assert [item["id"] for item in listed.json()] == [document_id]
+    history = await api.get(f"/v1/documents/{document_id}/revisions", headers=bearer(TOKEN))
+    assert len(history.json()) == 2
+
+    # A document that is not deleted is itself: a retried undo is answered, not refused.
+    again = await api.post(f"/v1/documents/{document_id}/restore", headers=bearer(TOKEN))
+    assert again.status_code == status.HTTP_200_OK
+    assert again.json()["version"] == edited.json()["version"]
+
+    await signed_in(api, identity, OTHER)
+    for token, target in ((OTHER, document_id), (TOKEN, str(uuid.uuid4()))):
+        refused = await api.post(f"/v1/documents/{target}/restore", headers=bearer(token))
+        assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------------------------------------------------ the history ---
+
+
+async def test_the_history_is_paged_newest_first_and_says_what_each_revision_was(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    document_id = (await _create(api)).json()["id"]
+    for text in ("Two.", "Three.", "Four."):
+        edited = await api.patch(
+            f"/v1/documents/{document_id}",
+            json={"content": {"blocks": [{"type": "paragraph", "runs": [{"text": text}]}]}},
+            headers=bearer(TOKEN),
+        )
+        assert edited.status_code == status.HTTP_200_OK, edited.text
+    first_id = (
+        await api.get(f"/v1/documents/{document_id}/revisions?limit=100", headers=bearer(TOKEN))
+    ).json()[-1]["id"]
+    reverted = await api.post(
+        f"/v1/documents/{document_id}/revisions/{first_id}/revert", headers=bearer(TOKEN)
+    )
+    assert reverted.status_code == status.HTTP_200_OK, reverted.text
+
+    pages: list[list[dict[str, Any]]] = []
+    url = f"/v1/documents/{document_id}/revisions?limit=2"
+    while True:
+        page = await api.get(url, headers=bearer(TOKEN))
+        assert page.status_code == status.HTTP_200_OK, page.text
+        pages.append(page.json())
+        cursor = page.headers.get("X-Next-Cursor")
+        if cursor is None:
+            assert "Link" not in page.headers
+            break
+        assert 'rel="next"' in page.headers["Link"]
+        url = f"/v1/documents/{document_id}/revisions?limit=2&cursor={cursor}"
+
+    assert [len(page) for page in pages] == [2, 2, 1]
+    history = [revision for page in pages for revision in page]
+    assert [revision["sequence"] for revision in history] == [5, 4, 3, 2, 1]
+    newest = history[0]
+    assert (newest["origin"], newest["restored_from"], newest["instruction"]) == (
+        "user",
+        first_id,
+        None,
+    )
+    assert all(revision["restored_from"] is None for revision in history[1:])
+
+    detail = await api.get(
+        f"/v1/documents/{document_id}/revisions/{newest['id']}", headers=bearer(TOKEN)
+    )
+    assert detail.status_code == status.HTTP_200_OK, detail.text
+    assert {key: detail.json()[key] for key in newest} == newest
+    assert _text(detail.json()["content"]) == "First draft."
+
+
+async def test_a_cursor_from_another_list_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """The history pages on its own counter; the document list's cursor names an instant, and a
+    cursor that means something else is refused rather than read as the start of the list."""
+    for _ in range(2):
+        assert (await _create(api)).status_code == status.HTTP_201_CREATED
+    listed = await api.get("/v1/documents?limit=1", headers=bearer(TOKEN))
+    document_id = listed.json()[0]["id"]
+    foreign = listed.headers["X-Next-Cursor"]
+
+    for cursor in (foreign, "not-a-cursor"):
+        refused = await api.get(
+            f"/v1/documents/{document_id}/revisions?cursor={cursor}", headers=bearer(TOKEN)
+        )
+        assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, refused.text

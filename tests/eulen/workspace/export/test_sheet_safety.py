@@ -58,6 +58,18 @@ def test_ordinary_arithmetic_is_accepted(formula: str) -> None:
     _gate({"sheets": [_tab("Data", A1={"formula": formula})]})
 
 
+UNREADABLE = ["A1)", "SUM(A1))", ")", "}", ")(", "A1}+1"]
+"""Formulas `openpyxl`'s lexer fails on with an `IndexError` rather than a `TokenizerError`:
+an unbalanced closing parenthesis or brace."""
+
+
+@pytest.mark.parametrize("formula", UNREADABLE)
+def test_a_formula_the_lexer_cannot_read_is_refused_as_unparsable(formula: str) -> None:
+    with pytest.raises(content.ContentValidationError, match=r"A1: the formula could not be"):
+        _gate({"sheets": [_tab("Data", A1={"formula": formula})]})
+    assert content.is_dangerous_formula(formula) is True
+
+
 def test_a_tab_the_document_already_had_is_not_held_to_a_rule_it_predates() -> None:
     legacy = _tab("Old/Name", A1={"formula": 'HYPERLINK("http://x.example")'})
     fresh = _tab("Notes", A1={"value": "hello"})
@@ -129,6 +141,15 @@ def test_a_stored_dangerous_formula_is_exported_as_its_text() -> None:
     cell = load_workbook(io.BytesIO(render_sheet_xlsx(sheet)))["Data"]["A1"]
     assert cell.data_type == "s"
     assert cell.value == '=WEBSERVICE("http://x.example")'
+
+
+def test_a_stored_formula_the_lexer_cannot_read_is_exported_as_its_text() -> None:
+    """A document stored before the write refused it still exports, in both formats."""
+    sheet = _model({"sheets": [_tab("Data", A1={"formula": "SUM(A1))"})]})
+    cell = load_workbook(io.BytesIO(render_sheet_xlsx(sheet)))["Data"]["A1"]
+    assert (cell.data_type, cell.value) == ("s", "=SUM(A1))")
+    rows = list(csv.reader(io.StringIO(render_sheet_csv(sheet).decode("utf-8-sig"), newline="")))
+    assert rows == [["'=SUM(A1))"]]
 
 
 @pytest.mark.parametrize(
