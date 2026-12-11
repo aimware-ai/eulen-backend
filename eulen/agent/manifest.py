@@ -75,6 +75,7 @@ MANIFEST: Final = BlockManifest(
     prompts=(
         "eulen/agent/council.py",
         "eulen/agent/deep_research.py",
+        "eulen/agent/findings.py",
         "eulen/agent/research_tools.py",
         "eulen/agent/tasks.py",
         "eulen/agent/toolloop.py",

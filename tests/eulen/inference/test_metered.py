@@ -1174,6 +1174,142 @@ async def test_what_is_kept_for_the_report_is_not_spent_by_the_steps_before_it(
         assert turn.reservation.credits >= hold + predicted
 
 
+class _Together:
+    """Answers each chat request only when the test says so, so calls overlap by arrangement."""
+
+    def __init__(self, *questions: str) -> None:
+        self.arrived = {question: asyncio.Event() for question in questions}
+        self.released = {question: asyncio.Event() for question in questions}
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        question = json.loads(request.content)["messages"][-1]["content"].split()[0]
+        self.arrived[question].set()
+        await asyncio.wait_for(self.released[question].wait(), timeout=20)
+        return httpx.Response(
+            200, json=completion_payload(prompt_tokens=100, cached_tokens=0, completion_tokens=50)
+        )
+
+
+def _asking(question: str) -> InferenceRequest:
+    return InferenceRequest(
+        messages=(Message.user(question),), purpose=Purpose.DEEP_RESEARCH_ROUND, effort="high"
+    )
+
+
+async def test_steps_in_flight_together_are_each_held_for(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """Deep Research runs its tasks side by side (§12.3). A call in flight has cost nothing yet,
+    so a second one sized from what is *spent* would be told the first one's credits are free."""
+    plan = subscription(student, Tier.MAX)
+    provider = _Together("first", "second")
+    service = metered(database, redis, metering, provider)
+    reservation = await _held(
+        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
+    )
+    requests = (_asking("first"), _asking("second"))
+    needed = sum(
+        request_prediction(metering, service.client, request, datetime.now(UTC))
+        for request in requests
+    )
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.enable_steps(protected=Decimal(0))
+        async with asyncio.TaskGroup() as both:
+            for request in requests:
+                both.create_task(turn.complete(request))
+            for arrived in provider.arrived.values():
+                await asyncio.wait_for(arrived.wait(), timeout=20)
+            assert turn.reservation.credits >= needed
+            for released in provider.released.values():
+                released.set()
+
+    row = await ledger_row(database, reservation.id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.held_credits == turn.reservation.credits
+    assert len(turn.calls) == 2
+
+
+async def test_a_call_closes_its_own_exposure_whatever_order_calls_report_in(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The ceiling counts a call in flight at its own worst case (§32.108). A short call that
+    reports before a long one must not close the long one's."""
+    plan = subscription(student, Tier.MAX)
+    provider = _Together("long", "short")
+    service = metered(database, redis, metering, provider)
+    reservation = await _held(
+        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
+    )
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.enable_steps(protected=Decimal(0))
+        long = asyncio.create_task(turn.complete(_asking("long " + "passage " * 4_000)))
+        await asyncio.wait_for(provider.arrived["long"].wait(), timeout=20)
+        [exposure_of_long] = turn.unresolved
+        short = asyncio.create_task(turn.complete(_asking("short")))
+        await asyncio.wait_for(provider.arrived["short"].wait(), timeout=20)
+
+        provider.released["short"].set()
+        await short
+        assert list(turn.unresolved) == [exposure_of_long]
+
+        provider.released["long"].set()
+        await long
+        assert not turn.unresolved
+
+
+async def test_calls_recorded_together_are_each_written_once(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    plan = subscription(student, Tier.MAX)
+    service = metered(database, redis, metering, _answered())
+    reservation = await _held(
+        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
+    )
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.enable_write_ahead()
+        turn.enable_steps(protected=Decimal(0))
+        await asyncio.gather(*(turn.complete(_asking(f"q{n}")) for n in range(4)))
+        async with database.session() as session:
+            found = await session.execute(
+                select(LedgerLine.step_key).where(LedgerLine.reservation_id == reservation.id)
+            )
+            written = list(found.scalars().all())
+        assert len(written) == 4
+        assert set(written) == {call.step_key for call in turn.calls}
+        assert turn.resolved == ()
+
+
+async def test_a_resumed_actions_first_step_is_held_for(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A resumed action counts its steps from one again. Named by that count alone, its first
+    hold was the one the attempt before it had already landed, and extended nothing."""
+    plan = subscription(student, Tier.MAX)
+    service = metered(database, redis, metering, _answered())
+    reservation = await _held(
+        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
+    )
+    predicted = request_prediction(metering, service.client, chat(), datetime.now(UTC))
+
+    # Left open, as a worker that died leaves it.
+    first = service.open(plan, reservation)
+    first.enable_steps(protected=Decimal(0))
+    await first.complete(chat())
+    held = first.reservation
+
+    async with service.adopt(plan, held) as second:
+        # All of what the first attempt held is spoken for, so this step needs its own.
+        second.enable_write_ahead(carried=held.credits)
+        second.enable_steps(protected=Decimal(0))
+        await second.complete(chat())
+        grown = second.reservation.credits
+
+    assert grown >= held.credits + predicted
+
+
 # --------------------------------------------------- the per-call ceiling (§32.108) ---
 
 EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"

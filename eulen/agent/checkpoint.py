@@ -11,10 +11,12 @@ lease, so what is stored is always a state the run really reached.
 
 - **Stored**: the thread's recent messages the run was admitted with (region C, read once at
   `start` so the hold covers exactly what every call is sent), whether the plan has been made,
-  the transcript the model has been shown (so the next round continues the conversation it
-  was in), the run's repeat guard, its remaining allowances, every passage shown with the round
-  it was shown in, which rounds searched, the decision to stop once made, and the report's
-  latest draft.
+  the tasks set and not yet run, every task that ran with its quoted findings and what it could
+  not establish, every search made with the passages it showed, the run's remaining allowances,
+  every passage shown with the round it was shown in, which rounds searched, the decision to
+  stop once made, and the report's latest draft.
+- **Not stored**: what each task's own conversation said along the way. A task starts from the
+  record above and not from another's transcript, so a resumed run needs nothing else.
 - **Rebuilt**: the stop statistic (`stopcondition.RunTermStatistics`) is a pure function of the
   evidence of the rounds in order, so it is replayed rather than serialised. A statistic that
   was stored could drift from the evidence it summarises; one that is replayed cannot.
@@ -27,12 +29,13 @@ progress and none of its cost.
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from eulen.agent.research_tools import ResearchBudget
-from eulen.agent.toolloop import canonicalise
+from eulen.agent.findings import Finding, Quote, ResearchTask, TaskRecord
+from eulen.agent.research_tools import SEARCH_TOOL_NAME, ResearchBudget, search_key
 from eulen.inference.wire import Message, ToolCall, WireRole
 from eulen.knowledge.passages import Passage
 
@@ -83,11 +86,16 @@ class RunCheckpoint:
 
     planned: bool = False
     rounds: list[RoundRecord] = field(default_factory=list)
-    transcript: list[Message] = field(default_factory=list)
-    """Every message appended after the run's fixed prefix (region A, region C and the
-    question)."""
+    pending: list[ResearchTask] = field(default_factory=list)
+    """The tasks set and not yet run. Stored when they are set, so a resumed run does the
+    research that was planned rather than paying to plan it again."""
 
-    seen: list[tuple[str, str]] = field(default_factory=list)
+    tasks: list[TaskRecord] = field(default_factory=list)
+    """Every task that ran, in order, with what it established (`findings.py`)."""
+
+    searches: dict[str, tuple[uuid.UUID, ...] | None] = field(default_factory=dict)
+    """Every search made, with the passages it showed (`ResearchBudget.asked`)."""
+
     queries_remaining: int | None = None
     results_remaining: int | None = None
     calls_remaining: int | None = None
@@ -107,21 +115,17 @@ class RunCheckpoint:
     def rounds_done(self) -> int:
         return len(self.rounds)
 
-    def capture(self, budget: ResearchBudget, seen: set[tuple[str, str]]) -> None:
-        """Take the run's allowances, shown passages and repeat guard from the live objects."""
+    def capture(self, budget: ResearchBudget) -> None:
+        """Take the run's allowances, shown passages and searches from the live budget."""
         self.queries_remaining = budget.queries_remaining
         self.results_remaining = budget.results_remaining
         self.calls_remaining = budget.calls_remaining
         self.passages = list(budget.gathered.values())
-        self.seen = sorted(seen)
+        self.searches = dict(budget.asked)
 
-    def restore(self, budget: ResearchBudget) -> set[tuple[str, str]]:
-        """Put the allowances and shown passages back on a fresh budget; return the repeat
-        guard. A budget that was never captured keeps the allowances it was built with.
-
-        The guard's identities are canonicalised again as they are read back, so one stored
-        before `toolloop.canonicalise` folded case and whitespace still matches the same call
-        spelled differently — a run resumed across that change does not pay for a repeat."""
+    def restore(self, budget: ResearchBudget) -> None:
+        """Put the allowances, shown passages and searches back on a fresh budget. One that was
+        never captured keeps the allowances it was built with."""
         if self.queries_remaining is not None:
             budget.queries_remaining = self.queries_remaining
         if self.results_remaining is not None:
@@ -134,7 +138,7 @@ class RunCheckpoint:
         for passage in self.passages:
             budget.gathered[passage.chunk_id] = passage
             budget.shown_in_round[passage.chunk_id] = rounds_of.get(passage.chunk_id, 0)
-        return {canonicalise(name, arguments) for name, arguments in self.seen}
+        budget.asked.update(self.searches)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -155,8 +159,15 @@ class RunCheckpoint:
                 }
                 for record in self.rounds
             ],
-            "transcript": [message_to_json(message) for message in self.transcript],
-            "seen": [list(pair) for pair in self.seen],
+            "pending": [task.model_dump(mode="json") for task in self.pending],
+            "tasks": [record_to_json(record) for record in self.tasks],
+            "searches": [
+                {
+                    "query": query,
+                    "passages": None if found is None else [str(chunk_id) for chunk_id in found],
+                }
+                for query, found in self.searches.items()
+            ],
             "queries_remaining": self.queries_remaining,
             "results_remaining": self.results_remaining,
             "calls_remaining": self.calls_remaining,
@@ -197,8 +208,9 @@ class RunCheckpoint:
                 )
                 for item in data.get("rounds", [])
             ],
-            transcript=[message_from_json(item) for item in data.get("transcript", [])],
-            seen=[(str(pair[0]), str(pair[1])) for pair in data.get("seen", [])],
+            pending=[ResearchTask.model_validate(item) for item in data.get("pending", [])],
+            tasks=[record_from_json(item) for item in data.get("tasks", [])],
+            searches=_searches_from_json(data),
             queries_remaining=data.get("queries_remaining"),
             results_remaining=data.get("results_remaining"),
             calls_remaining=data.get("calls_remaining"),
@@ -215,6 +227,66 @@ class UnsupportedCheckpointError(ValueError):
 
     def __init__(self, version: object) -> None:
         super().__init__(f"Unsupported checkpoint version {version!r}.")
+
+
+def _searches_from_json(data: dict[str, Any]) -> dict[str, tuple[uuid.UUID, ...] | None]:
+    """The searches a run made. A run started when a run was one long conversation kept them as
+    the tool loop's repeat guard (`seen`: tool name and JSON arguments), with no record of what
+    each found: they still count as made, so a run resumed across that change repeats none."""
+    searches: dict[str, tuple[uuid.UUID, ...] | None] = {
+        str(item["query"]): (
+            None
+            if item["passages"] is None
+            else tuple(uuid.UUID(value) for value in item["passages"])
+        )
+        for item in data.get("searches", [])
+    }
+    for name, arguments in data.get("seen", []):
+        if name != SEARCH_TOOL_NAME:
+            continue
+        try:
+            query = json.loads(arguments)["query"]
+        except (ValueError, TypeError, KeyError):
+            continue
+        searches.setdefault(search_key(str(query)), None)
+    return searches
+
+
+def record_to_json(record: TaskRecord) -> dict[str, Any]:
+    return {
+        "round": record.round,
+        "task": record.task.model_dump(mode="json"),
+        "finished": record.finished,
+        "findings": [
+            {
+                "text": finding.text,
+                "quotes": [
+                    {"text": quote.text, "passage": str(quote.chunk_id)} for quote in finding.quotes
+                ],
+            }
+            for finding in record.findings
+        ],
+        "missing": record.missing,
+    }
+
+
+def record_from_json(data: dict[str, Any]) -> TaskRecord:
+    return TaskRecord(
+        round=int(data["round"]),
+        task=ResearchTask.model_validate(data["task"]),
+        finished=bool(data["finished"]),
+        findings=tuple(
+            Finding(
+                text=str(item["text"]),
+                quotes=tuple(
+                    Quote(text=str(quote["text"]), chunk_id=uuid.UUID(quote["passage"]))
+                    for quote in item["quotes"]
+                ),
+            )
+            for item in data["findings"]
+        ),
+        missing=str(data["missing"]),
+    )
 
 
 def message_to_json(message: Message) -> dict[str, Any]:
@@ -280,4 +352,6 @@ __all__ = [
     "message_to_json",
     "passage_from_json",
     "passage_to_json",
+    "record_from_json",
+    "record_to_json",
 ]

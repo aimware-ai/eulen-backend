@@ -953,6 +953,14 @@ addopts = "--strict-markers --strict-config"
 # below a runner's own limit, so a hang is one named failure with its stack rather than a
 # job that runs until its runner is lost.
 timeout = 300
+# The ceiling behind that one. `timeout` raises an exception inside the stuck test, once, and a
+# test whose cleanup then waits for ever has swallowed it: a run on 2026-12-11 stalled that way or
+# another at 99% and its log could not say where. This watchdog runs outside the interpreter, so
+# nothing a test does can stop it: it prints every thread's stack and ends the worker, and xdist
+# reports the test by name and finishes the run. Above the longest `timeout` mark in the suite
+# (1,500 s), so it only ever ends a test its own ceiling failed to.
+faulthandler_timeout = 1800
+faulthandler_exit_on_timeout = true
 
 [tool.coverage.run]
 # `vendors/` is measured, not exempted. The rotation engine is the one piece of code in this
@@ -1076,6 +1084,8 @@ paths = [
     # would make the record stale in the same commit that widened it.
     "eulen/agent/council.py",
     "eulen/agent/deep_research.py",
+    # The fields a run's plans answer with, and how many findings its record may hold (§12.3).
+    "eulen/agent/findings.py",
     "eulen/agent/research_tools.py",
     "eulen/agent/toolloop.py",
     "eulen/chat/compaction.py",

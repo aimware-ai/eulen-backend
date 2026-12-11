@@ -53,7 +53,7 @@ from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
-from eulen.knowledge.passages import GROUNDING_OPEN, Passage
+from eulen.knowledge.passages import Passage
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
@@ -79,6 +79,8 @@ QUERY = "How does mitosis separate chromosomes?"
 PLAN_PURPOSE = "deep_research_plan"
 ROUND_PURPOSE = "deep_research_round"
 SYNTHESIS_PURPOSE = "deep_research_synthesis"
+FOUND = 'Mitosis divides a nucleus: "mitosis separates chromosomes into nuclei"'
+"""A finding any `harness.passage` supports, as a task's note states it."""
 
 
 @pytest.fixture
@@ -330,7 +332,7 @@ async def test_a_transient_failure_is_retried_from_the_last_finished_round(world
     world.client.say(
         ROUND_PURPOSE,
         Call(("mitosis",)),
-        Say("note one"),
+        Say(f"- {FOUND}"),
         Fail(),
         Call(("nuclei",)),
         Say("note two"),
@@ -357,11 +359,11 @@ async def test_a_transient_failure_is_retried_from_the_last_finished_round(world
     # Resumed, not restarted: one plan, round one's search run once, never repeated.
     assert _plan_calls(world) == 1
     assert _index(world).asked == ["mitosis", "nuclei"]
-    # The resumed round continued the conversation round one left, not a fresh one.
+    # The resumed round started from what round one established, not from nothing.
     resumed = [
         request
         for request in world.client.calls(ROUND_PURPOSE)
-        if any("note one" in message.content for message in request.messages)
+        if any(FOUND in message.content for message in request.messages)
     ]
     assert resumed
     run = await _run(world, run_id)
@@ -984,21 +986,6 @@ async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_
     assert reported.surfaced is False
     [notice] = world.notifier.raised
     assert notice["payload"]["degraded"] is True
-
-
-async def test_the_report_is_written_knowing_what_was_looked_for(world: World) -> None:
-    """The passages say what was found and nothing of what was not: the plan's angles and each
-    round's note go to the report, ahead of the passages."""
-    _script_two_rounds(world)
-    world.client.script[ROUND_PURPOSE].extend([Say("note three")])
-    run_id = await _start(world)
-
-    await deep_research.execute(run_id, _collaborators(world))
-
-    prompt = world.client.calls(SYNTHESIS_PURPOSE)[0].messages[-1].content
-    assert "- what mitosis separates\n- how the nuclei form" in prompt
-    assert "- Round 1: note one\n- Round 2: note two" in prompt
-    assert prompt.index("note one") < prompt.index(GROUNDING_OPEN)
 
 
 async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(

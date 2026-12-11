@@ -51,7 +51,21 @@ Four hidden, non-model-facing budgets bound a run (§14.4), and each has one sta
 **A run's queries and results are paced across its rounds** (`ResearchBudget.begin_round`):
 a round may use at most its fair share of what remains, `ceil(remaining / rounds_left)`, so
 the first round cannot spend the run's whole allowance and leave every later round to be told
-"the budget is used up". An allowance a round did not use passes to the rounds after it.
+"the budget is used up". An allowance a round did not use passes to the rounds after it. A round
+of several tasks may take more than that share — `QUERIES_PER_TASK` each — but never more than
+half of what the run has left, so a wide start always leaves something to follow it up with.
+
+**A round's tasks each get their own part of it** (`ResearchBudget.split`, `absorb`). Tasks run
+at once and none sees another's results, so each has its own queries, results, tool calls and
+room, and the round's totals are the sum: splitting a round never lets it read more. Together
+they may add no more characters to a run than `deep_research_batch_ceiling` rounds of one task
+would, which is what the report's hold is sized for.
+
+**No search is paid for twice in a run** (`ResearchBudget.asked`). Every search is recorded with
+the passages it showed. A task that asks for one an earlier task ran is shown those passages
+again without another search, and is told when the search found nothing or is running now. A
+passage an earlier round showed is shown to a later task only when its search found nothing new,
+because the task that read it first has reported what it says.
 
 **Results are merged round-robin, not first-come** (`_merge_round_robin`). The calls of one
 model turn run together, and the evidence they return is dealt out one passage per query in
@@ -73,7 +87,7 @@ import asyncio
 import logging
 import math
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
@@ -87,7 +101,7 @@ from eulen.knowledge import passages, retrieval
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.knowledge.sources import SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceRequest
 from eulen.knowledge.text import query_language
 from eulen.services import skills as skill_library
 
@@ -135,6 +149,14 @@ Deliberately smaller than a chat turn's own `retrieval_top_k`: Deep Research cal
 many times over a run, and a narrower per-call ask is what makes the round-robin merge
 across queries meaningful rather than one call exhausting the whole result budget."""
 
+QUERIES_PER_TASK: Final = 2
+"""What a task sharing a round is given where the run can afford it: one search to see what there
+is, and one to follow up what it showed."""
+
+SCHOLARLY_SOURCES: Final = (SourceKind.ACADEMIC, SourceKind.PAPER_PASSAGES)
+"""What a task that may not rest on a general web page searches. The library and the student's
+own material are always consulted as well (`sources.ALWAYS_CONSULTED`)."""
+
 EmbedFn = Callable[[str], Awaitable[Embedded]]
 """How a search query becomes a vector, and what that cost (`chat.runtime.build_embedder`)."""
 
@@ -161,6 +183,10 @@ ALREADY_FOUND: Final = (
 SEARCH_FAILED: Final = (
     "This search could not be completed. Treat it as though it found nothing, and try a "
     "narrower query if you need this information."
+)
+ALREADY_SEARCHED: Final = (
+    "This search has already been run for this research, and it has nothing more to show. Try a "
+    "different query."
 )
 NOTHING_FOUND: Final = "Nothing was found for this query."
 EMPTY_QUERY_NOTICE: Final = "A search query cannot be empty."
@@ -235,23 +261,79 @@ class ResearchBudget:
     """How many searches this round actually ran — what tells a batch that searched and found
     nothing new from one that was never able to search."""
 
-    def begin_round(self, round_number: int, rounds_left: int) -> None:
+    asked: dict[str, tuple[uuid.UUID, ...] | None] = field(default_factory=dict)
+    """Every search this run has made, by `search_key`, with the passages it showed — none, where
+    it found nothing. `None` while it is running, and for one made before this was recorded.
+    Shared by a round's tasks as it fills."""
+
+    known: Mapping[uuid.UUID, Passage] = field(default_factory=dict)
+    """What earlier rounds showed, for a task that has not itself seen it."""
+
+    def begin_round(self, round_number: int, rounds_left: int, *, tasks: int = 1) -> None:
         """Open a round with its fair share of what the run has left (see the module docs)."""
         left = max(1, rounds_left)
+        queries = math.ceil(self.queries_remaining / left)
+        results = math.ceil(self.results_remaining / left)
+        if tasks > 1 and self.queries_remaining > 0:
+            wide = min(tasks * QUERIES_PER_TASK, math.ceil(self.queries_remaining / 2))
+            if wide > queries:
+                # The results that go with them: the same fraction of what is left.
+                results = math.ceil(self.results_remaining * wide / self.queries_remaining)
+                queries = wide
         self.round_number = round_number
-        self.round_queries_remaining = min(
-            self.queries_remaining, math.ceil(self.queries_remaining / left)
-        )
-        self.round_results_remaining = min(
-            self.results_remaining, math.ceil(self.results_remaining / left)
-        )
+        self.round_queries_remaining = min(self.queries_remaining, queries)
+        self.round_results_remaining = min(self.results_remaining, results)
         self.round_characters_remaining = self.round_characters
         self.searches_this_round = 0
 
+    def split(self, tasks: int, *, rounds: int) -> list[ResearchBudget]:
+        """This round's allowances, divided between the tasks that will run it at once.
+
+        Each task reads its results into a context of its own, so each gets a whole round's
+        characters, up to what `rounds` rounds of one task could have added to the run."""
+        spent = sum(passage_cost(passage) for passage in self.gathered.values())
+        room = max(0, self.round_characters * rounds - spent) // tasks
+        calls = max(1, self.calls_remaining // tasks) if self.calls_remaining > 0 else 0
+        queries = _divided(self.round_queries_remaining, tasks)
+        results = _divided(self.round_results_remaining, tasks)
+        return [
+            ResearchBudget(
+                queries_remaining=self.queries_remaining,
+                results_remaining=self.results_remaining,
+                calls_remaining=calls,
+                round_characters=self.round_characters,
+                round_number=self.round_number,
+                round_queries_remaining=queries[index],
+                round_results_remaining=results[index],
+                round_characters_remaining=(
+                    self.round_characters_remaining
+                    if tasks == 1
+                    else min(self.round_characters, room)
+                ),
+                asked=self.asked,
+                known=self.gathered,
+            )
+            for index in range(tasks)
+        ]
+
+    def absorb(self, shares: Sequence[ResearchBudget]) -> None:
+        """Take back what a round's tasks used and found. A passage two of them were shown is
+        one passage of the run's, and spends one result."""
+        for share in shares:
+            self.queries_remaining = max(0, self.queries_remaining - share.searches_this_round)
+            self.searches_this_round += share.searches_this_round
+            for chunk_id, passage in share.gathered.items():
+                if chunk_id not in self.gathered:
+                    self.gathered[chunk_id] = passage
+                    self.shown_in_round[chunk_id] = self.round_number
+                    self.results_remaining = max(0, self.results_remaining - 1)
+
     @property
     def exhausted(self) -> bool:
-        """Whether the run can search no more: its queries or its results are spent."""
-        return self.queries_remaining <= 0 or self.results_remaining <= 0
+        """Whether the run can search no more: its queries, results or tool calls are spent."""
+        return (
+            self.queries_remaining <= 0 or self.results_remaining <= 0 or self.calls_remaining <= 0
+        )
 
     def round_evidence(self) -> tuple[Passage, ...]:
         """The passages first shown this round, in order."""
@@ -260,6 +342,17 @@ class ResearchBudget:
             for chunk_id, passage in self.gathered.items()
             if self.shown_in_round.get(chunk_id) == self.round_number
         )
+
+
+def _divided(amount: int, parts: int) -> list[int]:
+    """`amount` in `parts` whole shares as even as they can be, the larger ones first."""
+    each, over = divmod(amount, parts)
+    return [each + (index < over) for index in range(parts)]
+
+
+def search_key(query: str) -> str:
+    """A search's identity across a run: case and spacing aside, as the repeat guard's is."""
+    return " ".join(query.split()).casefold()
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +376,9 @@ class SearchContext:
 
     record: Callable[[ModelCall], None] | None = None
     """Where a search's query embedding is charged — the run's own `Turn` (§18.9)."""
+
+    eligible: tuple[SourceKind, ...] | None = None
+    """Which kinds of source the searches may reach, or `None` for every one (§10.2)."""
 
 
 def _merge_round_robin(
@@ -373,7 +469,7 @@ async def _search_one(
         knowledge.registry,
         request=request,
         budget=knowledge.budget(),
-        eligible=None,
+        eligible=context.eligible,
         top_k=RESULTS_PER_QUERY,
     )
 
@@ -404,9 +500,14 @@ async def run_searches(
             answers[index] = QUERY_BUDGET_EXHAUSTED
         elif budget.results_remaining <= 0:
             answers[index] = RESULT_BUDGET_EXHAUSTED
+        elif search_key(query) in budget.asked:
+            answers[index] = _shown_again(
+                _known(budget, budget.asked[search_key(query)] or ()), budget, ALREADY_SEARCHED
+            )
         elif budget.round_queries_remaining <= 0 or budget.round_results_remaining <= 0:
             answers[index] = ROUND_ALLOWANCE_USED
         else:
+            budget.asked[search_key(query)] = None
             budget.queries_remaining -= 1
             budget.round_queries_remaining -= 1
             budget.searches_this_round += 1
@@ -414,15 +515,21 @@ async def run_searches(
     if not admitted:
         return [answer or "" for answer in answers]
 
-    outcomes = await asyncio.gather(
-        *(_search_one(query, knowledge=knowledge, context=context) for _, query in admitted),
-        return_exceptions=True,
-    )
-    for outcome in outcomes:
-        if isinstance(outcome, (StopRequestedError, LeaseLostError, HoldExhaustedError)):
-            raise outcome
-        if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
-            raise outcome
+    try:
+        outcomes = await asyncio.gather(
+            *(_search_one(query, knowledge=knowledge, context=context) for _, query in admitted),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, (StopRequestedError, LeaseLostError, HoldExhaustedError)):
+                raise outcome
+            if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                raise outcome
+    except BaseException:
+        # Ended before it answered: what was not found out may be asked again.
+        for _, query in admitted:
+            budget.asked.pop(search_key(query), None)
+        raise
 
     # The share of the round these calls are entitled to: their fraction of the queries the
     # round still allowed when they were admitted, rounded up so a lone final call gets all
@@ -432,18 +539,20 @@ async def run_searches(
     groundings = [None if isinstance(item, BaseException) else item for item in outcomes]
     chosen = _merge_round_robin(
         [grounding.passages if grounding is not None else () for grounding in groundings],
-        taken=set(budget.gathered),
+        taken=set(budget.gathered) | set(budget.known),
         share_results=max(1, math.ceil(round_results * entitled)),
         share_characters=int(budget.round_characters_remaining * entitled),
         round_results=round_results,
         round_characters=budget.round_characters_remaining,
     )
 
-    for position, (index, _query) in enumerate(admitted):
+    for position, (index, query) in enumerate(admitted):
         outcome = outcomes[position]
         grounding = groundings[position]
         selected = chosen[position]
+        key = search_key(query)
         if isinstance(outcome, BaseException):
+            budget.asked.pop(key, None)
             answers[index] = SEARCH_FAILED
         elif selected:
             used = BLOCK_OVERHEAD + sum(passage_cost(passage) for passage in selected)
@@ -453,28 +562,62 @@ async def run_searches(
             for passage in selected:
                 budget.gathered.setdefault(passage.chunk_id, passage)
                 budget.shown_in_round.setdefault(passage.chunk_id, budget.round_number)
+            budget.asked[key] = tuple(passage.chunk_id for passage in selected)
             answers[index] = passages.block(selected, grounding.states() if grounding else ())
         elif grounding is not None and grounding.passages:
-            answers[index] = (
-                ALREADY_FOUND
-                if all(item.chunk_id in budget.gathered for item in grounding.passages)
-                else ROUND_ROOM_USED
-            )
+            found = tuple(item.chunk_id for item in grounding.passages)
+            if all(item in budget.gathered or item in budget.known for item in found):
+                budget.asked[key] = found
+                answers[index] = _shown_again(_known(budget, found), budget, ALREADY_FOUND)
+            else:
+                budget.asked.pop(key, None)
+                answers[index] = ROUND_ROOM_USED
         else:
+            budget.asked[key] = ()
             answers[index] = (
                 passages.block([], grounding.states()) if grounding is not None else None
             ) or NOTHING_FOUND
     return [answer or "" for answer in answers]
 
 
+def _known(budget: ResearchBudget, found: Sequence[uuid.UUID]) -> list[Passage]:
+    """The passages among `found` that an earlier round showed and this task has not seen."""
+    return [
+        budget.known[chunk_id]
+        for chunk_id in found
+        if chunk_id in budget.known and chunk_id not in budget.gathered
+    ]
+
+
+def _shown_again(earlier: Sequence[Passage], budget: ResearchBudget, otherwise: str) -> str:
+    """Passages an earlier round found, for a task whose context never held them: shown in rank
+    order while there is room, or `otherwise` when there are none.
+
+    They spend the task's room and none of the run's results, which count evidence, not reading.
+    """
+    selected: list[Passage] = []
+    room = budget.round_characters_remaining - BLOCK_OVERHEAD
+    for passage in earlier:
+        if passage_cost(passage) > room:
+            break
+        room -= passage_cost(passage)
+        selected.append(passage)
+    if not selected:
+        return ROUND_ROOM_USED if earlier else otherwise
+    budget.round_characters_remaining = room
+    for passage in selected:
+        budget.gathered[passage.chunk_id] = passage
+    return passages.block(selected) or otherwise
+
+
 def build_search_tool(
     knowledge: KnowledgeRuntime, *, context: SearchContext, budget: ResearchBudget
 ) -> ToolExecution:
-    """One Deep Research run's search tool, closed over its own budget and context.
+    """One Deep Research task's search tool, closed over its own budget and context.
 
-    A fresh `ToolExecution` per run rather than a shared one, because `budget` is
-    mutable, per-run state (§14.4) — sharing it across concurrent runs would let one
-    student's research exhaust a budget meant for another's.
+    A fresh `ToolExecution` per task rather than a shared one, because `budget` is
+    mutable state (§14.4) — sharing it would let one task, or one student's run, exhaust a
+    budget meant for another's.
     """
 
     async def run(args: dict[str, Any]) -> str:
@@ -575,16 +718,19 @@ def build_skill_tool(state: ActiveSkills) -> ToolExecution:
 
 __all__ = [
     "ALREADY_FOUND",
+    "ALREADY_SEARCHED",
     "BLOCK_OVERHEAD",
     "EMPTY_QUERY_NOTICE",
     "LOAD_SKILL_TOOL_DEFINITION",
     "LOAD_SKILL_TOOL_NAME",
     "NOTHING_FOUND",
+    "QUERIES_PER_TASK",
     "QUERY_BUDGET_EXHAUSTED",
     "RESULTS_PER_QUERY",
     "RESULT_BUDGET_EXHAUSTED",
     "ROUND_ALLOWANCE_USED",
     "ROUND_ROOM_USED",
+    "SCHOLARLY_SOURCES",
     "SEARCH_FAILED",
     "SEARCH_TIMEOUT_MARGIN_SECONDS",
     "SEARCH_TOOL_DEFINITION",
@@ -598,5 +744,6 @@ __all__ = [
     "evidence_of",
     "passage_cost",
     "run_searches",
+    "search_key",
     "skill_notice",
 ]

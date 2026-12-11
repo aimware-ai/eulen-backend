@@ -317,6 +317,9 @@ class _Exposure:
 
     identifier: uuid.UUID
     bound: Decimal
+    request: InferenceRequest | None = None
+    """The call it clears, where this object makes it. Calls of one purpose can be in flight
+    together and report in any order, so a report closes the exposure of its own request."""
 
 
 class Turn:
@@ -358,13 +361,27 @@ class Turn:
         self._stepped = False
         self._protected = Decimal(0)
         self._steps = 0
-        """How many stepped calls this object has held for, and the identity of the next.
+        self._step_scope = uuid.uuid4().hex
+        """With `_steps`, the identity of the next stepped call's hold.
 
-        A step's top-up is `top:{reservation}:call:{n}`, named by position because a call's
-        own `step_key` is minted from the provider's answer and the hold is taken before the
-        call is made. Position is enough: the op_id exists so the hold cannot land without a
-        durable row naming it, and a call the previous attempt already paid for is covered by
-        `carried` rather than by finding its row again (`enable_write_ahead`)."""
+        A step's top-up is `top:{reservation}:call:{scope}:{n}`, named by position because a
+        call's own `step_key` is minted from the provider's answer and the hold is taken before
+        the call is made. **The scope is this object's own**, because a resumed action counts
+        its steps from one again: named by position alone, its n-th step met the movement the
+        n-th step of the attempt before it had landed, and extended nothing for work nobody had
+        held for. What that attempt did hold is in the reservation a resumed action reads back,
+        and what it spent is `carried` (`enable_write_ahead`), so nothing is held twice."""
+        self._holding = asyncio.Lock()
+        self._in_flight: dict[str, Decimal] = {}
+        """What each stepped call now running was held at, by step.
+
+        An action may run steps side by side (Deep Research's tasks). A call in flight has cost
+        nothing yet, so without this two calls would each be told that the same credits were
+        free. Read and extended under `_holding`: a top-up is awaited, and two taken at once
+        would be sized from one balance."""
+        self._writing = asyncio.Lock()
+        """One ledger write at a time, so a call recorded while a write is under way is left for
+        the next one rather than counted as written by it."""
         self._write_ahead = False
         self._persisted = 0
         self._carried = Decimal(0)
@@ -451,10 +468,13 @@ class Turn:
         """Write the calls recorded since the last write (a no-op without write-ahead)."""
         if not self._write_ahead:
             return
-        pending = self._recorded[self._persisted :]
-        resolved, self._resolved = self._resolved, []
-        await self._credits.record_calls(self._reservation.id, pending, resolved=resolved)
-        self._persisted = len(self._recorded)
+        async with self._writing:
+            upto = len(self._recorded)
+            pending = self._recorded[self._persisted : upto]
+            resolved = tuple(self._resolved)
+            await self._credits.record_calls(self._reservation.id, pending, resolved=resolved)
+            self._persisted = upto
+            del self._resolved[: len(resolved)]
 
     # -------------------------------------------------------------- recording ---
 
@@ -481,20 +501,30 @@ class Turn:
                 cause=absorbed,
             )
         )
-        self._resolve(request.purpose, call)
+        self._resolve(request.purpose, call, request=request)
         return call
 
-    def _resolve(self, purpose: CallPurpose, call: ModelCall | None = None) -> None:
-        """Mark the oldest unreported call of `purpose` as having reported.
+    def _resolve(
+        self,
+        purpose: CallPurpose,
+        call: ModelCall | None = None,
+        *,
+        request: InferenceRequest | None = None,
+    ) -> None:
+        """Mark `request`'s call as having reported — or, for a call this object did not make,
+        the oldest unreported one of `purpose`.
 
         `call` is what it reported. A provider that charged more than the bound the call was
         cleared against has broken the one assumption the ceiling rests on (§32.108), so it is
         logged at error: the cost is on the ledger, and the next check sees it.
         """
-        waiting = self._unresolved.get(purpose)
-        if not waiting:
+        waiting = self._unresolved.get(purpose, [])
+        at = next(
+            (n for n, e in enumerate(waiting) if request is None or e.request is request), None
+        )
+        if at is None:
             return
-        exposure = waiting.pop(0)
+        exposure = waiting.pop(at)
         self._resolved.append(exposure.identifier)
         if call is None:
             return
@@ -593,7 +623,7 @@ class Turn:
         self._file_unseen(
             request, started=started, input_tokens=input_tokens, output_tokens=output_tokens
         )
-        self._resolve(request.purpose)
+        self._resolve(request.purpose, request=request)
 
     def _file_unseen(
         self,
@@ -697,7 +727,7 @@ class Turn:
             )
         if clearance.exposure is not None:
             self._unresolved.setdefault(request.purpose, []).append(
-                _Exposure(identifier=clearance.exposure, bound=bound)
+                _Exposure(identifier=clearance.exposure, bound=bound, request=request)
             )
 
     def enable_steps(self, *, protected: Decimal) -> None:
@@ -711,20 +741,29 @@ class Turn:
         """Let the final step draw on what was kept aside for it."""
         self._protected = Decimal(0)
 
-    async def _hold_step(self, request: InferenceRequest, at: datetime) -> None:
+    @asynccontextmanager
+    async def _hold_step(self, request: InferenceRequest, at: datetime) -> AsyncIterator[None]:
+        """Hold one call's prediction before it is made, and count it as spoken for until the
+        call has been recorded or has failed."""
         if not self._stepped:
+            yield
             return
         self._steps += 1
-        await self._hold_bound(self._predicted(request, at), at, step=f"call:{self._steps}")
+        step = f"call:{self._step_scope}:{self._steps}"
+        async with self._held(self._predicted(request, at), at, step=step):
+            yield
 
-    async def hold_call(self, call: ModelCall) -> None:
-        """Reserve a conservatively bounded auxiliary call before it reaches the provider.
+    @asynccontextmanager
+    async def hold_call(self, call: ModelCall) -> AsyncIterator[None]:
+        """Hold a conservatively bounded auxiliary call while it is made.
 
-        The actual receipt is recorded separately with `record_call`; this estimate never
-        enters the ledger. Stepped actions retain their final-step protection. Held for every
-        attempt the call may be sent, because each one a `5xx` ends is recorded too (§32.110).
+        The actual receipt is recorded separately, inside the block, with `record_call`; this
+        estimate never enters the ledger. Stepped actions retain their final-step protection.
+        Held for every attempt the call may be sent, because each one a `5xx` ends is recorded
+        too (§32.110).
         """
         if not self._stepped:
+            yield
             return
         bound = self._gateway_attempts * sum(
             (
@@ -733,10 +772,26 @@ class Turn:
             ),
             Decimal(0),
         )
-        await self._hold_bound(bound, call.occurred_at, step=call.step_key)
+        async with self._held(bound, call.occurred_at, step=call.step_key):
+            yield
+
+    @asynccontextmanager
+    async def _held(self, bound: Decimal, at: datetime, *, step: str) -> AsyncIterator[None]:
+        async with self._holding:
+            await self._hold_bound(bound, at, step=step)
+            self._in_flight[step] = bound
+        try:
+            yield
+        finally:
+            del self._in_flight[step]
 
     async def _hold_bound(self, bound: Decimal, at: datetime, *, step: str) -> None:
-        available = self._reservation.credits - self._protected - self.spent_credits()
+        available = (
+            self._reservation.credits
+            - self._protected
+            - self.spent_credits()
+            - sum(self._in_flight.values(), Decimal(0))
+        )
         if available >= bound:
             return
         extended = await self._credits.top_up(
@@ -782,8 +837,27 @@ class Turn:
             raise AbsorbedBudgetExhaustedError(
                 "The absorbed budget cannot cover this call; it was not made."
             )
-        if absorbed is None:
-            await self._hold_step(request, started)
+        if absorbed is not None:
+            completion = await self._attempt(
+                request, started=started, on_queued=on_queued, absorbed=absorbed
+            )
+        else:
+            async with self._hold_step(request, started):
+                completion = await self._attempt(
+                    request, started=started, on_queued=on_queued, absorbed=None
+                )
+        await self.persist()
+        return completion
+
+    async def _attempt(
+        self,
+        request: InferenceRequest,
+        *,
+        started: datetime,
+        on_queued: QueuedCallback | None,
+        absorbed: AbsorbedCause | None,
+    ) -> Completion:
+        """`complete`'s call to the provider: cleared, admitted, and recorded however it ends."""
         await self._clear(request, started, absorbed=absorbed is not None)
         priority = entitlements_for(self._subscription).queue_priority
         dispatched = False
@@ -836,7 +910,7 @@ class Turn:
             raise
         except InferenceError:
             # Refused with nothing run: a `429`, a rejected request.
-            self._resolve(request.purpose)
+            self._resolve(request.purpose, request=request)
             raise
         self._record(
             request,
@@ -845,7 +919,6 @@ class Turn:
             provider_request_id=completion.provider_request_id,
             absorbed=absorbed,
         )
-        await self.persist()
         return completion
 
     def _settle_unseen(
@@ -855,7 +928,7 @@ class Turn:
         if dispatched:
             self.record_abandoned(request, started=started)
         else:
-            self._resolve(request.purpose)
+            self._resolve(request.purpose, request=request)
 
     async def stream(
         self,
@@ -874,79 +947,79 @@ class Turn:
         Stop closes its connection, which ends it on the provider's side, so it keeps no slot.
         """
         started = datetime.now(UTC)
-        await self._hold_step(request, started)
-        await self._clear(request, started, absorbed=False)
-        # A stream's own report is what `record_interrupted` asks about, so the answer starts
-        # as "not yet" for this stream rather than carrying a previous one's.
-        self._usage_reported.discard(request.purpose)
-        priority = entitlements_for(self._subscription).queue_priority
-        async with self._admission.admit(priority, on_queued=on_queued) as lease:
-            self.admitted_at = lease.admitted_at
-            answered = False
-            seen = ""
-            # Set rather than scoped with a token: this is a generator, and a stream that is
-            # stopped can be closed from another task, where a token could not be spent.
-            attempt_failed.set(self._file_server_error(request, started))
-            try:
-                async for event in self._client.stream(request):
-                    if not answered:
-                        answered = True
-                        await self._admission.record_success(lease)
-                    if isinstance(event, UsageReported):
-                        self._record(
-                            request,
-                            event.usage,
-                            started=started,
-                            provider_request_id=None,
-                            absorbed=None,
-                        )
-                        self._usage_reported.add(request.purpose)
-                    elif isinstance(event, ContentDelta | ReasoningDelta):
-                        seen += event.text
-                    yield event
-            except EmptyResponseError as empty:
-                # Filed at what the provider reported, for `complete`'s reason, and raised
-                # before any event was yielded so nothing else files the same call. The
-                # breaker hears about it: a route that has begun returning nothing has
-                # stopped being usable, the same judgement `WireContractViolationError`
-                # gets.
-                await self._admission.record_failure(lease)
-                self._record(
-                    request,
-                    empty.usage,
-                    started=started,
-                    provider_request_id=empty.provider_request_id,
-                    absorbed=AbsorbedCause.FAILED_ACTION,
-                )
-                raise
-            except ProviderBusyError:
-                self._resolve(request.purpose)
-                raise
-            except ProviderError:
-                await self._admission.record_failure(lease)
-                # **A stream that broke part-way is not the same unknown as a timeout, and the
-                # estimate says so.** The prompt was certainly sent and the tokens that arrived
-                # were certainly generated, so those are what is filed — the request's own input
-                # estimate and the output this generator actually yielded — rather than the full
-                # output cap. The student is charged nothing for it either way (the caller fails
-                # the turn and the hold is released); what this buys is that Eulen's own cost of
-                # a broken stream is on the ledger instead of only in the provider's invoice.
-                #
-                # Unless the stream had already reported its usage: that block is the last one
-                # the provider sends, so a break after it is a call already filed at the exact
-                # count, and this estimate would be a second line for the same tokens.
-                if request.purpose not in self._usage_reported:
-                    self.record_abandoned(
+        async with self._hold_step(request, started):
+            await self._clear(request, started, absorbed=False)
+            # A stream's own report is what `record_interrupted` asks about, so the answer starts
+            # as "not yet" for this stream rather than carrying a previous one's.
+            self._usage_reported.discard(request.purpose)
+            priority = entitlements_for(self._subscription).queue_priority
+            async with self._admission.admit(priority, on_queued=on_queued) as lease:
+                self.admitted_at = lease.admitted_at
+                answered = False
+                seen = ""
+                # Set rather than scoped with a token: this is a generator, and a stream that is
+                # stopped can be closed from another task, where a token could not be spent.
+                attempt_failed.set(self._file_server_error(request, started))
+                try:
+                    async for event in self._client.stream(request):
+                        if not answered:
+                            answered = True
+                            await self._admission.record_success(lease)
+                        if isinstance(event, UsageReported):
+                            self._record(
+                                request,
+                                event.usage,
+                                started=started,
+                                provider_request_id=None,
+                                absorbed=None,
+                            )
+                            self._usage_reported.add(request.purpose)
+                        elif isinstance(event, ContentDelta | ReasoningDelta):
+                            seen += event.text
+                        yield event
+                except EmptyResponseError as empty:
+                    # Filed at what the provider reported, for `complete`'s reason, and raised
+                    # before any event was yielded so nothing else files the same call. The
+                    # breaker hears about it: a route that has begun returning nothing has
+                    # stopped being usable, the same judgement `WireContractViolationError`
+                    # gets.
+                    await self._admission.record_failure(lease)
+                    self._record(
                         request,
+                        empty.usage,
                         started=started,
-                        output_tokens=count_text(seen),
+                        provider_request_id=empty.provider_request_id,
+                        absorbed=AbsorbedCause.FAILED_ACTION,
                     )
-                raise
-            except InferenceError:
-                self._resolve(request.purpose)
-                raise
-            finally:
-                attempt_failed.set(None)
+                    raise
+                except ProviderBusyError:
+                    self._resolve(request.purpose, request=request)
+                    raise
+                except ProviderError:
+                    await self._admission.record_failure(lease)
+                    # **A stream that broke part-way is not the same unknown as a timeout, and the
+                    # estimate says so.** The prompt was certainly sent and the tokens that arrived
+                    # were certainly generated, so those are what is filed — the request's own input
+                    # estimate and the output this generator actually yielded — rather than the full
+                    # output cap. The student is charged nothing for it either way (the caller fails
+                    # the turn and the hold is released); what this buys is that Eulen's own cost of
+                    # a broken stream is on the ledger instead of only in the provider's invoice.
+                    #
+                    # Unless the stream had already reported its usage: that block is the last one
+                    # the provider sends, so a break after it is a call already filed at the exact
+                    # count, and this estimate would be a second line for the same tokens.
+                    if request.purpose not in self._usage_reported:
+                        self.record_abandoned(
+                            request,
+                            started=started,
+                            output_tokens=count_text(seen),
+                        )
+                    raise
+                except InferenceError:
+                    self._resolve(request.purpose, request=request)
+                    raise
+                finally:
+                    attempt_failed.set(None)
 
     async def parse[T: BaseModel](
         self,
@@ -971,7 +1044,22 @@ class Turn:
         cost on the ledger on that path.
         """
         started = datetime.now(UTC)
-        await self._hold_step(request, started)
+        async with self._hold_step(request, started):
+            result = await self._attempt_parse(
+                request, response_model, started=started, on_queued=on_queued
+            )
+        await self.persist()
+        return result
+
+    async def _attempt_parse[T: BaseModel](
+        self,
+        request: InferenceRequest,
+        response_model: type[T],
+        *,
+        started: datetime,
+        on_queued: QueuedCallback | None,
+    ) -> StructuredResult[T]:
+        """`parse`'s call to the provider: cleared, admitted, and recorded however it ends."""
         allow_retry = await self._may_absorb(request, started)
         await self._clear(request, started, absorbed=False, attempts=2 if allow_retry else 1)
 
@@ -1013,12 +1101,11 @@ class Turn:
             self.record_abandoned(request, started=started, output_tokens=0)
             raise
         except InferenceError:
-            self._resolve(request.purpose)
+            self._resolve(request.purpose, request=request)
             raise
         self._record(
             request, result.usage, started=started, provider_request_id=None, absorbed=None
         )
-        await self.persist()
         return result
 
 
