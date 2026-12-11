@@ -37,7 +37,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx2
 import pytest
@@ -307,13 +307,59 @@ async def until_waiting_on_a_lock(database: Database) -> None:
 # --------------------------------------------------------------------- real Redis ---
 
 
+REDIS_DATABASES = 16
+"""How many logical databases the Redis the suite runs against has: Redis's default
+`databases 16`, which the CI service and the local stack both run with."""
+
+
+def for_worker(url: str, worker: str) -> str:
+    """The same Redis URL, pointed at the logical database this xdist worker owns.
+
+    `master` -- no xdist, or the controller -- keeps the URL as configured. Worker `gwN` gets
+    the configured database plus `N + 1` (the path's database, `0` when it names none), so
+    no worker shares a keyspace with another or with a serial run. A `db` query parameter is
+    refused rather than reconciled: redis-py and ARQ both let it override the path, so a URL
+    carrying one has no single database to offset from.
+    """
+    if worker == "master":
+        return url
+    parts = urlsplit(url)
+    if "db" in parse_qs(parts.query):
+        raise ValueError(
+            "REDIS_URL names its database in a `db` query parameter; name it in the path "
+            "(`redis://host:port/N`) so each test worker can be given its own."
+        )
+    base = int(parts.path.lstrip("/") or 0)
+    database = base + int(worker.removeprefix("gw")) + 1
+    if database >= REDIS_DATABASES:
+        raise ValueError(
+            f"Test worker {worker} would use Redis database {database}, and the server has "
+            f"{REDIS_DATABASES} (0-{REDIS_DATABASES - 1}). Run fewer workers, or point "
+            "REDIS_URL at a lower database."
+        )
+    return urlunsplit(parts._replace(path=f"/{database}"))
+
+
 @pytest.fixture(scope="session")
-def redis_url() -> str:
-    """The Redis the suite exercises, from the ambient environment."""
+def redis_url(worker_id: str) -> str:
+    """The Redis the suite exercises, from the ambient environment, one database per worker.
+
+    Postgres is isolated per xdist worker by `postgres_url`'s database of its own; Redis is
+    isolated the same way, by logical database. Without it every worker shares one keyspace,
+    and state kept under fixed keys -- §6.4's rate-limit windows, which `clean_windows` empties
+    before a test that another worker is spending at the same moment -- races across workers:
+    the analytics route tests failed under `-n 4` in four runs of five that way. A logical
+    database is a separate keyspace for everything the suite does in Redis (strings, hashes,
+    streams, ARQ's queues and results); nothing in the application or the suite uses pub/sub,
+    whose channels are the one thing shared across databases.
+
+    Nothing is flushed, here or anywhere: the development instance may be shared, and a
+    worker's database is its own only for the length of a run.
+    """
     configured = AMBIENT_ENVIRONMENT.get("REDIS_URL")
     if not configured:
         pytest.skip("REDIS_URL is not set; skipping the tests that need real Redis.")
-    return configured
+    return for_worker(configured, worker_id)
 
 
 def unreachable_broker() -> ArqRedis:

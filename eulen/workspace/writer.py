@@ -24,6 +24,7 @@ import asyncio
 import difflib
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,8 +40,10 @@ from eulen.workspace import writer_content
 from eulen.workspace.models import (
     Document,
     DocumentCitation,
+    DocumentEditRequest,
     DocumentRevision,
     EditorKind,
+    EditRequestStatus,
     RevisionOrigin,
 )
 from eulen.workspace.writer_content import Citation, DocContent
@@ -217,9 +220,24 @@ async def list_documents(
 
 
 async def get_document(
-    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    *,
+    for_update: bool = False,
 ) -> Document:
-    document = await session.get(Document, document_id)
+    """The student's own live document, or `not_found`.
+
+    **`for_update` is what makes a write's version check true.** Every write reads the version it
+    checks and then writes the next one; without the row lock two writes carrying the same
+    `If-Match` both pass the check and the second silently replaces the first — the overwrite the
+    check exists to refuse. Locked, the second waits for the first to commit, re-reads the row
+    (`populate_existing`, since the caller may already hold it unlocked from an entitlement check)
+    and is refused (§16.2).
+    """
+    document = await session.get(
+        Document, document_id, with_for_update=for_update, populate_existing=for_update
+    )
     if document is None or document.user_id != owner_user_id or document.deleted_at is not None:
         raise errors.not_found()
     return document
@@ -297,7 +315,7 @@ async def update_document(
     write rules they predate (`writer_content.check_sheet`); the ones it changes meet all of
     them.
     """
-    document = await get_document(session, owner_user_id, document_id)
+    document = await get_document(session, owner_user_id, document_id, for_update=True)
     if expected_version is not None and expected_version != document.version:
         raise VersionConflictError(document.id, expected_version, document.version)
     if title is not None:
@@ -367,7 +385,8 @@ async def _write_revision(
     source it cited has since been deleted or superseded — the case §32.54's "reversible" has
     to survive. The citations *and their snapshots* are copied from the revision being restored
     rather than re-derived, so a passage whose source is gone keeps its quote, its title and
-    the pointers the corpus already nulled.
+    the pointers the corpus already nulled — and that revision is named on the new one
+    (`restored_from_revision_id`), so the history can say what a revert restored.
     """
     revision = DocumentRevision(
         id=uuid.uuid4(),
@@ -378,6 +397,7 @@ async def _write_revision(
         sequence=document.version,
         origin=origin,
         generation_id=generation_id,
+        restored_from_revision_id=citations_from.id if citations_from is not None else None,
     )
     session.add(revision)
     await session.flush()
@@ -464,16 +484,93 @@ def _citation_row(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RevisionEntry:
+    """One revision, with the request that asked for it where the assistant wrote it."""
+
+    revision: DocumentRevision
+    instruction: str | None
+    """What the student asked for, in their own words, for an assistant revision; `None` for
+    the student's own edit, a revert, and an assistant revision no request names."""
+
+
 async def list_revisions(
-    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
-) -> tuple[DocumentRevision, ...]:
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    *,
+    limit: int = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.SequenceCursor | None = None,
+) -> pagination.Page[RevisionEntry, pagination.SequenceCursor]:
+    """A page of a document's history, newest first, and where the next page starts.
+
+    **Paged, because the history is append-only and never pruned** (§32.54): a document edited
+    every few seconds by autosave grows without bound, and one response holding all of it grows
+    with it. Ordered by `(sequence, id)` — the per-document counter, then the id for the tie a
+    counter alone cannot rule out (`pagination.SequenceCursor`).
+
+    **Attributed in one more query per page, never one per row.** The instructions of every
+    assistant revision on the page are read together (`_instructions`).
+    """
     await get_document(session, owner_user_id, document_id)
     found = await session.execute(
         select(DocumentRevision)
-        .where(DocumentRevision.document_id == document_id)
-        .order_by(DocumentRevision.sequence.desc())
+        .where(
+            DocumentRevision.document_id == document_id,
+            *pagination.after_sequence(DocumentRevision.sequence, DocumentRevision.id, cursor),
+        )
+        .order_by(DocumentRevision.sequence.desc(), DocumentRevision.id.desc())
+        .limit(limit + 1)
     )
-    return tuple(found.scalars().all())
+    page = pagination.paged(
+        found.scalars().all(),
+        limit,
+        lambda revision: pagination.SequenceCursor(revision.sequence, revision.id),
+    )
+    instructions = await _instructions(session, page.items)
+    return pagination.Page(
+        items=tuple(
+            RevisionEntry(revision=revision, instruction=instructions.get(revision.id))
+            for revision in page.items
+        ),
+        next=page.next,
+    )
+
+
+async def _instructions(
+    session: AsyncSession, revisions: Sequence[DocumentRevision]
+) -> dict[uuid.UUID, str]:
+    """The instruction behind each assistant revision in `revisions`, by revision id.
+
+    **The earliest applied request naming a revision is the one that wrote it.** A request whose
+    answer changed nothing writes no revision and names the one the document already stood at
+    (`latest_revision_id`), so a revision can be named by later requests than its own; the
+    first is the one that made it. Only assistant revisions are looked up: a student's edit or a
+    revert is never what a request asked for, even where a no-op request names it.
+    """
+    assistant = [
+        revision.id for revision in revisions if revision.origin is RevisionOrigin.ASSISTANT
+    ]
+    if not assistant:
+        return {}
+    found = await session.execute(
+        select(DocumentEditRequest.revision_id, DocumentEditRequest.instruction)
+        .where(
+            DocumentEditRequest.revision_id.in_(assistant),
+            DocumentEditRequest.status == EditRequestStatus.APPLIED,
+        )
+        .order_by(
+            DocumentEditRequest.revision_id,
+            DocumentEditRequest.created_at,
+            DocumentEditRequest.id,
+        )
+        .distinct(DocumentEditRequest.revision_id)
+    )
+    return {
+        revision_id: instruction
+        for revision_id, instruction in found.tuples().all()
+        if revision_id is not None
+    }
 
 
 async def latest_revision_id(session: AsyncSession, document_id: uuid.UUID) -> uuid.UUID | None:
@@ -507,11 +604,14 @@ async def _revision_of(
 
 async def get_revision(
     session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID, revision_id: uuid.UUID
-) -> DocumentRevision:
+) -> RevisionEntry:
     """One revision's full content, for a client to inspect rather than only to revert to
-    (§16.2). Ownership is checked through the document, as every other revision read is."""
+    (§16.2), attributed as the list attributes it. Ownership is checked through the document, as
+    every other revision read is."""
     await get_document(session, owner_user_id, document_id)
-    return await _revision_of(session, document_id, revision_id)
+    revision = await _revision_of(session, document_id, revision_id)
+    instructions = await _instructions(session, (revision,))
+    return RevisionEntry(revision=revision, instruction=instructions.get(revision.id))
 
 
 async def diff(
@@ -564,8 +664,10 @@ async def revert_to(
     (`writer_content.check_sheet`), and its citations are copied rather than re-checked
     (`_write_revision`). The schema itself is still applied: content whose shape no longer
     parses is not revived.
+
+    The new revision names the one it restored (`restored_from_revision_id`).
     """
-    document = await get_document(session, owner_user_id, document_id)
+    document = await get_document(session, owner_user_id, document_id, for_update=True)
     target = await _revision_of(session, document.id, revision_id)
     parsed = await _gate(
         document.kind,
@@ -609,7 +711,25 @@ async def verify_exportable(
     document's history vouches for it, so it passes, and the export prints it from its snapshot
     (`export/references.py`).
     """
-    citations = writer_content.citations_in(content)
+    await _check_citations(
+        session, owner_user_id, document_id, writer_content.citations_in(content)
+    )
+
+
+async def _check_citations(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    citations: tuple[Citation, ...],
+) -> None:
+    """Every check `_write_revision` makes of a citation, without writing a row.
+
+    One that still names a readable passage must quote it (`_resolved_citations`), and one that
+    does not must be one this document already verified (`_accepted_citations`); anything else
+    is refused, naming it. What an export runs before it renders and what a proposal runs before
+    it is kept — the same two answers a write would give, so neither can admit what a write
+    would refuse.
+    """
     if not citations:
         return
     resolved = await _resolved_citations(session, owner_user_id=owner_user_id, citations=citations)
@@ -625,17 +745,78 @@ async def verify_exportable(
             raise CitationVerificationError(f"chunk {citation.chunk_id} does not exist")
 
 
+async def checked_content(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document: Document,
+    content: dict[str, Any],
+    *,
+    diagram_max_characters: int,
+    max_content_bytes: int,
+) -> dict[str, Any]:
+    """`content` as `update_document` would store it, having passed every check that write
+    makes — or the refusal that write would raise — with nothing written.
+
+    What a proposal is held to before it is kept (`drafting.propose_document`): the gate and
+    the size bound, with the document's own tabs carried as a write carries them, and every
+    citation checked against the corpus and the document's history (`_check_citations`). A
+    proposal that passes is one an accept can write; the accept still runs the write's own
+    checks, because a source can be deleted between the two.
+    """
+    parsed = await _gate(
+        document.kind,
+        content,
+        diagram_max_characters=diagram_max_characters,
+        max_content_bytes=max_content_bytes,
+        carried_from=document.content,
+    )
+    stored = _stored(parsed, max_content_bytes)
+    if isinstance(parsed, DocContent):
+        await _check_citations(
+            session, owner_user_id, document.id, writer_content.citations_in(parsed)
+        )
+    return stored
+
+
 async def delete_document(
     session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
 ) -> None:
+    """§4.6's soft delete: the document is hidden and kept, and `restore_document` brings it
+    back."""
     document = await get_document(session, owner_user_id, document_id)
     document.deleted_at = datetime.now(UTC)
     await session.flush()
 
 
+async def restore_document(
+    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
+) -> Document:
+    """Bring back the student's own deleted document — the undo of `delete_document`.
+
+    **A delete is a hide** (§4.6), and nothing purges a deleted document: user content is kept
+    indefinitely (`AIMWARE_CONCEPT.md` §4.17), so there is no window after which an undo stops
+    working. Restoring a document that is not deleted is the same document, returned unchanged,
+    so a client that retries an undo after the first one landed is answered rather than refused.
+    A document that is not this student's, or never existed, is `not_found`, as every read is.
+
+    Its content, version and history are exactly what they were; only `deleted_at` is cleared,
+    which `updated_at` records like any other change to the row.
+    """
+    document = await session.get(Document, document_id, with_for_update=True)
+    if document is None or document.user_id != owner_user_id:
+        raise errors.not_found()
+    if document.deleted_at is not None:
+        document.deleted_at = None
+        await session.flush()
+        await _read_back_updated_at(session, document)
+    return document
+
+
 __all__ = [
     "CitationVerificationError",
+    "RevisionEntry",
     "VersionConflictError",
+    "checked_content",
     "create_document",
     "delete_document",
     "diff",
@@ -644,6 +825,7 @@ __all__ = [
     "latest_revision_id",
     "list_documents",
     "list_revisions",
+    "restore_document",
     "revert_to",
     "update_document",
     "verify_exportable",

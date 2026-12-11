@@ -1788,7 +1788,7 @@ files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` re
 turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
 windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
 `deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
-High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **10 / 21 / 20 / 46**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens), the skill choice its router call carries (`TURN_SKILL_CHOICE_TOKENS`, 296; architecture §15.6) and the most it may bring back from earlier in its conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.119). Holding out each scenario in
+High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **10 / 21 / 20 / 46**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens), the skill choice its router call carries (`TURN_SKILL_CHOICE_TOKENS`, 296; architecture §15.6) and the most it may bring back from earlier in its conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120). Holding out each scenario in
 turn, 2.78% of 432 turns went over their hold, at every level
 (`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
 
@@ -1798,7 +1798,7 @@ estimate and moves nothing a model receives (architecture §32.110); and on 2026
 skills redesign's ten further modules, which do change what a turn sends (architecture §32.112);
 on 2026-11-16 for the dialect's removal from the router and `eulen/inference/prompt.py`
 (architecture §22.2); and on 2026-12-11 for the context layer's `eulen/chat/compaction.py` and
-`eulen/chat/recall.py` (architecture §32.119).
+`eulen/chat/recall.py` (architecture §32.120).
 A full re-measurement costs about $2.02 of DeepSeek off-peak. Until it runs, every hold adds the
 longest skill instruction a request could still pick, and the selection call's own prediction
 where the channel makes one. A chat turn's hold also adds the skill choice its router call

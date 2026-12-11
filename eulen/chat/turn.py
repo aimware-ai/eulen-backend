@@ -1237,7 +1237,7 @@ class TurnRunner:
         )
         uncovered = history[boundary + 1 :] if boundary is not None else history
         # On a worker thread: a long thread's text is counted here, and counting on the loop would
-        # stall every other request this process is serving (§32.119).
+        # stall every other request this process is serving (§32.120).
         if not await asyncio.to_thread(compaction.due, (*uncovered, path[-1])):
             return summary, covered, None
         sources, pending_span = await asyncio.to_thread(compaction.sources_for, path)

@@ -13,7 +13,7 @@ reason about against the roll it is derived from.
 
 **Every item is something that actually happened**, and the two halves are kept apart on
 purpose. `Facts` is measured from rows: the streak, the days studied, the threads real
-activity touched, what a monitoring task actually surfaced. `summary` is one model call
+activity touched, what an agent task actually surfaced. `summary` is one model call
 that *phrases* those facts and may introduce none of its own — which is checkable after
 the fact precisely because both are stored (§17.3, and the never-fabricate line the whole
 of §17 turns on).
@@ -26,7 +26,7 @@ from the same content the student already has.
 runs through `MeteredInference.platform`, reaching §25.2's per-call stream with a
 `purpose` and no student, and moving no bucket.
 
-**Tier-gated to Plus, Pro and Max** (§17.3, §10.2's matrix), and the monitoring half to
+**Tier-gated to Plus, Pro and Max** (§17.3, §10.2's matrix), and the agent-task half to
 Max alone — because Plus has no agent tasks to report on, so a "what your tasks found"
 section for a Plus student would be a heading with nothing honest under it.
 
@@ -34,7 +34,7 @@ section for a Plus student would be a heading with nothing honest under it.
 
 **Model-visible text:** One trailing user message per generated recap, carrying the
 already-measured facts as a compact list (days studied, streak length, up to
-`MAX_TOPICS` thread titles, up to `MAX_TASK_RESULTS` surfaced monitoring results) plus a
+`MAX_TOPICS` thread titles, up to `MAX_TASK_RESULTS` surfaced task results) plus a
 fixed instruction to phrase them in the student's language without adding anything. No
 system prompt, no history, no retrieved passages, and no message content — a thread's
 *title* is the topic signal, never the conversation.
@@ -87,7 +87,7 @@ and a student with thirty threads in a week does not want the thirty back.
 """
 
 MAX_TASK_RESULTS: Final = 5
-"""Surfaced monitoring results carried into the recap (Max only)."""
+"""Surfaced task results, of any task kind, carried into the recap (Max only; D18)."""
 
 MAX_SUMMARY_CHARACTERS: Final = 1_200
 """Ceiling on the phrased paragraph.
@@ -144,7 +144,8 @@ class Facts:
     """
 
     task_results: tuple[str, ...]
-    """What recurring-monitoring tasks surfaced, Pro only (§17.3, §14.3).
+    """What the student's agent tasks surfaced, of every task kind, Max only (§17.3; founder
+    decision D18, 2026-12-10).
 
     Only runs that actually surfaced something. A monitoring run that found nothing is
     not a result, and a degraded run is reported through its own notification (§14.3)
@@ -252,7 +253,7 @@ async def _topics(
 async def _task_results(
     session: AsyncSession, user_id: uuid.UUID, *, week_start: date, week_end: date
 ) -> tuple[str, ...]:
-    """What this student's monitoring tasks actually surfaced (§17.3, §14.3).
+    """What this student's agent tasks actually surfaced, of every task kind (§17.3; D18).
 
     Named by the task's own instruction, truncated: a `scheduled_tasks` row carries an
     instruction rather than a title (§14.2), and the student's own words for what they

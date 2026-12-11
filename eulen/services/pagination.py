@@ -14,7 +14,8 @@ adds to the head of them while scrolling. Offset pagination skips or repeats row
 added between two page loads, and a cursor on the timestamp alone does the same for rows sharing an
 instant — an import writes hundreds in one transaction, and `created_at` is the transaction's
 `now()`. The pair is a total order, so a page boundary falls between two rows and never through
-one (§26.3).
+one (§26.3). A history ordered by a counter rather than an instant — a Writer document's
+revisions — pages the same way on `(counter, id)` (`SequenceCursor`).
 
 **The cursor is opaque and means nothing a caller can use.** It carries a position, not an
 authorization: every query that takes one still filters on the caller's `user_id`, so a forged or
@@ -91,6 +92,71 @@ class Cursor:
             return None
 
 
+@dataclass(frozen=True, slots=True)
+class SequenceCursor:
+    """A position in a list ordered by a per-parent counter, highest first: the last row a page
+    returned.
+
+    For a history whose order is a counter rather than an instant — a document's revisions are
+    ordered by `sequence`, because two written in one transaction share `created_at` exactly
+    (`DocumentRevision.sequence`). The id breaks a tie the counter cannot be relied on to: a
+    counter is only as unique as every writer of it has been. Encoded with its own prefix, so a
+    `Cursor` is never read as one of these, nor one of these as a `Cursor`.
+    """
+
+    sequence: int
+    id: uuid.UUID
+
+    def encode(self) -> str:
+        raw = f"{_SEQUENCE_PREFIX}{self.sequence}|{self.id}".encode()
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def decode(value: str) -> SequenceCursor | None:
+        """The cursor `value` encodes, or `None` where this module did not produce it."""
+        try:
+            padded = value + "=" * (-len(value) % 4)
+            raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+            if not raw.startswith(_SEQUENCE_PREFIX):
+                return None
+            number, separator, identifier = raw[len(_SEQUENCE_PREFIX) :].partition("|")
+            if not separator or not number.isdigit():
+                return None
+            return SequenceCursor(sequence=int(number), id=uuid.UUID(identifier))
+        except (binascii.Error, UnicodeError, ValueError):
+            return None
+
+
+_SEQUENCE_PREFIX: Final = "seq:"
+
+
+def parse_sequence(value: str | None) -> SequenceCursor | None:
+    """`parse`, for a list ordered by a counter: `None` for the first page, or a `422`."""
+    if value is None:
+        return None
+    cursor = SequenceCursor.decode(value)
+    if cursor is None:
+        raise errors.invalid_scope("malformed cursor")
+    return cursor
+
+
+def after_sequence(
+    sequence: InstrumentedAttribute[int],
+    identifier: InstrumentedAttribute[uuid.UUID],
+    cursor: SequenceCursor | None,
+) -> list[ColumnElement[bool]]:
+    """`after`, for `(sequence DESC, id DESC)` order — empty for the first page."""
+    if cursor is None:
+        return []
+    return [
+        tuple_(sequence, identifier)
+        < tuple_(
+            literal(cursor.sequence, type_=sequence.type),
+            literal(cursor.id, type_=identifier.type),
+        )
+    ]
+
+
 def parse(value: str | None) -> Cursor | None:
     """The cursor a request carried, `None` for the first page, or a `422` for a bad one."""
     if value is None:
@@ -122,14 +188,16 @@ def after(
 
 
 @dataclass(frozen=True, slots=True)
-class Page[T]:
+class Page[T, C: (Cursor, SequenceCursor) = Cursor]:
     """One page of rows and where the next one starts, if there is one."""
 
     items: tuple[T, ...]
-    next: Cursor | None
+    next: C | None
 
 
-def paged[T](rows: Sequence[T], limit: int, position: Callable[[T], Cursor]) -> Page[T]:
+def paged[T, C: (Cursor, SequenceCursor)](
+    rows: Sequence[T], limit: int, position: Callable[[T], C]
+) -> Page[T, C]:
     """A page of at most `limit` from `rows`, which were fetched with `LIMIT limit + 1`.
 
     The extra row is the evidence that another page exists; it is not returned. A final page
@@ -140,7 +208,7 @@ def paged[T](rows: Sequence[T], limit: int, position: Callable[[T], Cursor]) -> 
     return Page(items=items, next=position(items[-1]) if len(rows) > limit else None)
 
 
-def announce(request: Request, response: Response, cursor: Cursor | None) -> None:
+def announce(request: Request, response: Response, cursor: Cursor | SequenceCursor | None) -> None:
     """Put the next page's address on `response`, if there is a next page."""
     if cursor is None:
         return
@@ -158,8 +226,11 @@ __all__ = [
     "CursorParameter",
     "Limit",
     "Page",
+    "SequenceCursor",
     "after",
+    "after_sequence",
     "announce",
     "paged",
     "parse",
+    "parse_sequence",
 ]

@@ -28,7 +28,7 @@ split is Idle none / Plus basic / Max full, and `DashboardAccess` already carrie
 **What another block owns is asked for, never imported** (`EULEN_MODULAR_MONOLITH.md` §4).
 `agent`'s rows come through `chat.agent_reads` (B6); the count of cards due is `workspace`'s, and
 comes through `DueCards`, the port declared below and filled where the application is assembled
-(D3(a)). Where a monitoring result leads is `chat`'s read rule (`service.openable_threads`), the
+(D3(a)). Where a task result leads is `chat`'s read rule (`service.openable_threads`), the
 one `GET /v1/notifications` applies to the same pointer.
 """
 
@@ -148,7 +148,8 @@ class DeadlineCard:
 
 @dataclass(frozen=True, slots=True)
 class MonitoringCard:
-    """One recurring-monitoring run that surfaced something (§14.3, §17.1).
+    """One task run that surfaced something (§17.1), of any task kind: recurring monitoring,
+    deadline prep or parallel research (founder decision D18, 2026-12-10), despite the name.
 
     Only surfaced runs. §14.1 makes silence the default and a result the exception, and a
     dashboard listing every run would invert that — most of them found nothing, which is
@@ -354,7 +355,7 @@ def result_message(reference: object) -> uuid.UUID | None:
 async def _monitoring(
     session: AsyncSession, user_id: uuid.UUID, *, now: datetime, entitled: bool
 ) -> tuple[MonitoringCard, ...]:
-    """Recent recurring-monitoring runs that surfaced something (§14.3, §17.1), each with where
+    """Recent task runs that surfaced something, of any task kind (§17.1, D18), each with where
     it leads.
 
     The query lives in `agent.queries` (B6); the window is this widget's own — a dashboard
