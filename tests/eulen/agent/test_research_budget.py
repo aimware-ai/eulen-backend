@@ -9,6 +9,7 @@ pinned is this module's own arithmetic and nothing about a database.
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,9 +17,10 @@ import pytest
 
 from eulen.agent import research_tools
 from eulen.agent.research_tools import ResearchBudget, SearchContext
-from eulen.knowledge import passages, retrieval
+from eulen.knowledge import passages, retrieval, sources
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
+from eulen.knowledge.sources import SourceKind
 
 
 def _passage(label: str, *, size: int = 300, document: uuid.UUID | None = None) -> Passage:
@@ -369,3 +371,172 @@ def test_the_block_overhead_is_what_the_renderer_adds() -> None:
         == research_tools.BLOCK_OVERHEAD
     )
     assert research_tools.BLOCK_OVERHEAD > 0
+
+
+# --------------------------------------------------------- a round of several tasks ---
+
+
+def _wide(
+    tasks: int = 3, *, queries: int = 8, results: int = 30, calls: int = 20
+) -> ResearchBudget:
+    budget = ResearchBudget(
+        queries_remaining=queries,
+        results_remaining=results,
+        calls_remaining=calls,
+        round_characters=20_000,
+    )
+    budget.begin_round(1, 6, tasks=tasks)
+    return budget
+
+
+def test_a_wide_round_takes_at_most_half_of_what_the_run_has_left() -> None:
+    budget = _wide(3)
+    assert (budget.round_queries_remaining, budget.round_results_remaining) == (4, 15)
+
+    # One task is paced as a round always was.
+    budget.begin_round(1, 6, tasks=1)
+    assert (budget.round_queries_remaining, budget.round_results_remaining) == (2, 5)
+
+    # A run with room to spare gives each task its two searches and no more.
+    assert _wide(3, queries=24).round_queries_remaining == 6
+
+
+@pytest.mark.parametrize("tasks", [1, 2, 3])
+def test_the_shares_of_a_round_add_up_to_the_round(tasks: int) -> None:
+    budget = _wide(tasks)
+    shares = budget.split(tasks, rounds=6)
+    assert sum(s.round_queries_remaining for s in shares) == budget.round_queries_remaining
+    assert sum(s.round_results_remaining for s in shares) == budget.round_results_remaining
+    assert sum(s.calls_remaining for s in shares) <= budget.calls_remaining
+    assert all(s.round_queries_remaining >= 1 for s in shares)
+
+
+def test_tasks_together_never_read_more_than_the_rounds_of_one_task_could() -> None:
+    budget = _wide(3)
+    big = [_passage(f"p{n}", size=700) for n in range(4)]
+    budget.gathered = {p.chunk_id: p for p in big}
+    spent = sum(research_tools.passage_cost(p) for p in big)
+
+    shares = budget.split(3, rounds=1)
+
+    assert sum(s.round_characters_remaining for s in shares) <= budget.round_characters - spent
+
+
+async def test_tasks_share_what_the_run_may_spend_and_not_what_they_were_shown(
+    index: _Index,
+) -> None:
+    shared = _passage("shared")
+    index.table = {"a": [shared, _passage("a2")], "b": [shared, _passage("b2")]}
+    budget = _wide(2)
+    first, second = budget.split(2, rounds=6)
+
+    # Neither can see the other's results, so a passage both found is shown to both.
+    assert shared.text in (await _search(first, "a"))[0]
+    assert shared.text in (await _search(second, "b"))[0]
+
+    budget.absorb((first, second))
+    assert budget.queries_remaining == 6
+    assert budget.searches_this_round == 2
+    # Three passages were found, whoever read them: three results are spent.
+    assert len(budget.gathered) == 3
+    assert budget.results_remaining == 27
+    assert len(budget.round_evidence()) == 3
+
+
+async def test_a_search_another_task_made_is_never_paid_for_again(index: _Index) -> None:
+    found = _passage("found")
+    index.table = {"mitosis phases": [found], "nothing": []}
+    budget = _wide(1)
+    [earlier] = budget.split(1, rounds=6)
+    await _search(earlier, "mitosis phases", "nothing")
+    budget.absorb([earlier])
+    budget.begin_round(2, 5)
+    [later] = budget.split(1, rounds=6)
+
+    again, empty = await _search(later, "Mitosis  Phases", "nothing")
+
+    assert index.asked == ["mitosis phases", "nothing"]
+    # The later task never saw the passage, so it is shown; a dead end is said to be one.
+    assert found.text in again
+    assert empty == research_tools.ALREADY_SEARCHED
+    budget.absorb([later])
+    assert (budget.queries_remaining, budget.results_remaining) == (6, 29)
+    assert budget.round_evidence() == ()  # nothing new was read
+
+
+async def test_a_search_another_task_is_making_is_not_made_twice(index: _Index) -> None:
+    budget = _wide(2)
+    first, second = budget.split(2, rounds=6)
+    first.asked["a"] = None  # in flight
+
+    assert await _search(second, "a") == [research_tools.ALREADY_SEARCHED]
+    assert index.asked == []
+
+
+async def test_a_new_search_that_finds_only_known_passages_shows_them(index: _Index) -> None:
+    known = _passage("known")
+    index.table = {"a": [known], "b": [known, _passage("b2")], "c": [known]}
+    budget = _wide(1)
+    [earlier] = budget.split(1, rounds=6)
+    await _search(earlier, "a")
+    budget.absorb([earlier])
+    budget.begin_round(2, 1)
+    [later] = budget.split(1, rounds=6)
+
+    with_new, only_known = await _search(later, "b", "c")
+
+    assert "b2:" in with_new and known.text not in with_new
+    assert known.text in only_known
+    # And in the context that has now seen it, it is only pointed at.
+    index.table["d"] = [known]
+    assert await _search(later, "d") == [research_tools.ALREADY_FOUND]
+
+
+async def test_a_search_that_failed_may_be_asked_again(index: _Index) -> None:
+    index.table = {"a": [_passage("a1")]}
+    index.failing = {"a"}
+    budget = _budget()
+    assert await _search(budget, "a") == [research_tools.SEARCH_FAILED]
+
+    index.failing = set()
+
+    assert "a1:" in (await _search(budget, "a"))[0]
+
+
+async def test_a_search_whose_find_did_not_fit_may_be_asked_again(index: _Index) -> None:
+    index.table = {"a": [_passage("a1")]}
+    budget = _budget(characters=10, rounds=2)
+    assert await _search(budget, "a") == [research_tools.ROUND_ROOM_USED]
+
+    budget.round_characters = 20_000
+    budget.begin_round(2, 1)
+
+    assert "a1:" in (await _search(budget, "a"))[0]
+
+
+def test_a_run_with_no_tool_calls_left_can_search_no_more() -> None:
+    assert _wide(1, calls=0).exhausted
+
+
+async def test_a_scholarly_task_never_reaches_the_general_web(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reached: list[Any] = []
+
+    async def descend(registry: Any, *, eligible: Any, **_: Any) -> Grounding:
+        reached.append(eligible)
+        return Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    for eligible in (None, research_tools.SCHOLARLY_SOURCES):
+        await research_tools.run_searches(
+            [{"query": f"mitosis {eligible}"}],
+            knowledge=KNOWLEDGE,
+            context=replace(CONTEXT, eligible=eligible),
+            budget=_budget(),
+        )
+
+    assert reached == [None, research_tools.SCHOLARLY_SOURCES]
+    allowed = sources.selected(reached[1], frozenset(SourceKind))
+    assert SourceKind.WEB_SEARCH not in allowed
+    assert {SourceKind.BOOK_LIBRARY, SourceKind.ACADEMIC} <= allowed

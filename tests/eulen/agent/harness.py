@@ -57,6 +57,7 @@ from eulen.inference.wire import Message, ToolCall
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
+from eulen.knowledge.sources import SourceKind
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import CATALOGUED_CHAT_MODEL
 from tests.eulen.services.written import written
@@ -293,15 +294,30 @@ class ScriptedClient:
 
     Each purpose has its own queue of steps; the last repeats, so a loop that asks more often
     than a test scripted still gets a coherent answer. Every request is recorded.
+
+    Research tasks run at once, so which asks first is not a test's to know: `research` scripts
+    one task's steps by the question it was set, and a task nobody scripted takes the purpose's.
     """
 
     def __init__(self) -> None:
         self.model = CATALOGUED_CHAT_MODEL
         self.script: dict[str, list[Step]] = {}
+        self.tasks: dict[str, list[Step]] = {}
         self.requests: list[InferenceRequest] = []
 
     def say(self, purpose: str, *steps: Step) -> None:
         self.script.setdefault(purpose, []).extend(steps)
+
+    def research(self, question: str, *steps: Step) -> None:
+        self.tasks.setdefault(question, []).extend(steps)
+
+    def asked_to_find(self, question: str) -> list[InferenceRequest]:
+        """The requests one task made, told by the question in its brief."""
+        return [
+            request
+            for request in self.requests
+            if any(f"Find out: {question}\n" in message.content for message in request.messages)
+        ]
 
     def calls(self, purpose: str) -> list[InferenceRequest]:
         return [request for request in self.requests if request.purpose.value == purpose]
@@ -330,9 +346,15 @@ class ScriptedClient:
             return Say(f"{purpose} answer")
         return steps.pop(0) if len(steps) > 1 else steps[0]
 
+    def _step(self, request: InferenceRequest) -> Step:
+        for question, steps in self.tasks.items():
+            if any(f"Find out: {question}\n" in message.content for message in request.messages):
+                return steps.pop(0) if len(steps) > 1 else steps[0]
+        return self._next(request.purpose.value)
+
     async def complete(self, request: InferenceRequest) -> Completion:
         self.requests.append(request)
-        step = self._next(request.purpose.value)
+        step = self._step(request)
         if isinstance(step, Interrupt):
             raise asyncio.CancelledError
         if step.before is not None:
@@ -537,11 +559,17 @@ class Retrieval:
     def __init__(self) -> None:
         self.table: dict[str, list[Passage]] = {}
         self.asked: list[str] = []
+        self.eligible: dict[str, tuple[SourceKind, ...] | None] = {}
+        """Which kinds of source each search was allowed to reach."""
+
         self.vectors: list[tuple[float, ...] | None] = []
         """The query vector each search ranked with, or `None` for a lexical-only search."""
 
-    async def descend(self, registry: Any, *, request: Any, **_: Any) -> Grounding:
+    async def descend(
+        self, registry: Any, *, request: Any, eligible: Any = None, **_: Any
+    ) -> Grounding:
         self.asked.append(request.query)
+        self.eligible[request.query] = eligible
         self.vectors.append(request.embedding)
         return Grounding(passages=tuple(self.table.get(request.query, [])))
 

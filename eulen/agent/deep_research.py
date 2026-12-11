@@ -5,30 +5,60 @@
 
 **Model-visible text:** `PLANNING_INSTRUCTION` (one structured call, appended after
 region A and the triggering query, with `PLAN_SKILL_LEAD`, `services.skills.MENU` and its
-selection rule where the student left a skill category free), `BATCH_INSTRUCTION_TEMPLATE`
-(appended once per batch, naming the plan's angles), and `SYNTHESIS_INSTRUCTION` (the final
-write-up call, carrying the run's whole
-deduplicated bibliography exactly as a grounded chat turn's passage block does, behind the
-instructions of the skills the run follows).
+selection rule where the student left a skill category free) and the field names of
+`DeepResearchPlan`, `NextTasks` and `findings.ResearchTask`, which are the answers' schemas;
+`REPLANNING_INSTRUCTION` (one structured call between rounds, behind the record);
+`TASK_INSTRUCTION` or `BATCH_INSTRUCTION_TEMPLATE`, each ending in `NOTE_INSTRUCTION` (one per
+task); the record of what the research has established (`research_record`: sub-questions, quoted
+findings, gaps and searches made); and `SYNTHESIS_INSTRUCTION` (the final write-up call, carrying
+the run's whole deduplicated bibliography exactly as a grounded chat turn's passage block does,
+then the record, behind the instructions of the skills the run follows).
 
 **Token effect:** the largest single generation this backend produces — up to
-`deep_research_batch_ceiling` batches, each a tool-calling loop whose searches are bounded by
-the run's hidden budgets (`research_tools.py`), plus one synthesis pass over the accumulated
+`deep_research_batch_ceiling` rounds of at most `findings.TASKS_PER_ROUND` tasks, each a
+tool-calling loop whose searches are bounded by the run's hidden budgets (`research_tools.py`),
+one planning call before each round after the first, plus one synthesis pass over the accumulated
 bibliography. Charged exactly what every call it made cost at catalogued prices (§18.6), like
-an ordinary turn. The plan's skill choice adds 274 tokens to the planning call (measured with
-`inference/tokens.py`, 2026-11-12), and each skill the run follows adds its body — 468 to 550
-tokens — to the synthesis and its corrective regeneration only.
+an ordinary turn. A task is sent the question, the record and its own brief, never another task's
+conversation, so what a round re-reads does not grow with everything earlier rounds were shown.
+The record is kept near `RECORD_CHARACTERS`. The plan's skill choice adds 274 tokens to the
+planning call (measured with `inference/tokens.py`, 2026-11-12), and each skill the run follows
+adds its body — 468 to 550 tokens — to the synthesis and its corrective regeneration only.
 
-**KV cache effect:** each batch's own tool-calling loop appends only (§9.4,
-`toolloop.py`); across batches, each batch's instruction is itself appended to the
-growing, never-rewritten transcript. A run resumed from a checkpoint replays the stored
-transcript verbatim, so the prefix a restarted worker sends is the one the run left.
+**KV cache effect:** every call of a run opens with the same region A, conversation and question,
+and what differs trails it (§9.4): a round's tasks share the record as well and part only at
+their briefs. Within a task the tool-calling loop appends only (`toolloop.py`).
 
 ---
 
+## How a run works
+
+1. **Plan.** One call splits the question into sub-questions and sets the first tasks. Each task
+   states what to find out, what to search for, what it leaves to the others and what it must
+   bring back (`findings.ResearchTask`). A narrow question gets one task.
+2. **Investigate.** A round runs its tasks at once, each in a context of its own with its share
+   of the round's allowance. Each ends in a note, and only the lines whose quotations are
+   literally in a passage the task was shown are kept (`findings.read_note`).
+3. **Re-plan.** Between rounds one call reads the record — what is supported and by how many
+   sources, what came back empty, which searches were made — and sets the next tasks, raising a
+   new sub-question where the evidence calls for one. **It decides where to look next and never
+   whether to stop**: when it sets nothing usable, the sub-questions still owed a look are the
+   next tasks.
+4. **Report.** Written from the passages, with the record as its map, and held to the citation
+   check every grounded answer is (§10.12).
+
+A run whose plan set no tasks — the planning call failed, or the run began before plans set them —
+researches the question as a whole, one task a round, with no re-planning.
+
+**One task's provider failure costs that task.** Its siblings finish, their work is kept, and its
+sub-question stays open for the next plan. Only a round in which every task failed is retried.
+
 **The stop condition is computed, never asked for** (§12.3, `stopcondition.py`) — no
 model call decides when a run has read enough, and what it is computed from is the passages
-the model was shown, never the scaffolding around them. **A hard batch ceiling and a hard
+the model was shown, never the scaffolding around them. The evidence repeating itself is not
+enough on its own: every sub-question must also be supported by `findings.SUPPORTING_SOURCES`
+sources or have had `findings.ATTEMPTS_PER_ANGLE` tasks, so a run never stops on one well-covered
+part of a question while another was not looked into. **A hard batch ceiling and a hard
 search allowance bound every run regardless of what the confidence signal says** (§12.3): a
 run that cannot search any more stops with `SEARCH_CEILING`, which is not saturation.
 
@@ -55,9 +85,9 @@ interruption loses progress and never cost. **Every finished round is a checkpoi
 (`checkpoint.py`), written in the transaction that records it and fenced by the run's lease
 (`runs.py`), so a run that is stopped — a deploy, a crash, a lost lease — is picked up again
 by the next worker to claim it and continues from its last round, with its allowances, its
-transcript and its evidence as they were. A transient failure is retried the same way (the
-job is retried with backoff and resumes); only the **last** attempt, or running out of the
-hold's lifetime, fails the run and refunds it.
+findings, its planned tasks and its evidence as they were. A transient failure is retried the
+same way (the job is retried with backoff and resumes); only the **last** attempt, or running
+out of the hold's lifetime, fails the run and refunds it.
 
 **A run ends in exactly one transaction.** Delivering the report, marking the run complete and
 settling its hold are one commit that re-reads the cancellation request under the row lock: a
@@ -73,8 +103,8 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final, Protocol
@@ -109,6 +139,19 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
 from eulen.agent import research_tools, runs
 from eulen.agent.checkpoint import RoundRecord, RunCheckpoint, UnsupportedCheckpointError
+from eulen.agent.findings import (
+    TASKS_PER_ROUND,
+    AngleState,
+    Finding,
+    ResearchTask,
+    TaskRecord,
+    accept_tasks,
+    assess,
+    extend_angles,
+    general_findings,
+    read_note,
+    tasks_for_gaps,
+)
 from eulen.agent.models import (
     DeepResearchRun,
     DeepResearchStatus,
@@ -117,6 +160,7 @@ from eulen.agent.models import (
     TaskRunFailure,
 )
 from eulen.agent.research_tools import (
+    SCHOLARLY_SOURCES,
     ResearchBudget,
     SearchContext,
     build_search_tool,
@@ -131,7 +175,7 @@ from eulen.agent.stopcondition import (
     semantic_coverage,
     unit,
 )
-from eulen.agent.toolloop import StopRequestedError, ToolRunSet, run_tool_loop
+from eulen.agent.toolloop import StopRequestedError, ToolLoopResult, ToolRunSet, run_tool_loop
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageCitation, Thread
 from eulen.chat.streaming import (
@@ -182,44 +226,204 @@ class DeepResearchPlan(BaseModel):
     """A handful of distinct angles or sub-questions worth researching, in the
     student's own framing."""
 
+    tasks: list[ResearchTask] = Field(default_factory=list)
+    """The first round's investigations, each serving one of the angles. Kept on the run's
+    checkpoint, with what came of them, rather than in the column (`RunCheckpoint.pending`)."""
+
     skills: list[str] = Field(default_factory=list)
     """The skills the report should follow, by identifier — the run's automatic choice, made on
     the call the plan already is (§15.6). Read against the library and merged under the student's
     own choice (`services.skills.combine`); an invented identifier is dropped."""
 
 
+class NextTasks(BaseModel):
+    """What the next round should look into, given what the last one established (§12.3)."""
+
+    angles: list[str] = Field(default_factory=list)
+    """Sub-questions the evidence raised that the plan did not have."""
+
+    tasks: list[ResearchTask] = Field(default_factory=list)
+
+
+TASK_FIELDS: Final = (
+    "Give each task:\n"
+    "- `angle`: the number of the sub-question it serves, counting from 1 in the order listed.\n"
+    "- `question`: the one thing it must find out, precise enough that someone who has read only "
+    "the student's question could do it.\n"
+    "- `look_for`: what to search for — the terms, names, works, kinds of study, periods or "
+    "places — and which kind of source would settle it: the original study or review, the text "
+    "itself and the scholarship on it, the official document.\n"
+    "- `boundary`: what it leaves to the other tasks, so that no two do the same work.\n"
+    "- `deliverable`: what it must bring back, such as a figure with its date and population, "
+    "the strongest evidence on each side, or a definition and where it comes from.\n"
+    "- `scholarly_only`: true where a general web page would not be acceptable evidence."
+)
+
 PLANNING_INSTRUCTION: Final = (
     "The student wants a deep, multi-source research pass on the question above. "
     "Before searching anything, break it down into a small number of distinct angles "
     "or sub-questions worth investigating separately — the kind of breakdown a "
     "thorough researcher would sketch before starting. Do not answer the question "
-    "itself yet."
+    "itself yet.\n\n"
+    "Then set the first `tasks`: at most "
+    f"{TASKS_PER_ROUND}, carried out at the same time by researchers who cannot see each "
+    "other's work, so none may depend on another's result. A narrow question needs one task; a "
+    "comparison or a broad question needs two or three. Take the sub-questions the rest of the "
+    "answer depends on first. The next tasks are set once these have reported.\n\n" + TASK_FIELDS
+)
+
+REPLANNING_INSTRUCTION: Final = (
+    "That is where the research stands. Set the next `tasks`: at most "
+    f"{TASKS_PER_ROUND}, carried out at the same time by researchers who cannot see each other's "
+    "work. Put them where the answer is weakest: a sub-question nothing supports yet, a claim "
+    "resting on one source, findings that contradict each other, or something the findings show "
+    "matters that nobody asked. Where earlier searches came back empty, take a different route — "
+    "other terms, another language, a broader or an older source — rather than the same one again. "
+    "Add to `angles` only a new sub-question the evidence raises; number it after those listed. "
+    "Do not answer the question.\n\n" + TASK_FIELDS
 )
 
 PLAN_SKILL_LEAD: Final = "Also list in `skills` the skills the report should follow."
 """Where the run's skill choice joins the plan (§15.6): the lead-in to `services.skills.MENU`
 and its selection rule, appended to `PLANNING_INSTRUCTION` in the same message."""
 
+NOTE_INSTRUCTION: Final = (
+    "Start with a broad query, read what comes back, then narrow to what is missing; ask for "
+    "separate things as separate searches at the same time. Judge each source as you read: "
+    "prefer the original study, text or document over an account of it, and scholarly work over a "
+    "general web page. Where sources disagree, report each side.\n\n"
+    "When you have what you need, or searching stops producing anything new, stop and write a "
+    "note — not the final answer. Give each finding its own line starting with a dash: the claim, "
+    "and after it the exact words that support it, copied from a passage, in quotation marks. A "
+    "finding without such a quotation is discarded. End with a line starting with Missing: that "
+    "says what you could not establish, or Missing: nothing."
+)
+"""How a task works and what it hands back, in both kinds of task. `findings.read_note` reads
+the note, so the two change together."""
+
 BATCH_INSTRUCTION_TEMPLATE: Final = (
     "Continue researching the student's question using the search tool. "
     "The angles worth covering are: {angles}. "
-    "Search for what is still missing rather than repeating earlier searches. "
-    "When you have searched enough for this round, stop calling the tool and briefly "
-    "note, in a sentence or two, what you found and what still feels thin — you are "
-    "not writing the final answer yet."
+    "Search for what is still missing rather than repeating earlier searches."
 )
+"""The question as a whole, as one task: what a run does when its plan set none."""
+
+TASK_INSTRUCTION: Final = (
+    "Research one part of the student's question above, using the search tool. Others are working "
+    "on the other parts at the same time, so stay within yours."
+)
+
+RECORD_LEAD: Final = (
+    "What the research has established so far, by sub-question. Every quotation below was found "
+    "word for word in a source."
+)
+SEARCHES_LEAD: Final = "Searches already made"
 
 SYNTHESIS_INSTRUCTION: Final = (
     "Write the final research answer to the student's original question, using "
     "everything found across every search above. Be thorough and well-organised, "
     "and honest about where the material is thinner than the question deserves — "
     "present this as well-evidenced rather than as an exhaustive literature review. "
-    + passages.CITATION_INSTRUCTION
+    "Cover every sub-question listed above. Give most weight to what several independent "
+    "sources support, say when something rests on a single source, set out disagreements between "
+    "sources rather than choosing one silently, and say plainly what could not be established "
+    "instead of filling the gap. The passages are the evidence and the findings listed after them "
+    "are a guide to it; where the two differ, follow the passage. " + passages.CITATION_INSTRUCTION
 )
 """§10.8's framing constraint carried into Deep Research too: Elicit's own measured
 recall is well below its marketed figure, so the same "well-evidenced, never
 exhaustive" posture governs a Deep Research report exactly as it governs any other
 grounded answer that drew on academic sources."""
+
+
+RECORD_CHARACTERS: Final = 6_000
+"""How long the record may grow. Past this every sub-question keeps fewer of its findings, down
+to its first, before any sub-question is left out."""
+
+RECORD_TOKENS: Final = 2_000
+"""What the record is expected to add to the report's prompt, for its hold."""
+
+
+def research_record(
+    states: Sequence[AngleState],
+    general: Sequence[Finding],
+    *,
+    numbers: Mapping[uuid.UUID, int] | None = None,
+    searches: Mapping[str, tuple[uuid.UUID, ...] | None] | None = None,
+) -> str:
+    """Where the research stands, as the next plan, the next tasks and the report read it.
+
+    Built from kept findings only, so nothing a source did not literally say is passed on as
+    established. `numbers` gives each passage the number the report cites it by; `searches` is
+    for the calls that will search again, so they do not go back over the same ground.
+
+    Findings quote sources, so the whole of it sits inside the delimiters that mark retrieved
+    material as data, with any imitation of them in a quotation disarmed (§21.3).
+    """
+    most = max([1, len(general), *(len(state.findings) for state in states)])
+    while True:
+        lines = [RECORD_LEAD]
+        for state in states:
+            lines.append(f"\n{state.number}. {state.angle} — {_support(state)}")
+            lines.extend(_finding_line(finding, numbers) for finding in state.findings[:most])
+            if state.missing:
+                lines.append(f"Still missing: {state.missing}")
+        if general:
+            lines.append("\nOn the question as a whole:")
+            lines.extend(_finding_line(finding, numbers) for finding in general[:most])
+        record = "\n".join(lines)
+        if len(record) <= RECORD_CHARACTERS or most == 1:
+            break
+        most -= 1
+    if searches:
+        made = "; ".join(
+            f"{query} (found nothing)" if found == () else query
+            for query, found in searches.items()
+        )
+        record = f"{record}\n\n{SEARCHES_LEAD}: {made}"
+    return "\n\n".join((passages.GROUNDING_OPEN, passages.defang(record), passages.GROUNDING_CLOSE))
+
+
+def _support(state: AngleState) -> str:
+    """One sub-question's standing. "No quoted finding" rather than "nothing found": what was
+    read may bear on it all the same, and the report reads the passages themselves."""
+    if state.findings:
+        return f"supported by {state.sources} source{'' if state.sources == 1 else 's'}"
+    return "looked into, no quoted finding" if state.attempts else "not looked into yet"
+
+
+def _finding_line(finding: Finding, numbers: Mapping[uuid.UUID, int] | None) -> str:
+    """A finding, with each quotation followed by its passage's number where there is one — the
+    form the report's own citations take."""
+    text = finding.text
+    if numbers is not None:
+        for quote in dict.fromkeys(finding.quotes):
+            number = numbers.get(quote.chunk_id)
+            at = text.find(quote.text)
+            if number is not None and at >= 0:
+                end = at + len(quote.text) + 1  # the closing mark
+                text = f"{text[:end]} [{number}]{text[end:]}"
+    return f"- {text}"
+
+
+def task_brief(task: ResearchTask, angles: Sequence[str]) -> str:
+    """What one task is told: its question, its sources, its boundary and what to bring back."""
+    if not 1 <= task.angle <= len(angles):
+        whole = BATCH_INSTRUCTION_TEMPLATE.format(angles=", ".join(angles))
+        return f"{whole}\n\n{NOTE_INSTRUCTION}"
+    lines = [
+        TASK_INSTRUCTION,
+        f"Find out: {task.question}",
+        f"This serves the sub-question: {angles[task.angle - 1]}",
+    ]
+    for label, value in (
+        ("Look for", task.look_for),
+        ("Leave to the others", task.boundary),
+        ("Bring back", task.deliverable),
+    ):
+        if value.strip():
+            lines.append(f"{label}: {value.strip()}")
+    return "\n".join(lines) + f"\n\n{NOTE_INSTRUCTION}"
 
 
 def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
@@ -320,8 +524,9 @@ def synthesis_reserve(
     at most `deep_research_search_result_budget` passages. Refunded when the run settles.
 
     A measured report carries the most skill text a report can (`services.skills.
-    WORST_CASE_TOKENS`) on top: which skills it follows is decided as the run goes (§15.6), and
-    the reports that were measured followed none.
+    WORST_CASE_TOKENS`) and the record of the research (`RECORD_TOKENS`) on top: which skills it
+    follows is decided as the run goes (§15.6), and the reports that were measured carried
+    neither.
     """
     effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels)
     measured = metering.predicted_input(Purpose.DEEP_RESEARCH_SYNTHESIS.value, effort, at)
@@ -329,7 +534,7 @@ def synthesis_reserve(
         metering,
         client,
         input_tokens=(
-            measured + skill_library.WORST_CASE_TOKENS
+            measured + skill_library.WORST_CASE_TOKENS + RECORD_TOKENS
             if measured is not None
             else metering.settings.context_budget_tokens
         ),
@@ -351,9 +556,10 @@ def opening_hold(
 ) -> Decimal:
     """What a run holds to start: its plan, its first research round, and its report.
 
-    The first round reads what the plan read plus one instruction, so it is bounded by the
-    plan's own prompt. Held at start so an admitted run always researches at least once and
-    always reports; every round after it is held as it comes (`Turn.enable_steps`). The
+    A task of the first round reads what the plan read plus one instruction, so its first call is
+    bounded by the plan's own prompt. Held at start so an admitted run always researches at least
+    once and always reports; every other call is held as it comes (`Turn.enable_steps`), and a
+    task whose call cannot be held ends without ending the ones beside it. The
     thread's conversation, where one travels with the run, is part of what the plan reads and
     so part of what the hold must cover.
     """
@@ -874,7 +1080,7 @@ class _Execution:
             calls_remaining=self.settings.deep_research_tool_call_ceiling,
             round_characters=self.settings.deep_research_output_character_budget,
         )
-        self.seen = self.checkpoint.restore(self.budget)
+        self.checkpoint.restore(self.budget)
 
         # The statistic is rebuilt from the evidence of the rounds already finished, in order.
         # That needs the embedder when this calibration's coverage term is the semantic one, so it
@@ -885,7 +1091,7 @@ class _Execution:
         self._embedding_lock = asyncio.Lock()
         self.semantic_ok = self.settings.deep_research_stop_semantic and self.c.embed is not None
 
-        context = SearchContext(
+        self.search_context = SearchContext(
             user_id=claimed.user_id,
             shared=claimed.shared,
             language=claimed.language.value,
@@ -897,12 +1103,7 @@ class _Execution:
             reservation_id=claimed.reservation.id,
             record=None,  # `_meter_embedding` writes the receipt before returning.
         )
-        self.tools = ToolRunSet(
-            (
-                build_search_tool(collaborators.knowledge, context=context, budget=self.budget),
-                build_skill_tool(self.checkpoint),
-            )
-        )
+        self.skill_tool = build_skill_tool(self.checkpoint)
         self.guard = runs.RunGuard(
             collaborators.database,
             DeepResearchRun,
@@ -990,6 +1191,7 @@ class _Execution:
             planned = await self.turn.parse(request, DeepResearchPlan)
             if planned.value.angles:
                 self.plan = planned.value
+                self.checkpoint.pending = accept_tasks(planned.value.tasks, self.plan.angles, ())
             # The plan's skill choice, under the student's own (§15.6).
             self.checkpoint.skills = skill_library.identifiers(
                 skill_library.combine(
@@ -1002,9 +1204,68 @@ class _Execution:
                 "Deep Research planning call failed; continuing unplanned", exc_info=True
             )
         self.checkpoint.planned = True
-        # The column is what the run researches; the skills it chose are the checkpoint's, read
-        # against the library above — the plan's own list may name identifiers Eulen lacks.
-        await self._save(plan=self.plan.model_dump(mode="json", exclude={"skills"}))
+        await self._save(plan=self._plan_column())
+
+    def _plan_column(self) -> dict[str, Any]:
+        """The column is what the run researches. Its tasks, with what came of them, and the
+        skills it chose, read against the library, are the checkpoint's."""
+        return self.plan.model_dump(mode="json", include={"angles"})
+
+    def _standing(self) -> tuple[AngleState, ...]:
+        return assess(self.plan.angles, self.checkpoint.tasks, self.budget.gathered)
+
+    def _record(self, *, report: bool = False) -> WireMessage | None:
+        """The record of the research so far, or nothing where none has been done."""
+        if not self.checkpoint.tasks and not self.budget.asked:
+            return None
+        numbers = {chunk_id: n for n, chunk_id in enumerate(self.budget.gathered, start=1)}
+        return WireMessage.user(
+            research_record(
+                self._standing(),
+                general_findings(self.checkpoint.tasks),
+                numbers=numbers if report else None,
+                searches=None if report else self.budget.asked,
+            )
+        )
+
+    async def _set_tasks(self) -> None:
+        """Decide what the next round looks into (§12.3), from what is still missing.
+
+        Where to look is a judgement, so a model makes it, with the record in front of it.
+        Whether to go on is not asked: a plan that sets nothing new, or that could not be made,
+        leaves the sub-questions still owed a look as the next tasks, and where none is owed the
+        question as a whole.
+        """
+        checkpoint = self.checkpoint
+        whole = ResearchTask(question=self.claimed.query)
+        record = self._record()
+        if record is None or not any(done.task.angle for done in checkpoint.tasks):
+            checkpoint.pending = [whole]
+            return
+        await self.guard.check()
+        request = InferenceRequest(
+            messages=(*self.prefix, record, WireMessage.user(REPLANNING_INSTRUCTION)),
+            purpose=Purpose.DEEP_RESEARCH_PLAN,
+            effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, self.dial, self.c.client.levels),
+        )
+        proposed: list[ResearchTask] = []
+        try:
+            planned = await self.turn.parse(request, NextTasks)
+            self.plan.angles = extend_angles(self.plan.angles, planned.value.angles)
+            proposed = planned.value.tasks
+        except HoldExhaustedError:
+            raise
+        except InferenceError:
+            logger.warning(
+                "Deep Research could not plan its next round; taking the open sub-questions",
+                exc_info=True,
+            )
+        checkpoint.pending = (
+            accept_tasks(proposed, self.plan.angles, checkpoint.tasks)
+            or tasks_for_gaps(self._standing())
+            or [whole]
+        )
+        await self._save(plan=self._plan_column())
 
     # ------------------------------------------------------------------- statistics ---
 
@@ -1078,7 +1339,7 @@ class _Execution:
         self.checkpoint.stop_embeddings[key] = list(vector)
         async with self.c.database.session() as session:
             run = await self._lock(session)
-            # Do not checkpoint a partly finished round's transcript or budget here.
+            # Do not checkpoint a partly finished round's findings or budget here.
             # Only the vector cache advances; the round still commits through `_save`.
             stored = dict(run.checkpoint or self.claimed.checkpoint.to_json())
             stored["stop_embeddings"] = dict(self.checkpoint.stop_embeddings)
@@ -1098,21 +1359,20 @@ class _Execution:
         model = self.settings.embedding_model
         if model is None:
             raise ValueError("A research embedder requires its configured model for the hold.")
-        await self.turn.hold_call(
-            ModelCall(
-                purpose=ComputePurpose.EMBEDDING,
-                model_requested=model,
-                occurred_at=datetime.now(UTC),
-                # A byte-level tokenizer cannot consume more tokens than UTF-8 bytes.
-                # This is a hold bound only; billing uses the provider's receipt below.
-                input_tokens=len(text.encode("utf-8")),
-                estimated=True,
-            )
+        bound = ModelCall(
+            purpose=ComputePurpose.EMBEDDING,
+            model_requested=model,
+            occurred_at=datetime.now(UTC),
+            # A byte-level tokenizer cannot consume more tokens than UTF-8 bytes.
+            # This is a hold bound only; billing uses the provider's receipt below.
+            input_tokens=len(text.encode("utf-8")),
+            estimated=True,
         )
-        await self.guard.check()
-        answered = await self.c.embed(text)
-        for call in answered.calls:
-            self.turn.record_call(call)
+        async with self.turn.hold_call(bound):
+            await self.guard.check()
+            answered = await self.c.embed(text)
+            for call in answered.calls:
+                self.turn.record_call(call)
         await self.turn.persist()
         await self.guard.check()
         return answered
@@ -1165,38 +1425,24 @@ class _Execution:
             await self._save()
             return
 
-        angles = ", ".join(self.plan.angles) if self.plan.angles else self.claimed.query
         while checkpoint.rounds_done < ceiling and checkpoint.stop is None:
             await self.guard.check()
             number = checkpoint.rounds_done + 1
-            self.budget.begin_round(number, ceiling - number + 1)
-            instruction = WireMessage.user(BATCH_INSTRUCTION_TEMPLATE.format(angles=angles))
             try:
-                result = await run_tool_loop(
-                    self.turn,
-                    messages=(*self.prefix, *checkpoint.transcript, instruction),
-                    purpose=Purpose.DEEP_RESEARCH_ROUND,
-                    effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial, self.c.client.levels),
-                    tools=self.tools,
-                    call_ceiling=self.budget.calls_remaining,
-                    default_timeout_seconds=self.settings.tool_call_timeout_seconds,
-                    seen=self.seen,
-                    should_stop=self.guard.stopped,
-                )
+                if not checkpoint.pending:
+                    await self._set_tasks()
+                all_held = await self._investigate(number, ceiling)
             except HoldExhaustedError:
                 # The student's budget cannot hold another round: the research ends here and
                 # the report is written from what was found (§12.3, §18.5).
                 checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
-                checkpoint.capture(self.budget, self.seen)
+                checkpoint.capture(self.budget)
                 await self._save()
                 return
+            if not all_held:
+                # Part of the round could not be held for. What the rest found is kept.
+                checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
 
-            checkpoint.transcript.extend(
-                [instruction, *result.messages, WireMessage.assistant(result.final.message.content)]
-            )
-            self.budget.calls_remaining = max(
-                0, self.budget.calls_remaining - result.tool_calls_made
-            )
             shown = self.budget.round_evidence()
             searched = self.budget.searches_this_round > 0
             evidence = research_tools.evidence_of(shown)
@@ -1214,11 +1460,11 @@ class _Execution:
                     coverage=coverage,
                 )
             )
-            checkpoint.capture(self.budget, self.seen)
+            checkpoint.capture(self.budget)
             confidence = stats.confidence(self.weights)
             if checkpoint.stop is not None:
                 pass
-            elif stats.satisfied(self.weights):
+            elif stats.satisfied(self.weights) and all(state.settled for state in self._standing()):
                 checkpoint.stop = DeepResearchStopReason.SATURATED.value
             elif self.budget.exhausted:
                 checkpoint.stop = DeepResearchStopReason.SEARCH_CEILING.value
@@ -1229,6 +1475,94 @@ class _Execution:
                 batches_completed=number, confidence=Decimal(str(round(confidence, 5)))
             )
             await self._progress(number, confidence)
+
+    async def _investigate(self, number: int, ceiling: int) -> bool:
+        """Run one round's tasks at once and keep what they established.
+
+        Returns whether every task could be held for. A task is left to end at its own next
+        step rather than cancelled when another fails: a call cancelled in flight is paid for
+        with nothing to show. What ends the round for all of them is raised once they have
+        ended: a shutdown, a lost lease, a Cancel, or a failure that left no task's work to keep.
+        """
+        checkpoint = self.checkpoint
+        self.budget.begin_round(number, ceiling - number + 1, tasks=len(checkpoint.pending))
+        running = checkpoint.pending[: max(1, self.budget.round_queries_remaining)]
+        shares = self.budget.split(len(running), rounds=ceiling)
+        record = self._record()
+        opening = self.prefix if record is None else (*self.prefix, record)
+        outcomes = await asyncio.gather(
+            *(
+                self._run_task(task, share, opening)
+                for task, share in zip(running, shares, strict=True)
+            ),
+            return_exceptions=True,
+        )
+        failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+        for failure in failures:
+            if not isinstance(failure, InferenceError):
+                raise failure
+        self.budget.absorb(shares)
+        unheld = [failure for failure in failures if isinstance(failure, HoldExhaustedError)]
+        if len(failures) == len(outcomes):
+            raise (unheld or failures)[0]
+
+        finished: list[TaskRecord] = []
+        calls = dropped = 0
+        for task, share, outcome in zip(running, shares, outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                logger.warning("A research task failed; its round goes on", exc_info=outcome)
+                calls += share.searches_this_round
+                finished.append(TaskRecord(round=number, task=task, finished=False))
+                continue
+            note = read_note(outcome.final.message.content, tuple(share.gathered.values()))
+            calls += outcome.tool_calls_made
+            dropped += note.dropped
+            finished.append(
+                TaskRecord(
+                    round=number,
+                    task=task,
+                    finished=True,
+                    findings=note.findings,
+                    missing=note.missing,
+                )
+            )
+        self.budget.calls_remaining = max(0, self.budget.calls_remaining - calls)
+        checkpoint.tasks.extend(finished)
+        checkpoint.pending = checkpoint.pending[len(running) :]
+        logger.info(
+            "Deep Research round finished",
+            extra={
+                "deep_research_run_id": str(self.claimed.run_id),
+                "research_round": number,
+                "research_tasks": len(running),
+                "research_tasks_failed": len(failures),
+                "research_searches": self.budget.searches_this_round,
+                "research_findings_kept": sum(len(done.findings) for done in finished),
+                "research_findings_dropped": dropped,
+            },
+        )
+        return not unheld
+
+    async def _run_task(
+        self, task: ResearchTask, share: ResearchBudget, opening: tuple[WireMessage, ...]
+    ) -> ToolLoopResult:
+        """One task, in a context of its own: the question, the record, and its brief."""
+        context = (
+            replace(self.search_context, eligible=SCHOLARLY_SOURCES)
+            if task.scholarly_only
+            else self.search_context
+        )
+        search = build_search_tool(self.c.knowledge, context=context, budget=share)
+        return await run_tool_loop(
+            self.turn,
+            messages=(*opening, WireMessage.user(task_brief(task, self.plan.angles))),
+            purpose=Purpose.DEEP_RESEARCH_ROUND,
+            effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial, self.c.client.levels),
+            tools=ToolRunSet((search, self.skill_tool)),
+            call_ceiling=share.calls_remaining,
+            default_timeout_seconds=self.settings.tool_call_timeout_seconds,
+            should_stop=self.guard.stopped,
+        )
 
     async def _progress(self, batches: int, confidence: float) -> None:
         event = research_progress(
@@ -1262,7 +1596,9 @@ class _Execution:
         instruction = skill_library.fold(
             skill_library.recall(checkpoint.skills), SYNTHESIS_INSTRUCTION
         )
-        base = (*self.prefix, WireMessage.user(f"{body}\n\n{instruction}"))
+        record = self._record(report=True)
+        evidence = body if record is None else f"{body}\n\n{record.content}"
+        base = (*self.prefix, WireMessage.user(f"{evidence}\n\n{instruction}"))
         effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial, self.c.client.levels)
 
         if checkpoint.draft is None:

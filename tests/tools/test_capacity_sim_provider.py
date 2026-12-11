@@ -26,7 +26,7 @@ from config import Environment, load_settings
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.reasoning import ReasoningLevels
-from eulen.agent.deep_research import DeepResearchPlan
+from eulen.agent.deep_research import DeepResearchPlan, NextTasks
 from eulen.inference.client import (
     ContentDelta,
     CredentialReference,
@@ -151,6 +151,7 @@ async def test_a_truncated_stream_says_length() -> None:
         (RoutingDecision, Purpose.ROUTER),
         (MemoryJudgement, Purpose.MEMORY_LIFECYCLE),
         (DeepResearchPlan, Purpose.DEEP_RESEARCH_PLAN),
+        (NextTasks, Purpose.DEEP_RESEARCH_PLAN),
     ],
 )
 async def test_every_structured_answer_validates_first_time(

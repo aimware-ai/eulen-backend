@@ -246,7 +246,7 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
     """A valid instance of the backend's response model `name` (`StructuredOutput.parse`).
 
     One answer per model the backend parses — `RoutingDecision` (`eulen/knowledge/routing.py`),
-    `MemoryJudgement` (`eulen/memory/lifecycle.py`) and `DeepResearchPlan`
+    `MemoryJudgement` (`eulen/memory/lifecycle.py`), and `DeepResearchPlan` and `NextTasks`
     (`eulen/agent/deep_research.py`) — each tested against the model itself
     (`tests/tools/test_capacity_sim_provider.py`). The router asks for retrieval at the
     behaviour's `retrieval_share`; the memory judge remembers nothing, which is the outcome that
@@ -269,7 +269,16 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
     if name == "MemoryJudgement":
         return json.dumps({"action": "noop"})
     if name == "DeepResearchPlan":
-        return json.dumps({"angles": ["mechanism", "evidence", "open questions"]})
+        angles = ["mechanism", "evidence", "open questions"]
+        # A round at its widest: the load a run puts on the provider at once.
+        tasks = [
+            {"angle": number, "question": f"What is known about the {angle}?"}
+            for number, angle in enumerate(angles, start=1)
+        ]
+        return json.dumps({"angles": angles, "tasks": tasks})
+    if name == "NextTasks":
+        # Nothing new, so the run takes the sub-questions still open.
+        return json.dumps({"angles": [], "tasks": []})
     raise ValueError(f"No structured answer is defined for response model {name!r}.")
 
 
