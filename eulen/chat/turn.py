@@ -1082,7 +1082,8 @@ class TurnRunner:
                 "Earlier evidence unavailable for this turn; answering without it", exc_info=True
             )
             return ()
-        return recall.evidence(
+        return await asyncio.to_thread(
+            recall.evidence,
             prepared.content,
             (*decision.retrieval_phrases, *decision.retrieval_terms),
             [recall.Cited(passage, ago[passage.chunk_id]) for passage in found],
@@ -1235,9 +1236,11 @@ class TurnRunner:
             else 0
         )
         uncovered = history[boundary + 1 :] if boundary is not None else history
-        if not compaction.due((*uncovered, path[-1])):
+        # On a worker thread: a long thread's text is counted here, and counting on the loop would
+        # stall every other request this process is serving (§32.119).
+        if not await asyncio.to_thread(compaction.due, (*uncovered, path[-1])):
             return summary, covered, None
-        sources, pending_span = compaction.sources_for(path)
+        sources, pending_span = await asyncio.to_thread(compaction.sources_for, path)
         if pending_span is None:  # pragma: no cover — `due` is the length test `sources_for` makes
             return summary, covered, None
         return (

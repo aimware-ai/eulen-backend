@@ -13,6 +13,7 @@ code can make, because there is no parameter through which one could be expresse
 from __future__ import annotations
 
 import inspect
+import threading
 import uuid
 from dataclasses import replace
 from datetime import timedelta
@@ -40,6 +41,7 @@ from eulen.inference import context as assembly
 from eulen.inference.client import Completion, InferenceRequest, ProviderError, Usage
 from eulen.inference.context import VERBATIM_TAIL
 from eulen.inference.reasoning import effort_for
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
 from eulen.knowledge.silos import Silo
 from eulen.memory.service import Lexing
@@ -162,6 +164,25 @@ def test_the_text_is_weighed_in_tokens_and_not_in_bytes() -> None:
 
     assert older > COMPACTION_TOKENS
     assert compaction.due(rows) is False
+
+
+async def test_a_long_thread_is_never_counted_on_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counting a long thread takes long enough to stall every other request of the process."""
+    counted_on: set[int] = set()
+
+    def counting(text: str) -> int:
+        counted_on.add(threading.get_ident())
+        return count_text(text)
+
+    monkeypatch.setattr(compaction, "count_text", counting)
+
+    _, _, pending = await _plan(_long_messages(20, COMPACTION_TOKENS // 10), _summaries())
+
+    assert pending is not None
+    assert counted_on
+    assert threading.get_ident() not in counted_on
 
 
 async def test_a_summary_restarts_the_weighing() -> None:

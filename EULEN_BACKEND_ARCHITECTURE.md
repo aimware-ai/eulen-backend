@@ -4329,7 +4329,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **Left alone, and why.** Memory already promotes selectively, from the student's own turns only (§11). Deferred tool definitions and code-driven tool calls pay for themselves with tens of tools; chat offers none and Deep Research two. Deep Research and Council read a thread's last 20 messages and not its summary (`agent_context_max_messages`); a run started deep in a long thread therefore sees only its recent part.
 
-**Cost.** A chat turn's hold adds the most both can bring back (`TURN_CONTEXT_TOKENS`, 3,500 tokens), one credit at every level; what is not used is returned at settlement.
+**Cost.** A chat turn's hold adds the most both can bring back (`TURN_CONTEXT_TOKENS`, 3,500 tokens), one credit at every level; what is not used is returned at settlement. **The hold re-measurement stays deferred** **[DECIDED — founder, 2026-12-11]**, now also for `eulen/chat/compaction.py` and `eulen/chat/recall.py` (`eval/economics/holds/deferred_remeasurement.json`). What the new compaction instruction does to a summary's cost, or to answers, has not been measured.
 
 **Governs.** §8.4, §8.6, §10.1.1, §10.12, §12.3, §18.5, `eulen/chat/recall.py`, `eulen/chat/compaction.py`, `eulen/chat/turn.py`, `eulen/knowledge/lexical.py`, `eulen/knowledge/retrieval.py`, `eulen/inference/context.py`, `eulen/agent/deep_research.py`, `eulen/accounts/pricing/holds.py`.
 
