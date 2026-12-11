@@ -17,7 +17,7 @@ environment.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -163,7 +163,8 @@ def stream_response(chunks: Sequence[dict[str, Any]]) -> httpx.Response:
     return httpx.Response(200, content=sse(chunks), headers={"content-type": "text/event-stream"})
 
 
-Handler = Callable[[httpx.Request], httpx.Response]
+Handler = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
+"""What answers for the provider; an asynchronous one can hold a call in flight."""
 
 
 OUTPUT_CAPS = output_caps(load_settings(Environment.TEST))
@@ -202,12 +203,13 @@ def build_client(
     `build_inference_client` passes them.
     """
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(request: httpx.Request) -> httpx.Response:
         if recorder is not None:
             recorder.requests.append(request)
         if handler is None:
             return httpx.Response(200, json=completion_payload())
-        return handler(request)
+        answer = handler(request)
+        return answer if isinstance(answer, httpx.Response) else await answer
 
     return InferenceClient(
         base_url=base_url,
