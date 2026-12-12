@@ -1,0 +1,25 @@
+{
+  "judge_model": "deepseek-flash",
+  "sampled": 40,
+  "grounded_available": 105,
+  "arabic_rows": 105,
+  "ungrounded_excluded": 0,
+  "judgments": 0,
+  "wrote": [
+    "/home/runner/work/eulen-backend/eulen-backend/eval/gold/v2/validation/judge_scores.json",
+    "/home/runner/work/eulen-backend/eulen-backend/eval/gold/v2/validation/evaluator_sheet.json"
+  ],
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "output_tokens": 0
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "output_tokens": 0
+  }
+}

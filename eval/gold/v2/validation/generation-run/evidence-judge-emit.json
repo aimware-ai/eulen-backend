@@ -1,0 +1,26 @@
+{
+  "judge_model": "deepseek-flash",
+  "citations": 40,
+  "answers": 20,
+  "available": {
+    "citations": 474,
+    "answers": 105
+  },
+  "wrote": [
+    "/home/runner/work/eulen-backend/eulen-backend/eval/gold/v2/validation/claims/judge_verdicts.json",
+    "/home/runner/work/eulen-backend/eulen-backend/eval/gold/v2/validation/claims/rater_sheet.json"
+  ],
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "output_tokens": 0
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "output_tokens": 0
+  }
+}

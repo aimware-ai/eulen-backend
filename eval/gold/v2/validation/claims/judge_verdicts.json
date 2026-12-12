@@ -1,0 +1,325 @@
+{
+  "judge_model": "deepseek-flash",
+  "instruments": {
+    "citation_alignment": "10c5858486fba9a5",
+    "claim_support": "5892da99059dbb0a"
+  },
+  "trials": 3,
+  "citations": {
+    "ar-000#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-003#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-004#8": [
+      null,
+      null,
+      null
+    ],
+    "ar-007#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-009#7": [
+      null,
+      null,
+      null
+    ],
+    "ar-013#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-017#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-020#4": [
+      null,
+      null,
+      null
+    ],
+    "ar-022#10": [
+      null,
+      null,
+      null
+    ],
+    "ar-025#6": [
+      null,
+      null,
+      null
+    ],
+    "ar-029#5": [
+      null,
+      null,
+      null
+    ],
+    "ar-031#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-032#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-035#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-040#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-042#4": [
+      null,
+      null,
+      null
+    ],
+    "ar-044#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-048#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-051#7": [
+      null,
+      null,
+      null
+    ],
+    "ar-053#3": [
+      null,
+      null,
+      null
+    ],
+    "ar-054#5": [
+      null,
+      null,
+      null
+    ],
+    "ar-055#5": [
+      null,
+      null,
+      null
+    ],
+    "ar-057#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-059#3": [
+      null,
+      null,
+      null
+    ],
+    "ar-062#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-067#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-068#3": [
+      null,
+      null,
+      null
+    ],
+    "ar-069#6": [
+      null,
+      null,
+      null
+    ],
+    "ar-072#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-074#3": [
+      null,
+      null,
+      null
+    ],
+    "ar-075#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-080#5": [
+      null,
+      null,
+      null
+    ],
+    "ar-081#12": [
+      null,
+      null,
+      null
+    ],
+    "ar-084#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-086#3": [
+      null,
+      null,
+      null
+    ],
+    "ar-093#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-098#2": [
+      null,
+      null,
+      null
+    ],
+    "ar-101#1": [
+      null,
+      null,
+      null
+    ],
+    "ar-101#13": [
+      null,
+      null,
+      null
+    ],
+    "ar-104#2": [
+      null,
+      null,
+      null
+    ]
+  },
+  "answers": {
+    "ar-000": [
+      null,
+      null,
+      null
+    ],
+    "ar-005": [
+      null,
+      null,
+      null
+    ],
+    "ar-010": [
+      null,
+      null,
+      null
+    ],
+    "ar-015": [
+      null,
+      null,
+      null
+    ],
+    "ar-021": [
+      null,
+      null,
+      null
+    ],
+    "ar-026": [
+      null,
+      null,
+      null
+    ],
+    "ar-031": [
+      null,
+      null,
+      null
+    ],
+    "ar-036": [
+      null,
+      null,
+      null
+    ],
+    "ar-043": [
+      null,
+      null,
+      null
+    ],
+    "ar-048": [
+      null,
+      null,
+      null
+    ],
+    "ar-053": [
+      null,
+      null,
+      null
+    ],
+    "ar-058": [
+      null,
+      null,
+      null
+    ],
+    "ar-064": [
+      null,
+      null,
+      null
+    ],
+    "ar-070": [
+      null,
+      null,
+      null
+    ],
+    "ar-075": [
+      null,
+      null,
+      null
+    ],
+    "ar-081": [
+      null,
+      null,
+      null
+    ],
+    "ar-087": [
+      null,
+      null,
+      null
+    ],
+    "ar-092": [
+      null,
+      null,
+      null
+    ],
+    "ar-097": [
+      null,
+      null,
+      null
+    ],
+    "ar-102": [
+      null,
+      null,
+      null
+    ]
+  },
+  "usage": {
+    "calls": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "output_tokens": 0
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": 0,
+    "output_tokens": 0
+  }
+}
