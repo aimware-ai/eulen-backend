@@ -987,3 +987,18 @@ A `slides` document is titles, bullets *and* speaker notes (`writer_content`), a
 PPTX carries all three. A PDF has no notes pane — nothing to open, nothing to hover — so the
 notes are set on the slide's own page, marked as what they are rather than left out of the
 one format a student may hand in or present from."""
+
+INSTITUTION_EXPORT_HEADERS: Final[tuple[LocalisedText, ...]] = (
+    LocalisedText(en="Email", ar="البريد الإلكتروني"),
+    LocalisedText(en="Activated (UTC)", ar="تاريخ التفعيل (UTC)"),
+    LocalisedText(en="Actions", ar="الإجراءات"),
+    LocalisedText(en="Credits used", ar="الأرصدة المستخدمة"),
+)
+"""The header row of an institution's student list (`GET /v1/institution/usage/export`, §19.6),
+in the column order the rows follow, in the admin's saved language.
+
+**These must be the column names the institution page shows** for the same figures, word for
+word in both languages: an admin who downloads the table they were looking at should find the
+same four headings in the file, and a heading that differed would read as a different figure.
+Change them only together with the frontend page's. `(UTC)` says which day the activation date
+is counted in, because the file carries a date and no time zone."""
