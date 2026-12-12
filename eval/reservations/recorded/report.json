@@ -266,7 +266,7 @@
     "p99": 42.78
    }
   },
-  "generic_worst_case_message_credits": 1074.43,
+  "generic_worst_case_message_credits": 1191.94,
   "held_from_primary_tested_on_holdout": {
    "high": {
     "hold_from_primary_split_credits": 28.9,

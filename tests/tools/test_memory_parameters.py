@@ -42,16 +42,26 @@ def test_the_ceiling_in_force_is_the_one_measured_and_retained() -> None:
     assert DECISIONS["ceiling"]["selected"] == service.PER_USER_CEILING
 
 
+AUTHORIZED_INSTRUCTION_REPLACEMENT = {"P1e": memory_eval.SHIPPED}
+"""The judge the memory decision measured, and the one the founder put in its place (2026-12-12,
+`eval/memory/PREREGISTRATION.md` D13): one answer of many operations, with the student's own work
+named as durable. The decision record does not cover the replacement — its re-measurement is owed
+— and any other change still fails."""
+
+
 def test_the_judge_runs_the_decided_instruction_and_comparison_set() -> None:
     selected = DECISIONS["extraction"]["selected"]
 
     assert selected["comparison_limit"] == lifecycle.COMPARISON_LIMIT
     assert selected["ordering"] == RECORD["production"]["comparison_ordering"] == "ranked"
-    assert (
-        hashlib.sha256(lifecycle.EXTRACTION_INSTRUCTION.encode()).hexdigest()
-        == selected["instruction_digest"]
-    )
-    assert memory_eval.PROMPTS[selected["instruction"]] == lifecycle.EXTRACTION_INSTRUCTION
+    replacement = AUTHORIZED_INSTRUCTION_REPLACEMENT[selected["instruction"]]
+    assert memory_eval.PROMPTS[replacement] == lifecycle.EXTRACTION_INSTRUCTION
+    assert memory_eval.SCHEMAS[replacement] is lifecycle.MemoryJudgements
+    # The record still describes what it measured, byte for byte: the replacement is admitted
+    # beside it, never written into it.
+    measured = memory_eval.PROMPTS[selected["instruction"]]
+    assert measured is not None
+    assert hashlib.sha256(measured.encode()).hexdigest() == selected["instruction_digest"]
 
 
 def test_no_stale_fact_is_left_for_the_judge_to_retire() -> None:

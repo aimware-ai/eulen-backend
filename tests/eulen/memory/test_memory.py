@@ -1620,3 +1620,102 @@ async def test_a_vector_arriving_during_the_call_does_not_void_the_judgement(
     assert outcome.action is lifecycle.MemoryAction.UPDATE
     stored = await _stored(database, original.id)
     assert stored is not None and stored.content == "works at the library"
+
+
+# ------------------------------------------- one message, several facts (D13) ---
+
+
+async def test_one_message_changes_every_fact_it_states(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A decision, a correction and something finished, said at once: the single-answer judge
+    kept the first and lost the rest."""
+    plan = await _add(
+        database, student, "plans to write on water policy", learned_from=uuid.uuid4()
+    )
+    draft = await _add(database, student, "is partway through chapter 2", learned_from=uuid.uuid4())
+    shown = [await _snapshot(database, plan.id), await _snapshot(database, draft.id)]
+
+    async with database.session() as session:
+        outcomes = await lifecycle.apply_all(
+            session,
+            student,
+            lifecycle.MemoryJudgements(
+                operations=[
+                    lifecycle.MemoryJudgement(
+                        action=lifecycle.MemoryAction.ADD,
+                        content="decided against interviews and uses survey data instead",
+                    ),
+                    lifecycle.MemoryJudgement(
+                        action=lifecycle.MemoryAction.UPDATE,
+                        content="plans to write on soil erosion",
+                        target_id=plan.id,
+                    ),
+                    lifecycle.MemoryJudgement(
+                        action=lifecycle.MemoryAction.DELETE, target_id=draft.id
+                    ),
+                ]
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=shown,
+            context=StudentContext(),
+        )
+
+    assert lifecycle.summary(outcomes) == "add+update+delete"
+    assert await _contents(database, student) == sorted(
+        [
+            "decided against interviews and uses survey data instead",
+            "plans to write on soil erosion",
+        ]
+    )
+    retired = await _stored(database, draft.id)
+    assert retired is not None and retired.status is MemoryStatus.SUPERSEDED
+
+
+async def test_an_answer_with_nothing_to_do_is_one_noop(
+    database: Database, student: uuid.UUID
+) -> None:
+    async with database.session() as session:
+        outcomes = await lifecycle.apply_all(
+            session,
+            student,
+            lifecycle.MemoryJudgements(
+                operations=[lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.NOOP)]
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=(),
+            context=StudentContext(),
+        )
+
+    assert [outcome.action for outcome in outcomes] == [lifecycle.MemoryAction.NOOP]
+    assert await _contents(database, student) == []
+
+
+async def test_an_operation_that_cannot_be_carried_out_leaves_the_others_standing(
+    database: Database, student: uuid.UUID
+) -> None:
+    """An update naming a fact the judge was not shown is a no-op, as it always was; it does not
+    take the message's other fact with it."""
+    async with database.session() as session:
+        outcomes = await lifecycle.apply_all(
+            session,
+            student,
+            lifecycle.MemoryJudgements(
+                operations=[
+                    lifecycle.MemoryJudgement(
+                        action=lifecycle.MemoryAction.UPDATE,
+                        content="works at the library",
+                        target_id=uuid.uuid4(),
+                    ),
+                    lifecycle.MemoryJudgement(
+                        action=lifecycle.MemoryAction.ADD, content="studies best before noon"
+                    ),
+                ]
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=(),
+            context=StudentContext(),
+        )
+
+    assert lifecycle.summary(outcomes) == "add"
+    assert await _contents(database, student) == ["studies best before noon"]

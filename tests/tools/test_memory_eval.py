@@ -237,6 +237,60 @@ def test_a_delete_must_name_the_case_s_fact() -> None:
     assert not memory_eval.correct(case, wrong)
 
 
+def test_the_shipped_arm_asks_the_product_s_own_judge() -> None:
+    """D13: the arm measures exactly what ships, read from `lifecycle` rather than copied."""
+    assert memory_eval.PROMPTS[memory_eval.SHIPPED] is lifecycle.EXTRACTION_INSTRUCTION
+    assert memory_eval.SCHEMAS[memory_eval.SHIPPED] is lifecycle.MemoryJudgements
+    assert memory_eval.Arm.parse(f"{memory_eval.SHIPPED}-ranked").name == "P2-ranked"
+
+
+def _shipped(
+    *operations: dict[str, object], shown: tuple[str, ...] = ("f1", "f2")
+) -> dict[str, object]:
+    return {"error": None, "shown": list(shown), "operations": list(operations)}
+
+
+def test_an_empty_shipped_answer_is_a_noop() -> None:
+    row = _shipped()
+    assert memory_eval.effective_action(row) == (MemoryAction.NOOP, None)
+    assert memory_eval.correct(_case(actions=("noop",)), row)
+    assert not memory_eval.correct(_case(actions=("add",)), row)
+
+
+def test_a_shipped_answer_is_scored_by_its_one_change() -> None:
+    """A noop entry and an update naming an unshown fact carry out nothing, so the one change
+    left is what the case is scored on."""
+    row = _shipped(
+        {"action": "noop"},
+        {"action": "update", "content": "x", "fact": "f9"},
+        {"action": "delete", "fact": "f1"},
+    )
+    assert memory_eval.extra_changes(row) == 0
+    assert memory_eval.effective_action(row) == (MemoryAction.DELETE, "f1")
+    assert memory_eval.correct(_case(actions=("delete",), fact="f1"), row)
+
+
+def test_a_shipped_answer_that_changes_more_than_the_case_states_is_wrong() -> None:
+    """Every gold case states at most one durable fact: a second write is a false one."""
+    row = _shipped(
+        {"action": "add", "content": "x", "anchor": "general"},
+        {"action": "add", "content": "y", "anchor": "general"},
+    )
+    assert memory_eval.extra_changes(row) == 1
+    assert not memory_eval.correct(_case(actions=("add",), anchors=("general",)), row)
+    assert memory_eval.effective_action(row) == (MemoryAction.ADD, None)
+
+
+def test_a_shipped_answer_s_marks_are_read_off_its_change() -> None:
+    case = _case(actions=("add",))
+    case = dataclasses.replace(case, expected=dataclasses.replace(case.expected, standing=True))
+    row = _shipped({"action": "noop"}, {"action": "add", "content": "x", "standing": True})
+    assert memory_eval.standing_correct(case, row)
+    failed = {**row, "error": "ProviderError"}
+    assert memory_eval.effective_action(failed) == (MemoryAction.NOOP, None)
+    assert not memory_eval.standing_correct(case, failed)
+
+
 def test_an_unknown_arm_cannot_be_run() -> None:
     with pytest.raises(ValueError, match="unknown arm"):
         memory_eval.Arm.parse("P9-similar")
@@ -283,9 +337,11 @@ def test_only_the_marked_arm_shows_which_facts_the_profile_contradicts() -> None
     assert memory_eval.SCHEMAS["P1d"] is memory_eval.SCHEMAS["P1c"]
 
 
-def test_the_shipped_revision_is_measured_in_the_message_production_sends() -> None:
-    """D11's evidence is about the shipped judge only if the harness asked it exactly as the
-    product does: the same profile, the same facts rendered the same way, the same instruction."""
+def test_the_shipped_judge_is_measured_in_the_message_production_sends() -> None:
+    """Evidence is about the shipped judge only if the harness asks it exactly as the product
+    does: the same profile, the same facts rendered the same way, the same instruction. Since D13
+    that judge is `SHIPPED`; D11's `UNRETIRING` was asked the same message but its own
+    instruction, which is what its evidence measured."""
     gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
     case = next(case for case in gold.cases if case.extra_facts and case.split is None)
     memories = [memory_eval._memory(fact) for fact in gold.case_store(case)]
@@ -295,7 +351,11 @@ def test_the_shipped_revision_is_measured_in_the_message_production_sends() -> N
     produced = lifecycle.instruction_message(
         memories, university=persona.university, major=persona.major
     )
-    assert memory_eval.instruction_body(memory_eval.UNRETIRING, memories, persona) == produced
+    assert memory_eval.instruction_body(memory_eval.SHIPPED, memories, persona) == produced
+    unretiring = memory_eval.instruction_body(memory_eval.UNRETIRING, memories, persona)
+    assert unretiring == produced.replace(
+        lifecycle.EXTRACTION_INSTRUCTION, memory_eval.UNRETIRING_INSTRUCTION
+    )
 
 
 def test_p1e_is_p1c_without_the_retirement_sentence() -> None:

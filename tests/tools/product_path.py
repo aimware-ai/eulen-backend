@@ -93,7 +93,7 @@ class Provider:
     completion. Every request is kept, so a test can read what went out.
 
     **`remembered` is the judge's answer**, and `None` is the answer a measurement without an
-    embedding model wants: the prose completion is not a `MemoryJudgement`, so nothing is
+    embedding model wants: the prose completion is not a `MemoryJudgements`, so nothing is
     remembered, nothing is enqueued to embed, and the turns measured are the ones a
     deployment with no embedder sends.
     """
@@ -158,9 +158,13 @@ class Provider:
                 json=completion_payload(
                     content=json.dumps(
                         {
-                            "action": MemoryAction.ADD.value,
-                            "content": self.remembered,
-                            "category": MemoryCategory.PROFILE_FACT.value,
+                            "operations": [
+                                {
+                                    "action": MemoryAction.ADD.value,
+                                    "content": self.remembered,
+                                    "category": MemoryCategory.PROFILE_FACT.value,
+                                }
+                            ]
                         }
                     )
                 ),

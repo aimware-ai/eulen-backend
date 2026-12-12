@@ -6,14 +6,19 @@
 user-role block of the original words: `RECALL_OPEN`, `RECALL_NOTE`, each excerpt under a line
 saying who wrote it and which message it was (`STUDENT_LINE`, `ANSWER_LINE`), and `RECALL_CLOSE`.
 Passages an earlier answer cited are chosen here too, but `knowledge/passages.py` writes their
-block, as it writes every passage's.
+block, as it writes every passage's. On a conversation's opening messages, where the student's
+message bears on an earlier conversation of theirs, one user-role block in the same slot:
+`ACROSS_OPEN`, `ACROSS_NOTE`, each excerpt under a line naming its conversation and day and who
+wrote it (`ACROSS_STUDENT_LINE`, `ACROSS_ANSWER_LINE`), and `ACROSS_CLOSE`.
 
 **Token effect:** nothing on most turns. A turn whose thread has no compacted span gets no
 excerpt, and neither does one whose message shares too little with that span. Where there is
 something, the excerpts are at most `RECALL_TOKENS` (1,200) and the earlier passages at most
 `CITED_PASSAGES` (3), each about 350 tokens. The measured averages are in
-`eval/context/README.md`. `accounts.pricing.holds.TURN_CONTEXT_TOKENS` covers the most both can
-add.
+`eval/context/README.md`. Excerpts of earlier conversations are at most `ACROSS_TOKENS` (1,000),
+only on a conversation's first `ACROSS_OPENING` messages and only where they account for enough
+of the message; unmeasured (founder decision, 2026-12-12). The two blocks never share a turn, so
+`accounts.pricing.holds.TURN_CONTEXT_TOKENS` covers the most either can add.
 
 **KV cache effect:** none on the conversation. The block is different on every turn that has one,
 so it is emitted behind the history with the other per-turn blocks, and the prefix in front of it
@@ -47,6 +52,14 @@ or one matching question would bring a whole essay, except the opening of an ans
 never repeats its subject would otherwise leave its question shown alone, which tells nobody
 anything.
 
+**A new conversation inherits the student's earlier work, not only their facts** (`across`). What
+is true of them is remembered as facts (§11); what they worked through stays in the conversation
+it happened in. On a conversation's opening, the same comparison of words reads the latest
+messages of their most recent other conversations and puts back the few the message bears on,
+named with the conversation and day they come from. Only the student's own private
+conversations are read: never a shared one, never a snapshot of one, never one they archived, and
+never one in which anyone else has spoken (`chat.service.earlier_conversations`).
+
 **It adds no authority.** An excerpt is a message already in this conversation, said by the person
 it was said by. A cited passage is read back through the rules a new citation passes
 (`corpus.chunk_texts_readable`): a source since deleted is not shown again, and nor is another
@@ -59,6 +72,7 @@ import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Final
 
 from eulen.inference.tokens import count_text
@@ -95,6 +109,40 @@ that name their subject in passing find nothing."""
 QUESTION_WEIGHT: Final = 0.5
 """How much the question an excerpt answered counts beside the excerpt's own words."""
 
+ACROSS_OPEN: Final = "[from the student's earlier conversations]"
+ACROSS_CLOSE: Final = "[end of earlier conversations]"
+ACROSS_NOTE: Final = (
+    "These are the original words of other, earlier conversations with this student, brought "
+    "back because they bear on the message below. They may be out of date: where the student "
+    "says otherwise now, what they say now is right."
+)
+ACROSS_STUDENT_LINE: Final = "In {conversation}, the student wrote:"
+ACROSS_ANSWER_LINE: Final = "In {conversation}, you answered:"
+UNTITLED: Final = "an untitled conversation"
+
+ACROSS_TOKENS: Final = 1_000
+"""The most excerpts from earlier conversations may cost, in tokens. Below `RECALL_TOKENS`, and
+the two never share a turn (`ACROSS_OPENING`), so `accounts.pricing.holds.TURN_CONTEXT_TOKENS`
+already covers either; `tests/eulen/chat/test_recall.py` holds both bounds. An engineering bound,
+not a measured one (founder decision, 2026-12-12: the measurement is deferred)."""
+
+ACROSS_OPENING: Final = 6
+"""How many messages a conversation may already hold for its next one to be shown earlier
+conversations: its first three exchanges.
+
+**What a new conversation inherits, and when.** A conversation opens knowing the student's
+facts (§11.5) and nothing they worked through before, so the opening is where earlier work is
+worth the most and where nothing else carries it: past this, the conversation has its own
+history to answer from, and a thread long enough to have a summary has in-thread recall instead
+(`excerpts`). So the two never run on one turn, and a long conversation never pays for this."""
+
+ACROSS_THREADS: Final = 8
+ACROSS_MESSAGES: Final = 30
+"""What is read to find earlier work: the student's `ACROSS_THREADS` most recently active other
+conversations, each as the latest `ACROSS_MESSAGES` messages of its present path. A bound by
+construction, so what an opening turn reads does not grow with how long the student has used
+Eulen: the work most likely to be continued is the most recent."""
+
 PIECE_CHARACTERS: Final = 900
 """About how long one excerpt is. Long enough to hold a claim with its qualification, short enough
 that one good sentence does not bring a whole essay with it."""
@@ -105,7 +153,9 @@ _SENT_BY: Final = re.compile(r"\A\[from [^\]\n]*\]\n")
 """`inference.context.attributed`'s mark on a shared thread's student messages."""
 
 _DELIMITER_LOOKALIKE: Final = re.compile(
-    r"\[(\s*(?:from\s+earlier\s+in\s+this|end\s+of\s+earlier)[^\]\n]{0,80})\]", re.IGNORECASE
+    r"\[(\s*(?:from\s+earlier\s+in\s+this|from\s+the\s+student\W{1,3}s\s+earlier"
+    r"|end\s+of\s+earlier)[^\]\n]{0,80})\]",
+    re.IGNORECASE,
 )
 
 _SOURCE_WORDS: Final = frozenset(
@@ -252,34 +302,139 @@ def excerpts(question: str, hints: Sequence[str], earlier: Sequence[Message]) ->
     """
     if not earlier:
         return None
-    asked = _subject(question)
     pieces = _pieces(earlier)
-    found = _matches(asked, pieces)
-    if hints:
-        translated = _matches(lexical.stems(" ".join(hints)), pieces)
-        found = [max(a, b, key=lambda m: m.share) for a, b in zip(found, translated, strict=True)]
-    ranked = sorted(
-        (index for index, m in enumerate(found) if m.score > 0 and m.share >= MINIMUM_SHARE),
-        key=lambda index: (-found[index].share, -found[index].score, -pieces[index].number),
+    chosen = _choose(
+        question,
+        hints,
+        pieces,
+        [_shown(piece) for piece in pieces],
+        [(piece.number,) for piece in pieces],
+        RECALL_TOKENS,
     )
-    chosen: list[int] = []
-    spent = 0
-    for index in ranked:
-        cost = count_text(_shown(pieces[index]))
-        if spent + cost > RECALL_TOKENS:
-            break
-        chosen.append(index)
-        spent += cost
     if not chosen:
         return None
     body = "\n\n".join(_shown(pieces[index]) for index in sorted(chosen))
     return f"{RECALL_OPEN}\n{RECALL_NOTE}\n\n{body}\n{RECALL_CLOSE}"
 
 
+def _choose(
+    question: str,
+    hints: Sequence[str],
+    pieces: Sequence[_Piece],
+    shown: Sequence[str],
+    recency: Sequence[tuple[int, ...]],
+    budget: int,
+) -> list[int]:
+    """The pieces `question` needs, best first, as many as `budget` tokens of `shown` allow.
+
+    A piece earns its place by accounting for `MINIMUM_SHARE` of the question, by its own words
+    or by the classifier's search terms (`hints`), which let an Arabic question find an English
+    answer and can only help, because the question is judged without them as well. Ties go to the
+    piece said more recently, the greater `recency`."""
+    asked = _subject(question)
+    found = _matches(asked, pieces)
+    if hints:
+        translated = _matches(lexical.stems(" ".join(hints)), pieces)
+        found = [max(a, b, key=lambda m: m.share) for a, b in zip(found, translated, strict=True)]
+    ranked = sorted(
+        (index for index, m in enumerate(found) if m.score > 0 and m.share >= MINIMUM_SHARE),
+        key=lambda index: (
+            -found[index].share,
+            -found[index].score,
+            tuple(-part for part in recency[index]),
+        ),
+    )
+    chosen: list[int] = []
+    spent = 0
+    for index in ranked:
+        cost = count_text(shown[index])
+        if spent + cost > budget:
+            break
+        chosen.append(index)
+        spent += cost
+    return chosen
+
+
+def _quoted(text: str) -> str:
+    """`text` with anything that could pass for one of this module's delimiters disarmed."""
+    return _DELIMITER_LOOKALIKE.sub(lambda match: f"({match.group(1)})", text)
+
+
 def _shown(piece: _Piece) -> str:
     line = STUDENT_LINE if piece.role is WireRole.USER else ANSWER_LINE
-    text = _DELIMITER_LOOKALIKE.sub(lambda match: f"({match.group(1)})", piece.text)
-    return f"{line.format(number=piece.number)}\n{text}"
+    return f"{line.format(number=piece.number)}\n{_quoted(piece.text)}"
+
+
+@dataclass(frozen=True, slots=True)
+class Conversation:
+    """One of the student's earlier conversations, as `across` reads it."""
+
+    title: str | None
+    """What the student or Eulen named it, or `None` while it has no name."""
+
+    active_on: date
+    """The day it was last written to, so an excerpt says how old it is."""
+
+    messages: Sequence[Message]
+    """Its latest messages, oldest first: at most `ACROSS_MESSAGES` of its present path."""
+
+
+_TITLE_CHARACTERS: Final = 80
+_TITLE_NOISE: Final = re.compile(r"[\[\]\"\n\r]+")
+
+
+def _named(conversation: Conversation) -> str:
+    """How an excerpt names its conversation: its title in quotation marks and its day.
+
+    A title is the student's or Eulen's own words, so it is shown, but as a name: one line,
+    without brackets or quotation marks that could close the framing around it, and short."""
+    title = " ".join(_TITLE_NOISE.sub(" ", conversation.title or "").split())[:_TITLE_CHARACTERS]
+    named = f'"{title}"' if title else UNTITLED
+    return f"{named} ({conversation.active_on.isoformat()})"
+
+
+def across(
+    question: str, hints: Sequence[str], conversations: Sequence[Conversation]
+) -> str | None:
+    """The block of original words `question` needs from the student's earlier conversations,
+    or `None` (`ACROSS_OPENING`).
+
+    **What carries a student's work from one conversation to the next.** Their facts carry what
+    is true of them (§11.5); what they worked through — a derivation they settled, a source they
+    chose, an approach that failed — stays in the conversation it happened in, retained and
+    unread. This reads it back the way `excerpts` reads a summarised span: by the words the
+    question shares with it, for nothing, and only where it accounts for enough of the question.
+    A message about something never discussed brings back nothing.
+
+    `conversations` are newest first, and the block keeps that order — each excerpt named with
+    its conversation and day — and each conversation's excerpts in the order they were said.
+    """
+    pieces: list[_Piece] = []
+    names: list[str] = []
+    owners: list[int] = []
+    for owner, conversation in enumerate(conversations):
+        named = _named(conversation)
+        for piece in _pieces(conversation.messages):
+            pieces.append(piece)
+            names.append(named)
+            owners.append(owner)
+    if not pieces:
+        return None
+    shown = [_across_shown(piece, named) for piece, named in zip(pieces, names, strict=True)]
+    # Newer conversations first, then the later of two pieces in one.
+    recency = [(-owner, piece.number) for owner, piece in zip(owners, pieces, strict=True)]
+    chosen = _choose(question, hints, pieces, shown, recency, ACROSS_TOKENS)
+    if not chosen:
+        return None
+    body = "\n\n".join(
+        shown[index] for index in sorted(chosen, key=lambda index: (owners[index], index))
+    )
+    return f"{ACROSS_OPEN}\n{ACROSS_NOTE}\n\n{body}\n{ACROSS_CLOSE}"
+
+
+def _across_shown(piece: _Piece, conversation: str) -> str:
+    line = ACROSS_STUDENT_LINE if piece.role is WireRole.USER else ACROSS_ANSWER_LINE
+    return f"{line.format(conversation=conversation)}\n{_quoted(piece.text)}"
 
 
 def evidence(
@@ -317,6 +472,13 @@ def evidence(
 
 
 __all__ = [
+    "ACROSS_CLOSE",
+    "ACROSS_MESSAGES",
+    "ACROSS_NOTE",
+    "ACROSS_OPEN",
+    "ACROSS_OPENING",
+    "ACROSS_THREADS",
+    "ACROSS_TOKENS",
     "CITED_ANSWERS",
     "CITED_PASSAGES",
     "MINIMUM_SHARE",
@@ -325,6 +487,8 @@ __all__ = [
     "RECALL_OPEN",
     "RECALL_TOKENS",
     "Cited",
+    "Conversation",
+    "across",
     "evidence",
     "excerpts",
 ]

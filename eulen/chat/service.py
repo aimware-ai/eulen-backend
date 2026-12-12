@@ -56,6 +56,7 @@ import sqlalchemy as sa
 from sqlalchemy import Select, func, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from eulen.accounts import errors
 from eulen.chat import search, titles
@@ -1332,6 +1333,109 @@ async def search_threads(
         ThreadHit(thread=thread, message_id=message_id, message_content=content)
         for thread, message_id, content in found.all()
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class Earlier:
+    """One of a student's earlier conversations, as far as its opening turn reads it back."""
+
+    thread: Thread
+    path: list[Message]
+    """The latest visible messages of its present path, oldest first."""
+
+
+async def earlier_conversations(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    excluding: uuid.UUID,
+    threads: int,
+    messages: int,
+) -> list[Earlier]:
+    """The student's `threads` most recently active other conversations, newest first, each with
+    the latest `messages` of its present path (`chat.recall.across`).
+
+    **Only conversations that are the student's own words and Eulen's answers to them.** Their
+    own threads, by creator; never one shared through a study group, never a snapshot of one (it
+    holds other members' words), never one they archived — archiving is how a student puts a
+    conversation away (`DELETE /v1/threads/{id}`) — and never one in which a message on the path
+    read is anyone else's, which a thread once shared and since made private can hold (§16.5.1).
+    Hidden messages are never read (§7.4).
+
+    **Bounded by construction.** The present path ends at the thread's newest visible message
+    (`Tree`: at every fork the branch holding the most recent message is taken), so its tail is
+    that message's ancestry. It is walked up from a window of each thread's latest rows rather
+    than from the whole thread, so what an opening turn reads does not grow with how long a
+    conversation has run; a path whose tail leaves the window is returned shorter, never wrong.
+    """
+    found = await session.execute(
+        select(Thread)
+        .where(
+            Thread.user_id == user_id,
+            Thread.id != excluding,
+            Thread.shared_thread_id.is_(None),
+            Thread.snapshot_of_thread_id.is_(None),
+            Thread.archived_at.is_(None),
+        )
+        .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
+        .limit(threads)
+    )
+    chosen = list(found.scalars().all())
+    if not chosen:
+        return []
+    # Hidden rows are in the window because a visible message's parent may be one: the walk
+    # passes through them as `Tree` splices them out. Three times the tail leaves room for the
+    # alternatives, edits and hidden rows a busy thread holds beside its path.
+    recent = (
+        select(
+            Message,
+            func.row_number()
+            .over(
+                partition_by=Message.thread_id,
+                order_by=(Message.created_at.desc(), Message.sequence.desc(), Message.id.desc()),
+            )
+            .label("recent"),
+        )
+        .where(Message.thread_id.in_([thread.id for thread in chosen]))
+        .subquery()
+    )
+    windowed = aliased(Message, recent)
+    rows = await session.execute(select(windowed).where(recent.c.recent <= messages * 3))
+    by_thread: dict[uuid.UUID, list[Message]] = {}
+    for row in rows.scalars().all():
+        by_thread.setdefault(row.thread_id, []).append(row)
+    earlier: list[Earlier] = []
+    for thread in chosen:
+        path = _present_tail(by_thread.get(thread.id, []), messages)
+        if not path:
+            continue
+        if any(author_of(row, thread) != user_id for row in path):
+            continue
+        earlier.append(Earlier(thread=thread, path=path))
+    return earlier
+
+
+def _present_tail(rows: Sequence[Message], limit: int) -> list[Message]:
+    """The last `limit` visible messages of the present path among `rows`, oldest first.
+
+    The path ends at the newest visible message — the order `search_threads` takes for "latest",
+    `sequence` breaking the tie between messages one transaction wrote — and runs up its parents,
+    passing over hidden ones as `Tree` does, until `limit` are found or the window ends."""
+    by_id = {row.id: row for row in rows}
+    visible = [row for row in rows if row.deleted_at is None]
+    if not visible:
+        return []
+    cursor: Message | None = max(
+        visible, key=lambda row: (row.created_at, row.sequence, str(row.id))
+    )
+    tail: list[Message] = []
+    while cursor is not None and len(tail) < limit:
+        if cursor.deleted_at is None:
+            tail.append(cursor)
+        parent = cursor.parent_message_id
+        cursor = by_id.get(parent) if parent is not None else None
+    tail.reverse()
+    return tail
 
 
 async def rename(session: AsyncSession, thread: Thread, title: str) -> Thread:

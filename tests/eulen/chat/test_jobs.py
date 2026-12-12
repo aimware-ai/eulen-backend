@@ -51,7 +51,7 @@ from eulen.chat.models import MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.data.engine import Database
 from eulen.knowledge.corpus import Embedded
-from eulen.memory import lifecycle
+from eulen.memory import consolidation, lifecycle
 from eulen.memory import service as memory_service
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import (
@@ -112,7 +112,10 @@ def _transport(
 
 
 def _judgement(action: MemoryAction, **fields: Any) -> str:
-    return json.dumps({"action": action.value, **fields})
+    """The judge's answer holding one operation, or none for a NOOP (`MemoryJudgements`)."""
+    if action is MemoryAction.NOOP:
+        return json.dumps({"operations": []})
+    return json.dumps({"operations": [{"action": action.value, **fields}]})
 
 
 def _ctx(runtime: ChatRuntime) -> dict[str, Any]:
@@ -452,6 +455,128 @@ def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], 
     return respond
 
 
+# ------------------------------------------------- the store's occasional review ---
+
+
+def _reviewing(
+    judge: str, review: str | None, asked: list[str], *, review_status: int = 200
+) -> Callable[[httpx.Request], httpx.Response]:
+    """`_transport` for the judge, and `review` for a call asked with the review's instruction,
+    recording which of the two each non-streamed call was."""
+    judged = _transport(judge)
+    reviewed = _transport(review or "{}", non_streamed_status=review_status)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if not body.get("stream"):
+            last = str(body["messages"][-1]["content"])
+            if last.endswith(consolidation.REVIEW_INSTRUCTION):
+                asked.append("review")
+                return reviewed(request)
+            if last.endswith(lifecycle.EXTRACTION_INSTRUCTION):
+                asked.append("judge")
+        return judged(request)
+
+    return respond
+
+
+async def _learned(runtime: ChatRuntime, user_id: uuid.UUID, *contents: str) -> list[uuid.UUID]:
+    """Facts Eulen learned from earlier turns, which a review may retire."""
+    async with runtime.database.session() as session:
+        stored = [
+            await memory_service.add(
+                session,
+                user_id,
+                content=content,
+                category=MemoryCategory.PROFILE_FACT,
+                source_turn_id=uuid.uuid4(),
+            )
+            for content in contents
+        ]
+        return [memory.id for memory in stored]
+
+
+async def _statuses(runtime: ChatRuntime) -> dict[str, MemoryStatus]:
+    async with runtime.database.session() as session:
+        found = await session.execute(select(UserMemory.content, UserMemory.status))
+        return {row.content: row.status for row in found.all()}
+
+
+async def test_a_store_due_a_review_is_reviewed_after_the_judge(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """Founder decision 2026-12-12: the judge cannot see two facts that never sat in one
+    comparison set; the review reads them together and retires the copy."""
+    asked: list[str] = []
+    await _sign_in(api, identity)
+    runtime = install(api_app, _reviewing(_judgement(MemoryAction.NOOP), None, asked))
+    account = await _account(runtime)
+    filler = [f"Fact number {n}" for n in range(consolidation.REVIEW_BATCH - 2)]
+    thesis = ("Writes a thesis on soil erosion", "Thesis topic: soil erosion")
+    kept, copy, *_ = await _learned(runtime, account.id, *thesis, *filler)
+    review = json.dumps(
+        {"retire": [{"target_id": str(copy), "reason": "duplicate", "kept_id": str(kept)}]}
+    )
+    runtime = install(api_app, _reviewing(_judgement(MemoryAction.NOOP), review, asked))
+    _, message_id = await _turn(api, identity, "hello again")
+    asked.clear()
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.NOOP.value
+
+    assert asked == ["judge", "review"]
+    statuses = await _statuses(runtime)
+    assert statuses["Thesis topic: soil erosion"] is MemoryStatus.SUPERSEDED
+    assert statuses["Writes a thesis on soil erosion"] is MemoryStatus.ACTIVE
+    async with runtime.database.session() as session:
+        unread = await session.scalar(
+            select(func.count())
+            .select_from(UserMemory)
+            .where(UserMemory.status == MemoryStatus.ACTIVE, UserMemory.reviewed_at.is_(None))
+        )
+    assert unread == 0, "every fact still standing was read"
+
+
+async def test_a_store_not_due_a_review_costs_no_call(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    asked: list[str] = []
+    runtime = install(api_app, _reviewing(_judgement(MemoryAction.NOOP), "{}", asked))
+    await _sign_in(api, identity)
+    account = await _account(runtime)
+    filler = (f"Fact {n}" for n in range(consolidation.REVIEW_BATCH - 1))
+    await _learned(runtime, account.id, *filler)
+    _, message_id = await _turn(api, identity, "hello again")
+    asked.clear()
+
+    await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert asked == ["judge"]
+
+
+async def test_a_review_that_fails_costs_nothing_the_judge_learned(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    asked: list[str] = []
+    runtime = install(
+        api_app,
+        _reviewing(
+            _judgement(MemoryAction.ADD, content="Studies biology"), None, asked, review_status=503
+        ),
+    )
+    await _sign_in(api, identity)
+    account = await _account(runtime)
+    await _learned(runtime, account.id, *(f"Fact {n}" for n in range(consolidation.REVIEW_BATCH)))
+    _, message_id = await _turn(api, identity, "I'm studying biology")
+    asked.clear()
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.ADD.value
+
+    assert asked[0] == "judge" and "review" in asked
+    statuses = await _statuses(runtime)
+    assert statuses["Studies biology"] is MemoryStatus.ACTIVE
+    assert set(statuses.values()) == {MemoryStatus.ACTIVE}
+
+
 async def test_a_fact_that_depends_on_the_university_is_filed_under_the_students_own(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
@@ -650,6 +775,44 @@ async def test_a_stored_fact_is_queued_for_its_embedding(
     await jobs.extract_memory(_ctx(runtime), str(message_id))
 
     assert enqueued == [("embed_memory", JobQueue.POST_TURN.value)]
+
+
+async def test_every_fact_one_message_states_is_remembered_and_embedded(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """D13: one message, two durable facts, two rows — each with its own embedding job, so a
+    vector that fails to land costs that fact alone its vector arm."""
+    answer = json.dumps(
+        {
+            "operations": [
+                {"action": "add", "content": "Decided to write the thesis on soil erosion"},
+                {"action": "add", "content": "Wants every source cited in APA"},
+            ]
+        }
+    )
+    installed = install(api_app, _transport(answer))
+    enqueued: list[tuple[str, tuple[str, ...]]] = []
+
+    class _Queue:
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+            enqueued.append((name, args))
+
+    runtime = replace(_with_embedder(installed, _vector), queue=cast("ArqRedis", _Queue()))
+    _, message_id = await _turn(
+        api, identity, "I've settled on soil erosion for my thesis, and please always use APA"
+    )
+
+    outcome = await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert outcome == "add+add"
+    async with runtime.database.session() as session:
+        stored = (await session.execute(select(UserMemory.id, UserMemory.content))).all()
+    assert sorted(row.content for row in stored) == [
+        "Decided to write the thesis on soil erosion",
+        "Wants every source cited in APA",
+    ]
+    assert sorted(args for _, args in enqueued) == sorted((str(row.id),) for row in stored)
+    assert {name for name, _ in enqueued} == {"embed_memory"}
 
 
 async def test_a_fact_the_judge_retires_is_never_queued_for_a_vector(

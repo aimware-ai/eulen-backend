@@ -261,7 +261,8 @@ def test_a_level_the_record_never_measured_is_held_at_its_hard_bounds() -> None:
 
 
 def test_an_uncalibrated_retention_bounds_every_call_it_pays_for() -> None:
-    """The judge, the title, the message embedding and the fact's embedding (§11.3).
+    """The judge, the title, the message embedding, the fact's embedding and the store's
+    occasional review (§11.3).
 
     A bound, not a prediction: an embedding consumes a message's tokens rather than a context
     budget's, so this over-states those two — the safe direction, and one `close_retentions`
@@ -277,7 +278,7 @@ def test_an_uncalibrated_retention_bounds_every_call_it_pays_for() -> None:
     )
 
     assert policy.retention_usd(_price(), None) == bound * holds.POST_TURN_CALLS
-    assert holds.POST_TURN_CALLS == 4
+    assert holds.POST_TURN_CALLS == 5
 
 
 def test_a_retention_covers_the_measured_post_turn_work() -> None:

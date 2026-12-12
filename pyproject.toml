@@ -1038,6 +1038,9 @@ paths = [
     "eulen/inference/prompt.py",
     "eulen/inference/context.py",
     "eulen/memory/lifecycle.py",
+    # The store's occasional review (founder decision, 2026-12-12): one call that reads every
+    # fact that applies and may retire some, charged to the turn that made it due.
+    "eulen/memory/consolidation.py",
     # Phase 7's four. The routing instruction is the highest-volume model-visible text in
     # the product — it is read on every turn — the passage block is the largest, and the
     # corrective regeneration is the one paid for out of Eulen's own pocket (§18.9 Group
@@ -1858,6 +1861,9 @@ allowed_importers = [
 ignore_imports = [
     # FD2(a): the judge's vocabulary `chat.jobs` drives the post-turn memory job with (B7).
     "eulen.chat.** -> eulen.memory.lifecycle",
+    # The same job's occasional review of the whole store, after the judge and on the same
+    # turn's retention (founder decision, 2026-12-12).
+    "eulen.chat.** -> eulen.memory.consolidation",
     "eulen.analytics.** -> eulen.memory.models",
     "eulen.chat.** -> eulen.memory.models",
     "eulen.chat.** -> eulen.memory.service",

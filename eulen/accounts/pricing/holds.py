@@ -168,9 +168,16 @@ messages brought back (`chat.recall.RECALL_TOKENS`) and the passages an earlier 
 brought back differs from turn to turn, so no call reads it from cache. Most turns bring back
 nothing, and what is not spent is given back at settlement."""
 
-POST_TURN_CALLS: Final = 4
+POST_TURN_CALLS: Final = 5
 """The calls a turn's retention covers (§11.3): the memory judge, the title, the message
-embedding the judge compares against, and the embedding of the fact it remembers.
+embedding the judge compares against, the embedding of the fact it remembers, and the store's
+occasional review (`memory.consolidation`, founder decision 2026-12-12), which reads every fact
+that applies and is a model call on the internal rung like the judge.
+
+**The judge may now remember up to four facts from one message** (`lifecycle.MAX_OPERATIONS`),
+each embedded on its own, and they take no slot of their own: a fact is a sentence, tens of
+tokens, and the one embedding slot is bounded at a whole context budget, which covers the three
+more many thousands of times over.
 
 **Four, because the retention pays for the memory embeddings too.** The architecture's
 attribution rule says so twice — the message the judge compares is embedded and "charged to

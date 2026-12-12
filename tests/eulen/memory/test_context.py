@@ -253,7 +253,10 @@ def test_the_judge_is_told_every_field_it_fills_by_name() -> None:
     """B6: an instruction that asked for "its id" and "what it depends on" without naming the
     fields left them empty, and production dropped the answer (`decisions.extraction`)."""
     instruction = lifecycle.EXTRACTION_INSTRUCTION
-    for field in lifecycle.MemoryJudgement.model_fields:
+    for field in (
+        *lifecycle.MemoryJudgements.model_fields,
+        *lifecycle.MemoryJudgement.model_fields,
+    ):
         assert field in instruction, field
 
 
@@ -280,3 +283,88 @@ def test_the_judge_sees_which_facts_apply_to_every_answer() -> None:
 
     assert "[profile_fact; general; every answer] wants units in every answer" in rendered
     assert "[profile_fact; general] lives in Irbid" in rendered
+
+
+# ------------------------------------------------- one answer, many facts (D13) ---
+
+_FIRST = "00000000-0000-0000-0000-000000000001"
+_SECOND = "00000000-0000-0000-0000-000000000002"
+
+
+def test_nothing_new_is_an_empty_answer() -> None:
+    """The common answer, and the cheapest to write: no operation at all."""
+    assert lifecycle.MemoryJudgements.model_validate({"operations": []}).operations == []
+    assert lifecycle.MemoryJudgements.model_validate({}).operations == []
+
+
+def test_one_answer_carries_every_fact_a_message_changes() -> None:
+    parsed = lifecycle.MemoryJudgements.model_validate(
+        {
+            "operations": [
+                {"action": "add", "content": "Decided to write the thesis on soil erosion"},
+                {"action": "update", "content": "Wants sources in APA", "target_id": _FIRST},
+                {"action": "delete", "target_id": _SECOND},
+            ]
+        }
+    )
+
+    assert [entry.action for entry in parsed.operations] == [
+        lifecycle.MemoryAction.ADD,
+        lifecycle.MemoryAction.UPDATE,
+        lifecycle.MemoryAction.DELETE,
+    ]
+
+
+@pytest.mark.parametrize(
+    "operations",
+    [
+        # Two entries naming one fact: the second would act on words the first replaced.
+        [
+            {"action": "update", "content": "x", "target_id": _FIRST},
+            {"action": "delete", "target_id": _FIRST},
+        ],
+        # The same new fact twice, whitespace and case aside.
+        [
+            {"action": "add", "content": "Prefers  worked examples"},
+            {"action": "add", "content": "prefers worked examples"},
+        ],
+        # Past the bound.
+        [{"action": "add", "content": f"fact {n}"} for n in range(lifecycle.MAX_OPERATIONS + 1)],
+        # An entry production could not carry out refuses the whole answer.
+        [{"action": "add", "content": "x"}, {"action": "update", "content": "y"}],
+    ],
+)
+def test_an_answer_production_could_not_carry_out_whole_is_refused(
+    operations: list[dict[str, str]],
+) -> None:
+    """Refused, it goes back through §9.6's retry rather than being half-done."""
+    with pytest.raises(ValidationError):
+        lifecycle.MemoryJudgements.model_validate({"operations": operations})
+
+
+def test_the_judge_is_told_the_bound_and_the_students_own_work() -> None:
+    instruction = lifecycle.EXTRACTION_INSTRUCTION
+
+    assert f"at most {lifecycle.MAX_OPERATIONS}" in instruction
+    assert "Leave operations empty when there is nothing new" in instruction
+    for kind in ("a decision they have made", "did not work for them", "left unfinished"):
+        assert kind in instruction, kind
+
+
+def test_a_noop_entry_is_accepted_and_does_nothing() -> None:
+    """Refusing it would spend the retry on an answer that asked for nothing."""
+    parsed = lifecycle.MemoryJudgements.model_validate({"operations": [{"action": "noop"}]})
+
+    assert lifecycle.summary([]) == "noop"
+    assert [entry.action for entry in parsed.operations] == [lifecycle.MemoryAction.NOOP]
+
+
+def test_the_summary_names_each_change_in_order() -> None:
+    outcomes = [
+        lifecycle.Outcome(action=lifecycle.MemoryAction.ADD),
+        lifecycle.Outcome(action=lifecycle.MemoryAction.NOOP),
+        lifecycle.Outcome(action=lifecycle.MemoryAction.UPDATE),
+    ]
+
+    assert lifecycle.summary(outcomes) == "add+update"
+    assert lifecycle.summary([lifecycle.Outcome(action=lifecycle.MemoryAction.DELETE)]) == "delete"

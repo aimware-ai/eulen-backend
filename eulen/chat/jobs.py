@@ -39,6 +39,7 @@ from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.service import load_reference_names
+from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
@@ -50,9 +51,9 @@ from eulen.inference.reasoning import effort_for
 from eulen.inference.runtime import embedding_attempts
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
-from eulen.memory import lifecycle
+from eulen.memory import consolidation, lifecycle
 from eulen.memory import service as memory_service
-from eulen.memory.models import MemoryStatus, UserMemory
+from eulen.memory.models import MemoryStatus, StudentContext, UserMemory
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,11 @@ async def claim(session: AsyncSession, message_id: uuid.UUID, at: datetime) -> b
 async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     """§11.3's ADD / UPDATE / DELETE / NOOP judge, for one turn.
 
+    **One message may change several facts** (`lifecycle.MAX_OPERATIONS`): every operation the
+    judge gives is applied in one transaction, each new or rewritten fact queues its own
+    embedding, and what it returns is `lifecycle.summary` of them — `noop`, one action, or
+    several joined by `+`.
+
     **Claims the turn before spending anything.** The conditional `UPDATE` is the whole
     idempotency guarantee: a retried job finds nothing to claim and returns, so neither a
     duplicate fact nor a duplicated model call is possible.
@@ -239,6 +245,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         subscription = await resolve_subscription(session, user_id)
         reservation_id = await _reservation_for(session, turn_id)
         language = student.preferred_language.value
+        timezone_name = student.timezone
         context = memory_service.context_of(student)
         university, major = await load_reference_names(
             session, student, arabic=student.preferred_language is Language.AR
@@ -298,7 +305,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             reservation_id=reservation_id,
             dimensions=_dimensions(path, language),
         ) as attributed:
-            result = await attributed.parse(request, lifecycle.MemoryJudgement)
+            result = await attributed.parse(request, lifecycle.MemoryJudgements)
     except InferenceError:
         logger.warning("Memory extraction failed; nothing was remembered", exc_info=True)
         return "failed"
@@ -312,7 +319,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             # opens. The call was made and is charged: it was work the turn caused (§18.9).
             logger.info("Memory extraction dropped; the student's context changed mid-call")
             return "context_changed"
-        outcome = await lifecycle.apply(
+        outcomes = await lifecycle.apply_all(
             session,
             user_id,
             result.value,
@@ -320,16 +327,97 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             existing=existing,
             context=context,
         )
-        stored_id = _to_embed(outcome, runtime.settings.embedding_model)
+        stored_ids = [
+            stored_id
+            for outcome in outcomes
+            if (stored_id := _to_embed(outcome, runtime.settings.embedding_model)) is not None
+        ]
 
-    if stored_id is not None and runtime.queue is not None and runtime.queue_of is not None:
-        # Named through the registry the worker injected (`ChatRuntime.queue_of`), as every
-        # other dispatch is, rather than left to whichever queue the pool defaults to.
-        await runtime.queue.enqueue_job(
-            "embed_memory", str(stored_id), _queue_name=runtime.queue_of("embed_memory")
+    if runtime.queue is not None and runtime.queue_of is not None:
+        for stored_id in stored_ids:
+            # Named through the registry the worker injected (`ChatRuntime.queue_of`), as every
+            # other dispatch is, rather than left to whichever queue the pool defaults to. One
+            # job per fact, so a vector that fails to land costs that fact its vector arm only.
+            await runtime.queue.enqueue_job(
+                "embed_memory", str(stored_id), _queue_name=runtime.queue_of("embed_memory")
+            )
+    resolved = lifecycle.summary(outcomes)
+    logger.info("Memory lifecycle resolved", extra={"memory_action": resolved})
+    try:
+        await _review(
+            runtime,
+            user_id=user_id,
+            subscription=subscription,
+            reservation_id=reservation_id,
+            dimensions=_dimensions(path, language),
+            context=context,
+            timezone_name=timezone_name,
         )
-    logger.info("Memory lifecycle resolved", extra={"memory_action": outcome.action.value})
-    return outcome.action.value
+    except Exception:
+        # The judge's facts are committed; a review that fails costs the review, which the next
+        # turn's job asks again, and never what this turn learned.
+        logger.warning("Memory review failed; the store is unchanged", exc_info=True)
+    return resolved
+
+
+async def _review(
+    runtime: ChatRuntime,
+    *,
+    user_id: uuid.UUID,
+    subscription: Subscription,
+    reservation_id: uuid.UUID,
+    dimensions: TurnDimensions,
+    context: StudentContext,
+    timezone_name: str | None,
+) -> None:
+    """The store's occasional review, after the judge and on the same turn's retention
+    (`memory.consolidation`, §11.3).
+
+    **Asked only when due** (`consolidation.due`): most turns read the student's facts, find
+    nothing due, and spend nothing. Post-turn work of the turn that caused it, like the judge, so
+    charged to that turn's retention (§18.9) and labelled with its dimensions.
+
+    **Dropped across a change of context**, for `extract_memory`'s reason (§11.7): the facts it
+    read were those that applied before the move, and retiring one against the facts of a
+    context the student has left would retire it for disagreeing with a record, not with them.
+    """
+    moment = lifecycle.now()
+    async with runtime.database.session() as session:
+        facts = await memory_service.review_set(session, user_id)
+        session.expunge_all()
+    if not consolidation.due(facts, moment):
+        return
+    request = InferenceRequest(
+        messages=(
+            WireMessage.user(
+                consolidation.review_message(
+                    facts, consolidation.local_today(moment, timezone_name)
+                )
+            ),
+        ),
+        purpose=Purpose.MEMORY_LIFECYCLE,
+        effort=effort_for(Purpose.MEMORY_LIFECYCLE, None, runtime.metered.client.levels),
+    )
+    try:
+        async with runtime.metered.attributed(
+            subscription,
+            user_id=user_id,
+            reservation_id=reservation_id,
+            dimensions=dimensions,
+        ) as attributed:
+            result = await attributed.parse(request, consolidation.ReviewJudgement)
+    except InferenceError:
+        logger.warning("Memory review failed; the store is unchanged", exc_info=True)
+        return
+    async with runtime.database.session() as session:
+        current = await session.get(User, user_id)
+        if current is None or memory_service.context_of(current) != context:
+            logger.info("Memory review dropped; the student's context changed mid-call")
+            return
+        retired = await consolidation.apply(session, user_id, result.value, shown=facts, at=moment)
+    logger.info(
+        "Memory reviewed", extra={"reviewed_count": len(facts), "retired_count": len(retired)}
+    )
 
 
 def _to_embed(outcome: lifecycle.Outcome, model: str | None) -> uuid.UUID | None:

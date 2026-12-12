@@ -1162,7 +1162,9 @@ async def test_a_members_fact_is_remembered_for_them_not_for_the_threads_creator
 ) -> None:
     """§11.3 in a shared thread: filing one student's words in another's memory would be a
     poisoning path between students."""
-    judgement = json.dumps({"action": MemoryAction.ADD.value, "content": "Studies biology"})
+    judgement = json.dumps(
+        {"operations": [{"action": MemoryAction.ADD.value, "content": "Studies biology"}]}
+    )
     runtime = install_chat(api_app, provider_for(non_streamed=judgement))
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)

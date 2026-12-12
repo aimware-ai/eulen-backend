@@ -343,8 +343,9 @@ class Prepared:
     """
 
     recalled: str | None = None
-    """The original words this message needs from the span `summary` stands in for, or `None`
-    (`_recalled`). Chosen once the turn has been classified, so it is `run` that sets it."""
+    """The original words this message needs from the span `summary` stands in for — or, on a
+    conversation's opening, from the student's earlier conversations — or `None` (`_recalled`).
+    Chosen once the turn has been classified, so it is `run` that sets it."""
 
     answers: tuple[uuid.UUID, ...] = ()
     """This conversation's latest answers, newest first, at most `recall.CITED_ANSWERS`: where a
@@ -1092,16 +1093,64 @@ class TurnRunner:
 
     async def _recalled(self, prepared: Prepared, decision: routing.RoutingDecision) -> str | None:
         """The original words this message needs from the span a summary stands in for
-        (`recall.excerpts`), or `None`. On a worker thread: it reads the whole span, and a long
-        one takes tens of milliseconds every other request on the loop would wait through."""
-        if prepared.summary is None:
+        (`recall.excerpts`), or on a conversation's opening from the student's earlier
+        conversations (`recall.across`), or `None`. On a worker thread: it reads the whole span,
+        and a long one takes tens of milliseconds every other request on the loop would wait
+        through."""
+        hints = (*decision.retrieval_phrases, *decision.retrieval_terms)
+        if prepared.summary is not None:
+            return await asyncio.to_thread(
+                recall.excerpts,
+                prepared.content,
+                hints,
+                prepared.history[: prepared.summarised_prefix],
+            )
+        return await self._across(prepared, hints)
+
+    async def _across(self, prepared: Prepared, hints: Sequence[str]) -> str | None:
+        """What this conversation's opening needs from the student's earlier ones (`recall.across`).
+
+        **Only on the opening** (`recall.ACROSS_OPENING`): past it the conversation answers from
+        its own history. **Nothing in a shared thread** (§16.5.1): a group's conversation is not
+        the place for one member's earlier work, and memory is withheld there for the same
+        reason. **Nothing where the student named what to answer from** (`Prepared.scope`): that
+        choice covers the whole turn.
+
+        Degrades, never fails: a turn that cannot read the earlier conversations answers without
+        them, as one whose memory store is unreachable does (§11.6).
+        """
+        if (
+            prepared.shared
+            or prepared.scope is not None
+            or len(prepared.history) >= recall.ACROSS_OPENING
+        ):
             return None
-        return await asyncio.to_thread(
-            recall.excerpts,
-            prepared.content,
-            (*decision.retrieval_phrases, *decision.retrieval_terms),
-            prepared.history[: prepared.summarised_prefix],
-        )
+        try:
+            async with self._database.session() as session:
+                found = await service.earlier_conversations(
+                    session,
+                    prepared.user_id,
+                    excluding=prepared.thread.id,
+                    threads=recall.ACROSS_THREADS,
+                    messages=recall.ACROSS_MESSAGES,
+                )
+                conversations = [
+                    recall.Conversation(
+                        title=earlier.thread.title,
+                        active_on=earlier.thread.last_activity_at.date(),
+                        messages=wire_history(earlier.path),
+                    )
+                    for earlier in found
+                ]
+        except Exception:
+            logger.warning(
+                "Earlier conversations unavailable for this turn; answering without them",
+                exc_info=True,
+            )
+            return None
+        if not conversations:
+            return None
+        return await asyncio.to_thread(recall.across, prepared.content, hints, conversations)
 
     async def _descend(
         self,
