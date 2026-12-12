@@ -66,6 +66,7 @@ from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_gateway_client
+from eulen.inference.visual_embedding import served_by
 from eulen.knowledge import ranking
 from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.models import DocumentKind
@@ -210,7 +211,9 @@ async def record(destination: Path, evidence: Path, budget: Decimal, priors: lis
                     raise ValueError("The embedder must answer with one vector per text.")
                 used = spend.Usage()
                 for call in answered.calls:
-                    if call.model_served != model:
+                    # The gateway answers in the upstream's own name for the model
+                    # (`visual_embedding.SERVED_AS`), never anything else.
+                    if not served_by(model, call.model_served):
                         raise ValueError("Embedding usage must match the registered model.")
                     used = used + spend.Usage(
                         input_tokens=call.input_tokens,

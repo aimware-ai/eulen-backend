@@ -47,6 +47,7 @@ from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import ComputePurpose
 from eulen.agent.stopcondition import unit
 from eulen.inference.runtime import build_gateway_client
+from eulen.inference.visual_embedding import served_by
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from tools import clients, spend
 from tools.evaluation import gold as gold_set
@@ -206,7 +207,7 @@ async def emit(
                 )
                 usage = answered.usage
                 if (
-                    usage.model_served != MODEL
+                    not served_by(MODEL, usage.model_served)
                     or type(usage.input_tokens) is not int
                     or not 0 <= usage.input_tokens <= CONTEXT * len(batch)
                     or usage.cached_input_tokens

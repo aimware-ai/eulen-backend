@@ -11,8 +11,15 @@ from __future__ import annotations
 
 import gzip
 import json
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
+import httpx
+import pytest
+
+from config.base import AppSettings
+from tests.eulen.inference.conftest import build_client
 from tools import relevance_floor_eval
 
 
@@ -101,3 +108,78 @@ def test_recorded_vectors_load_under_the_model_they_were_embedded_with(
 
     assert model == "Qwen/Qwen3-Embedding-0.6B"
     assert vectors == {"query:en-000": [0.25, 0.5]}
+
+
+# ------------------------------------------------------------------- record, end to end ---
+
+
+def _gateway(served: str) -> Any:
+    """The gateway's embeddings route, answering in `served`'s name for the model."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/embeddings"
+        body = json.loads(request.content)
+        assert body["model"] == "qwen/qwen3-embedding-4b"
+        texts: list[str] = body["input"]
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": served,
+                "data": [
+                    {"object": "embedding", "index": index, "embedding": [0.5] * 1024}
+                    for index, _ in enumerate(texts)
+                ],
+                "usage": {"prompt_tokens": 7 * len(texts), "total_tokens": 7 * len(texts)},
+            },
+        )
+
+    return answer
+
+
+def _registered(monkeypatch: pytest.MonkeyPatch, settings: AppSettings, served: str) -> None:
+    configured = settings.model_copy(
+        update={
+            "inference_provider": "deepseek",
+            "inference_service_tier": "standard",
+            "inference_base_url": "https://api.deepseek.com",
+            "model_gateway_provider": "openrouter",
+            "model_gateway_base_url": "https://openrouter.ai/api/v1",
+            "embedding_model": "qwen/qwen3-embedding-4b",
+        }
+    )
+    monkeypatch.setattr(relevance_floor_eval, "load_settings", lambda _environment: configured)
+    monkeypatch.setattr(
+        relevance_floor_eval,
+        "build_gateway_client",
+        lambda chosen: build_client(
+            _gateway(served), base_url=chosen.model_gateway_base_url, model=chosen.inference_model
+        ),
+    )
+
+
+async def test_the_gateway_answering_in_the_upstreams_name_is_the_registered_model(
+    monkeypatch: pytest.MonkeyPatch, settings: AppSettings, tmp_path: Path
+) -> None:
+    # Run 49020994998: OpenRouter answers a request for `qwen/qwen3-embedding-4b` as
+    # `Qwen/Qwen3-Embedding-4B` (`visual_embedding.SERVED_AS`), and an exact comparison
+    # refused the first batch of every recording.
+    _registered(monkeypatch, settings, "Qwen/Qwen3-Embedding-4B")
+    destination = relevance_floor_eval.vectors_path("qwen/qwen3-embedding-4b", tmp_path)
+    journal = tmp_path / "journal.jsonl"
+
+    await relevance_floor_eval.record(destination, journal, Decimal("1"), [])
+
+    model, vectors = relevance_floor_eval.load_vectors(destination)
+    assert model == "qwen/qwen3-embedding-4b"
+    assert len(vectors) == relevance_floor_eval.plan("qwen/qwen3-embedding-4b")["count"]
+
+
+async def test_another_model_is_still_refused(
+    monkeypatch: pytest.MonkeyPatch, settings: AppSettings, tmp_path: Path
+) -> None:
+    _registered(monkeypatch, settings, "Qwen/Qwen3-Embedding-8B")
+    destination = tmp_path / "vectors.jsonl.gz"
+    with pytest.raises(ValueError, match="registered model"):
+        await relevance_floor_eval.record(destination, tmp_path / "j.jsonl", Decimal("1"), [])
+    assert not destination.exists()
