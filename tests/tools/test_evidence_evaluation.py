@@ -7,8 +7,8 @@ a scripted double and everything the reported numbers depend on once verdicts ex
 
 **Three tests read the committed record** (`eval/gold/v2/answers.jsonl`), because the audit's
 claim is about that file: that every citation in it verifies, that it locates the gold evidence
-exactly where §10.13's record says the 2026-10-22 generation had it, and that the
-`evidence_reference_cited` floor fails it — those answers predate the current configuration.
+exactly where `validation/generation.json` says the 2026-12-12 generation had it, and that those
+answers clear the `evidence_reference_cited` floor, naming the answers that did not cite it.
 """
 
 from __future__ import annotations
@@ -258,18 +258,20 @@ class TestCommittedRecord:
         assert not any(evidence.CITATION_INTEGRITY in b for b in report.failures(FLOORS))
         assert sum(audit.citations for audit in report.audits) > 0
 
-    def test_the_committed_answers_fail_the_reference_cited_floor(self) -> None:
-        # The 2026-10-22 answers cited the gold passage on en 32 of 86 and ar 46 of 76 turns
-        # that had it, under the manifest's 0.70: they are stale, and Tier 1 says so.
+    def test_the_committed_answers_clear_the_reference_cited_floor(self) -> None:
+        # The 2026-12-12 answers cited the gold passage on en 91 of 106 and ar 77 of 92 turns
+        # that had it, above the manifest's 0.70; the fifteen of each that did not are named.
         loaded = gold.load(GOLD)
         report = evidence.audit(tier2.read_samples(GOLD / tier2.ANSWERS_FILE))
-        english, arabic = report.failures(loaded.manifest.thresholds)
-        assert english.startswith("en.reference_cited 0.3721 < 0.7000: 54 of 86")
-        assert arabic.startswith("ar.reference_cited 0.6053 < 0.7000: 30 of 76")
+        assert report.failures(loaded.manifest.thresholds) == ()
+        reported = report.as_json()["per_language"]
+        assert reported["en"]["reference_cited"]["mean"] == 0.8585
+        assert reported["ar"]["reference_cited"]["mean"] == 0.837
+        assert [len(reported[lang]["reference_not_cited"]) for lang in ("en", "ar")] == [15, 15]
 
     def test_the_gold_evidence_is_located_where_the_generation_record_says(self) -> None:
-        # §10.13, the 2026-10-22 regeneration: the reference quote is in the retrieved
-        # passages on 86 English and 76 Arabic turns.
+        # The 2026-12-12 regeneration (`validation/generation.json`): the reference quote is in
+        # the retrieved passages on 106 English and 92 Arabic turns.
         report = evidence.audit(tier2.read_samples(GOLD / tier2.ANSWERS_FILE))
         located = {
             language: sum(
@@ -277,7 +279,7 @@ class TestCommittedRecord:
             )
             for language in gold.LANGUAGES
         }
-        assert located == {"en": 86, "ar": 76}
+        assert located == {"en": 106, "ar": 92}
 
 
 # ------------------------------------------------------------------ citation alignment ---

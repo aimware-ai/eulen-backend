@@ -1,0 +1,46 @@
+{
+  "wrote": "/home/runner/work/eulen-backend/eulen-backend/eval/gold/v2/answers.jsonl",
+  "answered": 105,
+  "requested": 105,
+  "resumed_from": 0,
+  "per_language": {
+    "ar": 105
+  },
+  "grounded": 105,
+  "descent_timeout_seconds": 8.0,
+  "relevance_floor": 0.42,
+  "embedding_model": "qwen/qwen3-embedding-4b",
+  "corpus_vectors": "qwen/qwen3-embedding-4b",
+  "inference_model": "deepseek-flash",
+  "rung_states": {
+    "academic:empty": 1,
+    "academic:not_checked:router_did_not_select": 1,
+    "academic:not_checked:satisfied_higher": 1,
+    "academic:ok": 102,
+    "book_library:empty": 5,
+    "book_library:ok": 100,
+    "paper_passages:not_checked:router_did_not_select": 1,
+    "paper_passages:not_checked:rung_ceiling_reached": 13,
+    "paper_passages:not_checked:satisfied_higher": 91,
+    "personal_material:absent": 104,
+    "personal_material:not_checked:satisfied_higher": 1,
+    "web_search:not_checked:not_entitled": 1,
+    "web_search:not_checked:rung_ceiling_reached": 13,
+    "web_search:not_checked:satisfied_higher": 91
+  },
+  "passages_by_rung": {
+    "academic": 595,
+    "book_library": 194,
+    "paper_passages": 0,
+    "personal_material": 0,
+    "web_search": 0
+  },
+  "router_named": {
+    "academic": 104,
+    "book_library": 100,
+    "paper_passages": 99,
+    "personal_material": 1,
+    "web_search": 89
+  },
+  "failures": []
+}

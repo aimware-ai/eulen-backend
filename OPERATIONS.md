@@ -1924,11 +1924,18 @@ credit. **Total spend under $2.**
 **Re-derive both timeouts if the default effort ever moves** — they are properties of the
 level, not of the route.
 
-### The Arabic Tier-2 judge gate — open on the current answers, and what that rests on
+### The Arabic Tier-2 judge gate — refused on the current answers, and what reopens it
 
 `tools.retrieval_eval --tier 2` refuses to score Arabic until `eval/gold/v2/judge_agreement.json`
-records an agreement rate, and it refuses again below 0.70 (§32.45). **That file exists for the
-current answers, so Arabic Tier 2 is not refused.**
+records an agreement rate, and it refuses again below 0.70 (§32.45). **That file is absent for the
+current answers, so Arabic Tier 2 is refused.** `answers.jsonl` was regenerated on 2026-12-12 on
+the serving configuration (`validation/generation.json`). The 2026-10-22 agreement belonged to the
+answers it was measured on, and to `deepseek-ai/DeepSeek-V4-Flash-0731`, a judge no longer served.
+So it was archived with those answers and its audit in
+`eval/gold/v2/validation/archive-2026-10-22/`. The account below describes that archived
+measurement. A new one follows the same protocol on the new answers: `tools.judge_validation emit`
+through the `answer_generation` dispatch (`judge_only` once the answers are committed), then blind
+evaluators, the pre-registered audit, and `agree`.
 
 `eval/gold/v2/answers.jsonl` was regenerated on 2026-10-22 from `9961d6f`, after the Tier 2
 follow-ups (§10.13), and the agreement was measured again on it. A rate is only meaningful for
@@ -1960,7 +1967,7 @@ carries the line the model read above the passage (its kind of source, its title
 both sides judge what the model saw.
 
 **The measurement was audited before it was believed** (founder decision, 2026-10-21). The four
-voiding criteria were copied unchanged into `eval/gold/v2/validation/audit/preregistration.md`
+voiding criteria were copied unchanged into `eval/gold/v2/validation/archive-2026-10-22/audit/preregistration.md`
 (SHA-256 `f01a7619…8f37`) and committed before the judge or any evaluator scored. The first judge
 pass left one judgment unscored after a provider overload (HTTP 429 `engine_overloaded`), so V1
 voided it (`audit/void-judge-pass-1/`). The headline rate was not computed before the founder

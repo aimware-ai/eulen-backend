@@ -1,206 +1,102 @@
 {
-  "what": "How eval/gold/v2/answers.jsonl was produced (§32.45's generation pass), regenerated on 2026-10-22 by the Tier 2 follow-ups: the router's conversation policy and 4,096-token bound (§10.2), the hedged rerank and the unsent single candidate (§10.5), the named citation correction, the closest-words retry and what the check reads as the same words (§10.12), and contexts recorded as the model saw them. The 2026-10-21 record and its validation evidence are kept in archive-2026-10-21/.",
+  "what": "How eval/gold/v2/answers.jsonl was produced (§32.45's generation pass), regenerated on 2026-12-12 on the serving configuration that replaced the retired provider (2026-11-06): deepseek-flash served by DeepSeek directly, qwen/qwen3-embedding-4b through the model gateway, and the 2026-10-23 bare-number rule (citations.strip_bare) in force. The 2026-10-22 record and its validation evidence are kept in archive-2026-10-22/.",
   "tool": "python -m tools.gold_answers",
-  "generated_on": "2026-10-22",
-  "code": "9961d6f08b35ddb9e6cd88eb812463a9cd9ace6d (fix/tier2-followups), run from a detached worktree pinned at that commit with a clean tracked tree; a wrapper refused to start otherwise and checked the interpreter imported the project from that worktree",
+  "generated_on": "2026-12-12",
+  "code": "3d46cdfd (feat/evidence-evaluation), CI run 49022406516, job Answer generation, the CI dispatch `answer_generation`",
   "path": "the shipping TurnRunner.prepare/run, one thread per pair, one account per silo",
-  "command": "python -m tools.gold_answers --gold <scratch copy of eval/gold/v2 with evidence/> --language en|ar --resume",
-  "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
-  "corpus_vectors": "Qwen/Qwen3-Embedding-0.6B",
-  "embedding_note": "The product's model (§11.5, B6). The gold corpus is embedded from eval/gold/v2/evidence/vectors-Qwen--Qwen3-Embedding-0.6B.jsonl.gz (tier1.embed_corpus), so the book library's vector arm is live, as ingestion leaves it.",
-  "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "command": "python -m tools.gold_answers --language en, then --language ar --append, into the same file, under --env-file eval/economics/calibration.env",
+  "embedding_model": "qwen/qwen3-embedding-4b",
+  "corpus_vectors": "qwen/qwen3-embedding-4b",
+  "embedding_note": "The gold corpus and queries were embedded once for this generation by tools.relevance_floor_eval record in the same job (evidence/vectors-qwen--qwen3-embedding-4b.jsonl.gz, journal beside it): 614 texts, 88,102 input tokens, $0.0019 catalogued. Two earlier attempts (runs 49019261414 and 49020994998) were refused after the first batch because the gateway answers in the upstream's name for the model (Qwen/Qwen3-Embedding-4B); fixed in 3d46cdfd.",
+  "inference_model": "deepseek-flash",
   "relevance_floor": 0.42,
   "retrieval_descent_timeout_seconds": 8.0,
-  "contexts": "Each retrieved context is the passage as the model read it: the line `passages.rendered` writes above it (its number, its kind of source, its title and page) and then its text (`gold_answers.RecordingRunner.take`, e6ab6c4). Earlier generations recorded the text alone, so a judge scored context the model never saw in that form. All 1,303 contexts carry the line.",
+  "contexts": "Each retrieved context is the passage as the model read it, its label line and then its text, as since the 2026-10-22 generation.",
   "inputs": {
     "corpus.jsonl": "5440adaf561d5e27cb43501e7fdb16ff4aaa7fcf2b3090bd175c529efc3a5d37",
     "pairs.jsonl": "cca6acc3e1f76465bd2bcdc39882a25318f0407d8e2b33b65bf6a29735bead36",
-    "manifest.json": "04e8743031168702dfd9c2aa10333af771ea129022a285744e161232e9cd35ce"
+    "manifest.json": "50ed3367f9925bbf2920bdb6b85ef2f18544e66e8eae1e83c6612c3a1acf0656"
   },
   "output": {
-    "answers.jsonl": "d6664699963933cf0bbb192150b28f6a9984b7d1bf213bec57a2591b9c803778",
-    "note": "Rows ar then en, by pair id, CRLF-terminated; the two languages ran as separate processes and were merged."
+    "answers.jsonl": "056e98be3f6ed0ba8fe30e4a0cfdc5582521159038dec4cff768d7992288a867",
+    "note": "Rows en then ar, in set order, LF-terminated; one file, written by both processes in turn."
   },
   "run": {
     "status_log": [
-      "2026-10-22T14:04:41Z start en at 9961d6f08b35ddb9e6cd88eb812463a9cd9ace6d",
-      "2026-10-22T14:04:41Z start ar at 9961d6f08b35ddb9e6cd88eb812463a9cd9ace6d",
-      "2026-10-22T15:14:34Z end en exit 0 rows 106",
-      "2026-10-22T16:46:42Z end ar exit 0 rows 105"
+      "2026-12-12T20:38:38Z start en at 3d46cdfd",
+      "2026-12-12T20:56:27Z end en exit 0 rows 106",
+      "2026-12-12T21:21:33Z end ar exit 0 rows 105"
     ],
-    "redis": "A local Redis 8.10.2 (redis-windows msys2 build, bound to 127.0.0.1:56380, no persistence) for the whole run; tools.scratch.harness_redis refuses any non-loopback REDIS_URL, so the development Upstash instance could not be reached.",
-    "postgres": "A local PostgreSQL 18 with pgvector 0.8.1 on 127.0.0.1:55435 holding the per-silo scratch databases, each dropped when its run ended.",
+    "services": "pgvector/pgvector:pg18 and redis:8-alpine as CI service containers, per-silo scratch databases dropped at the end of each run",
+    "spend": "Product spend through the metered turn path. CI holds no analytics sink, so no cost-ledger row was written and the generation's own provider spend is not recorded here; the DeepSeek account reached a zero balance 68 minutes into the Tier 2 judging that followed (first 402 at 22:29:13Z).",
     "judge_pass": false
-  },
-  "compared_with_2026_10_21": {
-    "released_uncited": {
-      "en": [
-        6,
-        1
-      ],
-      "ar": [
-        8,
-        3
-      ]
-    },
-    "rerank_timeouts": {
-      "en": [
-        12,
-        1
-      ],
-      "ar": [
-        27,
-        0
-      ]
-    },
-    "grounded": {
-      "en": [
-        94,
-        105
-      ],
-      "ar": [
-        100,
-        104
-      ]
-    },
-    "note": "[2026-10-21, this generation], counted from each language's stderr warnings, which name no pair. A released answer keeps its quotations with every marker removed, so it reads like an answer that never cited. Read against their passages, the likeliest four are en-100, ar-093, ar-094 and ar-101: they quote five to fifteen times, nearly always verbatim, yet carry no marker. Their failing quotations are a lowercased first letter (three of them, and en-088 shows the same), which text.contains accepts since bc37ef4 (founder decision, 2026-10-22, after this generation), and model slips the check refuses: a letter dropped from a long Arabic quotation, a paraphrase in quotation marks, and an inserted \"[them]\". Which four answers were released uncited is inferred, not recorded."
   },
   "per_language": {
     "en": {
-      "segments": [
-        {
-          "summary": "en.20261022T140441.out",
-          "answered": 106,
-          "requested": 106,
-          "resumed_from": 0,
-          "failed": 0
-        }
-      ],
-      "rows": 106,
-      "grounded": 105,
+      "answered": 106,
+      "requested": 106,
+      "grounded": 106,
+      "failures": [],
       "rung_states": {
-        "academic:error": 1,
-        "academic:not_checked:rate_limited": 3,
-        "academic:ok": 101,
+        "academic:ok": 106,
         "book_library:empty": 1,
-        "book_library:ok": 104,
-        "paper_passages:not_checked:rung_ceiling_reached": 90,
-        "paper_passages:not_checked:satisfied_higher": 15,
-        "personal_material:absent": 105,
-        "web_search:not_checked:rung_ceiling_reached": 90,
-        "web_search:not_checked:satisfied_higher": 15
+        "book_library:ok": 105,
+        "paper_passages:not_checked:rung_ceiling_reached": 6,
+        "paper_passages:not_checked:satisfied_higher": 100,
+        "personal_material:absent": 106,
+        "web_search:not_checked:rung_ceiling_reached": 6,
+        "web_search:not_checked:satisfied_higher": 100
       },
       "passages_by_rung": {
-        "academic": 674,
-        "book_library": 204,
+        "academic": 615,
+        "book_library": 214,
         "paper_passages": 0,
         "personal_material": 0,
         "web_search": 0
       },
       "router_named": {
-        "academic": 99,
-        "book_library": 52,
-        "no_english_terms": 1,
-        "nothing": 7,
-        "paper_passages": 99,
-        "personal_material": 4,
-        "web_search": 89
-      },
-      "failures_outstanding": [],
-      "released_uncited": 1,
-      "rerank_timeouts": 1,
-      "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
-      "corpus_vectors": "Qwen/Qwen3-Embedding-0.6B",
-      "relevance_floor": 0.42,
-      "descent_timeout_seconds": 8.0,
-      "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
+        "academic": 106,
+        "book_library": 86,
+        "paper_passages": 105,
+        "web_search": 50
+      }
     },
     "ar": {
-      "segments": [
-        {
-          "summary": "ar.20261022T140441.out",
-          "answered": 105,
-          "requested": 105,
-          "resumed_from": 0,
-          "failed": 0
-        }
-      ],
-      "rows": 105,
-      "grounded": 104,
+      "answered": 105,
+      "requested": 105,
+      "grounded": 105,
+      "failures": [],
       "rung_states": {
-        "academic:error": 1,
-        "academic:not_checked:no_provider_selected": 1,
-        "academic:not_checked:rate_limited": 2,
+        "academic:empty": 1,
         "academic:not_checked:router_did_not_select": 1,
-        "academic:ok": 100,
-        "book_library:empty": 6,
-        "book_library:ok": 99,
-        "paper_passages:not_checked:rung_ceiling_reached": 77,
-        "paper_passages:not_checked:satisfied_higher": 27,
-        "paper_passages:not_checked:source_unavailable": 1,
-        "personal_material:absent": 105,
+        "academic:not_checked:satisfied_higher": 1,
+        "academic:ok": 102,
+        "book_library:empty": 5,
+        "book_library:ok": 100,
+        "paper_passages:not_checked:router_did_not_select": 1,
+        "paper_passages:not_checked:rung_ceiling_reached": 13,
+        "paper_passages:not_checked:satisfied_higher": 91,
+        "personal_material:absent": 104,
+        "personal_material:not_checked:satisfied_higher": 1,
         "web_search:not_checked:not_entitled": 1,
-        "web_search:not_checked:rung_ceiling_reached": 77,
-        "web_search:not_checked:satisfied_higher": 27
+        "web_search:not_checked:rung_ceiling_reached": 13,
+        "web_search:not_checked:satisfied_higher": 91
       },
       "passages_by_rung": {
-        "academic": 650,
-        "book_library": 179,
+        "academic": 595,
+        "book_library": 194,
         "paper_passages": 0,
         "personal_material": 0,
         "web_search": 0
       },
       "router_named": {
-        "academic": 98,
-        "book_library": 94,
-        "no_english_terms": 1,
-        "nothing": 6,
-        "paper_passages": 94,
-        "personal_material": 13,
-        "web_search": 84
-      },
-      "failures_outstanding": [],
-      "released_uncited": 3,
-      "rerank_timeouts": 0,
-      "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
-      "corpus_vectors": "Qwen/Qwen3-Embedding-0.6B",
-      "relevance_floor": 0.42,
-      "descent_timeout_seconds": 8.0,
-      "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
+        "academic": 104,
+        "book_library": 100,
+        "paper_passages": 99,
+        "personal_material": 1,
+        "web_search": 89
+      }
     }
   },
-  "re_answered_2026_10_23": {
-    "pairs": [
-      "en-100",
-      "ar-093",
-      "ar-094",
-      "ar-101"
-    ],
-    "why": "The four answers inferred to have been released uncited in this generation (compared_with_2026_10_21.note). They were answered again so the committed answers carry verified citations, after text.contains began accepting a quotation's first letter in either case (bc37ef4, founder decision 2026-10-22).",
-    "code": "173ee44 (main after PR #28 and PR #30), run from a detached worktree pinned at that commit with a clean tracked tree",
-    "command": "python -m tools.gold_answers --gold <scratch copy of eval/gold/v2 holding only these four pairs> --language en|ar --resume",
-    "environment": "Local Redis 8.10.2 on 127.0.0.1:56380. Local PostgreSQL 16.15 with pgvector 0.8.6 on 127.0.0.1:55435, from conda-forge, because the machine no longer had PostgreSQL 18 or the toolchain that had built pgvector 0.8.1 for it. The rest of the generation ran on PostgreSQL 18 with pgvector 0.8.1.",
-    "configuration": {
-      "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
-      "corpus_vectors": "Qwen/Qwen3-Embedding-0.6B",
-      "relevance_floor": 0.42,
-      "descent_timeout_seconds": 8.0,
-      "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
-    },
-    "turns": {
-      "answered": 4,
-      "grounded": 4,
-      "failures": [],
-      "released_uncited": 0,
-      "rerank_timeouts": 0
-    },
-    "citations": {
-      "ar-093": "12 quoted citations, all verified",
-      "ar-094": "2 quoted citations, all verified",
-      "ar-101": "7 quoted citations, all verified",
-      "en-100": "no quotation. The summary is attributed to passage [1] with bare markers, which §10.12's check cannot verify; its claims (five MFM patients, iPSCs from non-integrative vectors, pluripotency without genomic abnormalities, matching SNP profiles, three germ layers) are passage 1's. Bare markers across the generation are put to the founder separately."
-    },
-    "verification": "Each quoted citation was re-checked against the passage its number names, as recorded in retrieved_contexts. The quotation must be in the passage text by eulen.knowledge.text.contains, and a cited page must be the one the passage's label names. The same check finds all 385 quoted citations of the 111 other cited answers verified.",
-    "derived_shares": "Unchanged: every one of the four was grounded before and after, and the reference quote is in context for the same pairs (tier2_reference_in_context.json, tier2_retrieval_share.json)."
-  }
+  "evidence_audit": "Tier 1's audit (evaluation/evidence.py) over these answers: every one of 1,143 citations verifies (en 667, ar 476); the gold supporting quote reached the model on en 106 of 106 and ar 92 of 105 turns; of those, the answer cited that passage on en 91 (0.8585) and ar 77 (0.8370), above evidence_reference_cited 0.70; five bare numbers remain, in three answers, against 876 in the generation this replaces."
 }

@@ -159,6 +159,15 @@ on:
         required: false
         default: false
         type: boolean
+      answer_generation_mode:
+        description: >-
+          `full` records vectors where none are recorded and regenerates the answers before
+          judging them; `judge_only` judges the committed answers again, for a run whose
+          judging failed after its answers were committed.
+        required: false
+        default: full
+        type: choice
+        options: [full, judge_only]
       answer_generation_budget_usd:
         description: >-
           The approved cap on the corpus-embedding step of `answer_generation`, in US dollars
@@ -1808,7 +1817,21 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
+      # A regeneration replaces the answers every recorded rating was made on. Rated evidence
+      # left in place would be read as this generation's (`judge_validation.rated_sample`
+      # re-draws the old rater's sample), so it must be archived beside its own generation first.
+      - name: Refuse to regenerate over another generation's ratings
+        if: ${{ inputs.answer_generation_mode == 'full' }}
+        run: |
+          for rated in eval/gold/v2/validation/evaluator_scores.json eval/gold/v2/validation/claims/rater_verdicts.json; do
+            if [ -f "$rated" ]; then
+              echo "::error::$rated rates the committed answers; archive it with their generation before regenerating"
+              exit 1
+            fi
+          done
+
       - name: Record the corpus vectors for the configured embedder
+        if: ${{ inputs.answer_generation_mode == 'full' }}
         shell: bash
         env:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1829,6 +1852,7 @@ jobs:
       # old answers, the second appends to them, so no merge step can drop or reorder a row.
       - name: Answer every gold pair
         id: generate
+        if: ${{ inputs.answer_generation_mode == 'full' }}
         # bash, so `pipefail` keeps the tool's exit status through `tee`.
         shell: bash
         env:
@@ -1843,7 +1867,7 @@ jobs:
 
       - name: Tier 2 in English
         shell: bash
-        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation_mode == 'judge_only') }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1853,7 +1877,7 @@ jobs:
 
       - name: Evidence judgments in English
         shell: bash
-        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation_mode == 'judge_only') }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
         run: |
@@ -1864,7 +1888,7 @@ jobs:
       # Tier-2 sheet goes to its blind evaluators, and the evidence judges' sheet to a person.
       - name: Arabic validation samples
         shell: bash
-        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation_mode == 'judge_only') }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
