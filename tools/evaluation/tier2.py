@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from tools.evaluation import gold as gold_set
+from tools.evaluation import statistics
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,34 @@ class Sample:
         return bool(self.retrieved_contexts) or metric not in CONTEXT_METRICS
 
 
+ANSWERS_FILE: Final = "answers.jsonl"
+"""The generation pass's record, one answered `Sample` per line (`tools.gold_answers`)."""
+
+
+def read_samples(path: Path) -> tuple[Sample, ...]:
+    """Every answered sample in a generation record, in file order.
+
+    One reader for every tool that reads the record — Tier 2, the judge validation, the evidence
+    audit and the citation-alignment judge — so they cannot disagree about what a row holds. A
+    row missing a field raises `KeyError`, which each caller reports as an unreadable record.
+    """
+    return tuple(
+        Sample(
+            pair_id=str(row["pair_id"]),
+            language=str(row["language"]),
+            question=str(row["question"]),
+            answer=str(row["answer"]),
+            retrieved_contexts=tuple(str(value) for value in row["retrieved_contexts"]),
+            reference=str(row["reference"]),
+        )
+        for row in (
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class LanguageScores:
     """One language's judged means, each beside the counts it was computed over.
@@ -265,6 +294,12 @@ class LanguageScores:
 
     eligible: dict[str, int] = field(default_factory=dict)
     """Per metric, how many samples it could be asked about. The denominator of coverage."""
+
+    values: dict[str, dict[str, float]] = field(default_factory=dict)
+    """Per metric, each scored sample's value by pair id — what `scores` is the mean of.
+
+    Kept so a mean travels with its standard error (`statistics.estimate`) and so two runs can
+    be compared pair by pair (`statistics.compare`) rather than mean against mean."""
 
     def eligible_count(self, metric: str) -> int:
         """How many samples `metric` could be asked about.
@@ -305,6 +340,15 @@ class LanguageScores:
                 name: self.eligible_count(name) - self.scored.get(name, 0) for name in names
             },
             **{name: round(value, 4) for name, value in sorted(self.scores.items())},
+            "uncertainty": {
+                name: estimated.as_json()
+                for name, values in sorted(self.values.items())
+                if (estimated := statistics.estimate(list(values.values()))) is not None
+            },
+            statistics.PER_SAMPLE: {
+                name: {pair: round(value, 4) for pair, value in sorted(values.items())}
+                for name, values in sorted(self.values.items())
+            },
         }
 
 
@@ -674,7 +718,7 @@ async def judge(
         if not subset:
             per_language[language] = LanguageScores(samples=0)
             continue
-        totals: dict[str, list[float]] = {name: [] for name in metrics}
+        totals: dict[str, dict[str, float]] = {name: {} for name in metrics}
         eligible = dict.fromkeys(metrics, 0)
         for sample in subset:
             for name, metric in metrics.items():
@@ -683,12 +727,17 @@ async def judge(
                 eligible[name] += 1
                 value = await score_one(name, metric, sample)
                 if value is not None:
-                    totals[name].append(value)
+                    totals[name][sample.pair_id] = value
         per_language[language] = LanguageScores(
             samples=len(subset),
-            scores={name: sum(values) / len(values) for name, values in totals.items() if values},
+            scores={
+                name: sum(values.values()) / len(values)
+                for name, values in totals.items()
+                if values
+            },
             scored={name: len(values) for name, values in totals.items()},
             eligible=eligible,
+            values=totals,
         )
     return Report(
         metrics=tuple(sorted(metrics)),
@@ -702,6 +751,7 @@ async def judge(
 
 __all__ = [
     "AGREEMENT_FILE",
+    "ANSWERS_FILE",
     "ANSWER_RELEVANCY",
     "CONTEXT_PRECISION",
     "CONTEXT_RECALL",
@@ -721,6 +771,7 @@ __all__ = [
     "build_judge",
     "judge",
     "read_agreement",
+    "read_samples",
     "read_validated_configuration",
     "require_validated_judge",
     "score_one",

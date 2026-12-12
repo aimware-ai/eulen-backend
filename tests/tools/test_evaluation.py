@@ -763,10 +763,11 @@ def test_ragas_reaches_no_module_but_the_judge() -> None:
     transitively. The exclusion is about what Eulen's request path is built on, so the
     boundary is the judge — asserted against the source tree rather than remembered.
 
-    The judge is `tools.evaluation.tier2` and `tools.evaluation.relevancy`, each importing
-    `ragas` where it needs it; Tier 1 stays the zero-inference tier. The scan is the whole
-    of `eulen/` and carries no exemption, because nothing that ships may reach the langchain
-    family at all.
+    The judge is `tools.evaluation.tier2`, `tools.evaluation.relevancy` and
+    `tools.evaluation.claims`, each importing `ragas` where it needs it; Tier 1 stays the
+    zero-inference tier, its evidence audit (`tools.evaluation.evidence`) included. The scan is
+    the whole of `eulen/` and carries no exemption, because nothing that ships may reach the
+    langchain family at all.
     """
     offenders: list[str] = []
     for path in sorted((REPOSITORY_ROOT / "eulen").rglob("*.py")):
