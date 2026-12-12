@@ -1,13 +1,14 @@
-"""Evidence-based evaluation: uncertainty, the evidence audit and the citation-alignment judge.
+"""Evidence-based evaluation: uncertainty, the evidence audit and the two evidence judgments.
 
 **Numbers are asserted against hand-computed values**, never recomputed the way the code computes
 them: a test that repeats the implementation's arithmetic proves only that it is consistent with
 itself. **The provider round trip is not exercised**, as in `test_judge_validation`; the judge is
 a scripted double and everything the reported numbers depend on once verdicts exist is real.
 
-**Two tests read the committed record** (`eval/gold/v2/answers.jsonl`), because the audit's
-claim is about that file: that every citation in it verifies, and that it locates the gold
-evidence exactly where §10.13's record says the 2026-10-22 generation had it.
+**Three tests read the committed record** (`eval/gold/v2/answers.jsonl`), because the audit's
+claim is about that file: that every citation in it verifies, that it locates the gold evidence
+exactly where §10.13's record says the 2026-10-22 generation had it, and that the
+`evidence_reference_cited` floor fails it — those answers predate the current configuration.
 """
 
 from __future__ import annotations
@@ -23,10 +24,11 @@ import pytest
 
 from eulen.knowledge import citations
 from tests.conftest import REPOSITORY_ROOT
-from tools import citation_alignment, clients, retrieval_eval
+from tools import clients, evidence_judge, retrieval_eval
 from tools.evaluation import claims, evidence, gold, statistics, tier2
 
 GOLD = REPOSITORY_ROOT / "eval" / "gold" / gold.CURRENT_VERSION
+FLOORS = {"evidence_reference_cited": 0.7}
 
 PASSAGE_ONE = (
     "(1) course material — Gene regulation, p. 14\n"
@@ -203,8 +205,30 @@ class TestAudit:
             citations.Verdict.UNPARSEABLE_MARKER.value: 1,
         }
         assert audited.reference_retrieved and not audited.reference_cited
-        (breach,) = evidence.Report(audits=(audited,)).failures()
-        assert "en.citation_integrity" in breach and "en-1 (4 of 4)" in breach
+        reference, integrity = evidence.Report(audits=(audited,)).failures(FLOORS)
+        assert "en.citation_integrity" in integrity and "en-1 (4 of 4)" in integrity
+        assert reference.startswith("en.reference_cited 0.0000 < 0.7000") and "(en-1)" in reference
+
+    def test_the_reference_cited_floor_names_every_answer_that_missed(self) -> None:
+        cited = '"Cyclins drive the cell cycle" [2].'
+        uncited = '"Transcription factors bind enhancers" [1].'
+        audits = (
+            evidence.audit_answer(_sample(cited, pair_id="en-1")),
+            evidence.audit_answer(_sample(cited, pair_id="en-2")),
+            evidence.audit_answer(_sample(uncited, pair_id="en-3")),
+        )
+        report = evidence.Report(audits=audits)
+        # Two of three cited it: 0.6667 clears 0.60 and breaches 0.70.
+        assert report.failures({"evidence_reference_cited": 0.6}) == ()
+        (breach,) = report.failures(FLOORS)
+        assert "0.6667 < 0.7000" in breach and "1 of 3" in breach and "(en-3)" in breach
+        assert report.as_json()["per_language"]["en"]["reference_not_cited"] == ["en-3"]
+
+    def test_a_missing_floor_is_a_breach_not_a_pass(self) -> None:
+        audited = evidence.audit_answer(_sample('"Cyclins drive the cell cycle" [2].'))
+        assert evidence.Report(audits=(audited,)).failures({}) == (
+            "no evidence_reference_cited floor is configured",
+        )
 
     def test_bare_numbers_are_unverifiable_attributions_and_a_quoted_one_is_not(self) -> None:
         answer = 'Enhancers matter [1]. Cells divide [2], [1]. "Cyclins drive the cell cycle" [2].'
@@ -231,8 +255,17 @@ class TestCommittedRecord:
 
     def test_every_citation_in_the_committed_answers_verifies(self) -> None:
         report = evidence.audit(tier2.read_samples(GOLD / tier2.ANSWERS_FILE))
-        assert report.failures() == ()
+        assert not any(evidence.CITATION_INTEGRITY in b for b in report.failures(FLOORS))
         assert sum(audit.citations for audit in report.audits) > 0
+
+    def test_the_committed_answers_fail_the_reference_cited_floor(self) -> None:
+        # The 2026-10-22 answers cited the gold passage on en 32 of 86 and ar 46 of 76 turns
+        # that had it, under the manifest's 0.70: they are stale, and Tier 1 says so.
+        loaded = gold.load(GOLD)
+        report = evidence.audit(tier2.read_samples(GOLD / tier2.ANSWERS_FILE))
+        english, arabic = report.failures(loaded.manifest.thresholds)
+        assert english.startswith("en.reference_cited 0.3721 < 0.7000: 54 of 86")
+        assert arabic.startswith("ar.reference_cited 0.6053 < 0.7000: 30 of 76")
 
     def test_the_gold_evidence_is_located_where_the_generation_record_says(self) -> None:
         # §10.13, the 2026-10-22 regeneration: the reference quote is in the retrieved
@@ -315,8 +348,8 @@ class TestVerdicts:
                 return claims.Alignment(verdict="supported")
 
         llm = _Llm()
-        judge = claims.AlignmentJudge(llm)  # type: ignore[arg-type]
-        (judged,) = asyncio.run(claims.judge([_unit(claim="claim text")], judge))
+        judges = claims.Judges(llm)  # type: ignore[arg-type]
+        (judged,) = asyncio.run(claims.judge([_unit(claim="claim text")], judges))
         assert judged.verdicts == ("supported", None, "supported")
         assert llm.calls == claims.TRIALS
 
@@ -327,25 +360,155 @@ class TestVerdicts:
             claims.Judged(_unit("en-2#1", "en-2"), ("supported", "supported", "unknown")),
             claims.Judged(_unit("en-3#1", "en-3"), ("unknown",) * 3),
         )
-        report = claims.Report(version="v2", judge_model="m", judged=judged, agreement={})
+        report = claims.Report(
+            version="v2", judge_model="m", judged=judged, supported=(), agreement={}
+        )
         english = report.as_json()["per_language"]["en"]
-        assert english["citations"] == 4 and english["scored"] == 3 and english["undecided"] == 1
-        alignment = english[claims.METRIC]
+        assert english["citations"] == 4 and english["citations_scored"] == 3
+        alignment = english[claims.CITATION_ALIGNMENT]
         assert alignment["mean"] == pytest.approx(2 / 3, abs=1e-4)
         assert alignment["clusters"] == 2
         assert english[claims.ALL_TRIALS]["mean"] == 0.25
         assert english[claims.FIGURES]["mean"] == 0.0
         assert [entry["id"] for entry in english["not_supported"]] == ["en-1#2"]
         assert english[statistics.CLUSTERS]["en-1#2"] == "en-1"
-        assert report.as_json()["floor"] is None
+        assert report.as_json()["instruments"] == claims.INSTRUMENTS
+
+
+def _answer(pair_id: str = "en-1", language: str = "en") -> claims.Answer:
+    return claims.Answer(pair_id=pair_id, language=language, text="t", cited=("p",))
+
+
+JUDGED_FLOORS = {
+    "claims_citation_alignment": 0.9,
+    "claims_claim_support": 0.8,
+    "tier2_min_coverage": 0.9,
+}
+
+
+class TestClaimSupport:
+    def test_the_answer_is_judged_as_released_with_the_passages_it_cites(self) -> None:
+        answer = 'Enhancers matter [1]. Growth: "Cyclins drive the cell cycle" [2].'
+        (released,) = claims.answers([_sample(answer)])
+        assert "[1]" not in released.text and '"Cyclins drive the cell cycle" [2]' in released.text
+        assert released.cited == (PASSAGE_TWO,)
+
+    def test_an_answer_scores_the_mean_share_of_fully_supported_claims(self) -> None:
+        judged = claims.SupportJudged(
+            _answer(),
+            (
+                ("supported", "supported", "partly", "uncited"),  # 2 of 4
+                ("supported", "supported", "supported", "uncited"),  # 3 of 4
+                None,  # a failed trial is left out, never scored as either side
+            ),
+        )
+        assert judged.score == pytest.approx(0.625)
+        assert judged.uncited == pytest.approx(0.25)
+        assert claims.SupportJudged(_answer(), ((), None, ())).score is None
+
+    def test_a_failed_call_costs_its_trial_only(self) -> None:
+        class _Llm:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def agenerate(self, prompt: str, _model: Any) -> claims.ClaimSupport:
+                self.calls += 1
+                assert "Answer:\nthe answer" in prompt and "Cited passages:\n(none)" in prompt
+                if self.calls == 1:
+                    raise RuntimeError("provider hiccup")
+                return claims.ClaimSupport(
+                    claims=[claims.ClaimJudgment(claim="c", support="partly")]
+                )
+
+        llm = _Llm()
+        answer = claims.Answer(pair_id="en-1", language="en", text="the answer", cited=())
+        (judged,) = asyncio.run(claims.judge_support([answer], claims.Judges(llm)))  # type: ignore[arg-type]
+        assert judged.trials == (None, ("partly",), ("partly",))
+        assert judged.score == 0.0 and llm.calls == claims.TRIALS
+
+    def test_the_run_passes_only_above_both_floors_with_enough_scored(self) -> None:
+        aligned = tuple(
+            claims.Judged(_unit(f"en-{i}#1", f"en-{i}"), ("supported",) * 3) for i in range(10)
+        )
+        supported = tuple(
+            claims.SupportJudged(_answer(f"en-{i}"), (("supported",),) * 3) for i in range(10)
+        )
+        passing = claims.Report("v2", "m", aligned, supported, {})
+        assert passing.failures(JUDGED_FLOORS) == ()
+        weak = claims.Report(
+            "v2",
+            "m",
+            aligned,
+            (
+                *supported[:7],
+                *(
+                    claims.SupportJudged(_answer(f"en-{i}"), (("uncited",),) * 3)
+                    for i in range(7, 10)
+                ),
+            ),
+            {},
+        )
+        assert weak.failures(JUDGED_FLOORS) == ("en.claim_support 0.7000 < 0.8000",)
+        sparse = claims.Report(
+            "v2",
+            "m",
+            (
+                *aligned[:8],
+                *(
+                    claims.Judged(_unit(f"en-{i}#1", f"en-{i}"), ("unknown",) * 3)
+                    for i in range(8, 10)
+                ),
+            ),
+            supported,
+            {},
+        )
+        assert sparse.failures(JUDGED_FLOORS) == (
+            "en.citation_alignment scored 8 of 10 (0.8000) < 0.9000 minimum coverage",
+        )
+
+    def test_a_judgment_with_no_floor_breaches(self) -> None:
+        report = claims.Report(
+            "v2",
+            "m",
+            (claims.Judged(_unit(), ("supported",) * 3),),
+            (claims.SupportJudged(_answer(), (("supported",),)),),
+            {},
+        )
+        assert report.failures({"tier2_min_coverage": 0.9}) == (
+            "en.citation_alignment has no configured claims_citation_alignment floor",
+            "en.claim_support has no configured claims_claim_support floor",
+        )
+
+    def test_the_report_carries_both_judgments_per_language(self) -> None:
+        report = claims.Report(
+            "v2",
+            "m",
+            (),
+            (
+                claims.SupportJudged(_answer("en-1"), (("supported", "uncited"),) * 3),
+                claims.SupportJudged(_answer("en-2"), (("supported",),) * 3),
+            ),
+            {},
+        )
+        english = report.as_json()["per_language"]["en"]
+        assert english[claims.CLAIM_SUPPORT]["mean"] == 0.75
+        assert english[claims.UNCITED]["mean"] == 0.25
+        assert english["claim_classes"] == {
+            "supported": 6,
+            "partly": 0,
+            "unsupported": 0,
+            "uncited": 3,
+        }
+        assert english[statistics.PER_SAMPLE][claims.CLAIM_SUPPORT] == {"en-1": 0.5, "en-2": 1.0}
 
 
 class TestValidationGate:
     def _record(self, directory: Path, **overrides: Any) -> None:
         record = {
-            "agreement": {"ar": 0.8},
+            "agreement": {"ar": {claims.CITATION_ALIGNMENT: 0.8, claims.CLAIM_SUPPORT: 0.75}},
             "judge_model": "m",
-            "instrument": claims.INSTRUMENT,
+            "instruments": claims.INSTRUMENTS,
+            "rater_kind": "human",
             **overrides,
         }
         (directory / claims.AGREEMENT_FILE).write_text(json.dumps(record), encoding="utf-8")
@@ -354,27 +517,39 @@ class TestValidationGate:
         assert claims.require_validated(tmp_path, ("en",), judge_model="m") == {}
 
     def test_arabic_is_refused_without_a_record(self, tmp_path: Path) -> None:
-        with pytest.raises(claims.AlignmentNotValidatedError, match="No ar agreement"):
+        with pytest.raises(claims.ClaimsNotValidatedError, match="No ar agreement"):
             claims.require_validated(tmp_path, ("en", "ar"), judge_model="m")
 
     @pytest.mark.parametrize(
         ("overrides", "message"),
         [
-            ({"agreement": {"ar": 0.69}}, "below"),
+            ({"rater_kind": "ai"}, "not measured against a human rater"),
+            ({"rater_kind": None}, "not measured against a human rater"),
+            ({"agreement": {"ar": {claims.CITATION_ALIGNMENT: 0.8}}}, "claim_support agreement"),
+            (
+                {"agreement": {"ar": {claims.CITATION_ALIGNMENT: 0.69, claims.CLAIM_SUPPORT: 0.9}}},
+                "citation_alignment agreement 0.69",
+            ),
             ({"judge_model": "other"}, "re-run the validation"),
-            ({"instrument": "0" * 16}, "re-run the validation"),
+            ({"instruments": {**claims.INSTRUMENTS, "claim_support": "0" * 16}}, "re-run"),
         ],
     )
-    def test_arabic_is_refused_on_a_low_or_foreign_record(
+    def test_arabic_is_refused_on_a_low_foreign_or_non_human_record(
         self, tmp_path: Path, overrides: dict[str, Any], message: str
     ) -> None:
         self._record(tmp_path, **overrides)
-        with pytest.raises(claims.AlignmentNotValidatedError, match=message):
+        with pytest.raises(claims.ClaimsNotValidatedError, match=message):
             claims.require_validated(tmp_path, ("ar",), judge_model="m")
 
-    def test_a_valid_record_opens_arabic(self, tmp_path: Path) -> None:
+    def test_a_valid_human_record_opens_arabic(self, tmp_path: Path) -> None:
         self._record(tmp_path)
-        assert claims.require_validated(tmp_path, ("ar",), judge_model="m") == {"ar": 0.8}
+        assert claims.require_validated(tmp_path, ("ar",), judge_model="m") == {
+            "ar": {claims.CITATION_ALIGNMENT: 0.8, claims.CLAIM_SUPPORT: 0.75}
+        }
+
+    def test_each_judgment_has_its_own_instrument(self) -> None:
+        assert set(claims.INSTRUMENTS) == {claims.CITATION_ALIGNMENT, claims.CLAIM_SUPPORT}
+        assert len(set(claims.INSTRUMENTS.values())) == 2
 
 
 class TestAgreement:
@@ -382,68 +557,138 @@ class TestAgreement:
         judge = {"a": "supported", "b": "supported", "c": "supported", "d": "unsupported"}
         rater = {"a": "supported", "b": "supported", "c": "unsupported", "d": "unsupported"}
         # Observed 3/4; chance (3·2 + 1·2) / 16 = 1/2; kappa (0.75 - 0.5) / 0.5 = 0.5.
-        measured = citation_alignment.agreement(judge, rater)
+        measured = evidence_judge.agreement(judge, rater)
         assert measured["agreement"] == 0.75 and measured["kappa"] == 0.5
         assert measured["degenerate"] is False
 
     def test_a_tied_judge_is_not_counted(self) -> None:
-        measured = citation_alignment.agreement({"a": None, "b": "supported"}, {"a": "x", "b": "y"})
-        assert measured["citations"] == 1
+        measured = evidence_judge.agreement({"a": None, "b": "supported"}, {"a": "x", "b": "y"})
+        assert measured["judgments"] == 1
+
+    def test_claim_support_agrees_by_thirds(self) -> None:
+        # Bands: 0.1→0, 0.5→1, 0.9→2, 0.7→2, 0.2→0, 0.4→1: a and c match, b does not.
+        measured = evidence_judge.banded_agreement(
+            {"a": 0.1, "b": 0.5, "c": 0.9}, {"a": 0.2, "b": 0.7, "c": 0.7}
+        )
+        assert measured["agreement"] == pytest.approx(0.6667)
+        assert measured["mean_absolute_difference"] == pytest.approx(0.1667, abs=1e-4)
 
     def _evidence(
-        self, directory: Path, judged: dict[str, list[str]], rated: dict[str, str], **extra: Any
+        self,
+        directory: Path,
+        citations_judged: dict[str, list[str]],
+        citations_rated: dict[str, str],
+        *,
+        rater_kind: str | None = "human",
+        answers_rated: dict[str, float] | None = None,
+        **extra: Any,
     ) -> None:
-        target = directory / "validation" / citation_alignment.EVIDENCE_DIR
+        target = directory / "validation" / evidence_judge.EVIDENCE_DIR
         target.mkdir(parents=True)
-        (target / citation_alignment.JUDGE_VERDICTS).write_text(
+        spread = [0.1, 0.5, 0.9]
+        # Each answer's claims split so the judge scores it 0.1, 0.5 or 0.9, in turn.
+        answers_judged = {
+            f"ar-{i}": [
+                ["supported"] * round(spread[i % 3] * 10)
+                + ["uncited"] * round(10 - spread[i % 3] * 10)
+            ]
+            for i in range(9)
+        }
+        rated_answers = (
+            answers_rated
+            if answers_rated is not None
+            else {f"ar-{i}": spread[i % 3] for i in range(9)}
+        )
+        (target / evidence_judge.JUDGE_VERDICTS).write_text(
             json.dumps(
-                {"judge_model": "m", "instrument": claims.INSTRUMENT, "verdicts": judged, **extra}
+                {
+                    "judge_model": "m",
+                    "instruments": claims.INSTRUMENTS,
+                    "citations": citations_judged,
+                    "answers": answers_judged,
+                    **extra,
+                }
             ),
             encoding="utf-8",
         )
-        (target / citation_alignment.RATER_VERDICTS).write_text(
-            json.dumps({"verdicts": rated, "rater": "blind evaluator"}), encoding="utf-8"
+        (target / evidence_judge.RATER_VERDICTS).write_text(
+            json.dumps(
+                {
+                    "rater_kind": rater_kind,
+                    "rater": "a person",
+                    "citations": citations_rated,
+                    "answers": rated_answers,
+                }
+            ),
+            encoding="utf-8",
         )
 
-    def test_a_passing_agreement_is_written_beside_the_set(self, tmp_path: Path) -> None:
+    @staticmethod
+    def _nine_of_ten() -> tuple[dict[str, list[str]], dict[str, str]]:
         judged = {f"ar-{i}#1": ["supported"] * 3 for i in range(7)}
         judged |= {f"ar-{i}#1": ["unsupported"] * 3 for i in range(7, 10)}
         rated = {key: verdicts[0] for key, verdicts in judged.items()}
-        rated["ar-0#1"] = "unsupported"  # nine of ten agree
-        self._evidence(tmp_path, judged, rated)
-        status, record = citation_alignment.agree(tmp_path)
-        assert status == retrieval_eval.EXIT_OK and record["agreement"] == {"ar": 0.9}
+        rated["ar-0#1"] = "unsupported"
+        return judged, rated
+
+    def test_a_passing_human_agreement_is_written_beside_the_set(self, tmp_path: Path) -> None:
+        self._evidence(tmp_path, *self._nine_of_ten())
+        status, record = evidence_judge.agree(tmp_path)
+        assert status == retrieval_eval.EXIT_OK
+        assert record["agreement"] == {
+            "ar": {claims.CITATION_ALIGNMENT: 0.9, claims.CLAIM_SUPPORT: 1.0}
+        }
         written = json.loads((tmp_path / claims.AGREEMENT_FILE).read_text(encoding="utf-8"))
-        assert written["instrument"] == claims.INSTRUMENT and written["rater"] == "blind evaluator"
+        assert written["instruments"] == claims.INSTRUMENTS and written["rater_kind"] == "human"
+        claims.require_validated(tmp_path, ("ar",), judge_model="m")
+
+    def test_an_ai_rater_never_validates_however_well_it_agrees(self, tmp_path: Path) -> None:
+        self._evidence(tmp_path, *self._nine_of_ten(), rater_kind="ai")
+        status, record = evidence_judge.agree(tmp_path)
+        assert status == retrieval_eval.EXIT_BREACH and record["agreement"] == {}
+        assert record["refused"] == "the rater is not recorded as human"
+        assert record["measurement"][claims.CITATION_ALIGNMENT]["agreement"] == 0.9
+        assert not (tmp_path / claims.AGREEMENT_FILE).exists()
+
+    def test_low_claim_support_agreement_validates_nothing(self, tmp_path: Path) -> None:
+        self._evidence(
+            tmp_path, *self._nine_of_ten(), answers_rated={f"ar-{i}": 0.0 for i in range(9)}
+        )
+        status, record = evidence_judge.agree(tmp_path)
+        assert status == retrieval_eval.EXIT_BREACH and record["agreement"] == {}
+        assert not (tmp_path / claims.AGREEMENT_FILE).exists()
 
     def test_a_degenerate_agreement_validates_nothing(self, tmp_path: Path) -> None:
         judged = {f"ar-{i}#1": ["supported"] * 3 for i in range(20)}
         self._evidence(tmp_path, judged, dict.fromkeys(judged, "supported"))
-        status, record = citation_alignment.agree(tmp_path)
-        assert status == citation_alignment.EXIT_BELOW_FLOOR
-        assert record["measurement"]["degenerate"] and record["agreement"] == {}
+        status, record = evidence_judge.agree(tmp_path)
+        assert status == retrieval_eval.EXIT_BREACH
+        assert record["measurement"][claims.CITATION_ALIGNMENT]["degenerate"]
         assert not (tmp_path / claims.AGREEMENT_FILE).exists()
 
-    def test_verdicts_from_another_instrument_or_not_verdicts_are_refused(
+    def test_verdicts_from_other_instruments_or_not_scores_are_refused(
         self, tmp_path: Path
     ) -> None:
         self._evidence(tmp_path, {"a": ["supported"]}, {"a": "yes"})
-        status, record = citation_alignment.agree(tmp_path)
-        assert status == retrieval_eval.EXIT_UNRUNNABLE and "not verdicts" in record["error"]
+        status, record = evidence_judge.agree(tmp_path)
+        assert status == retrieval_eval.EXIT_UNRUNNABLE and "not scores" in record["error"]
         other = tmp_path / "other"
-        self._evidence(other, {"a": ["supported"]}, {"a": "supported"}, instrument="old")
-        status, record = citation_alignment.agree(other)
+        self._evidence(other, {"a": ["supported"]}, {"a": "supported"}, instruments={})
+        status, record = evidence_judge.agree(other)
         assert status == retrieval_eval.EXIT_UNRUNNABLE
-        assert "another instrument" in record["error"]
+        assert "other instruments" in record["error"]
+        third = tmp_path / "third"
+        self._evidence(third, {"a": ["supported"]}, {"a": "supported"}, answers_rated={"ar-0": 1.5})
+        status, record = evidence_judge.agree(third)
+        assert status == retrieval_eval.EXIT_UNRUNNABLE and "ar-0" in record["error"]
 
 
 class TestJudgeRun:
-    def test_judge_records_spend_and_reports_per_language(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
+    @staticmethod
+    def _gold(directory: Path) -> None:
         for name in (gold.CORPUS_FILE, gold.PAIRS_FILE, gold.MANIFEST_FILE):
-            (tmp_path / name).write_text((GOLD / name).read_text(encoding="utf-8"), "utf-8")
-        (tmp_path / tier2.ANSWERS_FILE).write_text(
+            (directory / name).write_text((GOLD / name).read_text(encoding="utf-8"), "utf-8")
+        (directory / tier2.ANSWERS_FILE).write_text(
             json.dumps(
                 {
                     "pair_id": "en-1",
@@ -458,6 +703,9 @@ class TestJudgeRun:
             encoding="utf-8",
         )
 
+    def _patch(
+        self, monkeypatch: pytest.MonkeyPatch, support: tuple[str, ...]
+    ) -> list[tier2.JudgeUsage]:
         class _Settings:
             inference_base_url = "https://provider.invalid"
             inference_model = "m"
@@ -466,11 +714,15 @@ class TestJudgeRun:
         class _Client:
             def __init__(self, _inner: Any) -> None:
                 self.client = object()
-                self.usage = tier2.JudgeUsage(calls=3, input_tokens=900, output_tokens=30)
+                self.usage = tier2.JudgeUsage(calls=6, input_tokens=900, output_tokens=30)
 
-        class _Judge:
+        class _Judges:
             async def verdicts(self, _unit: claims.Unit) -> tuple[str, ...]:
                 return ("supported",) * claims.TRIALS
+
+            async def support(self, answer: claims.Answer) -> tuple[tuple[str, ...], ...]:
+                assert answer.cited == (PASSAGE_TWO,)
+                return (support,) * claims.TRIALS
 
         recorded: list[tier2.JudgeUsage] = []
 
@@ -478,16 +730,34 @@ class TestJudgeRun:
             recorded.append(usage)
             return {"activity": "retrieval_eval_tier2"}
 
-        monkeypatch.setattr(citation_alignment, "load_settings", lambda _env: _Settings())
+        monkeypatch.setattr(evidence_judge, "load_settings", lambda _env: _Settings())
         monkeypatch.setattr(clients, "model", lambda _settings: object())
         monkeypatch.setattr(tier2, "MeasuredClient", _Client)
-        monkeypatch.setattr(claims, "build_judge", lambda **_kwargs: _Judge())
-        monkeypatch.setattr(citation_alignment, "record_tier2_spend", _record)
+        monkeypatch.setattr(claims, "build_judges", lambda **_kwargs: _Judges())
+        monkeypatch.setattr(evidence_judge, "record_tier2_spend", _record)
+        return recorded
 
-        status, payload = asyncio.run(citation_alignment.run_judge(tmp_path, ("en",)))
-        assert status == retrieval_eval.EXIT_OK
-        assert payload["per_language"]["en"][claims.METRIC]["mean"] == 1.0
+    def test_judge_records_spend_and_gates_on_the_manifest(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._gold(tmp_path)
+        recorded = self._patch(monkeypatch, ("supported",))
+        status, payload = asyncio.run(evidence_judge.run_judge(tmp_path, ("en",)))
+        assert status == retrieval_eval.EXIT_OK and payload["breaches"] == []
+        english = payload["per_language"]["en"]
+        assert english[claims.CITATION_ALIGNMENT]["mean"] == 1.0
+        assert english[claims.CLAIM_SUPPORT]["mean"] == 1.0
         assert recorded and recorded[0].input_tokens == 900
+
+    def test_a_breach_exits_one_and_still_records_spend(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._gold(tmp_path)
+        recorded = self._patch(monkeypatch, ("supported", "uncited"))
+        status, payload = asyncio.run(evidence_judge.run_judge(tmp_path, ("en",)))
+        assert status == retrieval_eval.EXIT_BREACH
+        assert payload["breaches"] == ["en.claim_support 0.5000 < 0.8000"]
+        assert recorded
 
     def test_arabic_is_refused_at_the_command_line(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -497,8 +767,8 @@ class TestJudgeRun:
         class _Settings:
             inference_model = "m"
 
-        monkeypatch.setattr(citation_alignment, "load_settings", lambda _env: _Settings())
-        status = citation_alignment.main(["judge", "--gold", str(tmp_path), "--language", "ar"])
+        monkeypatch.setattr(evidence_judge, "load_settings", lambda _env: _Settings())
+        status = evidence_judge.main(["judge", "--gold", str(tmp_path), "--language", "ar"])
         assert status == retrieval_eval.EXIT_UNRUNNABLE
 
 

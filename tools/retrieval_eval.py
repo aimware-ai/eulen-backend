@@ -26,7 +26,8 @@ green.
 **Tier 1 also audits the recorded answers' evidence, in code** (`evaluation/evidence.py`): every
 citation in `answers.jsonl` is re-verified by §10.12's own `citations.verify` against the passages
 the model read, and one that does not verify is a breach — the guarantee says it never reaches a
-student. How often the answers had, and cited, the gold evidence is reported beside it.
+student. An answer given the gold passage that does not cite it is named, and a language whose
+answers do so too often breaches the manifest's `evidence_reference_cited`.
 
 **`--compare` puts two reports side by side, pair by pair** (`evaluation/statistics.py`): each
 metric both scored, as the paired difference with its 95% interval. It reads two saved reports
@@ -142,7 +143,7 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
                 "tier": 1,
                 "error": f"{answers.name} could not be audited: {malformed!r}",
             }
-        audit_breaches, audited = audit.failures(), audit.as_json()
+        audit_breaches, audited = audit.failures(gold.manifest.thresholds), audit.as_json()
     breaches = (
         *report.failures(gold.manifest.thresholds),
         *memory_report.failures(memory_gold.thresholds()),

@@ -197,7 +197,7 @@ def draw[Drawn](samples: tuple[Drawn, ...], size: int) -> tuple[Drawn, ...]:
 
     Deterministic and reproducible: the same `answers.jsonl` yields the same sample, with
     no seed to mislay and no clustering on whichever topics sort first. Generic, because
-    `tools.citation_alignment` draws its sample of citations by the same rule.
+    `tools.evidence_judge` draws its samples of citations and answers by the same rule.
     """
     if size >= len(samples):
         return samples

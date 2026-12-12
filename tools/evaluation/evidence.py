@@ -26,11 +26,15 @@ What it measures, per language (§22.1):
 - `reference_cited` — of those, an answer that had the ground-truth evidence and did not rest a
   verified citation on it: the omission a judge reading only the answer cannot see.
 
-**Only integrity is gated, and its floor is not a choice.** §10.12 says a failing citation never
+**Two are gated.** Integrity's floor is not a choice: §10.12 says a failing citation never
 reaches a student; a released answer that holds one is that sentence being false, so the gate is
-every citation verified and the breach names the answers. The other three have no decided floor:
-they are reported with their standard errors (`statistics`), and a floor for any of them is the
-founders' to set from the numbers.
+every citation verified and the breach names the answers. `reference_cited` is held to
+`evidence_reference_cited` in the gold manifest — whether an answer that was given the passage
+the question is about cited *that* passage rather than resting on another — and its breach names
+every answer that did not, so a reader can open each one. The derivation of that floor is in
+`eval/gold/v2/validation/evidence-floors-preregistration.md`. The other two are reported with
+their standard errors (`statistics`): `reference_retrieved` is retrieval's measure, which Tier 1
+already gates as recall, and `unverifiable_attributions` is a count of what the product strips.
 
 **Zero inference, so it runs with Tier 1 on every merge.** The audit reads a committed file and
 calls nothing, which is the property that lets a check gate merges at all (§32.45).
@@ -41,7 +45,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -55,6 +59,8 @@ from tools.evaluation.tier2 import Sample
 CITATION_INTEGRITY: Final = "citation_integrity"
 REFERENCE_RETRIEVED: Final = "reference_retrieved"
 REFERENCE_CITED: Final = "reference_cited"
+FLOOR_PREFIX: Final = "evidence_"
+"""The manifest key of an audited measure's floor is this prefix and its name, beside Tier 1's."""
 
 _LABEL: Final = re.compile(r"\A\((?P<index>\d+)\) (?P<disclosure>.*?) — (?P<where>[^\n]*)\n")
 """The line `passages.rendered` puts above a passage: `(2) course material — Title, p. 14`."""
@@ -168,10 +174,24 @@ class Report:
     def _language(self, language: str) -> tuple[AnswerAudit, ...]:
         return tuple(audit for audit in self.audits if audit.language == language)
 
-    def failures(self) -> tuple[str, ...]:
-        """Each answer whose released citations do not all verify, named, per language."""
+    def failures(self, thresholds: Mapping[str, float]) -> tuple[str, ...]:
+        """Each answer whose released citations do not all verify, and each language whose
+        answers cited the gold passage too rarely when they had it, naming the answers."""
         breaches: list[str] = []
+        floor = thresholds.get(f"{FLOOR_PREFIX}{REFERENCE_CITED}")
+        if floor is None:
+            breaches.append(f"no {FLOOR_PREFIX}{REFERENCE_CITED} floor is configured")
         for language in gold_set.LANGUAGES:
+            retrieved = [audit for audit in self._language(language) if audit.reference_retrieved]
+            if floor is not None and retrieved:
+                missed = [audit.pair_id for audit in retrieved if not audit.reference_cited]
+                rate = 1 - len(missed) / len(retrieved)
+                if rate < floor:
+                    breaches.append(
+                        f"{language}.{REFERENCE_CITED} {rate:.4f} < {floor:.4f}: "
+                        f"{len(missed)} of {len(retrieved)} answers given the gold passage did "
+                        f"not cite it ({', '.join(missed)})"
+                    )
             failing = [audit for audit in self._language(language) if audit.violations]
             if failing:
                 named = ", ".join(
@@ -212,6 +232,7 @@ class Report:
                 "citations": len(integrity),
                 "verdicts": dict(sorted(verdicts.items())),
                 "unverifiable_attributions": sum(a.unverifiable_attributions for a in audits),
+                "reference_not_cited": [a.pair_id for a in retrieved if not a.reference_cited],
                 "answers_with_unverifiable_attributions": sum(
                     1 for audit in audits if audit.unverifiable_attributions
                 ),
@@ -230,6 +251,7 @@ def audit(samples: Sequence[Sample]) -> Report:
 
 __all__ = [
     "CITATION_INTEGRITY",
+    "FLOOR_PREFIX",
     "REFERENCE_CITED",
     "REFERENCE_RETRIEVED",
     "AnswerAudit",
