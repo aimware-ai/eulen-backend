@@ -507,9 +507,10 @@ def extracts(
             select(InstitutionExport).where(InstitutionExport.admin_user_id == subject_user_id),
         ),
         # The designations that made the account an institution's admin or took that role from it
-        # (§19.6) — a grant of sight of every seat holder's address and usage, and its end. Scoped
-        # by the two columns naming it; an institution's other history (its provisioning, lapses,
-        # renewals and Stripe's reports on its invoice) names no account and is not this one's.
+        # (§19.6) — a grant of sight of every seat holder's address and usage, and its end — and a
+        # provisioning that named it as the first admin. Scoped by the two columns naming it; an
+        # institution's other history (a provisioning without an admin, lapses, renewals, Stripe's
+        # reports on its invoice) names no account and is not this one's.
         (
             "institution_events",
             select(InstitutionEvent)

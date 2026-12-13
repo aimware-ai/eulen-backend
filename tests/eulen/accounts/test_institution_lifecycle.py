@@ -811,6 +811,46 @@ async def test_a_designation_records_the_admin_it_made_and_the_one_it_replaced(
     assert (moved.admin_user_id, moved.previous_admin_user_id) == (dean, registrar)
 
 
+async def test_provisioning_with_an_admin_records_it_as_the_first_designation(
+    database: Database,
+) -> None:
+    """Provisioning that names the admin is the institution's first designation, so its row
+    names the account; there is no previous admin at provisioning. Without one, it names
+    nobody."""
+    admin = await _account(database, "registrar@ju.edu.jo")
+    async with database.session() as session:
+        with_admin = await provision(
+            session, **contract(), name="First", tier=Tier.PLUS, seats=1, admin_user_id=admin
+        )
+        without = await provision(session, **contract(), name="Second", tier=Tier.PLUS, seats=1)
+
+    (named,) = await _events(database, with_admin.institution.id)
+    (unnamed,) = await _events(database, without.institution.id)
+    assert named.kind is InstitutionEventKind.PROVISIONED
+    assert (named.admin_user_id, named.previous_admin_user_id) == (admin, None)
+    assert (unnamed.admin_user_id, unnamed.previous_admin_user_id) == (None, None)
+
+
+async def test_a_provisioning_cannot_name_a_previous_admin(database: Database) -> None:
+    """The check constraint: an institution being provisioned has had no admin to replace."""
+    admin = await _account(database, "registrar@ju.edu.jo")
+    provisioned = await _institution(database)
+    with pytest.raises(IntegrityError, match="admins_only_on_designation"):
+        async with database.session() as session:
+            session.add(
+                InstitutionEvent(
+                    institution_id=provisioned.institution.id,
+                    kind=InstitutionEventKind.PROVISIONED,
+                    to_status=InstitutionStatus.ACTIVE,
+                    actor=OPERATOR,
+                    evidence=EVIDENCE,
+                    at=datetime.now(UTC),
+                    previous_admin_user_id=admin,
+                )
+            )
+            await session.flush()
+
+
 async def test_only_a_designation_may_name_admins_in_the_history(database: Database) -> None:
     """The check constraint, not the code path: a lapse, a renewal or a Stripe report that
     named an admin would be claiming a grant that never happened."""

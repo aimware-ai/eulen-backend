@@ -427,6 +427,38 @@ async def test_an_admin_is_designated_by_the_address_they_sign_in_with(
     assert (await _read(api, institution_id)).json()["admin_email"] == "Registrar@JU.edu.jo"
 
 
+async def test_a_provisioning_that_names_the_admin_shows_it_in_the_history(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """Naming the admin at provisioning is the institution's first designation, so the operator
+    reads who it was on the provisioning row itself — with no previous admin."""
+    admin = await _account(database, "registrar@ju.edu.jo")
+    response = await _post(
+        api,
+        PROVISION,
+        signed_contract()
+        | {
+            "name": "University of Jordan",
+            "tier": Tier.PLUS.value,
+            "seats": 1,
+            "admin_user_id": str(admin),
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    (provisioned,) = (await _read(api, response.json()["institution_id"])).json()["events"]
+
+    assert provisioned["kind"] == "provisioned"
+    assert (provisioned["admin_user_id"], provisioned["admin_email"]) == (
+        str(admin),
+        "registrar@ju.edu.jo",
+    )
+    assert (provisioned["previous_admin_user_id"], provisioned["previous_admin_email"]) == (
+        None,
+        None,
+    )
+
+
 async def test_designating_the_current_admin_again_changes_and_records_nothing(
     api: httpx2.AsyncClient, database: Database
 ) -> None:

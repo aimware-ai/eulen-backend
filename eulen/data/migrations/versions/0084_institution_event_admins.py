@@ -1,5 +1,5 @@
 """Expand: an admin designation in `institution_events` names the account it made the admin and
-the one it replaced
+the one it replaced, and a provisioning names the admin it set
 
 Revision ID: 0084
 Revises: 0083
@@ -14,22 +14,28 @@ and since when" on its own:
 - `admin_user_id`, the account the designation made the admin;
 - `previous_admin_user_id`, the account it stopped being — null when the institution had none.
 
+**A provisioning that names the admin is the first designation** (within the same decision: the
+history records who became admin), so its `provisioned` row carries that account in `admin_user_id`.
+It never carries a previous admin: an institution being provisioned has had none.
+
 **Both `ON DELETE SET NULL`**, as `institution_exports.admin_user_id` is (0083): account deletion is
 soft today (§4.6), but an audit row must never be the thing that stops an account being removed.
 
-**Only a designation may name them** (`ck_institution_events_admins_only_on_designation`). Every
-other kind — a provisioning, a lapse, a renewal, a Stripe report — is about the licence, not about
-who administers it, and a row of one that named an admin would be claiming a grant that never
-happened. One-directional on purpose: a designation may carry nulls, because the reference clears
-itself when an account is removed and because the designations recorded before this revision have
-none (below). The check is validated as it is added; every existing row has both columns null, so
-it holds, and `institution_events` is an institution's handful of rows a year, so the scan under
-the lock is brief.
+**Only a designation, or a provisioning's new admin, may name them**
+(`ck_institution_events_admins_only_on_designation`): an `admin_designated` row may set either, a
+`provisioned` row only `admin_user_id`, and every other kind — a lapse, a renewal, a Stripe report —
+neither. Those are about the licence, not about who administers it, and a row of one that named an
+admin would be claiming a grant that never happened. One-directional on purpose: a designation or a
+provisioning may carry nulls, because the reference clears itself when an account is removed and
+because the rows recorded before this revision have none (below). The check is validated as it is
+added; every existing row has both columns null, so it holds, and `institution_events` is an
+institution's handful of rows a year, so the scan under the lock is brief.
 
 **Nothing is backfilled.** The account a past designation made the admin is in that release's log
 line at best, and the one it replaced was never recorded anywhere; filling either in now would mean
-inventing it. A designation recorded before this revision keeps both columns null, and the operator
-view shows them as unknown rather than guessed.
+inventing it. A provisioning's admin is not inferred either: `institutions.admin_user_id` says who
+administers the institution now, not whom the provisioning named. A row recorded before this
+revision keeps both columns null, and the operator view shows them as unknown rather than guessed.
 
 **No index on either column.** The reads are an institution's history, served by
 `ix_institution_events_institution_id_at`, and §25.4's archive of one account, which filters a table
@@ -43,7 +49,7 @@ version already satisfies: it never writes either column, so every row it writes
 shows each.
 
 **Rollback.** The downgrade drops the check, the foreign keys and the columns, and with them the
-record of which accounts each designation named; the designations themselves stay.
+record of which accounts each designation and provisioning named; the rows themselves stay.
 """
 
 from __future__ import annotations
@@ -89,7 +95,9 @@ def upgrade() -> None:
     op.create_check_constraint(
         "admins_only_on_designation",
         "institution_events",
-        "kind = 'admin_designated' OR (admin_user_id IS NULL AND previous_admin_user_id IS NULL)",
+        "kind = 'admin_designated' "
+        "OR (kind = 'provisioned' AND previous_admin_user_id IS NULL) "
+        "OR (admin_user_id IS NULL AND previous_admin_user_id IS NULL)",
     )
 
 

@@ -362,8 +362,9 @@ class InstitutionEvent(Base):
 
     **A designation also names the two accounts** (migration 0084, the founders' decision of
     2026-12-12): the one it made the admin and the one it replaced, because "who could see the
-    seat list, and since when" is the question that row exists to answer. Only a designation
-    may name them (`admins_only_on_designation`).
+    seat list, and since when" is the question that row exists to answer. A provisioning that
+    names the admin is the institution's first designation, so its row names that account and no
+    previous one. No other kind may name either (`admins_only_on_designation`).
 
     **Readable after a rollback.** `kind` is read through `read_tolerant_enum`, so a row of a
     kind a later release added surfaces as an `UnknownEnumValue` instead of failing every read
@@ -402,6 +403,7 @@ class InstitutionEvent(Base):
         ),
         CheckConstraint(
             "kind = 'admin_designated' "
+            "OR (kind = 'provisioned' AND previous_admin_user_id IS NULL) "
             "OR (admin_user_id IS NULL AND previous_admin_user_id IS NULL)",
             name="admins_only_on_designation",
         ),
@@ -453,15 +455,16 @@ class InstitutionEvent(Base):
     without reading the stored envelope."""
 
     admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """On a designation, the account it made the admin; null on every other kind (the
-    `admins_only_on_designation` check). Also null on a designation recorded before migration
-    0084, which was not backfilled, and once that account's row is gone (`ON DELETE SET NULL`:
-    an audit row must never be what stops an account being removed)."""
+    """On a designation, the account it made the admin; on a provisioning, the admin it named, if
+    any; null on every other kind (the `admins_only_on_designation` check). Also null on a row
+    recorded before migration 0084, which was not backfilled, and once that account's row is gone
+    (`ON DELETE SET NULL`: an audit row must never be what stops an account being removed)."""
 
     previous_admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """On a designation, the account that stopped being the admin by it — null when the
-    institution had none. Null on every other kind, on a designation recorded before migration
-    0084, and once that account's row is gone, as `admin_user_id` is."""
+    institution had none. Always null on a provisioning, which has no previous admin, and on
+    every other kind; null too on a row recorded before migration 0084, and once that account's
+    row is gone, as `admin_user_id` is."""
 
     at: Mapped[datetime] = mapped_column(nullable=False)
     """When it happened: the operator's request, or the event's creation at Stripe — not
@@ -666,6 +669,8 @@ async def provision(
         paid_through=paid_through,
         actor=actor,
         evidence=evidence,
+        # Naming the admin here is the institution's first designation; there is no previous one.
+        admin_user_id=admin_user_id,
         at=at,
     )
 

@@ -1,11 +1,12 @@
 """Migration 0084 lets an admin designation name the account it made the admin and the one it
-replaced.
+replaced, and a provisioning the admin it set.
 
 **Expand-only, and nothing invented.** The rows already there — a designation and a lapse, as
 0083's schema holds them — come through with both columns null: the accounts a past designation
-named were never recorded, so they are not filled in. From then on only a designation may name an
-account (`admins_only_on_designation`), and a reference clears itself when the account is removed.
-The rollback drops the columns and keeps every row; the upgrade after it applies again.
+named were never recorded, so they are not filled in. From then on only a designation may name
+either account and a provisioning only the admin it set (`admins_only_on_designation`), and a
+reference clears itself when the account is removed. The rollback drops the columns and keeps every
+row; the upgrade after it applies again.
 
 Against a database of its own, staged at 0083, for the reason `test_migrations.py` gives: a
 downgrade drops what every other test depends on.
@@ -114,12 +115,24 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
             await connection.execute(text("DELETE FROM users WHERE id = :id"), {"id": registrar})
             after_removal = await connection.run_sync(_named)
 
-        # Any other kind naming an account is refused by the database itself.
-        for admin, previous in ((dean, None), (None, dean)):
+        # A provisioning may name the admin it set, and nothing else.
+        async with engine.begin() as connection:
+            await connection.run_sync(
+                _event, institution_id, "provisioned", admin=dean, previous=None
+            )
+
+        # Any other kind naming an account, or a provisioning naming a previous admin, is refused
+        # by the database itself.
+        for kind, admin, previous in (
+            ("renewed", dean, None),
+            ("renewed", None, dean),
+            ("provisioned", None, dean),
+            ("provisioned", dean, dean),
+        ):
             with pytest.raises(IntegrityError, match="admins_only_on_designation"):
                 async with engine.begin() as connection:
                     await connection.run_sync(
-                        _event, institution_id, "renewed", admin=admin, previous=previous
+                        _event, institution_id, kind, admin=admin, previous=previous
                     )
 
         async with engine.begin() as connection:
@@ -141,5 +154,5 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
         [("admin_designated", None, None), ("admin_designated", dean, None), ("lapsed", None, None)]
     )
     assert not _ADMIN_COLUMNS & rolled_back
-    assert kept == 3
+    assert kept == 4
     assert reapplied >= _ADMIN_COLUMNS

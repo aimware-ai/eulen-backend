@@ -821,7 +821,8 @@ PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator
 - **Designate the institution's admin** by the address they sign in with, once they have an
   account: `404` when no account uses it, `409` when two do or it already administers another
   institution, and a repeat changes nothing. The role moves in one write, and the history row names
-  both the account made the admin and the one it replaced, with their addresses.
+  both the account made the admin and the one it replaced, with their addresses. An admin named at
+  provisioning appears the same way on the `provisioned` row.
 - **The institution's admin can download its student list** (`GET /v1/institution/usage/export`,
   a CSV of the usage page's rows). Every download writes an `institution_exports` row — the
   institution, the admin account, how many students the file named, and when — which is where to
@@ -2571,8 +2572,9 @@ back leaves `ledger_lines` written but unread, and the previous version settles 
 
 **0084 (who a designation named)** adds `institution_events.admin_user_id` and
 `previous_admin_user_id`, both nullable with `ON DELETE SET NULL`, and a check that only an
-`admin_designated` row sets them. Nothing is backfilled: the account a past designation replaced
-was never recorded, so designations from before it show both as null. The previous version never
+`admin_designated` row sets them, apart from a `provisioned` row naming the admin the provisioning
+set (the first designation; never a previous admin). Nothing is backfilled: the account a past
+designation replaced was never recorded, so rows from before it show both as null. The previous version never
 writes either column, so every row it writes satisfies the check, and rolling the image back
 leaves the columns unread. `alembic downgrade` drops the check, the keys and the columns, and keeps
 every row.

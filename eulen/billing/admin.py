@@ -204,8 +204,9 @@ class InstitutionEventResponse(BaseModel):
     """The stored kind exactly as it is, when `kind` is `unknown`; null otherwise."""
 
     admin_user_id: uuid.UUID | None
-    """On a designation, the account it made the admin; null on every other kind, on a
-    designation recorded before the history named accounts, and once the account is gone."""
+    """On a designation, the account it made the admin; on a provisioning, the admin it named, if
+    any. Null on every other kind, on a row recorded before the history named accounts, and once
+    the account is gone."""
 
     admin_email: str | None
     """The address `admin_user_id` signs in with, read now rather than when the row was
@@ -213,7 +214,7 @@ class InstitutionEventResponse(BaseModel):
 
     previous_admin_user_id: uuid.UUID | None
     """On a designation, the account that stopped being the admin by it — null when there was
-    none, and in the same cases `admin_user_id` is."""
+    none, always null on a provisioning, and in the same cases `admin_user_id` is."""
 
     previous_admin_email: str | None
     """The address `previous_admin_user_id` signs in with, read now."""
