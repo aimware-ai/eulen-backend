@@ -1909,6 +1909,10 @@ ignore_imports = [
     "eulen.retention.** -> eulen.chat.service",
     "eulen.workspace.** -> eulen.chat.service",
     "eulen.agent.** -> eulen.chat.streaming",
+    # §8.6.1: a thread's work record, which a Deep Research run, a Council session and a
+    # deadline-prep occurrence started from it read (`work.for_agents`). `chat` owns the record
+    # and the rules that keep it; `agent` only reads the rendered block.
+    "eulen.agent.** -> eulen.chat.work",
 ]
 
 [[tool.importlinter.contracts]]
