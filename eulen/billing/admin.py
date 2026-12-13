@@ -51,9 +51,10 @@ same signature, operator and evidence as a lapse, and is recorded the same way.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -195,7 +196,38 @@ class InstitutionEventResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: InstitutionEventKind
+    kind: InstitutionEventKind | Literal["unknown"]
+    """What the row records, or `unknown` for a kind this release does not know: a row a later
+    release wrote, read after a rollback to this one. Shown rather than dropped or failed on, so
+    the history stays whole; `unknown_kind` says what was stored."""
+
+    unknown_kind: str | None
+    """The stored kind exactly as it is, when `kind` is `unknown`; null otherwise."""
+
+    admin_user_id: uuid.UUID | None
+    """On a designation, the account it made the admin; on a provisioning, the admin it named, if
+    any. Null on every other kind, on a row recorded before the history named accounts, and once
+    the account is gone."""
+
+    admin_email: str | None
+    """The address on `admin_user_id`'s account as it is stored now, not when the row was
+    written. A deleted account keeps its address but can no longer sign in with it; read
+    `admin_deleted` before treating it as a live account."""
+
+    admin_deleted: bool | None
+    """Whether `admin_user_id`'s account is deleted (§4.6); null when the row names no account."""
+
+    previous_admin_user_id: uuid.UUID | None
+    """On a designation, the account that stopped being the admin by it — null when there was
+    none, always null on a provisioning, and in the same cases `admin_user_id` is."""
+
+    previous_admin_email: str | None
+    """The address on `previous_admin_user_id`'s account as it is stored now; see
+    `previous_admin_deleted`."""
+
+    previous_admin_deleted: bool | None
+    """Whether `previous_admin_user_id`'s account is deleted; null when the row names none."""
+
     from_status: InstitutionStatus | None
     to_status: InstitutionStatus
     paid_through: datetime | None
@@ -221,7 +253,13 @@ class InstitutionResponse(BaseModel):
     """The latest seat's paid-through — the term a renewal has to extend."""
 
     admin_email: str | None
-    """The address the designated admin account signs in with, or null while none is."""
+    """The address on the designated admin's account as it is stored now, or null while none
+    is designated. A deleted account keeps its address but cannot sign in; see
+    `admin_deleted`."""
+
+    admin_deleted: bool | None
+    """Whether the designated admin's account is deleted (§4.6) — it still holds the role on
+    the institution's row, but nobody can sign in to use it. Null while none is designated."""
 
     events: tuple[InstitutionEventResponse, ...]
     """Oldest first. An institution's history grows by a provisioning, a renewal a year and
@@ -509,11 +547,6 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         .where(InstitutionSeat.status == SeatStatus.REDEEMED)
     )
     paid_through = await session.scalar(select(func.max(InstitutionSeat.paid_through)).where(seats))
-    admin_email = (
-        None
-        if institution.admin_user_id is None
-        else await session.scalar(select(User.email).where(User.id == institution.admin_user_id))
-    )
     events = (
         (
             await session.execute(
@@ -525,6 +558,30 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         .scalars()
         .all()
     )
+    # Every account the view names — the current admin and both accounts on each history row —
+    # read in one query, with whether it is deleted: a soft-deleted account keeps its address.
+    named = {
+        account
+        for account in (
+            institution.admin_user_id,
+            *(event.admin_user_id for event in events),
+            *(event.previous_admin_user_id for event in events),
+        )
+        if account is not None
+    }
+    accounts: dict[uuid.UUID, _Account] = (
+        {
+            user_id: _Account(email=email, deleted=deleted_at is not None)
+            for user_id, email, deleted_at in (
+                await session.execute(
+                    select(User.id, User.email, User.deleted_at).where(User.id.in_(named))
+                )
+            ).tuples()
+        }
+        if named
+        else {}
+    )
+    admin = _account(accounts, institution.admin_user_id)
     return InstitutionResponse(
         institution_id=institution.id,
         name=institution.name,
@@ -533,22 +590,50 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         seats=institution.seat_count,
         seats_redeemed=redeemed or 0,
         paid_through=paid_through,
-        admin_email=admin_email,
-        events=tuple(
-            InstitutionEventResponse(
-                kind=event.kind,
-                from_status=event.from_status,
-                to_status=event.to_status,
-                paid_through=event.paid_through,
-                actor=event.actor,
-                evidence=event.evidence,
-                stripe_event_id=event.stripe_event_id,
-                stripe_invoice_id=event.stripe_invoice_id,
-                at=event.at,
-            )
-            for event in events
-        ),
+        admin_email=admin.email,
+        admin_deleted=admin.deleted,
+        events=tuple(_event_response(event, accounts) for event in events),
     )
+
+
+def _event_response(
+    event: InstitutionEvent, accounts: dict[uuid.UUID, _Account]
+) -> InstitutionEventResponse:
+    """One history row as the operator reads it, with the accounts it names resolved."""
+    admin = _account(accounts, event.admin_user_id)
+    previous = _account(accounts, event.previous_admin_user_id)
+    return InstitutionEventResponse(
+        kind=event.kind if isinstance(event.kind, InstitutionEventKind) else "unknown",
+        unknown_kind=None if isinstance(event.kind, InstitutionEventKind) else event.kind.value,
+        admin_user_id=event.admin_user_id,
+        admin_email=admin.email,
+        admin_deleted=admin.deleted,
+        previous_admin_user_id=event.previous_admin_user_id,
+        previous_admin_email=previous.email,
+        previous_admin_deleted=previous.deleted,
+        from_status=event.from_status,
+        to_status=event.to_status,
+        paid_through=event.paid_through,
+        actor=event.actor,
+        evidence=event.evidence,
+        stripe_event_id=event.stripe_event_id,
+        stripe_invoice_id=event.stripe_invoice_id,
+        at=event.at,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Account:
+    """An account the operator's view names: its address as stored now, and whether it is
+    deleted. Both null for no account — or for an id no row has any more, which `ON DELETE SET
+    NULL` makes unreachable on the history but which the view does not have to assume."""
+
+    email: str | None = None
+    deleted: bool | None = None
+
+
+def _account(accounts: dict[uuid.UUID, _Account], user_id: uuid.UUID | None) -> _Account:
+    return _Account() if user_id is None else accounts.get(user_id, _Account())
 
 
 def _decimal(value: float) -> Decimal:

@@ -23,9 +23,10 @@ exports, its scheduled tasks and runs, its Deep Research runs, Council sessions 
 skills and their publication state, its credit ledger with every `ledger_lines` row that priced it,
 its notifications and notification preferences, the announcements it closed, its daily activity and
 recaps, the audit rows of its own exports, the student lists it downloaded as an institution's
-admin, and its part in every study group (§16.5) — the groups it owns or was ever in, its own
-memberships, the invites it issued or redeemed, the reports it filed or was the subject of, and the
-group history entries it took part in — plus a **manifest of object-storage keys rather than the
+admin and the designations that made it one or ended that, and its part in every study group
+(§16.5) — the groups it owns or was ever in, its own memberships, the invites it issued or
+redeemed, the reports it filed or was the subject of, and the group history entries it took part
+in — plus a **manifest of object-storage keys rather than the
 objects themselves**. The archive references a 200 MB lecture recording; it does not contain one.
 
 **Four blocks hand their own rows in** (D6(a), `EULEN_MODULAR_MONOLITH.md` §4.3). `agent`,
@@ -89,7 +90,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
 from eulen.accounts import pictures
-from eulen.accounts.institutions import InstitutionExport, InstitutionSeat
+from eulen.accounts.institutions import InstitutionEvent, InstitutionExport, InstitutionSeat
 from eulen.accounts.metering import (
     CreditBucket,
     CreditLedgerEntry,
@@ -109,7 +110,7 @@ from eulen.chat.models import (
     TurnRequest,
     WorkRecordRow,
 )
-from eulen.data.base import Base
+from eulen.data.base import Base, UnknownEnumValue
 from eulen.data.objects import RETENTION as _BUCKET_RETENTION
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge.models import (
@@ -182,6 +183,24 @@ because a thousand floats per row answer nothing an investigation asks, and a `t
 it is text-search machinery rather than a record and is not JSON at all.
 """
 
+OMITTED_COLUMNS: Final[dict[str, frozenset[str]]] = {
+    "institution_events": frozenset({"actor", "evidence", "stripe_event_id", "stripe_invoice_id"}),
+}
+"""Columns of a carried table that are someone else's record rather than the subject's, by table.
+
+**`institution_events`** (the founders' decision of 2026-12-13). The archive carries the rows that
+name the subject as an institution's admin, and what concerns the subject in them: which event it
+was (`kind`), when (`at`), the two accounts it named, the standing it moved the licence between
+(`from_status`, `to_status`) and the term a provisioning set (`paid_through`, the event's own term,
+so part of what the event was). Left out is the operator's own record of the act: who acted
+(`actor`) and what they relied on (`evidence`), and the processor's identifiers, which only a
+Stripe report carries and no carried row is. Omitted rather than redacted: the field is not a
+credential hidden from the reader, it is not part of this record at all.
+
+A name, never a pattern: a column a later migration adds to one of these tables is carried until
+someone decides otherwise, as `row_of` carries every column by default.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class TableExtract:
@@ -249,7 +268,9 @@ def _serialise(value: object) -> Any:
         return str(value)
     if isinstance(value, Decimal):
         return str(value)
-    if isinstance(value, Enum):
+    if isinstance(value, Enum | UnknownEnumValue):
+        # An `UnknownEnumValue` is a stored label this release does not know (a row a later
+        # release wrote, read after a rollback); the archive carries it as stored.
         return value.value
     if isinstance(value, list | tuple):
         return [_serialise(item) for item in value]
@@ -262,12 +283,16 @@ def row_of(instance: Base) -> dict[str, Any]:
     Built from the mapper's own columns rather than from a hand-kept field list per table.
     A list would be a second place to remember a schema change, and the failure mode of
     forgetting is silent: a column added by a later phase would simply be absent from
-    every archive, and nobody would notice until an investigation needed it.
+    every archive, and nobody would notice until an investigation needed it. The one exception is
+    `OMITTED_COLUMNS`, each named and explained there.
     """
     mapper = inspect(type(instance))
+    omitted = OMITTED_COLUMNS.get(type(instance).__tablename__, frozenset())
     row: dict[str, Any] = {}
     for column in mapper.column_attrs:
         name = column.key
+        if name in omitted:
+            continue
         if name in EXCLUDED_COLUMNS:
             # Present as a fact rather than as a value: whether a memory had been embedded
             # is part of the record, the vector is not.
@@ -303,12 +328,6 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     "institutions": (
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."
-    ),
-    "institution_events": (
-        "The institutional customer's own history — an operator's lapses and renewals and "
-        "Stripe's reports on the institution's invoice (§32.101). About the counterparty, "
-        "never about a student; what a seat's end did to this account is in "
-        "`entitlement_snapshots`."
     ),
     "source_records": (
         "The shared external-source cache (§10.7): DOI metadata fetched for whoever asked first. "
@@ -516,6 +535,22 @@ def extracts(
         (
             "institution_exports",
             select(InstitutionExport).where(InstitutionExport.admin_user_id == subject_user_id),
+        ),
+        # The designations that made the account an institution's admin or took that role from it
+        # (§19.6) — a grant of sight of every seat holder's address and usage, and its end — and a
+        # provisioning that named it as the first admin. Scoped by the two columns naming it; an
+        # institution's other history (a provisioning without an admin, lapses, renewals, Stripe's
+        # reports on its invoice) names no account and is not this one's.
+        (
+            "institution_events",
+            select(InstitutionEvent)
+            .where(
+                or_(
+                    InstitutionEvent.admin_user_id == subject_user_id,
+                    InstitutionEvent.previous_admin_user_id == subject_user_id,
+                )
+            )
+            .order_by(InstitutionEvent.at, InstitutionEvent.created_at),
         ),
         ("credit_buckets", select(CreditBucket).where(CreditBucket.user_id == subject_user_id)),
         (
@@ -848,6 +883,7 @@ __all__ = [
     "EXCLUDED_COLUMNS",
     "EXPIRY_MARGIN",
     "MANIFEST_NAME",
+    "OMITTED_COLUMNS",
     "OUT_OF_SCOPE",
     "Archive",
     "SubjectNotFoundError",

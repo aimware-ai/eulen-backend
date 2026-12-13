@@ -94,7 +94,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.data.base import Base, native_enum
+from eulen.data.base import Base, UnknownEnumValue, native_enum, read_tolerant_enum
 
 logger = logging.getLogger(__name__)
 
@@ -359,6 +359,16 @@ class InstitutionEvent(Base):
     record — a transfer reference, a receipt, an email — and it is the part a later reader
     most needs. The check constraints make both mandatory for every operator kind, and a
     Stripe event id mandatory for every Stripe one.
+
+    **A designation also names the two accounts** (migration 0085, the founders' decision of
+    2026-12-12): the one it made the admin and the one it replaced, because "who could see the
+    seat list, and since when" is the question that row exists to answer. A provisioning that
+    names the admin is the institution's first designation, so its row names that account and no
+    previous one. No other kind may name either (`admins_only_on_designation`).
+
+    **Readable after a rollback.** `kind` is read through `read_tolerant_enum`, so a row of a
+    kind a later release added surfaces as an `UnknownEnumValue` instead of failing every read
+    of the institution's history.
     """
 
     __tablename__ = "institution_events"
@@ -379,15 +389,37 @@ class InstitutionEvent(Base):
             "kind NOT IN ('invoice_paid', 'invoice_payment_failed') OR stripe_event_id IS NOT NULL",
             name="stripe_attributed",
         ),
+        ForeignKeyConstraint(
+            ["admin_user_id"],
+            ["users.id"],
+            name="fk_institution_events_admin_user_id_users",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["previous_admin_user_id"],
+            ["users.id"],
+            name="fk_institution_events_previous_admin_user_id_users",
+            ondelete="SET NULL",
+        ),
+        CheckConstraint(
+            "kind = 'admin_designated' "
+            "OR (kind = 'provisioned' AND previous_admin_user_id IS NULL) "
+            "OR (admin_user_id IS NULL AND previous_admin_user_id IS NULL)",
+            name="admins_only_on_designation",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     institution_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
-    kind: Mapped[InstitutionEventKind] = mapped_column(
-        native_enum(InstitutionEventKind, "institution_event_kind"), nullable=False
+    kind: Mapped[InstitutionEventKind | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(InstitutionEventKind, "institution_event_kind"), nullable=False
     )
+    """What the row records. **An `UnknownEnumValue` for a kind this release does not know** —
+    a row a later release wrote, read after a rollback to this one — rather than an error that
+    would take the institution's whole history with it (the founders' decision of 2026-12-12,
+    `ReadTolerantEnum`). Writes accept only an `InstitutionEventKind`."""
 
     from_status: Mapped[InstitutionStatus | None] = mapped_column(
         native_enum(InstitutionStatus, "institution_status"), default=None
@@ -422,6 +454,18 @@ class InstitutionEvent(Base):
     """The institution's invoice a Stripe report is about, so an operator can find it
     without reading the stored envelope."""
 
+    admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """On a designation, the account it made the admin; on a provisioning, the admin it named, if
+    any; null on every other kind (the `admins_only_on_designation` check). Also null on a row
+    recorded before migration 0085, which was not backfilled, and once that account's row is gone
+    (`ON DELETE SET NULL`: an audit row must never be what stops an account being removed)."""
+
+    previous_admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """On a designation, the account that stopped being the admin by it — null when the
+    institution had none. Always null on a provisioning, which has no previous admin, and on
+    every other kind; null too on a row recorded before migration 0085, and once that account's
+    row is gone, as `admin_user_id` is."""
+
     at: Mapped[datetime] = mapped_column(nullable=False)
     """When it happened: the operator's request, or the event's creation at Stripe — not
     when this row was written, for the reason `EntitlementSnapshot.at` gives."""
@@ -439,8 +483,10 @@ class InstitutionExport(Base):
     **Its own table, not an `institution_events` kind** (the founders' decision of 2026-12-12).
     A new value on `institution_event_kind` is a value the previous release's ORM cannot read
     back, so a rollback past it would fail on the institution's history page; a new table is
-    invisible to that release. It is also a different kind of fact: an event is an operator
-    changing the licence, while this is the institution's own admin reading it.
+    invisible to that release. (Releases from migration 0085's on read an unknown kind
+    tolerantly — `InstitutionEvent.kind` — but the one this table shipped beside did not.) It
+    is also a different kind of fact: an event is an operator changing the licence, while this
+    is the institution's own admin reading it.
 
     **The admin is a nullable reference that clears itself** (`ON DELETE SET NULL`). Account
     deletion is soft today (§4.6), but an audit row must never be the thing that stops an
@@ -623,6 +669,8 @@ async def provision(
         paid_through=paid_through,
         actor=actor,
         evidence=evidence,
+        # Naming the admin here is the institution's first designation; there is no previous one.
+        admin_user_id=admin_user_id,
         at=at,
     )
 
@@ -1115,6 +1163,7 @@ async def designate_admin(
     if institution.admin_user_id == user_id:
         return Designation(institution=institution, changed=False)
 
+    previous = institution.admin_user_id
     institution.admin_user_id = user_id
     await session.flush()
     await _record(
@@ -1124,11 +1173,17 @@ async def designate_admin(
         from_status=institution.status,
         actor=actor,
         evidence=evidence,
+        admin_user_id=user_id,
+        previous_admin_user_id=previous,
         at=at,
     )
     logger.info(
         "Institution admin designated",
-        extra={"institution_id": str(institution.id), "user_id": str(user_id)},
+        extra={
+            "institution_id": str(institution.id),
+            "user_id": str(user_id),
+            "previous_user_id": None if previous is None else str(previous),
+        },
     )
     return Designation(institution=institution, changed=True)
 
@@ -1174,6 +1229,8 @@ async def _record(
     evidence: str | None = None,
     stripe_event_id: str | None = None,
     stripe_invoice_id: str | None = None,
+    admin_user_id: uuid.UUID | None = None,
+    previous_admin_user_id: uuid.UUID | None = None,
 ) -> None:
     """Append one `institution_events` row in the caller's transaction."""
     session.add(
@@ -1187,6 +1244,8 @@ async def _record(
             evidence=evidence,
             stripe_event_id=stripe_event_id,
             stripe_invoice_id=stripe_invoice_id,
+            admin_user_id=admin_user_id,
+            previous_admin_user_id=previous_admin_user_id,
             at=at,
         )
     )

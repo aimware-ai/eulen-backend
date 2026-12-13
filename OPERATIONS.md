@@ -797,6 +797,7 @@ POST /internal/v1/admin/institutions                       # provision and mint 
 GET  /internal/v1/admin/institutions/{id}                  # standing, seats, paid-through, full history
 POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
 POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
+PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator", "evidence"}
 ```
 
 - **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
@@ -817,6 +818,13 @@ POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "o
   their own, or they withdraw their consent.
 - The `stripe_customer_id` is unique across institutions and may not be a student's: events for
   it are recorded against the institution and never reach a student's plan.
+- **Designate the institution's admin** by the address they sign in with, once they have an
+  account: `404` when no account uses it, `409` when two do or it already administers another
+  institution, and a repeat changes nothing. The role moves in one write, and the history row names
+  both the account made the admin and the one it replaced, with their addresses. An admin named at
+  provisioning appears the same way on the `provisioned` row. A deleted account keeps its address,
+  so check `admin_deleted` / `previous_admin_deleted` (and the institution's own `admin_deleted`)
+  before treating an address as someone who can sign in.
 - **The institution's admin can download its student list** (`GET /v1/institution/usage/export`,
   a CSV of the usage page's rows). Every download writes an `institution_exports` row — the
   institution, the admin account, how many students the file named, and when — which is where to
@@ -2563,6 +2571,28 @@ charged credit columns keep their physical names. Rows written before it carry a
 `credit_usd` — they were charged in peg-era credits — and no balance is converted. Rolling
 back leaves `ledger_lines` written but unread, and the previous version settles against
 `credit_ledger` exactly as it did.
+
+**0085 (who a designation named)** adds `institution_events.admin_user_id` and
+`previous_admin_user_id`, both nullable with `ON DELETE SET NULL`, and a check that only an
+`admin_designated` row sets them, apart from a `provisioned` row naming the admin the provisioning
+set (the first designation; never a previous admin). Nothing is backfilled: the account a past
+designation replaced was never recorded, so rows from before it show both as null. The previous version never
+writes either column, so every row it writes satisfies the check, and rolling the image back
+leaves the columns unread. It also renames 0050's two checks, which the naming convention had
+prefixed twice, to `ck_institution_events_operator_attributed` and `…_stripe_attributed`.
+`alembic downgrade` drops the check, the keys and the columns, names those checks back, and keeps
+every row.
+
+**An institution's history survives a rollback past a new event kind, from this release on.**
+Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
+after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
+label in `unknown_kind`, in `GET /internal/v1/admin/institutions/{id}` and every response that
+carries the history; it never writes one. A release built before it (0079 to 0084) cannot read an
+unknown kind and fails that institution's history until the newer image is restored. Only `kind` is
+tolerant: every other native enum is still strict on read, including this table's own `from_status`
+and `to_status` and the other histories' kinds (`study_group_events.kind`,
+`entitlement_snapshots.reason`, `picture_moderations.action`, `ledger_lines.kind`), so adding a
+value to any of them carries the old rollback cost.
 
 ---
 
