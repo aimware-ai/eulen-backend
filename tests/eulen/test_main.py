@@ -63,6 +63,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/billing/seat-fallback",
         "/v1/institution/seats",
         "/v1/institution/usage",
+        # §19.6's student list as a file, each download audited (2026-12-12).
+        "/v1/institution/usage/export",
         # Phase 6 — §26.2's Conversation and Memory areas (§7, §8, §11.4).
         "/v1/threads",
         "/v1/threads/{thread_id}",

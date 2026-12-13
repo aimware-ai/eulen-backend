@@ -2266,6 +2266,12 @@ class AppSettings(BaseSettings):
     re-encoded in the API process, so it is CPU work a script could otherwise repeat as fast as
     the per-minute limit allows. Thirty is a student trying picture after picture for an hour."""
 
+    institution_export_rate_limit_per_hour: int = Field(default=30, gt=0)
+    """Student lists an institution's admin may download per hour (§19.6,
+    `GET /v1/institution/usage/export`). Each file re-reads every holder's plan history and
+    ledger, so it is a query a script could otherwise repeat as fast as the per-minute limit
+    allows. Thirty is an admin downloading it again every two minutes for an hour."""
+
     # ---------------------------------------------- people: pictures and presence (§16.6) ---
 
     picture_max_bytes: int = Field(default=10_000_000, gt=0, le=16 * 1024 * 1024)
@@ -2320,6 +2326,7 @@ class AppSettings(BaseSettings):
             "reference_import_rate_limit_per_hour",
             "library_upload_rate_limit_per_hour",
             "picture_upload_rate_limit_per_hour",
+            "institution_export_rate_limit_per_hour",
         ):
             limit = getattr(self, name)
             if limit > ceiling:

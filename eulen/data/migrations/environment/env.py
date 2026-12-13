@@ -30,7 +30,12 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from config import get_settings
 from eulen.accounts.events.memory_outbox import PendingMemoryEvent
 from eulen.accounts.events.outbox import OutboundEvent
-from eulen.accounts.institutions import Institution, InstitutionEvent, InstitutionSeat
+from eulen.accounts.institutions import (
+    Institution,
+    InstitutionEvent,
+    InstitutionExport,
+    InstitutionSeat,
+)
 from eulen.accounts.metering import (
     BalanceMovement,
     CallExposure,
@@ -154,6 +159,7 @@ MAPPED_MODELS = (
     Generation,
     Institution,
     InstitutionEvent,
+    InstitutionExport,
     InstitutionSeat,
     LedgerLine,
     LibraryItem,

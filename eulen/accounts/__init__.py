@@ -14,6 +14,7 @@ implementation plus a `user_identities` backfill, not a re-keying of the databas
 
 Owns `users`, `user_identities`, `universities`, `majors`, `subscriptions`,
 `entitlement_snapshots`, `institutions`, `institution_seats`, `institution_events` (§4.2),
+`institution_exports` (§19.6),
 and §18's metering tables — `credit_buckets`, `web_search_quota`, `credit_ledger`,
 `ledger_lines` and `overage_balances`.
 `device_signals` is §6.3's abuse-correlation table and belongs to `security`, which

@@ -817,6 +817,12 @@ POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "o
   their own, or they withdraw their consent.
 - The `stripe_customer_id` is unique across institutions and may not be a student's: events for
   it are recorded against the institution and never reach a student's plan.
+- **The institution's admin can download its student list** (`GET /v1/institution/usage/export`,
+  a CSV of the usage page's rows). Every download writes an `institution_exports` row — the
+  institution, the admin account, how many students the file named, and when — which is where to
+  look when an institution asks who took a copy. An admin may download it
+  `INSTITUTION_EXPORT_RATE_LIMIT_PER_HOUR` times an hour (default `30`); past that the route
+  answers a bare `429` with `Retry-After`.
 
 **The personal-card fallback is off** (`INSTITUTIONAL_CARD_FALLBACK_ENABLED`, default `false`).
 While off, the consent route answers `billing_unavailable`, notices use the pause wording and
