@@ -27,7 +27,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Generation, MessageRole, WorkRecordRow
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
-from tests.eulen.chat.test_jobs import TOKEN, _ctx, _sign_in
+from tests.eulen.chat.test_jobs import TOKEN, _ctx, _on_plus, _sign_in
 from tests.eulen.inference.conftest import (
     chunk_payload,
     completion_payload,
@@ -101,10 +101,15 @@ def _provider(
 
 
 async def _conversation(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider, questions: tuple[str, ...]
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Any,
+    questions: tuple[str, ...],
 ) -> tuple[uuid.UUID, list[uuid.UUID]]:
-    """One thread, one turn per question, through the API: `(thread_id, answer ids)`."""
+    """One thread, one turn per question, through the API: `(thread_id, answer ids)`. The
+    student is on Plus, because a piece of work takes more turns than Idle's one session."""
     await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
     opened = await api.post("/v1/threads", headers=bearer(TOKEN))
     assert opened.status_code == status.HTTP_201_CREATED
     thread_id = uuid.UUID(opened.json()["id"])
@@ -127,11 +132,11 @@ def _calls(sent: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def test_a_due_record_is_written_from_what_the_messages_prove(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     respond, sent = _provider(UPDATE)
     runtime = install(api_app, respond)
-    thread_id, answers = await _conversation(api, identity, QUESTIONS)
+    thread_id, answers = await _conversation(api, identity, subscribe, QUESTIONS)
 
     outcome = await jobs.maintain_work_record(_ctx(runtime), str(answers[-1]))
 
@@ -158,23 +163,23 @@ async def test_a_due_record_is_written_from_what_the_messages_prove(
 
 
 async def test_a_short_conversation_is_not_asked_about_and_costs_nothing(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     respond, sent = _provider(UPDATE)
     runtime = install(api_app, respond)
-    _, answers = await _conversation(api, identity, QUESTIONS[:2])
+    _, answers = await _conversation(api, identity, subscribe, QUESTIONS[:2])
 
     assert await jobs.maintain_work_record(_ctx(runtime), str(answers[-1])) == "not_due"
     assert _calls(sent) == []
 
 
 async def test_a_retried_job_makes_no_second_call(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """§24.3's at-least-once delivery: the version is claimed before anything is spent."""
     respond, sent = _provider(UPDATE)
     runtime = install(api_app, respond)
-    thread_id, answers = await _conversation(api, identity, QUESTIONS)
+    thread_id, answers = await _conversation(api, identity, subscribe, QUESTIONS)
 
     first = await jobs.maintain_work_record(_ctx(runtime), str(answers[-1]))
     second = await jobs.maintain_work_record(_ctx(runtime), str(answers[-1]))
@@ -192,12 +197,12 @@ async def test_a_retried_job_makes_no_second_call(
 
 
 async def test_the_call_is_charged_to_the_turn_that_caused_it(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """§18.6's retention: one line on the answering turn's own action, never a second action."""
     respond, _ = _provider(UPDATE)
     runtime = install(api_app, respond)
-    _, answers = await _conversation(api, identity, QUESTIONS)
+    _, answers = await _conversation(api, identity, subscribe, QUESTIONS)
     async with runtime.database.session() as session:
         actions_before = await session.scalar(select(func.count()).select_from(CreditLedgerEntry))
 
@@ -224,11 +229,11 @@ async def test_the_call_is_charged_to_the_turn_that_caused_it(
 
 
 async def test_a_failed_call_leaves_the_record_as_it_was_and_is_asked_again(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     respond, _ = _provider(UPDATE, status_code=503)
     runtime = install(api_app, respond)
-    thread_id, answers = await _conversation(api, identity, QUESTIONS)
+    thread_id, answers = await _conversation(api, identity, subscribe, QUESTIONS)
 
     assert await jobs.maintain_work_record(_ctx(runtime), str(answers[-1])) == "failed"
 
@@ -239,13 +244,13 @@ async def test_a_failed_call_leaves_the_record_as_it_was_and_is_asked_again(
 
 
 async def test_the_record_reaches_the_next_turn_and_every_run_started_from_the_thread(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     """The handoff: the next turn of the thread reads the record behind its history, and Deep
     Research and Council, which carry the conversation they were started from, read it last."""
     respond, sent = _provider(UPDATE)
     runtime = install(api_app, respond)
-    thread_id, answers = await _conversation(api, identity, QUESTIONS)
+    thread_id, answers = await _conversation(api, identity, subscribe, QUESTIONS)
     await jobs.maintain_work_record(_ctx(runtime), str(answers[-1]))
 
     continued = await api.post(
@@ -270,11 +275,11 @@ async def test_the_record_reaches_the_next_turn_and_every_run_started_from_the_t
 
 
 async def test_a_conversation_with_no_work_records_nothing_and_shows_nothing(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
     respond, _ = _provider({})
     runtime = install(api_app, respond)
-    thread_id, answers = await _conversation(api, identity, QUESTIONS)
+    thread_id, answers = await _conversation(api, identity, subscribe, QUESTIONS)
 
     assert await jobs.maintain_work_record(_ctx(runtime), str(answers[-1])) == "no_work"
     async with runtime.database.session() as session:
