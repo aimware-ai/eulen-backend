@@ -306,10 +306,10 @@ POST_TURN_JOBS: Final[dict[str, Callable[..., Awaitable[str]]]] = {
 }
 """Every job a turn enqueues for after itself, by the name it is enqueued under.
 
-Only one, because the harness calls the other two itself: `_follow_up` enqueues the memory
-judge and the title after the conductor closes a turn, and the harness drives a turn
-without the conductor (`_run_unit`). What the judge then enqueues — the embedding of the
-fact it stored — is the queue's to run, and no harness call stands in for it.
+Only one, because the harness calls the others itself: `_follow_up` enqueues the memory judge, the
+work record and the title after the conductor closes a turn, and the harness drives a turn without
+the conductor (`_run_unit`). What the judge then enqueues — the embedding of the fact it stored — is
+the queue's to run, and no harness call stands in for it.
 
 A name missing here is a job production runs and the measurement would not, which is the
 one failure this harness must never make quietly: `_drive_post_turn` raises rather than
@@ -340,12 +340,12 @@ async def _run_unit(
     """One thread's turns and the post-turn work each of them causes.
 
     The turns are driven through `prepare`/`run` — what `chat/router.py` calls — and then
-    `extract_memory` and `generate_title` are invoked with the runtime `worker.py` hands
-    them, followed by whatever they enqueued (`_drive_post_turn`). `generate_title` guards
-    on `thread.title_generated`, so calling it after every turn is what the router does
-    rather than an approximation of it: the job itself decides that only the first turn pays
-    for a title. The fact's embedding is enqueued by the judge and never called directly, so
-    it reaches the measurement only through that queue.
+    `extract_memory`, `maintain_work_record` and `generate_title` are invoked with the runtime
+    `worker.py` hands them, followed by whatever they enqueued (`_drive_post_turn`).
+    `generate_title` guards on `thread.title_generated`, so calling it after every turn is what the
+    router does rather than an approximation of it: the job itself decides that only the first turn
+    pays for a title. The fact's embedding is enqueued by the judge and never called directly, so it
+    reaches the measurement only through that queue.
     """
     async with database.session() as session:
         user = await session.get(User, user_id)
@@ -386,12 +386,16 @@ async def _run_unit(
         queued = _Enqueued()
         context = {chat_jobs.STATE_KEY: replace(runtime, queue=queued, queue_of=lambda name: name)}
         await chat_jobs.extract_memory(context, str(prepared.user_message_id))
-        await chat_jobs.generate_title(context, str(prepared.thread.id))
-        await _drive_post_turn(context, queued)
-
         async with database.session() as session:
             generation = await session.get(Generation, prepared.generation_id)
             reservation_id = generation.reservation_id if generation is not None else None
+            answer_id = generation.message_id if generation is not None else None
+        if answer_id is not None:
+            # The job itself decides whether the record is due, as `generate_title` decides
+            # whether a title is: calling it after every turn is what `conclude` does.
+            await chat_jobs.maintain_work_record(context, str(answer_id))
+        await chat_jobs.generate_title(context, str(prepared.thread.id))
+        await _drive_post_turn(context, queued)
         if reservation_id is None:
             return index, f"{unit.key} turn {turn['n']}: the turn settled without a reservation"
 

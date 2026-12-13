@@ -506,6 +506,7 @@ async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
         "compaction",
         "title",
         "skill_selection",
+        "work_record",
     }
 
 

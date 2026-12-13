@@ -459,6 +459,7 @@ async def test_a_turn_runs_on_the_interactive_queue_and_enqueues_what_follows(
     assert _dispatched(student) == [
         ("run_turn", JobQueue.INTERACTIVE.value),
         ("extract_memory", JobQueue.POST_TURN.value),
+        ("maintain_work_record", JobQueue.POST_TURN.value),
         ("generate_title", JobQueue.POST_TURN.value),
         ("record_activity", JobQueue.POST_TURN.value),
     ]

@@ -46,12 +46,13 @@ from typing import Any, Final
 
 import sqlalchemy as sa
 from arq.constants import job_key_prefix
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from eulen.accounts import errors
+from eulen.accounts.credits import Refusal as AdmissionRefusal
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.ledger import Reservation, reservation_for
@@ -334,6 +335,7 @@ def describe(request: TurnRequest, position: int | None) -> TurnRequestResponse:
         refusal=Refusal(code=refusal["code"], details=refusal.get("details"))
         if refusal is not None
         else None,
+        resume_at=request.resume_at if request.status is TurnRequestStatus.PENDING else None,
         created_at=request.created_at,
     )
 
@@ -530,6 +532,14 @@ async def _require_steer_permission(session: AsyncSession, thread: Thread) -> No
         raise errors.steer_not_permitted()
 
 
+@dataclass(frozen=True, slots=True)
+class _Waiting:
+    """A submission its author's usage window cannot hold now, and the instant it can
+    (`users.auto_resume`)."""
+
+    until: datetime
+
+
 async def _advance(
     runtime: ChatRuntime, session: AsyncSession, thread: Thread
 ) -> tuple[Started | None, dict[uuid.UUID, errors.ApiError]]:
@@ -540,11 +550,25 @@ async def _advance(
     hidden — is refused with the typed reason and the next one is tried, so one student's
     lapse never stalls a group's thread. Returns what started and every refusal, keyed by
     request, so a submitter refused on the spot is told so directly.
+
+    **A full window is a wait, not a refusal, for an author who asked for that**
+    (`users.auto_resume`, founder decision 2026-12-13). The submission stays pending with the
+    instant the window can hold it (`TurnRequest.resume_at`) and is passed over until then; its
+    author's later submissions wait behind it, so their order holds, and other participants'
+    turns go ahead. The stalled-turn sweep starts it when its instant comes (`sweep`). Nothing is
+    held while it waits: the window is kept, not lifted.
     """
     refusals: dict[uuid.UUID, errors.ApiError] = {}
     if await _running(session, thread.id) is not None:
         return None, refusals
+    now = datetime.now(UTC)
+    waiting: set[uuid.UUID] = set()
     for request in await _pending(session, thread.id):
+        if request.author_user_id in waiting:
+            continue
+        if request.resume_at is not None and request.resume_at > now:
+            waiting.add(request.author_user_id)
+            continue
         refused = await _start(runtime, session, thread, request)
         if refused is None:
             assert request.generation_id is not None
@@ -554,6 +578,11 @@ async def _advance(
                 ),
                 refusals,
             )
+        if isinstance(refused, _Waiting):
+            request.resume_at = refused.until
+            waiting.add(request.author_user_id)
+            await session.flush()
+            continue
         refusals[request.id] = refused
         request.status = TurnRequestStatus.REFUSED
         request.refusal = {"code": refused.code.value, "details": refused.details}
@@ -564,8 +593,10 @@ async def _advance(
 
 async def _start(
     runtime: ChatRuntime, session: AsyncSession, thread: Thread, request: TurnRequest
-) -> errors.ApiError | None:
-    """Start one submission, or return why it cannot start now (§7.9, §18.5, §7.2)."""
+) -> errors.ApiError | _Waiting | None:
+    """Start one submission, or return why it cannot start now (§7.9, §18.5, §7.2) — or, where
+    only its author's full window stands in the way and they asked for it, when it can
+    (`_Waiting`)."""
     author = await session.get(User, request.author_user_id)
     if author is None or author.deleted_at is not None:
         return errors.not_found()
@@ -610,6 +641,12 @@ async def _start(
         reasoning_level=level,
     )
     if admission.reservation is None:
+        if (
+            admission.refusal is AdmissionRefusal.WINDOW_EXHAUSTED
+            and admission.reset_at is not None
+            and author.auto_resume
+        ):
+            return _Waiting(until=admission.reset_at)
         return refusal_error(admission)
 
     try:
@@ -657,6 +694,7 @@ async def _start(
     request.status = TurnRequestStatus.RUNNING
     request.generation_id = opened.generation_id
     request.started_at = datetime.now(UTC)
+    request.resume_at = None
     await session.flush()
     return None
 
@@ -1266,6 +1304,7 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
         if generation is not None and assistant is not None and _answered(generation, assistant):
             follow_up = [
                 ("extract_memory", str(assistant.parent_message_id)),
+                ("maintain_work_record", str(assistant.id)),
                 ("generate_title", str(request.thread_id)),
                 ("record_activity", str(generation_id)),
             ]
@@ -1329,7 +1368,8 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
       a burst into hundreds of hard failures (`_still_dispatched`);
     - **a turn that ended but whose submission was never closed**: closed, and what
       follows it dispatched;
-    - **a thread with messages waiting and nothing running**: its next one started.
+    - **a thread with messages waiting and nothing running**: its next one started — which is
+      also how a submission waiting for its author's window starts once its instant has come.
     """
     settings = runtime.settings
     grace = now - timedelta(seconds=settings.turn_pickup_grace_seconds)
@@ -1347,6 +1387,7 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
                 await session.execute(
                     select(TurnRequest.thread_id)
                     .where(TurnRequest.status == TurnRequestStatus.PENDING)
+                    .where(or_(TurnRequest.resume_at.is_(None), TurnRequest.resume_at <= now))
                     .where(
                         ~select(busy.id)
                         .where(
@@ -1501,7 +1542,7 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
     latest = await runtime.activity.latest(str(thread_id))
     yield streaming.accepted(described.model_dump(mode="json")).sse()
 
-    shown: int | None = None
+    shown: tuple[int, datetime | None] | None = None
     activity = runtime.hub.follow(ThreadActivity.key(str(thread_id)), after=latest)
     try:
         while True:
@@ -1512,9 +1553,9 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
                 session.expunge(current)
             if current.status is not TurnRequestStatus.PENDING:
                 break
-            if position is not None and position != shown:
-                shown = position
-                yield streaming.waiting(position=position).sse()
+            if position is not None and (position, current.resume_at) != shown:
+                shown = (position, current.resume_at)
+                yield streaming.waiting(position=position, resume_at=current.resume_at).sse()
             if await anext(activity) is None:
                 yield KEEP_ALIVE
     finally:

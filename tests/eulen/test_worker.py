@@ -64,6 +64,7 @@ from eulen.chat.jobs import (
     embed_memory,
     extract_memory,
     generate_title,
+    maintain_work_record,
     run_turn,
     sweep_stalled_turns,
 )
@@ -288,6 +289,7 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
         extract_memory,
         generate_title,
         embed_memory,
+        maintain_work_record,
         record_activity,
         # §16.6: an identity provider's picture, fetched after the request that noticed it.
         ingest_provider_picture,
@@ -1375,6 +1377,7 @@ def test_every_job_that_waits_for_capacity_is_registered() -> None:
         run_turn,
         extract_memory,
         generate_title,
+        maintain_work_record,
         run_council,
         run_deep_research,
         run_scheduled_task,

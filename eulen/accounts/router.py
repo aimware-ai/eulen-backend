@@ -141,6 +141,7 @@ async def _me(
         web_search_enabled=user.web_search_enabled,
         sounds_enabled=user.sounds_enabled,
         reduce_motion=user.reduce_motion,
+        auto_resume=user.auto_resume,
         reasoning_default=levels.resolve(user.reasoning_default),
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
@@ -245,7 +246,8 @@ async def update_preferences(
 
     **`sounds_enabled` and `reduce_motion` are checked against nothing either.** Each is a
     presentation preference the client applies; neither changes anything a plan includes, so no
-    plan has a reason to refuse it.
+    plan has a reason to refuse it. **Nor is `auto_resume`**: it decides when a plan's own
+    allowance is used, never how much of it there is.
     """
     levels = reasoning_levels(runtime_of(request).settings)
     capabilities = principal.entitlements.capabilities
@@ -275,6 +277,7 @@ async def update_preferences(
             web_search_enabled=patch.web_search_enabled,
             sounds_enabled=patch.sounds_enabled,
             reduce_motion=patch.reduce_motion,
+            auto_resume=patch.auto_resume,
             timezone_name=patch.timezone,
             council_reasoning_default=patch.council_reasoning_default,
         )

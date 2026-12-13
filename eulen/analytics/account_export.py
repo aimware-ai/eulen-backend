@@ -13,7 +13,8 @@ says "a **full** per-account dataset", and the archive is only worth its access 
 record means a whole record: the tables that existed when that sentence was written, and every one a
 later phase added — the account's identities and its plan, its threads and messages **including
 soft-deleted rows**, `turn_requests` — every submission the account made, including those withdrawn
-or refused before they became messages (§7.9) — its generations, citations and **retrieval events**
+or refused before they became messages (§7.9) — the work records of its private threads (§8.6.1),
+its generations, citations and **retrieval events**
 (what a turn actually asked for and what it was allowed to see), its uploads and their ingestion
 state, its memories **including superseded rows**, its Library and the documents and passages behind
 it, its imported references and its reference-manager connections, its Writer documents with
@@ -100,7 +101,14 @@ from eulen.accounts.models import PictureModeration, ProfilePicture, User, UserI
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
-from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
+from eulen.chat.models import (
+    Generation,
+    Message,
+    MessageCitation,
+    Thread,
+    TurnRequest,
+    WorkRecordRow,
+)
 from eulen.data.base import Base
 from eulen.data.objects import RETENTION as _BUCKET_RETENTION
 from eulen.data.objects import ObjectStorage, StoragePrefix
@@ -530,6 +538,21 @@ def extracts(
             .order_by(TurnRequest.created_at),
         ),
         ("generations", select(Generation).where(Generation.user_id == subject_user_id)),
+        # The work records of the account's own private threads (§8.6.1). A shared thread's
+        # record is made of every member's words, as its messages are, so it is not one
+        # account's to export — the `messages` rule above, applied to what is derived from them.
+        (
+            "work_records",
+            select(WorkRecordRow)
+            .where(
+                WorkRecordRow.thread_id.in_(
+                    select(Thread.id)
+                    .where(Thread.user_id == subject_user_id, Thread.shared_thread_id.is_(None))
+                    .scalar_subquery()
+                )
+            )
+            .order_by(WorkRecordRow.created_at),
+        ),
         (
             "message_citations",
             select(MessageCitation).where(MessageCitation.message_id.in_(subject_messages)),
