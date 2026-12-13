@@ -140,7 +140,7 @@ def test_generation_purposes_exclude_ledger_only_compute() -> None:
     assert isinstance(stored_type, Enum)
     values = set(stored_type.enums)
     assert values == {purpose.value for purpose in Purpose}
-    assert len(values) == 13
+    assert len(values) == 14
     assert not values & {purpose.value for purpose in ComputePurpose}
 
 
@@ -478,6 +478,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "card_schedules",
         # 0080 — §16.1: the page a student was last on in each of their own files.
         "reading_positions",
+        # 0083 — §8.6.1: a conversation's work record, one version per refresh.
+        "work_records",
     }
 
 

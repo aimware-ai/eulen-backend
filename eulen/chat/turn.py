@@ -83,6 +83,7 @@ from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import attachment_context, compaction, recall, service, streaming
+from eulen.chat import work as work_record
 from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.service import wire_history
@@ -350,6 +351,15 @@ class Prepared:
     answers: tuple[uuid.UUID, ...] = ()
     """This conversation's latest answers, newest first, at most `recall.CITED_ANSWERS`: where a
     turn looks for evidence already cited that its message needs again (`_cited`)."""
+
+    work: str | None = None
+    """The conversation's work record as this turn reads it (`chat.work.render`), or `None` where
+    the thread has none on this turn's lineage or its record holds no piece of work (§8.6.1).
+
+    Read once, while composing, from the newest version covering a message of this lineage — a
+    fork never reads a record of a branch it does not have — and rendered with the turn's guidance
+    — what other surfaces delivered into the thread reaches it as evidence, being answers in the
+    thread like any other."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -852,6 +862,8 @@ class TurnRunner:
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
+        async with self._database.session() as session:
+            work_block = await work_record.for_turn(session, thread.id, path)
 
         return Prepared(
             thread=thread,
@@ -884,6 +896,7 @@ class TurnRunner:
             answers=tuple(row.id for row in reversed(answered) if row.content)[
                 : recall.CITED_ANSWERS
             ],
+            work=work_block,
         )
 
     async def prepare(
@@ -1228,6 +1241,7 @@ class TurnRunner:
             moment=prepared.moment,
             summary=prepared.summary,
             recalled=prepared.recalled,
+            work=prepared.work,
         )
 
     # ------------------------------------------------------------------ compaction ---

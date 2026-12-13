@@ -524,6 +524,11 @@ class TurnRequestResponse(BaseModel):
     """The skills attached to this submission, by identifier (§15.6)."""
 
     refusal: Refusal | None
+    resume_at: datetime | None = None
+    """Where this waiting submission's author's usage window is full and they keep auto-resume on
+    (`users.auto_resume`), the instant it will start; null otherwise. It may still be reworded or
+    withdrawn while it waits, never charged."""
+
     created_at: datetime
 
 

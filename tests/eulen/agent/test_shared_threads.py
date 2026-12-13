@@ -340,9 +340,17 @@ async def test_a_members_exhausted_window_blocks_them_alone(
 ) -> None:
     """No pooling means no cross-subsidy in either direction. A member whose window is spent
     is refused by their own window — a typed block naming it — and the owner's turn in the
-    same thread is unaffected; the refusal drew nothing from the owner or the group."""
+    same thread is unaffected; the refusal drew nothing from the owner or the group.
+
+    The member has turned auto-resume off, so the block is a refusal; with it on, their message
+    waits for their own window instead (`test_a_members_full_window_holds_back_their_message_
+    alone`)."""
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
+    turned = await api.patch(
+        "/v1/me/preferences", json={"auto_resume": False}, headers=bearer(MEMBER)
+    )
+    assert turned.status_code == status.HTTP_200_OK, turned.text
     owner_before = await _remaining(api, OWNER)
     async with chatting.database.session() as session:
         member_plan = await resolve_subscription(session, circle.member_id)
@@ -367,6 +375,61 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     assert await _remaining(api, OWNER) < owner_before
     messages = await _messages(api, thread_id, READER)
     assert {message["author_user_id"] for message in messages} == {str(circle.owner_id)}
+
+
+async def test_a_members_full_window_holds_back_their_message_alone(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """Auto-resume, on by default: a member's message their own window cannot hold waits for
+    that window, and the owner's turn sent after it is answered ahead of it — one student's
+    window never stalls a group's thread, and never draws on anyone else's."""
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+    async with chatting.database.session() as session:
+        member_plan = await resolve_subscription(session, circle.member_id)
+        for hold in (Decimal(40), Decimal(48)):
+            held = await chatting.metered.credits.reserve(
+                member_plan,
+                action=Action.ATTACHMENT_PROCESSING,
+                now=datetime.now(UTC),
+                hold=hold,
+            )
+            assert held.reservation is not None
+
+    waiting = asyncio.create_task(_send(api, thread_id, MEMBER))
+
+    async def parked() -> TurnRequest | None:
+        async with chatting.database.session() as session:
+            found = (
+                await session.execute(
+                    select(TurnRequest).where(
+                        TurnRequest.author_user_id == circle.member_id,
+                        TurnRequest.resume_at.is_not(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if found is not None:
+                session.expunge(found)
+            return found
+
+    for _ in range(500):
+        request = await parked()
+        if request is not None:
+            break
+        await asyncio.sleep(0.02)
+    else:
+        raise AssertionError("the member's message never waited for their window")
+    owner_turn = await _send(api, thread_id, OWNER)
+
+    assert request.status is TurnRequestStatus.PENDING
+    assert owner_turn.status_code == status.HTTP_200_OK
+    messages = await _messages(api, thread_id, READER)
+    assert {message["author_user_id"] for message in messages} == {str(circle.owner_id)}
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
 
 
 async def test_turns_from_different_members_extend_one_conversation(

@@ -195,8 +195,9 @@ def test_a_hold_covers_ninety_five_percent_of_measured_turns() -> None:
 def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() -> None:
     """§15.6: which skills an answer follows is settled after the hold is taken, so the hold
     carries the longest instruction it could be given — and the skill choice its router call
-    carries, and what it may bring back from earlier in its conversation, both of which the
-    record's turns were measured without — at the uncached input price."""
+    carries, what it may bring back from earlier in its conversation and its conversation's work
+    record, all of which the record's turns were measured without — at the uncached input
+    price."""
     policy = HoldPolicy(load_settings(Environment.TEST))
     calibration = calibration_for(MEASURED)
     assert calibration is not None
@@ -205,6 +206,7 @@ def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() ->
         input_tokens=holds.TURN_SKILL_TOKENS
         + holds.TURN_SKILL_CHOICE_TOKENS
         + holds.TURN_CONTEXT_TOKENS
+        + holds.TURN_WORK_RECORD_TOKENS
     )
     assert skill_text > price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS) > 0
     assert holds.TURN_SKILL_CHOICE_TOKENS == 296
@@ -278,7 +280,7 @@ def test_an_uncalibrated_retention_bounds_every_call_it_pays_for() -> None:
     )
 
     assert policy.retention_usd(_price(), None) == bound * holds.POST_TURN_CALLS
-    assert holds.POST_TURN_CALLS == 5
+    assert holds.POST_TURN_CALLS == 6
 
 
 def test_a_retention_covers_the_measured_post_turn_work() -> None:

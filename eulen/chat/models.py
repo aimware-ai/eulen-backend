@@ -877,6 +877,62 @@ class TurnRequest(Base):
     closed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When it left `pending` for a terminal state other than running's own end."""
 
+    resume_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When a pending submission its author's usage window could not hold may start, or null
+    (`users.auto_resume`, founder decision 2026-12-13).
+
+    Set when the request's turn came and the window was full, to the instant the window can hold
+    it again (`Admission.reset_at`); the queue passes over it until then and starts it at that
+    instant — the stalled-turn sweep finds it within a minute. Its author's later submissions wait
+    behind it, so their order holds; other participants' turns in a shared thread go ahead. Still
+    `pending`: its author may reword or withdraw it while it waits, never charged."""
+
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class WorkRecordRow(Base):
+    """One version of a thread's work record (`eulen/chat/work.py`, §8.6.1, §32.123).
+
+    **A version per refresh, never an update in place.** Each row covers the thread through one
+    message (`through_message_id`); a turn reads the newest whose message is on its own lineage,
+    so a fork never reads a record of a branch it does not have (§7.3), and the rows of a thread
+    are the history of how its work went.
+
+    **Claimed before it is written** (§24.3): the maintenance job inserts the row with no record
+    first, under the unique `(thread_id, through_message_id)`, and spends nothing unless the insert
+    was its own. A row whose record stayed null is a claim whose call failed, and is never read.
+
+    Derived from the thread's own messages — never memory or the profile — so it carries nothing
+    one participant of a shared thread could not already read (§16.5.1). Retained with the thread
+    under §4.6's indefinite posture, and exported with the account that owns the thread (§25.4).
+    """
+
+    __tablename__ = "work_records"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["thread_id"], ["threads.id"], name="fk_work_records_thread_id_threads"
+        ),
+        ForeignKeyConstraint(
+            ["through_message_id"],
+            ["messages.id"],
+            name="fk_work_records_through_message_id_messages",
+        ),
+        UniqueConstraint(
+            "thread_id",
+            "through_message_id",
+            name="uq_work_records_thread_id_through_message_id",
+        ),
+        # A turn's read: this thread's newest record, deepest first.
+        Index("ix_work_records_thread_id_through_sequence", "thread_id", "through_sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    through_message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    through_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The covered message's `sequence`: the depth a turn orders its candidates by."""
+
+    record: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """The record (`work.Record`), or null for a claim whose call has not landed or failed."""

@@ -168,11 +168,26 @@ messages brought back (`chat.recall.RECALL_TOKENS`) and the passages an earlier 
 brought back differs from turn to turn, so no call reads it from cache. Most turns bring back
 nothing, and what is not spent is given back at settlement."""
 
-POST_TURN_CALLS: Final = 5
+TURN_WORK_RECORD_TOKENS: Final = 2_500
+"""The most a conversation's work record adds to a chat turn's answer (`chat.work.render`, §8.6.1).
+
+**Stated here for `TURN_SKILL_TOKENS`' reason, and held equal to `chat.work.WORK_RECORD_TOKENS` by
+`tests/eulen/chat/test_work.py`.** The hold record measured turns that read no record, so **a
+measured turn's hold adds it** (`HoldPolicy.turn_usd`), at the uncached input price: the block sits
+behind the history, where nothing is read from cache. Most threads have no record, and a record is
+usually a few hundred tokens; what is not spent is given back at settlement."""
+
+POST_TURN_CALLS: Final = 6
 """The calls a turn's retention covers (§11.3): the memory judge, the title, the message
-embedding the judge compares against, the embedding of the fact it remembers, and the store's
+embedding the judge compares against, the embedding of the fact it remembers, the store's
 occasional review (`memory.consolidation`, founder decision 2026-12-12), which reads every fact
-that applies and is a model call on the internal rung like the judge.
+that applies and is a model call on the internal rung like the judge, and the conversation's work
+record (`chat.work`, founder decision 2026-12-13), brought up to date every few exchanges.
+
+**The work record's call runs at the turn's own level, not the internal rung** (§8.6.1, as
+compaction does), so at a high level it may write more than the internal output cap this bound
+counts each call at. The difference, where there is one, is debited at settlement (§18.6), as any
+post-turn work that costs more than its retention is.
 
 **The judge may now remember up to four facts from one message** (`lifecycle.MAX_OPERATIONS`),
 each embedded on its own, and they take no slot of their own: a fact is a sentence, tens of
@@ -528,8 +543,9 @@ class HoldPolicy:
 
         A record that measured `level` predicts it, with the most skill text the answer could
         still be given (`TURN_SKILL_TOKENS`), the skill choice its router call carries
-        (`TURN_SKILL_CHOICE_TOKENS`) and what it may bring back from earlier in its conversation
-        (`TURN_CONTEXT_TOKENS`) on top; otherwise the turn holds every call it can
+        (`TURN_SKILL_CHOICE_TOKENS`), what it may bring back from earlier in its conversation
+        (`TURN_CONTEXT_TOKENS`) and its conversation's work record (`TURN_WORK_RECORD_TOKENS`) on
+        top; otherwise the turn holds every call it can
         make at its hard bound — including when the record is for this model but measured a
         different set of levels, because a level it never saw has no measurement to stand on.
         """
@@ -537,7 +553,10 @@ class HoldPolicy:
             return held_quantile(
                 [shape.cost_usd(price) for shape in calibration.turns[level]]
             ) + price.cost_usd(
-                input_tokens=TURN_SKILL_TOKENS + TURN_SKILL_CHOICE_TOKENS + TURN_CONTEXT_TOKENS
+                input_tokens=TURN_SKILL_TOKENS
+                + TURN_SKILL_CHOICE_TOKENS
+                + TURN_CONTEXT_TOKENS
+                + TURN_WORK_RECORD_TOKENS
             )
         internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens

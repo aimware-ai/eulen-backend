@@ -32,7 +32,7 @@ import logging
 import re
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 
@@ -952,8 +952,13 @@ def accepted(request: Mapping[str, Any]) -> Event:
     return Event(kind=EventKind.ACCEPTED, data={"request": dict(request)})
 
 
-def waiting(*, position: int) -> Event:
-    return Event(kind=EventKind.WAITING, data={"position": position})
+def waiting(*, position: int, resume_at: datetime | None = None) -> Event:
+    """A submission's place in its thread's queue (§7.9) and, where it waits for its author's
+    usage window (`users.auto_resume`), the instant it will start — ISO-8601 with an offset."""
+    data: dict[str, Any] = {"position": position}
+    if resume_at is not None:
+        data["resume_at"] = resume_at.isoformat()
+    return Event(kind=EventKind.WAITING, data=data)
 
 
 def stopped(*, message_id: str, by: str) -> Event:

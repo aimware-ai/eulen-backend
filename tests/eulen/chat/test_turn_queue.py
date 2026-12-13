@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -32,8 +33,10 @@ from fastapi import FastAPI, status
 from sqlalchemy import func, select, update
 
 from eulen.accounts import credits as credit_service
-from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.accounts.ledger import Reservation
+from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.blocks import seeders
 from eulen.chat import conductor, jobs
 from eulen.chat.models import (
@@ -821,3 +824,145 @@ def test_the_dispatcher_seeds_the_sweep_at_startup() -> None:
     (`eulen/scheduler.py::serve`), so what this schedule needs is to be one of them —
     declared by the block that defines it, rather than named in a list beside it."""
     assert conductor.ensure_chat_schedules in seeders(MANIFESTS)
+
+
+# ------------------------------------------------------------ auto-resume ---
+
+
+async def _fill_window(runtime: ChatRuntime, user_id: str) -> list[Reservation]:
+    """Spend a Plus student's 5-hour window down to less than one credit, with holds of their
+    own, so nothing a turn holds fits — and return the holds, so a test can give them back."""
+    async with runtime.database.session() as session:
+        plan = await resolve_subscription(session, uuid.UUID(user_id))
+    held: list[Reservation] = []
+    # Plus's 5-hour window is 88 credits and a message holds a whole number of them.
+    for amount in (Decimal(40), Decimal(48)):
+        admission = await runtime.metered.credits.reserve(
+            plan, action=Action.ATTACHMENT_PROCESSING, now=datetime.now(UTC), hold=amount
+        )
+        assert admission.reservation is not None
+        held.append(admission.reservation)
+    return held
+
+
+async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Auto-resume, on by default (founder decision 2026-12-13): a message its author's window
+    cannot hold is not refused. It waits in its thread's queue with the instant the window can
+    hold it, holding nothing meanwhile, and the stalled-turn sweep starts it when that instant
+    has come and the window has room."""
+    runtime = install(api_app, answering())
+    held = await _fill_window(runtime, student)
+    thread_id = await _thread(api)
+    sent = _send(api, thread_id, ALPHA)
+
+    [waiting] = await _waiting(runtime, 1)
+    assert waiting.resume_at is not None
+    assert waiting.resume_at > datetime.now(UTC)
+    assert waiting.generation_id is None
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    [queued] = detail["turns"]["queue"]
+    assert queued["content"] == ALPHA
+    assert datetime.fromisoformat(queued["resume_at"]) == waiting.resume_at
+
+    # Before its instant, a sweep passes it over.
+    await conductor.sweep(runtime, datetime.now(UTC))
+    assert (await _waiting(runtime, 1))[0].status is TurnRequestStatus.PENDING
+
+    # Its instant comes: the window has room again, and the sweep starts it.
+    async with runtime.database.session() as session:
+        plan = await resolve_subscription(session, uuid.UUID(student))
+        for reservation in held:
+            await runtime.metered.credits.release(
+                session, plan, reservation=reservation, at=datetime.now(UTC)
+            )
+        await session.execute(
+            update(TurnRequest)
+            .where(TurnRequest.id == waiting.id)
+            .values(resume_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    await conductor.sweep(runtime, datetime.now(UTC))
+    answered = await sent
+
+    assert answered.status_code == status.HTTP_200_OK, answered.text
+    events = _events(answered.text)
+    waits = [payload for kind, payload in events if kind == EventKind.WAITING.value]
+    assert waits and "resume_at" in waits[0]
+    assert events[-1][0] == EventKind.DONE.value
+    assert await _asked(api, thread_id) == [ALPHA]
+    async with runtime.database.session() as session:
+        closed = await session.get(TurnRequest, waiting.id)
+        assert closed is not None
+        assert closed.status is TurnRequestStatus.DONE
+        assert closed.resume_at is None
+
+
+async def test_a_waiting_message_holds_back_only_its_own_authors_later_ones(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """A message waiting for its author's window keeps its author's order: what they send after
+    it waits behind it rather than overtaking it."""
+    runtime = install(api_app, answering())
+    await _fill_window(runtime, student)
+    thread_id = await _thread(api)
+    first = _send(api, thread_id, ALPHA)
+    await _waiting(runtime, 1)
+    second = _send(api, thread_id, BRAVO)
+    [earlier, later] = await _waiting(runtime, 2)
+
+    assert earlier.content == ALPHA
+    assert earlier.resume_at is not None
+    assert later.content == BRAVO
+    assert later.resume_at is None
+    for task in (first, second):
+        task.cancel()
+    await asyncio.gather(first, second, return_exceptions=True)
+
+
+async def test_with_auto_resume_off_a_full_window_refuses_the_message(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The student's own switch: turned off, a message the window cannot hold is refused at once
+    with the typed block and its reset instant, and nothing is left waiting."""
+    install(api_app, answering())
+    turned = await api.patch(
+        "/v1/me/preferences", json={"auto_resume": False}, headers=bearer(TOKEN)
+    )
+    assert turned.status_code == status.HTTP_200_OK, turned.text
+    assert turned.json()["auto_resume"] is False
+    assert (await api.get("/v1/me", headers=bearer(TOKEN))).json()["auto_resume"] is False
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    await _fill_window(runtime, student)
+    thread_id = await _thread(api)
+
+    refused = await _send(api, thread_id, ALPHA)
+
+    assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    error = refused.json()["error"]
+    assert error["code"] == "window_exhausted"
+    assert error["details"]["reset_at"] is not None
+    async with runtime.database.session() as session:
+        pending = (
+            await session.execute(
+                select(func.count())
+                .select_from(TurnRequest)
+                .where(TurnRequest.status == TurnRequestStatus.PENDING)
+            )
+        ).scalar_one()
+    assert pending == 0
+
+
+async def test_auto_resume_is_on_until_the_student_turns_it_off(
+    api: httpx2.AsyncClient, student: str
+) -> None:
+    me = (await api.get("/v1/me", headers=bearer(TOKEN))).json()
+    assert me["auto_resume"] is True
+
+    off = await api.patch("/v1/me/preferences", json={"auto_resume": False}, headers=bearer(TOKEN))
+    on = await api.patch("/v1/me/preferences", json={"auto_resume": True}, headers=bearer(TOKEN))
+    untouched = await api.patch("/v1/me/preferences", json={}, headers=bearer(TOKEN))
+
+    assert off.json()["auto_resume"] is False
+    assert on.json()["auto_resume"] is True
+    assert untouched.json()["auto_resume"] is True

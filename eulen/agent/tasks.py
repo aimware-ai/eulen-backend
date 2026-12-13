@@ -31,7 +31,9 @@ changed page's digest: `MONITORING_DIGEST_TEMPLATE`, with the page's address and
 deadline-prep run: the passage block retrieval returned (`knowledge/passages.py`), then
 `DEADLINE_PREP_INSTRUCTION_TEMPLATE` around the student's instruction, then the run's clock line
 and, for a deadline-scheduled task, the deadline between `DEADLINE_OPEN` and `DEADLINE_CLOSE`
-(`_prep_framing`). Either is prefaced by the instructions of the skills the run follows
+(`_prep_framing`), then — where the task's thread keeps one — the thread's work record
+(`chat.work.render` with `AGENT_GUIDANCE`, at most `chat.work.WORK_RECORD_TOKENS`), held for with
+the rest of the prompt. Either is prefaced by the instructions of the skills the run follows
 (`services.skills.fold`, §15.2) — the task's own and any Eulen picks for a category left free, on
 one selection call (`services.skills.selection_request`) made where a category is free. A
 deadline-prep run's flashcards follow the same skills.
@@ -67,7 +69,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors
-from eulen.accounts.credits import Admission, CreditService, VendorUse
+from eulen.accounts.credits import Admission, CreditService, Refusal, VendorUse
 from eulen.accounts.entitlements import entitlements_for, permits
 from eulen.accounts.ledger import ComputePurpose, Purpose, Reservation, Settlement
 from eulen.accounts.metering import Action
@@ -90,6 +92,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.research_tools import EmbedFn
 from eulen.chat import service as chat_service
+from eulen.chat import work
 from eulen.chat.models import Thread
 from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
@@ -1044,6 +1047,7 @@ async def run_scheduled_task(
             return "skipped_deleted"
         subscription = await resolve_subscription(session, task.user_id)
         entitled = permits(entitlements_for(subscription), Action.AGENT_TASK)
+        auto_resume = user.auto_resume
         task_id = task.id
         kind = task.kind
         instruction = task.instruction
@@ -1209,6 +1213,7 @@ async def run_scheduled_task(
         occurred=occurred,
         status=TaskRunStatus.SUCCEEDED,
         outcome=outcome,
+        retry_at=outcome.retry_at if auto_resume else None,
     )
     if outcome.surfaced or outcome.failure_reason is not None or advanced.paused:
         # §14.3's honest failure state reaches the student as a notification of its own
@@ -1317,6 +1322,11 @@ class _RunOutcome:
     result_message_id: uuid.UUID | None = None
     research_run_id: uuid.UUID | None = None
     result_excerpt: str | None = None
+    retry_at: datetime | None = None
+    """For an occurrence the student's window could not hold, the instant it could
+    (`Admission.reset_at`) — where the owner keeps auto-resume on, the occurrence is booked again
+    for then (`_advance`, founder decision 2026-12-13)."""
+
     counts_as_failure: bool = False
     """Whether this outcome is the *target's* failure, and so advances §14.3's self-pause.
 
@@ -1452,13 +1462,15 @@ async def _run_monitoring(
     # to them at its catalogued price (§18.9) — held before it is made, like every other action.
     # A hold is positive by contract; a check the cheap rung will read holds the minimum credit
     # and settles at whatever it actually cost.
-    scrape = (await _hold(collaborators, subscription, max(bound, MINIMUM_HOLD))).reservation
+    held = await _hold(collaborators, subscription, max(bound, MINIMUM_HOLD))
+    scrape = held.reservation
     if scrape is None:
         return _RunOutcome(
             surfaced=False,
             credits_settled=Decimal(0),
             failure_reason="This check was skipped: the student's window could not hold it.",
             failure_code=TaskRunFailure.WINDOW_FULL,
+            retry_at=_window_reopens(held),
             counts_as_failure=False,
         )
     # §32.73: a scheduled check is background work — nobody is watching a turn — so the ladder
@@ -1749,10 +1761,19 @@ async def _run_deadline_prep(
     (§21.3, `_prep_framing`).
     """
     knowledge = collaborators.knowledge
+    # The thread's work record, where it keeps one (§8.6.1): each occurrence builds on what the
+    # last ones delivered and toward the requirements still open, rather than starting over.
+    record: str | None = None
+    if thread_id is not None:
+        async with collaborators.database.session() as session:
+            record = await work.for_agents(
+                session, thread_id, await chat_service.active_path(session, thread_id)
+            )
     framed = "\n\n".join(
         (
             DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction),
             _prep_framing(at=now(), deadline_at=deadline_at, timezone_name=timezone_name),
+            *((record,) if record is not None else ()),
         )
     )
     # Held before retrieval, so what the retrieval rungs spend is charged to this task too
@@ -1805,6 +1826,7 @@ async def _run_deadline_prep(
             credits_settled=Decimal(0),
             failure_reason="This run was skipped: the student's window could not hold it.",
             failure_code=TaskRunFailure.WINDOW_FULL,
+            retry_at=_window_reopens(admission),
         )
     reservation = admission.reservation
     turn = _turn(collaborators, subscription, reservation)
@@ -2031,6 +2053,15 @@ MINIMUM_HOLD: Final = Decimal(1)
 """The least a metered action holds. A hold is positive by contract
 (`CreditService.reserve`), and a check the cheap rung reads costs the student nothing — so it
 holds one credit and is settled, or released, at its exact cost."""
+
+
+def _window_reopens(admission: Admission) -> datetime | None:
+    """The instant a refused hold would fit, where waiting is what it needs: a full window's
+    `reset_at`. Any other refusal — a plan, a concurrency limit, a ceiling — is not one waiting
+    for a window, and returns `None`."""
+    if admission.refusal is Refusal.WINDOW_EXHAUSTED:
+        return admission.reset_at
+    return None
 
 
 async def _hold(
@@ -2283,8 +2314,12 @@ async def _conclude(
     occurred: datetime,
     status: TaskRunStatus,
     outcome: _RunOutcome,
+    retry_at: datetime | None = None,
 ) -> _Advanced:
     """Record how an occurrence ended and book the next one, as one transaction.
+
+    `retry_at`, for an occurrence the window could not hold whose owner keeps auto-resume on, is
+    when it is booked again (`_advance`).
 
     Two transactions left a window between them: an occurrence recorded as finished whose
     next was never booked is `already_handled` on redelivery, and the task simply stopped.
@@ -2303,6 +2338,7 @@ async def _conclude(
             failed=outcome.counts_as_failure,
             # A dormant skip did not run; every other ending did, whatever it found.
             ran=status is not TaskRunStatus.SKIPPED,
+            retry_at=retry_at,
         )
         if advanced.reason is not None:
             run = await session.get(TaskRun, run_id)
@@ -2373,8 +2409,15 @@ async def _advance(
     failed: bool = False,
     ran: bool = True,
     now: datetime | None = None,
+    retry_at: datetime | None = None,
 ) -> _Advanced:
     """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
+
+    **An occurrence the window could not hold is booked again when it can** (`retry_at`,
+    `users.auto_resume`, founder decision 2026-12-13): at the instant the window has room, where
+    that comes before the series' own next occurrence — and, for a task with a deadline, before
+    the deadline — so the work continues instead of being lost to a full window. A retry past
+    either is pointless and is not booked; the series continues as it would have.
 
     The next occurrence follows **both** the one that just ran and the present: the present
     so occurrences missed while nothing ran are skipped rather than fired late in a burst,
@@ -2444,6 +2487,13 @@ async def _advance(
             paused=True,
             reason="The schedule cannot continue safely. Update it before resuming.",
         )
+    if (
+        retry_at is not None
+        and retry_at > max(moment, occurred)
+        and (next_run is None or retry_at < next_run)
+        and (task.deadline_at is None or retry_at < task.deadline_at)
+    ):
+        next_run = retry_at
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()

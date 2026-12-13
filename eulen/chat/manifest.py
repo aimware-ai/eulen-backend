@@ -1,8 +1,8 @@
 """The conversation block's manifest (`EULEN_MODULAR_MONOLITH.md` §5).
 
 Threads, turns, attachments and streaming (§7), and the work a turn causes after it answers — the
-memory judge, the fact's embedding and the title — which run as this block's jobs because a turn is
-what causes them (§11.3).
+memory judge, the fact's embedding, the work record and the title — which run as this block's jobs
+because a turn is what causes them (§11.3, §8.6.1).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from eulen.chat.jobs import (
     embed_memory,
     extract_memory,
     generate_title,
+    maintain_work_record,
     run_turn,
     sweep_stalled_turns,
 )
@@ -29,6 +30,7 @@ MANIFEST: Final = BlockManifest(
         QueuedJob(run_turn, JobQueue.INTERACTIVE),
         QueuedJob(extract_memory, JobQueue.POST_TURN),
         QueuedJob(embed_memory, JobQueue.POST_TURN),
+        QueuedJob(maintain_work_record, JobQueue.POST_TURN),
         QueuedJob(generate_title, JobQueue.POST_TURN),
         QueuedJob(sweep_stalled_turns, JobQueue.SCHEDULED),
     ),
@@ -51,6 +53,7 @@ MANIFEST: Final = BlockManifest(
         "eulen/chat/compaction.py",
         "eulen/chat/recall.py",
         "eulen/chat/titles.py",
+        "eulen/chat/work.py",
     ),
     actions=frozenset({Action.REASONING_MESSAGE}),
     # Imported: retrieval and ingestion, and the memory a turn reads and writes. Filled by the
