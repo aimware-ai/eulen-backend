@@ -118,6 +118,7 @@ EXPECTED_TABLES = {
     "messages",
     "turn_requests",
     "generations",
+    "work_records",
     "message_citations",
     "retrieval_events",
     "attachments",

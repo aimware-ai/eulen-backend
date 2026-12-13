@@ -1,8 +1,8 @@
 """Expand: an admin designation in `institution_events` names the account it made the admin and
 the one it replaced, and a provisioning names the admin it set
 
-Revision ID: 0084
-Revises: 0083
+Revision ID: 0085
+Revises: 0084
 Created: 2026-12-13
 
 The founders' decision of 2026-12-12. A designation (`admin_designated`, migration 0079) grants an
@@ -82,8 +82,8 @@ _RENAMED: tuple[tuple[str, str], ...] = (
 )
 """0050's checks: the name it left, and the name the model's convention gives."""
 
-revision: str = "0084"
-down_revision: str | None = "0083"
+revision: str = "0085"
+down_revision: str | None = "0084"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -1,14 +1,14 @@
-"""Migration 0084 lets an admin designation name the account it made the admin and the one it
+"""Migration 0085 lets an admin designation name the account it made the admin and the one it
 replaced, and a provisioning the admin it set.
 
 **Expand-only, and nothing invented.** The rows already there — a designation and a lapse, as
-0083's schema holds them — come through with both columns null: the accounts a past designation
+0084's schema holds them — come through with both columns null: the accounts a past designation
 named were never recorded, so they are not filled in. From then on only a designation may name
 either account and a provisioning only the admin it set (`admins_only_on_designation`), and a
 reference clears itself when the account is removed. The rollback drops the columns and keeps every
 row; the upgrade after it applies again.
 
-Against a database of its own, staged at 0083, for the reason `test_migrations.py` gives: a
+Against a database of its own, staged at 0084, for the reason `test_migrations.py` gives: a
 downgrade drops what every other test depends on.
 """
 
@@ -33,9 +33,9 @@ _CHECKS = {
     "ck_institution_events_stripe_attributed",
     "ck_institution_events_admins_only_on_designation",
 }
-"""The table's checks at 0084, named as the model's naming convention names them."""
+"""The table's checks at 0085, named as the model's naming convention names them."""
 
-_CHECKS_AT_0083 = {
+_CHECKS_BEFORE = {
     "ck_institution_events_ck_institution_events_operator_attributed",
     "ck_institution_events_ck_institution_events_stripe_attributed",
 }
@@ -53,7 +53,7 @@ def _checks(connection: Connection) -> set[str]:
 
 
 def _staged(connection: Connection) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
-    """An institution with a designation and a lapse, and two accounts, as 0083 holds them —
+    """An institution with a designation and a lapse, and two accounts, as 0084 holds them —
     written by hand for the reason `_old_schema_user` gives."""
     institution_id, registrar, dean = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     for account, email in ((registrar, "registrar@ju.edu.jo"), (dean, "dean@ju.edu.jo")):
@@ -124,10 +124,10 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
     engine = create_async_engine(unmigrated_url)
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0083")
+            await connection.run_sync(_run, "0084")
             checks_before = await connection.run_sync(_checks)
             institution_id, registrar, dean = await connection.run_sync(_staged)
-            await connection.run_sync(_run, "0084")
+            await connection.run_sync(_run, "0085")
             columns = await connection.run_sync(_columns, "institution_events")
             checks = await connection.run_sync(_checks)
             backfilled = await connection.run_sync(_named)
@@ -161,13 +161,13 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
                     )
 
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0083", downgrade=True)
+            await connection.run_sync(_run, "0084", downgrade=True)
             rolled_back = await connection.run_sync(_columns, "institution_events")
             checks_rolled_back = await connection.run_sync(_checks)
             kept = (
                 await connection.execute(text("SELECT count(*) FROM institution_events"))
             ).scalar_one()
-            await connection.run_sync(_run, "0084")
+            await connection.run_sync(_run, "0085")
             reapplied = await connection.run_sync(_columns, "institution_events")
             checks_reapplied = await connection.run_sync(_checks)
     finally:
@@ -183,8 +183,8 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
     assert not _ADMIN_COLUMNS & rolled_back
     assert kept == 4
     assert reapplied >= _ADMIN_COLUMNS
-    # 0084 also renames 0050's two double-prefixed checks, and its downgrade names them back.
-    assert checks_before == _CHECKS_AT_0083
+    # 0085 also renames 0050's two double-prefixed checks, and its downgrade names them back.
+    assert checks_before == _CHECKS_BEFORE
     assert checks == _CHECKS
-    assert checks_rolled_back == _CHECKS_AT_0083
+    assert checks_rolled_back == _CHECKS_BEFORE
     assert checks_reapplied == _CHECKS

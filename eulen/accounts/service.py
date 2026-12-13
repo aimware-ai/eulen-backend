@@ -354,13 +354,15 @@ async def apply_preference_edit(
     reduce_motion: bool | None = None,
     timezone_name: str | None = None,
     council_reasoning_default: str | None = None,
+    auto_resume: bool | None = None,
 ) -> User:
     """Apply whichever preferences the request actually carried (§22.1, §9.5, §10.9).
 
     `None` means absent, not cleared. No preference here has an unset state — every string
     is emitted in some language, every turn is generated at some intensity, and every turn
     either may reach the open web or may not, the client either plays its interface sounds or
-    does not (D4), and it either reduces motion or follows the device (D10) — so there is
+    does not (D4), it either reduces motion or follows the device (D10), and work the window could
+    not hold either waits for it or is refused (2026-12-13) — so there is
     nothing for a `null` to mean, and a body that omits a field is a body that is not talking
     about it.
 
@@ -386,6 +388,8 @@ async def apply_preference_edit(
         user.sounds_enabled = sounds_enabled
     if reduce_motion is not None:
         user.reduce_motion = reduce_motion
+    if auto_resume is not None:
+        user.auto_resume = auto_resume
     if timezone_name is not None:
         # §14.2's stored default and §17.2's local-day source, one column. Validated in
         # the route rather than here, so an unrecognised zone is a typed refusal rather

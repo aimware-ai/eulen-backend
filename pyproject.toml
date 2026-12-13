@@ -1073,6 +1073,9 @@ paths = [
     # fetched, deduplicated and admitted against the byte budget here, so the volume a student's
     # upload adds to every later turn of its thread is set in this module.
     "eulen/chat/attachment_context.py",
+    # §8.6.1's work record: the block every turn and every agent run started from a thread with
+    # a record reads, and the evaluator call that keeps it (§32.123).
+    "eulen/chat/work.py",
     # Phase 12's one entry. §17.3's weekly recap is the only surface in this phase that
     # puts text in front of the model — the Dashboard, notifications, the outbox and the
     # metrics all read rows and author nothing. Its declaration matters because the call
@@ -1906,6 +1909,10 @@ ignore_imports = [
     "eulen.retention.** -> eulen.chat.service",
     "eulen.workspace.** -> eulen.chat.service",
     "eulen.agent.** -> eulen.chat.streaming",
+    # §8.6.1: a thread's work record, which a Deep Research run, a Council session and a
+    # deadline-prep occurrence started from it read (`work.for_agents`). `chat` owns the record
+    # and the rules that keep it; `agent` only reads the rendered block.
+    "eulen.agent.** -> eulen.chat.work",
 ]
 
 [[tool.importlinter.contracts]]

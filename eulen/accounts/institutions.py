@@ -360,7 +360,7 @@ class InstitutionEvent(Base):
     most needs. The check constraints make both mandatory for every operator kind, and a
     Stripe event id mandatory for every Stripe one.
 
-    **A designation also names the two accounts** (migration 0084, the founders' decision of
+    **A designation also names the two accounts** (migration 0085, the founders' decision of
     2026-12-12): the one it made the admin and the one it replaced, because "who could see the
     seat list, and since when" is the question that row exists to answer. A provisioning that
     names the admin is the institution's first designation, so its row names that account and no
@@ -457,13 +457,13 @@ class InstitutionEvent(Base):
     admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """On a designation, the account it made the admin; on a provisioning, the admin it named, if
     any; null on every other kind (the `admins_only_on_designation` check). Also null on a row
-    recorded before migration 0084, which was not backfilled, and once that account's row is gone
+    recorded before migration 0085, which was not backfilled, and once that account's row is gone
     (`ON DELETE SET NULL`: an audit row must never be what stops an account being removed)."""
 
     previous_admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """On a designation, the account that stopped being the admin by it — null when the
     institution had none. Always null on a provisioning, which has no previous admin, and on
-    every other kind; null too on a row recorded before migration 0084, and once that account's
+    every other kind; null too on a row recorded before migration 0085, and once that account's
     row is gone, as `admin_user_id` is."""
 
     at: Mapped[datetime] = mapped_column(nullable=False)
@@ -483,7 +483,7 @@ class InstitutionExport(Base):
     **Its own table, not an `institution_events` kind** (the founders' decision of 2026-12-12).
     A new value on `institution_event_kind` is a value the previous release's ORM cannot read
     back, so a rollback past it would fail on the institution's history page; a new table is
-    invisible to that release. (Releases from migration 0084's on read an unknown kind
+    invisible to that release. (Releases from migration 0085's on read an unknown kind
     tolerantly — `InstitutionEvent.kind` — but the one this table shipped beside did not.) It
     is also a different kind of fact: an event is an operator changing the licence, while this
     is the institution's own admin reading it.

@@ -96,6 +96,7 @@ from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
     extract_memory,
     generate_title,
+    maintain_work_record,
     run_turn,
 )
 from eulen.chat.runtime import ChatRuntime, build_chat_runtime
@@ -536,16 +537,17 @@ WAITS_FOR_ADMISSION: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset
         run_turn,
         extract_memory,
         generate_title,
+        maintain_work_record,
         run_deep_research,
         run_council,
         run_scheduled_task,
         generate_weekly_recaps,
     }
 )
-"""The jobs whose work passes through §20.2's admission, and so may legitimately wait: a
-turn, the post-turn memory judge and title, Deep Research, Council, an agent task's run and
-the weekly recap. A new job that calls the provider through `MeteredInference` or
-`PlatformWork` belongs here, or `JOB_TIMEOUT_SECONDS` will cancel it for having queued."""
+"""The jobs whose work passes through §20.2's admission, and so may legitimately wait: a turn, the
+post-turn memory judge, title and work record, Deep Research, Council, an agent task's run and the
+weekly recap. A new job that calls the provider through `MeteredInference` or `PlatformWork` belongs
+here, or `JOB_TIMEOUT_SECONDS` will cancel it for having queued."""
 
 SERVED_WITH: Final[dict[JobQueue, tuple[JobQueue, ...]]] = {
     JobQueue.LONG_RUNNING: (JobQueue.LONG_RUNNING_AGENT,),

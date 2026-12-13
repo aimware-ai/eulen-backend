@@ -41,13 +41,17 @@ from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import conductor, service, titles
+from eulen.chat import conductor, service, titles, work
 from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.service import wire_history
 from eulen.inference.client import InferenceError, InferenceRequest, answer_of
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import (
+    MissingReasoningLevelError,
+    UnsupportedReasoningLevelError,
+    effort_for,
+)
 from eulen.inference.runtime import embedding_attempts
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
@@ -491,6 +495,124 @@ async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid
     )
     reservation_id: uuid.UUID | None = found.scalars().first()
     return reservation_id
+
+
+UNNAMED_AUTHOR = "a participant"
+"""How a shared thread's member with no display name is named to the evaluator — never an id the
+group has not seen (§26.3), the fallback the conversation itself uses."""
+
+
+async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
+    """Bring a conversation's work record up to date after an answer (§8.6.1, §32.123).
+
+    `message_id` is the answer. **Asked only when due** (`work.due`): most answers find their
+    record current, or their conversation too short, and spend nothing. When it is due, the
+    version covering the thread through this answer is **claimed before anything is spent**
+    (`work.claim`), so a retried job — §24.3 assumes at-least-once — makes no second call.
+
+    **The evaluator is not the author.** It reads the record as it stands and the newest
+    messages, numbered, and proposes changes; `work.apply` keeps only what the messages prove —
+    the objective from the student's own words, a requirement met only on the words of an answer
+    that delivered it — and counts what it refused.
+
+    **Charged to the turn that caused it, at its own level** (§9.4 rule 2, §18.9): post-turn work
+    of the answer's turn, on that turn's retention, like the memory judge; at the level the turn
+    ran at, as compaction is, because judging delivered work against requirements is not
+    classification. A turn with no reservation causes nothing chargeable and is declined.
+
+    **A failure costs a refresh, never the record**: the claim stays empty and is never read, and
+    the next answer that is due asks again.
+    """
+    runtime = _runtime(ctx)
+    answer_id = uuid.UUID(message_id)
+    async with runtime.database.session() as session:
+        answer = await session.get(MessageRow, answer_id)
+        if answer is None or answer.role is not MessageRole.ASSISTANT or not answer.content:
+            return "not_a_candidate"
+        thread = await session.get(Thread, answer.thread_id)
+        if thread is None:  # pragma: no cover — a message always has its thread
+            return "missing"
+        path = await service.lineage(session, answer)
+        shown = work.numbered(path)
+        latest = await work.latest_on(session, thread.id, [row.id for row in path])
+        if not work.due(shown, latest):
+            return "not_due"
+        generation = (
+            await session.execute(
+                select(Generation)
+                .where(Generation.message_id == answer.id)
+                .order_by(Generation.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if generation is None or generation.reservation_id is None:
+            return "unattributable"
+        claimed = await work.claim(session, thread_id=thread.id, through=answer)
+        if claimed is None:
+            return "already_claimed"
+        user_id = service.author_of(answer, thread)
+        student = await session.get(User, user_id)
+        subscription = await resolve_subscription(session, user_id)
+        labels = await _authors(session, thread, shown)
+        reservation_id = generation.reservation_id
+        level = generation.reasoning_effort
+        language = student.preferred_language.value if student is not None else None
+        session.expunge_all()
+
+    try:
+        effort = effort_for(Purpose.WORK_RECORD, level, runtime.metered.client.levels)
+    except (MissingReasoningLevelError, UnsupportedReasoningLevelError):
+        logger.info("The turn's level is no longer offered; its work record is not refreshed")
+        return "level_unavailable"
+    record = latest.record if latest is not None else work.Record()
+    shown_now = work.window(
+        work.since(shown, latest.through_message_id if latest is not None else None)
+    )
+    request = InferenceRequest(
+        messages=(WireMessage.user(work.maintenance_message(record, shown_now, label=labels)),),
+        purpose=Purpose.WORK_RECORD,
+        effort=effort,
+    )
+    try:
+        async with runtime.metered.attributed(
+            subscription,
+            user_id=user_id,
+            reservation_id=reservation_id,
+            dimensions=_dimensions(path, language),
+        ) as attributed:
+            result = await attributed.parse(request, work.WorkUpdate)
+    except InferenceError:
+        logger.warning("The work record could not be refreshed; it stays as it was", exc_info=True)
+        return "failed"
+
+    applied = work.apply(record, result.value, shown_now)
+    async with runtime.database.session() as session:
+        await work.store(session, claimed, applied.record)
+    logger.info(
+        "Work record refreshed",
+        extra={
+            "work_refused_changes": applied.refused,
+            "work_has_objective": applied.record.objective is not None,
+            "work_complete": applied.record.complete(),
+        },
+    )
+    return "recorded" if applied.record.objective is not None else "no_work"
+
+
+async def _authors(
+    session: AsyncSession, thread: Thread, shown: Sequence[work.Shown]
+) -> dict[uuid.UUID, str] | None:
+    """Each student message's author, by name, in a shared thread (§16.5.1); `None` in a private
+    one, whose every student message is the one student's."""
+    if thread.shared_thread_id is None:
+        return None
+    rows = [item.row for item in shown if item.row.role is MessageRole.USER]
+    authors = {service.author_of(row, thread) for row in rows}
+    found = await session.execute(
+        select(User.id, User.display_name).where(User.id.in_(tuple(authors)))
+    )
+    names = {user_id: name for user_id, name in found.all() if name}
+    return {row.id: names.get(service.author_of(row, thread), UNNAMED_AUTHOR) for row in rows}
 
 
 async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:

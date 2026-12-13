@@ -629,6 +629,7 @@ def assemble(
     situation: Situation | None = None,
     moment: Moment | None = None,
     recalled: str | None = None,
+    work: str | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -641,6 +642,10 @@ def assemble(
     2. **The profile** (priority 3) is reserved next. It is never dropped and it is small
        and bounded, so reserving it costs almost nothing and guarantees a student is
        recognised on a turn where everything else had to give.
+       **The work record** (priority 3a, `chat.work`, §8.6.1) follows it: bounded by
+       construction (`work.WORK_RECORD_TOKENS`), whole or absent, and dropped only where it alone
+       no longer fits — the objective and requirements of the student's work are what every
+       evictable layer below is there to serve.
     3. **Retrieved passages** (priority 4) take what is left, trimmed from the
        lowest-ranked end. Behind them, `recalled`: the original words of earlier messages this
        one needs, which `history_messages` holds only in summary. It was chosen for this
@@ -695,6 +700,16 @@ def assemble(
     if profile_cost > state.remaining:
         profile_cost = 0
     state.spent += profile_cost
+
+    # Priority 3a. The work record, whole or absent: half a list of requirements would tell the
+    # model the missing ones do not exist.
+    record = Message.user(work) if work is not None else None
+    if record is not None:
+        record_cost = count_message(_wire(record))
+        if record_cost > state.remaining:
+            record = None
+        else:
+            state.spent += record_cost
 
     # Priority 4. Trimmed from the lowest-ranked end, because the passages arrive ranked
     # and the one earning its tokens least is the one at the bottom.
@@ -751,8 +766,14 @@ def assemble(
     # The clock sits in front of the passages rather than behind them, which keeps §8.2.1's
     # measured property intact: B2 is what has to be adjacent to the question it was
     # retrieved to answer, and nothing was measured about what may follow it.
+    #
+    # The work record leads what follows the history: it changes only when the record is
+    # refreshed, every few exchanges, so it is the most stable of the blocks that cannot sit in
+    # front of the append-only history (§8.6.1).
     assembled: list[Message] = [prefix]
     assembled.extend(kept)
+    if record is not None:
+        assembled.append(record)
     if snapshot is not None:
         assembled.append(snapshot)
     if instant is not None:

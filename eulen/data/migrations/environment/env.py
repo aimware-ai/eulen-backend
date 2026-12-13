@@ -74,7 +74,14 @@ from eulen.billing.models import (
     StripeEvent,
 )
 from eulen.chat.attachments import Attachment, MessageAttachment
-from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
+from eulen.chat.models import (
+    Generation,
+    Message,
+    MessageCitation,
+    Thread,
+    TurnRequest,
+    WorkRecordRow,
+)
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
@@ -202,6 +209,7 @@ MAPPED_MODELS = (
     UserMemory,
     WebCacheEntry,
     WebSearchQuota,
+    WorkRecordRow,
 )
 """Every mapped model, listed so importing this module registers all of their tables.
 

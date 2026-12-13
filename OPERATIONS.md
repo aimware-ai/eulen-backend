@@ -2572,7 +2572,7 @@ charged credit columns keep their physical names. Rows written before it carry a
 back leaves `ledger_lines` written but unread, and the previous version settles against
 `credit_ledger` exactly as it did.
 
-**0084 (who a designation named)** adds `institution_events.admin_user_id` and
+**0085 (who a designation named)** adds `institution_events.admin_user_id` and
 `previous_admin_user_id`, both nullable with `ON DELETE SET NULL`, and a check that only an
 `admin_designated` row sets them, apart from a `provisioned` row naming the admin the provisioning
 set (the first designation; never a previous admin). Nothing is backfilled: the account a past
@@ -2587,7 +2587,7 @@ every row.
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
 label in `unknown_kind`, in `GET /internal/v1/admin/institutions/{id}` and every response that
-carries the history; it never writes one. A release built before it (0079 to 0083) cannot read an
+carries the history; it never writes one. A release built before it (0079 to 0084) cannot read an
 unknown kind and fails that institution's history until the newer image is restored. Only `kind` is
 tolerant: every other native enum is still strict on read, including this table's own `from_status`
 and `to_status` and the other histories' kinds (`study_group_events.kind`,

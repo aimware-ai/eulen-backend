@@ -99,6 +99,14 @@ class Purpose(StrEnum):
     recorded under `router` and `deep_research_plan`. Renamed from `skill_suggestion` with the
     founder's skills redesign of 2026-11-12 (§32.112), which removed the agent-created skills that
     name described; no row had ever carried it."""
+    WORK_RECORD = "work_record"
+    """Keeping a conversation's work record (`chat.work`): the evaluator that reads the newest
+    messages and records what they change about the work's objective, requirements, stages,
+    decisions and what was set aside (§8.6.1). Admitted 2026-12-13 under §9.4's rule (§32.123):
+    `compaction` summarises a conversation into prose inside the turn, while this judges what an
+    answer delivered against the student's requirements after it, so recording it as either
+    `compaction` or `memory_lifecycle` would leave §25.2's ledger unable to separate it. Post-turn
+    work, at the turn's own level, as compaction is."""
 
 
 class ComputePurpose(StrEnum):
@@ -126,17 +134,20 @@ AUXILIARY_PURPOSES: Final[frozenset[Purpose]] = frozenset(
         Purpose.COMPACTION,
         Purpose.TITLE,
         Purpose.SKILL_SELECTION,
+        Purpose.WORK_RECORD,
     }
 )
 """The work a turn causes but did not ask for (§32.57): routing, remembering, compacting,
-titling and selecting a skill.
+titling, selecting a skill and keeping the work record.
 
 A classification for reporting — `tools.ledger`'s depth report splits a turn's cost into its
 answer and this — and nothing more. Since 2026-09-27 every one of these is charged to the turn
 that caused it at exactly what it cost, like the answer is; there is no flat coefficient left
 for the set to define."""
 
-POST_TURN_PURPOSES: Final[frozenset[Purpose]] = frozenset({Purpose.MEMORY_LIFECYCLE, Purpose.TITLE})
+POST_TURN_PURPOSES: Final[frozenset[Purpose]] = frozenset(
+    {Purpose.MEMORY_LIFECYCLE, Purpose.TITLE, Purpose.WORK_RECORD}
+)
 """The purposes that occur only as post-turn work (§11.3), which the turn's retention pays
 for.
 
