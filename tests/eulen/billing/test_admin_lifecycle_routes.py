@@ -451,7 +451,7 @@ async def test_a_new_designation_replaces_the_admin(
     """One admin account per institution (§19.6): designating another moves the role, and
     each move is its own recorded event."""
     institution_id = (await _provisioned(api))["institution_id"]
-    await _account(database, "registrar@ju.edu.jo")
+    registrar = await _account(database, "registrar@ju.edu.jo")
     successor = await _account(database, "dean@ju.edu.jo")
     path = _admin_path(institution_id)
 
@@ -460,8 +460,29 @@ async def test_a_new_designation_replaces_the_admin(
 
     assert moved.json()["changed"] is True
     assert moved.json()["institution"]["admin_email"] == "dean@ju.edu.jo"
-    kinds = [event["kind"] for event in moved.json()["institution"]["events"]]
-    assert kinds == ["provisioned", "admin_designated", "admin_designated"]
+    events = moved.json()["institution"]["events"]
+    assert [event["kind"] for event in events] == [
+        "provisioned",
+        "admin_designated",
+        "admin_designated",
+    ]
+    # Each designation names the account it made the admin and the one it replaced (the
+    # founders' decision of 2026-12-12); nothing else in the history names an account.
+    named = [
+        (
+            event["admin_user_id"],
+            event["admin_email"],
+            event["previous_admin_user_id"],
+            event["previous_admin_email"],
+        )
+        for event in events
+    ]
+    assert named == [
+        (None, None, None, None),
+        (str(registrar), "registrar@ju.edu.jo", None, None),
+        (str(successor), "dean@ju.edu.jo", str(registrar), "registrar@ju.edu.jo"),
+    ]
+    assert all(event["unknown_kind"] is None for event in events)
     async with database.session() as session:
         stored = await session.get(Institution, uuid.UUID(institution_id))
     assert stored is not None

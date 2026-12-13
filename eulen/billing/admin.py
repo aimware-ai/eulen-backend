@@ -53,7 +53,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -195,7 +195,29 @@ class InstitutionEventResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: InstitutionEventKind
+    kind: InstitutionEventKind | Literal["unknown"]
+    """What the row records, or `unknown` for a kind this release does not know: a row a later
+    release wrote, read after a rollback to this one. Shown rather than dropped or failed on, so
+    the history stays whole; `unknown_kind` says what was stored."""
+
+    unknown_kind: str | None
+    """The stored kind exactly as it is, when `kind` is `unknown`; null otherwise."""
+
+    admin_user_id: uuid.UUID | None
+    """On a designation, the account it made the admin; null on every other kind, on a
+    designation recorded before the history named accounts, and once the account is gone."""
+
+    admin_email: str | None
+    """The address `admin_user_id` signs in with, read now rather than when the row was
+    written."""
+
+    previous_admin_user_id: uuid.UUID | None
+    """On a designation, the account that stopped being the admin by it — null when there was
+    none, and in the same cases `admin_user_id` is."""
+
+    previous_admin_email: str | None
+    """The address `previous_admin_user_id` signs in with, read now."""
+
     from_status: InstitutionStatus | None
     to_status: InstitutionStatus
     paid_through: datetime | None
@@ -525,6 +547,22 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         .scalars()
         .all()
     )
+    named = {
+        account
+        for event in events
+        for account in (event.admin_user_id, event.previous_admin_user_id)
+        if account is not None
+    }
+    # `.all()` before `dict`: a `Result` has `keys()`, so `dict` would read it as a mapping.
+    emails: dict[uuid.UUID, str] = (
+        dict(
+            (await session.execute(select(User.id, User.email).where(User.id.in_(named))))
+            .tuples()
+            .all()
+        )
+        if named
+        else {}
+    )
     return InstitutionResponse(
         institution_id=institution.id,
         name=institution.name,
@@ -536,7 +574,14 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
         admin_email=admin_email,
         events=tuple(
             InstitutionEventResponse(
-                kind=event.kind,
+                kind=event.kind if isinstance(event.kind, InstitutionEventKind) else "unknown",
+                unknown_kind=None
+                if isinstance(event.kind, InstitutionEventKind)
+                else event.kind.value,
+                admin_user_id=event.admin_user_id,
+                admin_email=_email(emails, event.admin_user_id),
+                previous_admin_user_id=event.previous_admin_user_id,
+                previous_admin_email=_email(emails, event.previous_admin_user_id),
                 from_status=event.from_status,
                 to_status=event.to_status,
                 paid_through=event.paid_through,
@@ -549,6 +594,11 @@ async def _view(session: AsyncSession, institution: Institution) -> InstitutionR
             for event in events
         ),
     )
+
+
+def _email(emails: dict[uuid.UUID, str], account: uuid.UUID | None) -> str | None:
+    """The address an account a history row names signs in with, or null for no account."""
+    return None if account is None else emails.get(account)
 
 
 def _decimal(value: float) -> Decimal:

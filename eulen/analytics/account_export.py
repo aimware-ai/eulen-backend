@@ -22,9 +22,10 @@ exports, its scheduled tasks and runs, its Deep Research runs, Council sessions 
 skills and their publication state, its credit ledger with every `ledger_lines` row that priced it,
 its notifications and notification preferences, the announcements it closed, its daily activity and
 recaps, the audit rows of its own exports, the student lists it downloaded as an institution's
-admin, and its part in every study group (§16.5) — the groups it owns or was ever in, its own
-memberships, the invites it issued or redeemed, the reports it filed or was the subject of, and the
-group history entries it took part in — plus a **manifest of object-storage keys rather than the
+admin and the designations that made it one or ended that, and its part in every study group
+(§16.5) — the groups it owns or was ever in, its own memberships, the invites it issued or
+redeemed, the reports it filed or was the subject of, and the group history entries it took part
+in — plus a **manifest of object-storage keys rather than the
 objects themselves**. The archive references a 200 MB lecture recording; it does not contain one.
 
 **Four blocks hand their own rows in** (D6(a), `EULEN_MODULAR_MONOLITH.md` §4.3). `agent`,
@@ -88,7 +89,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
 from eulen.accounts import pictures
-from eulen.accounts.institutions import InstitutionExport, InstitutionSeat
+from eulen.accounts.institutions import InstitutionEvent, InstitutionExport, InstitutionSeat
 from eulen.accounts.metering import (
     CreditBucket,
     CreditLedgerEntry,
@@ -101,7 +102,7 @@ from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
-from eulen.data.base import Base
+from eulen.data.base import Base, UnknownEnumValue
 from eulen.data.objects import RETENTION as _BUCKET_RETENTION
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge.models import (
@@ -241,7 +242,9 @@ def _serialise(value: object) -> Any:
         return str(value)
     if isinstance(value, Decimal):
         return str(value)
-    if isinstance(value, Enum):
+    if isinstance(value, Enum | UnknownEnumValue):
+        # An `UnknownEnumValue` is a stored label this release does not know (a row a later
+        # release wrote, read after a rollback); the archive carries it as stored.
         return value.value
     if isinstance(value, list | tuple):
         return [_serialise(item) for item in value]
@@ -295,12 +298,6 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     "institutions": (
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."
-    ),
-    "institution_events": (
-        "The institutional customer's own history — an operator's lapses and renewals and "
-        "Stripe's reports on the institution's invoice (§32.101). About the counterparty, "
-        "never about a student; what a seat's end did to this account is in "
-        "`entitlement_snapshots`."
     ),
     "source_records": (
         "The shared external-source cache (§10.7): DOI metadata fetched for whoever asked first. "
@@ -508,6 +505,21 @@ def extracts(
         (
             "institution_exports",
             select(InstitutionExport).where(InstitutionExport.admin_user_id == subject_user_id),
+        ),
+        # The designations that made the account an institution's admin or took that role from it
+        # (§19.6) — a grant of sight of every seat holder's address and usage, and its end. Scoped
+        # by the two columns naming it; an institution's other history (its provisioning, lapses,
+        # renewals and Stripe's reports on its invoice) names no account and is not this one's.
+        (
+            "institution_events",
+            select(InstitutionEvent)
+            .where(
+                or_(
+                    InstitutionEvent.admin_user_id == subject_user_id,
+                    InstitutionEvent.previous_admin_user_id == subject_user_id,
+                )
+            )
+            .order_by(InstitutionEvent.at, InstitutionEvent.created_at),
         ),
         ("credit_buckets", select(CreditBucket).where(CreditBucket.user_id == subject_user_id)),
         (

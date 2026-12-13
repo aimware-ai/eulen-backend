@@ -23,7 +23,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from eulen.accounts.institutions import (
@@ -772,3 +772,85 @@ async def test_two_designations_of_one_account_at_once_leave_it_one_institution(
         )
     assert admins[first] is not None
     assert admins[second] is None
+
+
+async def _designate(database: Database, institution_id: uuid.UUID, email: str) -> None:
+    async with database.session() as session:
+        outcome = await designate_admin(
+            session,
+            institution_id,
+            email=email,
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=datetime.now(UTC),
+        )
+        assert outcome is not None
+        assert outcome.changed is True
+
+
+async def test_a_designation_records_the_admin_it_made_and_the_one_it_replaced(
+    database: Database,
+) -> None:
+    """The founders' decision of 2026-12-12: the history says who, not only that. The first
+    designation of an institution with no admin names the account and no predecessor; a move
+    names both, so the record answers "who could see the seat list, and since when" on its
+    own."""
+    registrar = await _account(database, "registrar@ju.edu.jo")
+    dean = await _account(database, "dean@ju.edu.jo")
+    institution_id = (await _institution(database)).institution.id
+
+    await _designate(database, institution_id, "registrar@ju.edu.jo")
+    await _designate(database, institution_id, "dean@ju.edu.jo")
+
+    provisioned, first, moved = await _events(database, institution_id)
+    assert provisioned.kind is InstitutionEventKind.PROVISIONED
+    assert (provisioned.admin_user_id, provisioned.previous_admin_user_id) == (None, None)
+    assert first.kind is InstitutionEventKind.ADMIN_DESIGNATED
+    assert (first.admin_user_id, first.previous_admin_user_id) == (registrar, None)
+    assert moved.kind is InstitutionEventKind.ADMIN_DESIGNATED
+    assert (moved.admin_user_id, moved.previous_admin_user_id) == (dean, registrar)
+
+
+async def test_only_a_designation_may_name_admins_in_the_history(database: Database) -> None:
+    """The check constraint, not the code path: a lapse, a renewal or a Stripe report that
+    named an admin would be claiming a grant that never happened."""
+    admin = await _account(database, "registrar@ju.edu.jo")
+    provisioned = await _institution(database)
+    for column in ("admin_user_id", "previous_admin_user_id"):
+        with pytest.raises(IntegrityError, match="admins_only_on_designation"):
+            async with database.session() as session:
+                session.add(
+                    InstitutionEvent(
+                        institution_id=provisioned.institution.id,
+                        kind=InstitutionEventKind.LAPSED,
+                        from_status=InstitutionStatus.ACTIVE,
+                        to_status=InstitutionStatus.LAPSED,
+                        actor=OPERATOR,
+                        evidence=EVIDENCE,
+                        at=datetime.now(UTC),
+                        **{column: admin},
+                    )
+                )
+                await session.flush()
+
+
+async def test_removing_a_former_admin_clears_the_historys_reference_to_them(
+    database: Database,
+) -> None:
+    """`ON DELETE SET NULL`, as `institution_exports` has: deletion is soft today (§4.6), but
+    an audit row must never be what stops an account being removed. Proved with a raw delete
+    of the replaced admin — the current one is still held by `institutions.admin_user_id`."""
+    await _account(database, "registrar@ju.edu.jo")
+    dean = await _account(database, "dean@ju.edu.jo")
+    institution_id = (await _institution(database)).institution.id
+    await _designate(database, institution_id, "registrar@ju.edu.jo")
+    await _designate(database, institution_id, "dean@ju.edu.jo")
+    async with database.session() as session:
+        await session.execute(
+            text("DELETE FROM users WHERE email = :email"), {"email": "registrar@ju.edu.jo"}
+        )
+
+    _, first, moved = await _events(database, institution_id)
+    assert (first.admin_user_id, first.previous_admin_user_id) == (None, None)
+    assert (moved.admin_user_id, moved.previous_admin_user_id) == (dean, None)
+    assert moved.kind is InstitutionEventKind.ADMIN_DESIGNATED

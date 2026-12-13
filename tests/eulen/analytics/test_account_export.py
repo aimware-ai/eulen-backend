@@ -29,7 +29,13 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.institutions import Institution, InstitutionExport, InstitutionStatus
+from eulen.accounts.institutions import (
+    Institution,
+    InstitutionEvent,
+    InstitutionEventKind,
+    InstitutionExport,
+    InstitutionStatus,
+)
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.agent.models import (
@@ -97,8 +103,10 @@ EXPECTED_TABLES = {
     "subscriptions",
     "entitlement_snapshots",
     "institution_seats",
-    # §19.6: the student lists it downloaded as an institution's admin.
+    # §19.6: the student lists it downloaded as an institution's admin, and the designations
+    # that made it one or ended that.
     "institution_exports",
+    "institution_events",
     "credit_buckets",
     "web_search_quota",
     "overage_balances",
@@ -299,6 +307,68 @@ async def test_the_student_lists_an_admin_downloaded_are_their_own_record(
 
     exported = rows(files["institution_exports.jsonl"])
     assert [(row["admin_user_id"], row["row_count"]) for row in exported] == [(str(user_id), 3)]
+
+
+async def test_the_designations_naming_the_account_are_its_record_and_nothing_else_is(
+    session: AsyncSession,
+) -> None:
+    """§19.6: a designation grants an account sight of every seat holder's address and usage, so
+    the one that made the subject an admin and the one that took it away are in its archive —
+    while the institution's other history, and a designation between two other accounts, are
+    not."""
+    user_id = await seed(session)
+    other = User(email="registrar@example.edu.jo", email_verified_at=datetime.now(UTC))
+    stranger = User(email="dean@example.edu.jo", email_verified_at=datetime.now(UTC))
+    institution = Institution(
+        name="University",
+        tier=Tier.PLUS,
+        billing_interval=BillingInterval.YEAR,
+        seat_count=1,
+        discount=Decimal(0),
+        status=InstitutionStatus.ACTIVE,
+    )
+    session.add_all([other, stranger, institution])
+    await session.flush()
+    start = datetime.now(UTC)
+
+    def event(
+        kind: InstitutionEventKind,
+        minutes: int,
+        admin: uuid.UUID | None = None,
+        previous: uuid.UUID | None = None,
+    ) -> InstitutionEvent:
+        return InstitutionEvent(
+            institution_id=institution.id,
+            kind=kind,
+            from_status=InstitutionStatus.ACTIVE,
+            to_status=InstitutionStatus.ACTIVE,
+            actor="ops@aimware.test",
+            evidence="Order form",
+            admin_user_id=admin,
+            previous_admin_user_id=previous,
+            at=start + timedelta(minutes=minutes),
+        )
+
+    session.add_all(
+        [
+            event(InstitutionEventKind.PROVISIONED, 0),
+            event(InstitutionEventKind.ADMIN_DESIGNATED, 1, admin=user_id),
+            event(InstitutionEventKind.ADMIN_DESIGNATED, 2, admin=other.id, previous=user_id),
+            event(InstitutionEventKind.ADMIN_DESIGNATED, 3, admin=stranger.id, previous=other.id),
+            event(InstitutionEventKind.RENEWED, 4),
+        ]
+    )
+    await session.flush()
+
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
+
+    exported = rows(files["institution_events.jsonl"])
+    assert [
+        (row["kind"], row["admin_user_id"], row["previous_admin_user_id"]) for row in exported
+    ] == [
+        ("admin_designated", str(user_id), None),
+        ("admin_designated", str(other.id), str(user_id)),
+    ]
 
 
 async def test_soft_deleted_messages_and_superseded_memories_are_included(
