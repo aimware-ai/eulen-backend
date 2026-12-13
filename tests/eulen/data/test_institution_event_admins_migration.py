@@ -28,6 +28,29 @@ __all__ = ["unmigrated_url"]  # the fixture this module requests
 
 _ADMIN_COLUMNS = {"admin_user_id", "previous_admin_user_id"}
 
+_CHECKS = {
+    "ck_institution_events_operator_attributed",
+    "ck_institution_events_stripe_attributed",
+    "ck_institution_events_admins_only_on_designation",
+}
+"""The table's checks at 0084, named as the model's naming convention names them."""
+
+_CHECKS_AT_0083 = {
+    "ck_institution_events_ck_institution_events_operator_attributed",
+    "ck_institution_events_ck_institution_events_stripe_attributed",
+}
+"""What 0050 actually created: its full names, prefixed a second time by the convention."""
+
+
+def _checks(connection: Connection) -> set[str]:
+    rows = connection.execute(
+        text(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = 'institution_events'::regclass AND contype = 'c'"
+        )
+    )
+    return {str(row[0]) for row in rows}
+
 
 def _staged(connection: Connection) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
     """An institution with a designation and a lapse, and two accounts, as 0083 holds them —
@@ -102,9 +125,11 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_run, "0083")
+            checks_before = await connection.run_sync(_checks)
             institution_id, registrar, dean = await connection.run_sync(_staged)
             await connection.run_sync(_run, "0084")
             columns = await connection.run_sync(_columns, "institution_events")
+            checks = await connection.run_sync(_checks)
             backfilled = await connection.run_sync(_named)
 
         # A designation names both accounts; the reference to a removed account clears itself.
@@ -138,11 +163,13 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
         async with engine.begin() as connection:
             await connection.run_sync(_run, "0083", downgrade=True)
             rolled_back = await connection.run_sync(_columns, "institution_events")
+            checks_rolled_back = await connection.run_sync(_checks)
             kept = (
                 await connection.execute(text("SELECT count(*) FROM institution_events"))
             ).scalar_one()
             await connection.run_sync(_run, "0084")
             reapplied = await connection.run_sync(_columns, "institution_events")
+            checks_reapplied = await connection.run_sync(_checks)
     finally:
         await engine.dispose()
 
@@ -156,3 +183,8 @@ async def test_existing_rows_name_nobody_and_the_rollback_keeps_them(unmigrated_
     assert not _ADMIN_COLUMNS & rolled_back
     assert kept == 4
     assert reapplied >= _ADMIN_COLUMNS
+    # 0084 also renames 0050's two double-prefixed checks, and its downgrade names them back.
+    assert checks_before == _CHECKS_AT_0083
+    assert checks == _CHECKS
+    assert checks_rolled_back == _CHECKS_AT_0083
+    assert checks_reapplied == _CHECKS

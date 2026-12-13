@@ -368,6 +368,23 @@ async def test_the_designations_naming_the_account_are_its_record_and_nothing_el
         ("provisioned", str(user_id), None),
         ("admin_designated", str(other.id), str(user_id)),
     ]
+    # The founders' decision of 2026-12-13: what concerns the student, and none of the operator's
+    # own record — who acted, on what evidence, and the processor's identifiers.
+    for row in exported:
+        assert set(row) == {
+            "id",
+            "institution_id",
+            "kind",
+            "from_status",
+            "to_status",
+            "paid_through",
+            "admin_user_id",
+            "previous_admin_user_id",
+            "at",
+            "created_at",
+        }
+        assert "actor" not in row
+        assert "evidence" not in row
 
 
 async def test_soft_deleted_messages_and_superseded_memories_are_included(
@@ -647,6 +664,18 @@ async def test_embeddings_are_replaced_by_the_fact_that_there_was_one(
 
     assert "embedding" not in memory
     assert memory["has_embedding"] is True
+
+
+def test_every_omitted_column_is_a_column_of_a_carried_table() -> None:
+    """An omission naming a column that does not exist omits nothing, and one on a table the
+    archive does not carry decides nothing; both would read as a decision that was not made."""
+    import eulen.main  # noqa: F401 — registers every mapped table, as the app does
+    from eulen.data.base import Base
+
+    carried = {name for name, _ in account_export.extracts(uuid.uuid4(), ACCOUNT_ROWS)}
+    for table, columns in account_export.OMITTED_COLUMNS.items():
+        assert table in carried
+        assert columns <= set(Base.metadata.tables[table].columns.keys())
 
 
 def test_the_archive_names_every_table_the_schema_has() -> None:

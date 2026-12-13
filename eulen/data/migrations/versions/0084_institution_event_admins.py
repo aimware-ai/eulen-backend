@@ -45,11 +45,21 @@ reason.
 **Expand-migrate-contract (§30.4).** Two nullable columns and a check the previous application
 version already satisfies: it never writes either column, so every row it writes has both null.
 
-**Renderable offline.** Two `ADD COLUMN`s, two foreign keys and one check; `alembic upgrade --sql`
-shows each.
+**0050's two checks get the names the model gives them.** Migration 0050 passed full names
+(`ck_institution_events_operator_attributed`, `…_stripe_attributed`) where the naming convention
+expects the short one, so the convention prefixed them a second time and every database holds
+`ck_institution_events_ck_institution_events_…`. Nothing reads a constraint's name except an
+error message and a later migration that drops it, so they are renamed here, on the table this
+revision already alters: a rename changes no definition and validates nothing. A scan of every
+constraint and index after `upgrade head` for a repeated prefix found these two and no others.
+
+**Renderable offline.** Two `ADD COLUMN`s, two foreign keys, one check and two renames;
+`alembic upgrade --sql` shows each.
 
 **Rollback.** The downgrade drops the check, the foreign keys and the columns, and with them the
-record of which accounts each designation and provisioning named; the rows themselves stay.
+record of which accounts each designation and provisioning named; the rows themselves stay. It
+names 0050's checks back as 0050 left them, so 0050's own downgrade, and anything else written
+against those names, finds them.
 """
 
 from __future__ import annotations
@@ -59,6 +69,18 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
+
+_RENAMED: tuple[tuple[str, str], ...] = (
+    (
+        "ck_institution_events_ck_institution_events_operator_attributed",
+        "ck_institution_events_operator_attributed",
+    ),
+    (
+        "ck_institution_events_ck_institution_events_stripe_attributed",
+        "ck_institution_events_stripe_attributed",
+    ),
+)
+"""0050's checks: the name it left, and the name the model's convention gives."""
 
 revision: str = "0084"
 down_revision: str | None = "0083"
@@ -99,9 +121,13 @@ def upgrade() -> None:
         "OR (kind = 'provisioned' AND previous_admin_user_id IS NULL) "
         "OR (admin_user_id IS NULL AND previous_admin_user_id IS NULL)",
     )
+    for left, intended in _RENAMED:
+        op.execute(f"ALTER TABLE institution_events RENAME CONSTRAINT {left} TO {intended}")
 
 
 def downgrade() -> None:
+    for left, intended in _RENAMED:
+        op.execute(f"ALTER TABLE institution_events RENAME CONSTRAINT {intended} TO {left}")
     op.drop_constraint("admins_only_on_designation", "institution_events", type_="check")
     op.drop_constraint(
         "fk_institution_events_previous_admin_user_id_users",

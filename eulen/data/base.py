@@ -165,6 +165,12 @@ class ReadTolerantEnum[E: StrEnum](TypeDecorator[E | UnknownEnumValue]):
         self.enum_type = enum_type
         self.name = name
 
+    @property
+    def python_type(self) -> type[E]:
+        """The enum this release knows. A read can also return an `UnknownEnumValue`; this is the
+        type a write must be."""
+        return self.enum_type
+
     def process_bind_param(self, value: object, dialect: Dialect) -> E | None:
         if value is None:
             return None

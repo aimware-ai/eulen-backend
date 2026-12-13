@@ -521,6 +521,57 @@ async def test_a_new_designation_replaces_the_admin(
     assert stored.admin_user_id == successor
 
 
+async def test_the_history_says_when_an_account_it_names_is_deleted(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """A deleted account keeps its address (§4.6's soft delete), so an address alone would read
+    as a live admin. Each account the view names says whether it is deleted — the current admin
+    and both accounts on every history row — and a row naming nobody says nothing."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    await _account(database, "dean@ju.edu.jo")
+    path = _admin_path(institution_id)
+    await _put(api, path, _operation(email="registrar@ju.edu.jo"))
+    await _put(api, path, _operation(email="dean@ju.edu.jo"))
+    async with database.session() as session:
+        for email in ("registrar@ju.edu.jo", "dean@ju.edu.jo"):
+            user = (await session.execute(select(User).where(User.email == email))).scalar_one()
+            user.deleted_at = datetime.now(UTC)
+
+    body = (await _read(api, institution_id)).json()
+
+    assert (body["admin_email"], body["admin_deleted"]) == ("dean@ju.edu.jo", True)
+    assert [
+        (event["admin_deleted"], event["previous_admin_deleted"]) for event in body["events"]
+    ] == [
+        (None, None),
+        (True, None),
+        (True, True),
+    ]
+
+
+async def test_a_live_admin_is_not_reported_deleted(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    await _put(api, _admin_path(institution_id), _operation(email="registrar@ju.edu.jo"))
+
+    body = (await _read(api, institution_id)).json()
+
+    assert body["admin_deleted"] is False
+    assert body["events"][-1]["admin_deleted"] is False
+    assert body["events"][-1]["previous_admin_deleted"] is None
+
+
+async def test_an_institution_without_an_admin_reports_no_deletion(
+    api: httpx2.AsyncClient,
+) -> None:
+    body = (await _read(api, (await _provisioned(api))["institution_id"])).json()
+
+    assert (body["admin_email"], body["admin_deleted"]) == (None, None)
+
+
 async def test_an_address_no_account_uses_is_not_found(
     api: httpx2.AsyncClient, database: Database
 ) -> None:

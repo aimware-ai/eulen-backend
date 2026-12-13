@@ -822,7 +822,9 @@ PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator
   account: `404` when no account uses it, `409` when two do or it already administers another
   institution, and a repeat changes nothing. The role moves in one write, and the history row names
   both the account made the admin and the one it replaced, with their addresses. An admin named at
-  provisioning appears the same way on the `provisioned` row.
+  provisioning appears the same way on the `provisioned` row. A deleted account keeps its address,
+  so check `admin_deleted` / `previous_admin_deleted` (and the institution's own `admin_deleted`)
+  before treating an address as someone who can sign in.
 - **The institution's admin can download its student list** (`GET /v1/institution/usage/export`,
   a CSV of the usage page's rows). Every download writes an `institution_exports` row — the
   institution, the admin account, how many students the file named, and when — which is where to
@@ -2576,7 +2578,9 @@ back leaves `ledger_lines` written but unread, and the previous version settles 
 set (the first designation; never a previous admin). Nothing is backfilled: the account a past
 designation replaced was never recorded, so rows from before it show both as null. The previous version never
 writes either column, so every row it writes satisfies the check, and rolling the image back
-leaves the columns unread. `alembic downgrade` drops the check, the keys and the columns, and keeps
+leaves the columns unread. It also renames 0050's two checks, which the naming convention had
+prefixed twice, to `ck_institution_events_operator_attributed` and `…_stripe_attributed`.
+`alembic downgrade` drops the check, the keys and the columns, names those checks back, and keeps
 every row.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**

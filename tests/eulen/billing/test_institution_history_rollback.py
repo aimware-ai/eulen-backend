@@ -36,7 +36,7 @@ from eulen.accounts.institutions import (
     provision,
 )
 from eulen.accounts.subscriptions import Tier
-from eulen.data.base import UnknownEnumValue
+from eulen.data.base import ReadTolerantEnum, UnknownEnumValue
 from eulen.data.engine import Database, normalise_database_url
 from eulen.main import create_app
 from tests.conftest import (
@@ -213,3 +213,13 @@ async def test_a_kind_this_release_does_not_know_is_never_written(
         await database.dispose()
 
     assert stored == 1, "only the row the later release wrote"
+
+
+def test_the_tolerant_type_names_the_python_enum_it_reads() -> None:
+    """`python_type` is what SQLAlchemy and its tooling ask a column's type for; it is the enum
+    this release knows, not the impl's guess."""
+    assert ReadTolerantEnum(InstitutionEventKind, "institution_event_kind").python_type is (
+        InstitutionEventKind
+    )
+    kind_column = InstitutionEvent.__table__.c.kind
+    assert kind_column.type.python_type is InstitutionEventKind
