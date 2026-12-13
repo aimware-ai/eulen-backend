@@ -427,6 +427,58 @@ class InstitutionEvent(Base):
     when this row was written, for the reason `EntitlementSnapshot.at` gives."""
 
 
+class InstitutionExport(Base):
+    """`institution_exports`: one append-only row per download of an institution's student
+    list (`GET /v1/institution/usage/export`, §19.6).
+
+    **The export is a copy of student data leaving Eulen**, every holder's address and usage in
+    a file nobody here can see again, so who took it, for which institution, how many students
+    it named and when is recorded — in the transaction that read the rows, so a file that was
+    produced always has its row. Nothing updates or deletes a row here.
+
+    **Its own table, not an `institution_events` kind** (the founders' decision of 2026-12-12).
+    A new value on `institution_event_kind` is a value the previous release's ORM cannot read
+    back, so a rollback past it would fail on the institution's history page; a new table is
+    invisible to that release. It is also a different kind of fact: an event is an operator
+    changing the licence, while this is the institution's own admin reading it.
+
+    **The admin is a nullable reference that clears itself** (`ON DELETE SET NULL`). Account
+    deletion is soft today (§4.6), but an audit row must never be the thing that stops an
+    account being removed; the institution, the count and the instant outlive it.
+    """
+
+    __tablename__ = "institution_exports"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["institution_id"],
+            ["institutions.id"],
+            name="fk_institution_exports_institution_id_institutions",
+        ),
+        ForeignKeyConstraint(
+            ["admin_user_id"],
+            ["users.id"],
+            name="fk_institution_exports_admin_user_id_users",
+            ondelete="SET NULL",
+        ),
+        # The one read: an institution's exports, in order.
+        Index("ix_institution_exports_institution_id_at", "institution_id", "at"),
+        CheckConstraint("row_count >= 0", name="row_count_not_negative"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    institution_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    admin_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The admin account that downloaded the file, or null once that account's row is gone."""
+
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    """How many students the file named: one row per seat in use."""
+
+    at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the file was produced — the instant its rows were read, and the date in its name."""
+
+
 def mint_key() -> str:
     """A fresh activation key, formatted for a human to read and type.
 

@@ -478,7 +478,9 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "card_schedules",
         # 0080 — §16.1: the page a student was last on in each of their own files.
         "reading_positions",
-        # 0083 — §8.6.1: a conversation's work record, one version per refresh.
+        # 0083 — §19.6: each download of an institution's student list, and who took it.
+        "institution_exports",
+        # 0084 — §8.6.1: a conversation's work record, one version per refresh.
         "work_records",
     }
 

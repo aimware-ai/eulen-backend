@@ -1,7 +1,7 @@
 """Expand: the work record, its purpose, and auto-resume
 
-Revision ID: 0083
-Revises: 0082
+Revision ID: 0084
+Revises: 0083
 Created: 2026-12-13
 
 Founder decisions, 2026-12-13 (`EULEN_BACKEND_ARCHITECTURE.md` §8.6.1, §7.9, §32.123): long work
@@ -41,8 +41,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0083"
-down_revision: str | None = "0082"
+revision: str = "0084"
+down_revision: str | None = "0083"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

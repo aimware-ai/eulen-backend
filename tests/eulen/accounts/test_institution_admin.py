@@ -23,26 +23,53 @@ it may call.
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx2
 import pytest
-from sqlalchemy import select
+from fastapi import FastAPI
+from sqlalchemy import func, select, text
 
+from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
+from eulen.accounts.institution_admin import SeatUsage, seat_usage, student_list_csv
 from eulen.accounts.institutions import (
+    EndedSeat,
+    HeldSeat,
+    Institution,
+    InstitutionExport,
     InstitutionSeat,
+    InstitutionStatus,
     ProvisionedSeats,
+    SeatStatus,
+    SeatTerm,
+    cover,
     designate_admin,
+    hash_key,
+    held_seat,
+    institution_of,
     lapse,
+    lock_ended,
+    pause_ended,
     provision,
     redeem,
     renew,
 )
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
-from eulen.accounts.models import User
-from eulen.accounts.subscriptions import Tier
+from eulen.accounts.models import Language, User
+from eulen.accounts.subscriptions import (
+    BillingInterval,
+    EntitlementSnapshot,
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    resolve,
+    transition,
+)
 from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
@@ -50,6 +77,7 @@ from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, contract
 ADMIN_TOKEN = "admin-token"
 SEATS = "/v1/institution/seats"
 USAGE = "/v1/institution/usage"
+EXPORT = "/v1/institution/usage/export"
 
 
 @pytest.fixture
@@ -90,11 +118,28 @@ async def _student(
     return uuid.UUID(response.json()["id"])
 
 
-async def _claim(database: Database, key: str, user_id: uuid.UUID) -> InstitutionSeat:
-    """Redeem `key` for the account, returning the seat with its `redeemed_at` and term."""
+async def _claim(
+    database: Database, key: str, user_id: uuid.UUID, *, at: datetime | None = None
+) -> InstitutionSeat:
+    """Redeem `key` for the account as `POST /v1/billing/redeem-key` does — the claim and the
+    account put on the seat (`cover`), in one transaction — returning the seat with its
+    `redeemed_at` and term.
+
+    Both halves, because usage follows the plan's history: a claim alone writes no snapshot
+    and leaves the account on whatever plan it had, which is not a redemption.
+    """
+    now = at or datetime.now(UTC)
     async with database.session() as session:
-        seat = await redeem(session, key=key, user_id=user_id, now=datetime.now(UTC))
+        seat = await redeem(session, key=key, user_id=user_id, now=now)
         assert seat is not None
+        institution = await institution_of(session, seat)
+        await cover(
+            session,
+            user_id,
+            HeldSeat(seat=seat, institution=institution),
+            reason=TransitionReason.SEAT_REDEEMED,
+            at=now,
+        )
         session.expunge(seat)
         return seat
 
@@ -594,6 +639,716 @@ async def test_an_institution_with_no_holders_reports_zero_totals(
     assert body["seats"] == []
     assert body["total_actions"] == 0
     assert Decimal(body["total_credits_spent"]) == Decimal(0)
+
+
+# ----------------------------------- usage the seat paid for, through the plan's history ---
+#
+# The founders' decision of 2026-12-12: a charge counts toward a seat only where, at the
+# instant it was admitted, the account was attached to that seat, its plan was `institutional`,
+# and the institution's term in force had not ended. Each case below drives the plan through
+# the functions that move it in production, at explicit instants, and places charges on both
+# sides of every boundary. Amounts are distinct powers of two, so a total names exactly which
+# charges were counted.
+
+START = datetime(2025, 9, 1, 9, 0, tzinfo=UTC)
+"""A fixed origin for the timelines below: the cases are about instants relative to one
+another, and a seat sweep or a renewal is driven with them explicitly."""
+
+SECOND = timedelta(seconds=1)
+
+
+async def _account(database: Database, email: str) -> uuid.UUID:
+    async with database.session() as session:
+        user = User(email=email)
+        session.add(user)
+        await session.flush()
+        return user.id
+
+
+async def _provisioned(
+    database: Database,
+    *,
+    name: str,
+    at: datetime,
+    paid_through: datetime,
+    tier: Tier = Tier.PLUS,
+) -> ProvisionedSeats:
+    async with database.session() as session:
+        provisioned = await provision(
+            session,
+            name=name,
+            tier=tier,
+            seats=2,
+            paid_through=paid_through,
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=at,
+        )
+        session.expunge_all()
+        return provisioned
+
+
+async def _charges(
+    database: Database, user_id: uuid.UUID, instants: dict[str, datetime]
+) -> dict[str, Decimal]:
+    """One settled charge at each instant, each a distinct power of two."""
+    amounts: dict[str, Decimal] = {}
+    for index, (label, at) in enumerate(instants.items()):
+        amount = Decimal(2) ** index
+        await _spend(
+            database,
+            user_id,
+            status=LedgerStatus.SETTLED,
+            estimated=str(amount),
+            settled=str(amount),
+            at=at,
+        )
+        amounts[label] = amount
+    return amounts
+
+
+async def _usage_of(database: Database, institution_id: uuid.UUID, user_id: uuid.UUID) -> SeatUsage:
+    async with database.session() as session:
+        rows = [row for row in await seat_usage(session, institution_id) if row.user_id == user_id]
+    assert len(rows) == 1
+    return rows[0]
+
+
+def _counted(amounts: dict[str, Decimal], labels: set[str]) -> tuple[int, Decimal]:
+    return len(labels), sum((amounts[label] for label in labels), Decimal(0))
+
+
+async def _resume(database: Database, user_id: uuid.UUID, *, at: datetime) -> None:
+    """A personal plan ended while the seat was still paid for: `billing.service._resume_seat`."""
+    async with database.session() as session:
+        current = await resolve(session, user_id, for_update=True)
+        held = await held_seat(session, current, now=at)
+        assert held is not None
+        await cover(session, user_id, held, reason=TransitionReason.SEAT_RESUMED, at=at)
+
+
+async def _personal_plan(
+    database: Database, user_id: uuid.UUID, *, at: datetime, reason: TransitionReason
+) -> None:
+    """The student's own card takes over, as the webhook (`CHECKOUT`) or the seat sweep
+    (`SEAT_FALLBACK`) records it: active, monthly, with a Stripe subscription on file."""
+    async with database.session() as session:
+        await transition(
+            session,
+            user_id,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.ACTIVE,
+            reason=reason,
+            at=at,
+            billing_interval=BillingInterval.MONTH,
+            stripe_customer_id="cus_student",
+            stripe_subscription_id=f"sub_{reason.value}",
+            current_period_end=at + timedelta(days=30),
+        )
+
+
+async def _paused_at_term_end(
+    database: Database, seat: InstitutionSeat, user_id: uuid.UUID, *, swept_at: datetime
+) -> None:
+    """The seat sweep pausing a holder whose seat ran out (`SEAT_LAPSED`, dated to the term)."""
+    async with database.session() as session:
+        ended = await lock_ended(
+            session,
+            SeatTerm(
+                user_id=user_id,
+                seat_id=seat.id,
+                institution_name="",
+                tier=Tier.PLUS,
+                paid_through=seat.paid_through,
+            ),
+            now=swept_at,
+        )
+        assert isinstance(ended, EndedSeat)
+        await pause_ended(session, ended)
+
+
+async def _renewed(
+    database: Database, institution_id: uuid.UUID, *, at: datetime, paid_through: datetime
+) -> None:
+    async with database.session() as session:
+        renewal = await renew(
+            session,
+            institution_id,
+            paid_through=paid_through,
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=at,
+        )
+        assert renewal is not None and renewal.changed
+
+
+async def test_a_personal_plan_bought_while_on_the_seat_is_not_the_institutions(
+    database: Database,
+) -> None:
+    """(a) A student on a seat buys a plan of their own; the seat waits behind it, and takes
+    over again when it ends. Only the seat's own days count: up to the instant the personal
+    plan took over, and from the instant the seat resumed."""
+    term_end = START + timedelta(days=365)
+    pool = await _provisioned(database, name="Petra", at=START, paid_through=term_end)
+    student = await _account(database, "a@petra.edu.jo")
+    redeemed = START + timedelta(days=1)
+    await _claim(database, pool.keys[0], student, at=redeemed)
+    bought = START + timedelta(days=10)
+    await _personal_plan(database, student, at=bought, reason=TransitionReason.CHECKOUT)
+    resumed = START + timedelta(days=20)
+    await _resume(database, student, at=resumed)
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "at redemption": redeemed,
+            "just before the personal plan": bought - SECOND,
+            "as the personal plan took over": bought,
+            "on the personal plan": bought + timedelta(days=5),
+            "just before the seat resumed": resumed - SECOND,
+            "as the seat resumed": resumed,
+            "back on the seat": resumed + timedelta(days=1),
+        },
+    )
+
+    usage = await _usage_of(database, pool.institution.id, student)
+    assert (usage.actions, usage.credits_spent) == _counted(
+        amounts,
+        {
+            "at redemption",
+            "just before the personal plan",
+            "as the seat resumed",
+            "back on the seat",
+        },
+    )
+
+
+async def test_a_renewal_does_not_claim_the_gap_the_students_own_card_covered(
+    database: Database,
+) -> None:
+    """(b) The seat ended, the student's own card took over (`SEAT_FALLBACK`), and a renewal
+    while they were on it extended every seat across that gap. The fallback's days were the
+    student's: nothing from the term's end until the seat resumed is the institution's."""
+    term_end = START + timedelta(days=100)
+    pool = await _provisioned(database, name="Mutah", at=START, paid_through=term_end)
+    student = await _account(database, "b@mutah.edu.jo")
+    await _claim(database, pool.keys[0], student, at=START + timedelta(days=1))
+    fallback = term_end + timedelta(hours=1)
+    await _personal_plan(database, student, at=fallback, reason=TransitionReason.SEAT_FALLBACK)
+    renewed = term_end + timedelta(days=10)
+    await _renewed(
+        database, pool.institution.id, at=renewed, paid_through=term_end + timedelta(days=400)
+    )
+    resumed = term_end + timedelta(days=40)
+    await _resume(database, student, at=resumed)
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "last second of the term": term_end - SECOND,
+            "at the term's end": term_end,
+            "before the fallback was recorded": fallback - SECOND,
+            "as the fallback took over": fallback,
+            "as the renewal landed": renewed,
+            "on the fallback after the renewal": renewed + timedelta(days=1),
+            "just before the seat resumed": resumed - SECOND,
+            "as the seat resumed": resumed,
+            "back on the seat": resumed + timedelta(days=1),
+        },
+    )
+
+    usage = await _usage_of(database, pool.institution.id, student)
+    assert (usage.actions, usage.credits_spent) == _counted(
+        amounts, {"last second of the term", "as the seat resumed", "back on the seat"}
+    )
+
+
+async def test_a_pause_at_the_term_end_counts_nothing_until_the_renewal_resumes_it(
+    database: Database,
+) -> None:
+    """The sweep paused the holder at the seat's own date (`SEAT_LAPSED`, dated to it), and a
+    renewal later put them back (`SEAT_RESUMED`, at the renewal)."""
+    term_end = START + timedelta(days=100)
+    pool = await _provisioned(database, name="Hashemite", at=START, paid_through=term_end)
+    student = await _account(database, "c@hu.edu.jo")
+    seat = await _claim(database, pool.keys[0], student, at=START + timedelta(days=1))
+    await _paused_at_term_end(database, seat, student, swept_at=term_end + timedelta(hours=2))
+    renewed = term_end + timedelta(days=10)
+    await _renewed(
+        database, pool.institution.id, at=renewed, paid_through=term_end + timedelta(days=400)
+    )
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "last second of the term": term_end - SECOND,
+            "at the term's end": term_end,
+            "while paused": term_end + timedelta(days=5),
+            "just before the renewal": renewed - SECOND,
+            "as the renewal resumed the seat": renewed,
+            "after the renewal": renewed + timedelta(days=1),
+        },
+    )
+
+    usage = await _usage_of(database, pool.institution.id, student)
+    assert (usage.actions, usage.credits_spent) == _counted(
+        amounts,
+        {"last second of the term", "as the renewal resumed the seat", "after the renewal"},
+    )
+
+
+async def test_a_holder_the_sweep_had_not_reached_is_not_counted_past_the_term(
+    database: Database,
+) -> None:
+    """The lag case: the account still reads `institutional` after the term ended, because the
+    sweep had not run, and a renewal arrived later. The term in force had ended, so the days
+    between are not the institution's; from the renewal they are."""
+    term_end = START + timedelta(days=100)
+    pool = await _provisioned(database, name="Yarmouk", at=START, paid_through=term_end)
+    student = await _account(database, "d@yu.edu.jo")
+    await _claim(database, pool.keys[0], student, at=START + timedelta(days=1))
+    renewed = term_end + timedelta(days=5)
+    await _renewed(
+        database, pool.institution.id, at=renewed, paid_through=term_end + timedelta(days=400)
+    )
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "last second of the term": term_end - SECOND,
+            "at the term's end": term_end,
+            "just before the renewal": renewed - SECOND,
+            "as the renewal landed": renewed,
+            "after the renewal": renewed + timedelta(days=1),
+        },
+    )
+
+    usage = await _usage_of(database, pool.institution.id, student)
+    assert (usage.actions, usage.credits_spent) == _counted(
+        amounts, {"last second of the term", "as the renewal landed", "after the renewal"}
+    )
+
+
+async def test_a_seat_redeemed_elsewhere_ends_the_first_institutions_count(
+    database: Database,
+) -> None:
+    """The first seat ended and paused its holder; they redeemed another institution's seat;
+    then the first institution renewed. What they did after the second redemption is the second
+    institution's, and the first sees none of it — the renewal does not resume them."""
+    term_end = START + timedelta(days=100)
+    first = await _provisioned(database, name="Jordan", at=START, paid_through=term_end)
+    second = await _provisioned(
+        database, name="Balqa", at=START, paid_through=START + timedelta(days=500)
+    )
+    student = await _account(database, "e@ju.edu.jo")
+    seat = await _claim(database, first.keys[0], student, at=START + timedelta(days=1))
+    await _paused_at_term_end(database, seat, student, swept_at=term_end + timedelta(hours=2))
+    moved = term_end + timedelta(days=5)
+    await _claim(database, second.keys[0], student, at=moved)
+    renewed = term_end + timedelta(days=10)
+    await _renewed(
+        database, first.institution.id, at=renewed, paid_through=term_end + timedelta(days=400)
+    )
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "on the first seat": term_end - SECOND,
+            "while paused": moved - SECOND,
+            "as the second seat was redeemed": moved,
+            "after the first renewed": renewed + timedelta(days=1),
+        },
+    )
+
+    on_first = await _usage_of(database, first.institution.id, student)
+    on_second = await _usage_of(database, second.institution.id, student)
+    assert (on_first.actions, on_first.credits_spent) == _counted(amounts, {"on the first seat"})
+    assert (on_second.actions, on_second.credits_spent) == _counted(
+        amounts, {"as the second seat was redeemed", "after the first renewed"}
+    )
+
+
+async def test_a_same_tier_second_redemption_moves_the_count_though_no_snapshot_records_it(
+    database: Database,
+) -> None:
+    """The sweep had not reached the first seat when the student redeemed a second one at the
+    same tier: the plan stayed `institutional` Plus, so the transition wrote no snapshot. Which
+    seat an account is on comes from the order it redeemed them in, so the second redemption
+    still ends the first institution's count."""
+    term_end = START + timedelta(days=100)
+    first = await _provisioned(database, name="Philadelphia", at=START, paid_through=term_end)
+    second = await _provisioned(
+        database, name="Zarqa", at=START, paid_through=START + timedelta(days=500)
+    )
+    student = await _account(database, "f@philadelphia.edu.jo")
+    await _claim(database, first.keys[0], student, at=START + timedelta(days=1))
+    async with database.session() as session:
+        before = await session.scalar(
+            select(func.count())
+            .select_from(EntitlementSnapshot)
+            .where(EntitlementSnapshot.user_id == student)
+        )
+    moved = term_end + timedelta(days=5)
+    await _claim(database, second.keys[0], student, at=moved)
+    async with database.session() as session:
+        after = await session.scalar(
+            select(func.count())
+            .select_from(EntitlementSnapshot)
+            .where(EntitlementSnapshot.user_id == student)
+        )
+    renewed = term_end + timedelta(days=10)
+    await _renewed(
+        database, first.institution.id, at=renewed, paid_through=term_end + timedelta(days=400)
+    )
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "on the first seat": term_end - SECOND,
+            "after the first term, before the second seat": moved - SECOND,
+            "as the second seat was redeemed": moved,
+            "after the first renewed": renewed + timedelta(days=1),
+        },
+    )
+
+    assert after == before
+    on_first = await _usage_of(database, first.institution.id, student)
+    on_second = await _usage_of(database, second.institution.id, student)
+    assert (on_first.actions, on_first.credits_spent) == _counted(amounts, {"on the first seat"})
+    assert (on_second.actions, on_second.credits_spent) == _counted(
+        amounts, {"as the second seat was redeemed", "after the first renewed"}
+    )
+
+
+async def test_an_institution_provisioned_before_its_history_was_recorded_keeps_its_first_term(
+    database: Database,
+) -> None:
+    """An institution provisioned before migration 0050 has no `provisioned` event: 0050 gave
+    its seats one year from the institution's creation and recorded nothing else. That year is
+    its term in force until its first renewal, so its usage is neither lost nor extended."""
+    term_end = START + timedelta(days=365)
+    async with database.session() as session:
+        institution = Institution(
+            name="Al al-Bayt",
+            tier=Tier.PLUS,
+            billing_interval=BillingInterval.YEAR,
+            seat_count=1,
+            discount=Decimal(0),
+            status=InstitutionStatus.ACTIVE,
+            created_at=START,
+        )
+        session.add(institution)
+        await session.flush()
+        key = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-34567"
+        session.add(
+            InstitutionSeat(
+                institution_id=institution.id,
+                activation_key_hash=hash_key(key),
+                status=SeatStatus.AVAILABLE,
+                paid_through=term_end,
+            )
+        )
+        institution_id = institution.id
+    student = await _account(database, "g@aabu.edu.jo")
+    await _claim(database, key, student, at=START + timedelta(days=1))
+    renewed = term_end + timedelta(days=15)
+    await _renewed(
+        database, institution_id, at=renewed, paid_through=term_end + timedelta(days=400)
+    )
+
+    amounts = await _charges(
+        database,
+        student,
+        {
+            "in the first term": START + timedelta(days=2),
+            "last second of the first term": term_end - SECOND,
+            "at the first term's end": term_end,
+            "after the renewal": renewed + timedelta(days=1),
+        },
+    )
+
+    usage = await _usage_of(database, institution_id, student)
+    assert (usage.actions, usage.credits_spent) == _counted(
+        amounts, {"in the first term", "last second of the first term", "after the renewal"}
+    )
+
+
+# ----------------------------------------- GET /v1/institution/usage/export: the file ---
+
+
+def _rows(body: bytes) -> list[list[str]]:
+    """The file as a spreadsheet reads it, after asserting its byte-level shape: a UTF-8
+    byte-order mark, and CRLF after every record (RFC 4180)."""
+    assert body.startswith(b"\xef\xbb\xbf")
+    text = body.decode("utf-8-sig")
+    assert text.endswith("\r\n")
+    assert "\n" not in text.replace("\r\n", "")
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+async def test_the_export_is_the_usage_views_rows_as_a_file(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """The same rows as `/usage`, in its order (email, then seat), with the same figures — and
+    nothing it does not show: no seat ids, no keys, no unused seat, no totals row. Dates are
+    the UTC day of the redemption; numbers are plain decimals a spreadsheet reads as numbers."""
+    first = await _student(api, identity, token="s1", email="b-student@ju.edu.jo")
+    second = await _student(api, identity, token="s2", email="a-student@ju.edu.jo")
+    idle = await _student(api, identity, token="s3", email="c-student@ju.edu.jo")
+    first_seat = await _claim(database, institution.keys[0], first)
+    second_seat = await _claim(database, institution.keys[1], second)
+    idle_seat = await _claim(database, institution.keys[2], idle)
+    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.1")
+    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.2")
+    await _spend(database, second, status=LedgerStatus.SETTLED, estimated="2", settled="1.05")
+    await _spend(database, second, status=LedgerStatus.SETTLED, estimated="2", settled="10")
+
+    response = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
+    page = (await api.get(USAGE, headers=bearer(ADMIN_TOKEN))).json()
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/csv; charset=utf-8"
+    assert response.headers["cache-control"] == "no-store"
+    today = datetime.now(UTC).date().isoformat()
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="eulen-students-{today}.csv"'
+    )
+    assert response.headers["content-language"] == "en"
+
+    def day(seat: InstitutionSeat) -> str:
+        assert seat.redeemed_at is not None
+        return seat.redeemed_at.astimezone(UTC).date().isoformat()
+
+    assert _rows(response.content) == [
+        ["Email", "Activated (UTC)", "Actions", "Credits used"],
+        ["a-student@ju.edu.jo", day(second_seat), "2", "11.05"],
+        ["b-student@ju.edu.jo", day(first_seat), "2", "0.3"],
+        ["c-student@ju.edu.jo", day(idle_seat), "0", "0"],
+    ]
+    for row, seat in zip(_rows(response.content)[1:], page["seats"], strict=True):
+        assert row[0] == seat["email"]
+        assert int(row[2]) == seat["actions"]
+        assert Decimal(row[3]) == Decimal(seat["credits_spent"])
+    for secret in (str(first_seat.id), institution.keys[0], str(first)):
+        assert secret not in response.content.decode("utf-8-sig")
+
+
+async def test_the_export_names_its_columns_in_the_admins_language(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """The headings follow the admin's saved language; the figures stay ASCII, because a
+    spreadsheet reads them as numbers only in that form."""
+    student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
+    await _claim(database, institution.keys[0], student)
+    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="3", settled="2.5")
+    saved = await api.patch(
+        "/v1/me/preferences", headers=bearer(ADMIN_TOKEN), json={"preferred_language": "ar"}
+    )
+    assert saved.status_code == 200
+
+    response = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
+
+    rows = _rows(response.content)
+    assert rows[0] == ["البريد الإلكتروني", "تاريخ التفعيل (UTC)", "الإجراءات", "الأرصدة المستخدمة"]
+    assert rows[1][2:] == ["1", "2.5"]
+    assert response.headers["content-language"] == "ar"
+
+
+async def test_an_address_a_spreadsheet_would_run_is_written_inert(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """An address is the student's own text, and one starting with `=` is a formula to the
+    spreadsheet an admin opens the file in. It is written with a leading `'`."""
+    student = await _student(api, identity, token="s1", email="=HYPERLINK(1)@ju.edu.jo")
+    await _claim(database, institution.keys[0], student)
+
+    response = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
+
+    assert _rows(response.content)[1][0] == "'=HYPERLINK(1)@ju.edu.jo"
+
+
+def test_every_cell_that_would_start_a_formula_is_neutralised() -> None:
+    """OWASP's CSV-injection list, each as the first character of an address: `=`, `+`, `-`,
+    `@`, tab and carriage return. A character anywhere else is left as it is."""
+    redeemed = datetime(2026, 3, 1, 23, 30, tzinfo=UTC)
+    emails = ["=1+1@x.jo", "+1@x.jo", "-1@x.jo", "@x@x.jo", "\tx@x.jo", "\rx@x.jo", "a=b@x.jo"]
+    usage = [
+        SeatUsage(
+            seat_id=uuid.uuid4(),
+            user_id=uuid.uuid4(),
+            email=email,
+            redeemed_at=redeemed,
+            actions=0,
+            credits_spent=Decimal(0),
+        )
+        for email in emails
+    ]
+
+    rows = _rows(student_list_csv(usage, Language.EN))
+
+    assert [row[0] for row in rows[1:]] == [
+        "'=1+1@x.jo",
+        "'+1@x.jo",
+        "'-1@x.jo",
+        "'@x@x.jo",
+        "'\tx@x.jo",
+        "'\rx@x.jo",
+        "a=b@x.jo",
+    ]
+
+
+def test_dates_are_utc_days_and_credits_are_plain_decimals() -> None:
+    """The activation day is the UTC one, whatever the offset the instant was read with; credits
+    are fixed-point, without exponent, grouping or trailing zeros."""
+    east = timezone(timedelta(hours=3))
+    usage = [
+        SeatUsage(
+            seat_id=uuid.uuid4(),
+            user_id=uuid.uuid4(),
+            email=f"{index}@x.jo",
+            redeemed_at=datetime(2026, 3, 2, 1, 30, tzinfo=east),
+            actions=actions,
+            credits_spent=spent,
+        )
+        for index, (actions, spent) in enumerate(
+            [
+                (1, Decimal("0.000000")),
+                (2, Decimal("1500.250000")),
+                (3, Decimal("1E+3")),
+                (4, Decimal("0.000001")),
+            ]
+        )
+    ]
+
+    rows = _rows(student_list_csv(usage, Language.EN))
+
+    assert [row[1:] for row in rows[1:]] == [
+        ["2026-03-01", "1", "0"],
+        ["2026-03-01", "2", "1500.25"],
+        ["2026-03-01", "3", "1000"],
+        ["2026-03-01", "4", "0.000001"],
+    ]
+
+
+async def _exports(database: Database) -> list[InstitutionExport]:
+    async with database.session() as session:
+        found = list((await session.execute(select(InstitutionExport))).scalars().all())
+        session.expunge_all()
+        return found
+
+
+async def test_each_export_leaves_one_audit_row(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+    admin: uuid.UUID,
+) -> None:
+    """Who took the file, for which institution, how many students it named and when — one row
+    per file, written with the read."""
+    student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
+    await _claim(database, institution.keys[0], student)
+    before = datetime.now(UTC)
+
+    first = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
+    second = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
+
+    after = datetime.now(UTC)
+    assert (first.status_code, second.status_code) == (200, 200)
+    rows = await _exports(database)
+    assert len(rows) == 2
+    for row in rows:
+        assert row.institution_id == institution.institution.id
+        assert row.admin_user_id == admin
+        assert row.row_count == 1
+        assert before <= row.at <= after
+
+
+async def test_a_non_admin_is_refused_the_export_as_a_stranger_and_nothing_is_recorded(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """The seat and usage views' one refusal, byte for byte, for a seat holder and a stranger
+    alike; an unauthenticated request is a `401`. No refusal writes an audit row."""
+    holder = await _student(api, identity, token="seat-holder", email="student@ju.edu.jo")
+    await _claim(database, institution.keys[0], holder)
+    await _student(api, identity, token="stranger", email="nobody@example.com")
+
+    on_a_seat = await api.get(EXPORT, headers=bearer("seat-holder"))
+    unrelated = await api.get(EXPORT, headers=bearer("stranger"))
+    anonymous = await api.get(EXPORT)
+
+    assert on_a_seat.status_code == 403
+    assert unrelated.status_code == 403
+    assert on_a_seat.content == unrelated.content
+    assert on_a_seat.json() == (await api.get(USAGE, headers=bearer("stranger"))).json()
+    assert anonymous.status_code == 401
+    assert await _exports(database) == []
+
+
+async def test_exports_are_limited_per_hour_and_a_refused_one_is_not_recorded(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    institution: ProvisionedSeats,
+    database: Database,
+) -> None:
+    """The admin's own hourly workload limit: a bare `429` with `Retry-After`, and no audit
+    row for the file that was not produced."""
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    limited = runtime.settings.model_copy(update={"institution_export_rate_limit_per_hour": 2})
+    setattr(api_app.state, ACCOUNTS_STATE, replace(runtime, settings=limited))
+
+    answers = [await api.get(EXPORT, headers=bearer(ADMIN_TOKEN)) for _ in range(3)]
+
+    assert [answer.status_code for answer in answers] == [200, 200, 429]
+    assert int(answers[2].headers["retry-after"]) >= 1
+    assert len(await _exports(database)) == 2
+
+
+async def test_removing_the_admin_account_clears_the_audit_rows_reference_to_it(
+    database: Database,
+) -> None:
+    """`ON DELETE SET NULL`: deletion is soft today (§4.6), but the audit row must never be
+    what stops an account being removed. Proved with a raw delete, which is what the foreign
+    key's action answers."""
+    admin_id = await _account(database, "registrar@aabu.edu.jo")
+    pool = await _provisioned(
+        database, name="Tafila", at=START, paid_through=START + timedelta(days=365)
+    )
+    async with database.session() as session:
+        session.add(
+            InstitutionExport(
+                institution_id=pool.institution.id,
+                admin_user_id=admin_id,
+                row_count=0,
+                at=START,
+            )
+        )
+
+    async with database.session() as session:
+        await session.execute(text("DELETE FROM users WHERE id = :id"), {"id": admin_id})
+
+    (row,) = await _exports(database)
+    assert row.admin_user_id is None
+    assert row.institution_id == pool.institution.id
+    assert row.row_count == 0
 
 
 # ------------------------------------------------- GET /v1/me: institution_admin ---

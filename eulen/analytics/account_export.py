@@ -22,11 +22,11 @@ revisions, citations and **assistant edit requests**, its card sets, cards and *
 exports, its scheduled tasks and runs, its Deep Research runs, Council sessions and takes, its
 skills and their publication state, its credit ledger with every `ledger_lines` row that priced it,
 its notifications and notification preferences, the announcements it closed, its daily activity and
-recaps, the audit rows of its own exports, and its part in every study group (§16.5) — the groups it
-owns or was ever in, its own memberships, the invites it issued or redeemed, the reports it filed or
-was the subject of, and the group history entries it took part in — plus a **manifest of
-object-storage keys rather than the objects themselves**. The archive references a 200 MB lecture
-recording; it does not contain one.
+recaps, the audit rows of its own exports, the student lists it downloaded as an institution's
+admin, and its part in every study group (§16.5) — the groups it owns or was ever in, its own
+memberships, the invites it issued or redeemed, the reports it filed or was the subject of, and the
+group history entries it took part in — plus a **manifest of object-storage keys rather than the
+objects themselves**. The archive references a 200 MB lecture recording; it does not contain one.
 
 **Four blocks hand their own rows in** (D6(a), `EULEN_MODULAR_MONOLITH.md` §4.3). `agent`,
 `workspace`, `billing` and `retention` sit beside `analytics` in the layer contract, so this module
@@ -89,7 +89,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
 from eulen.accounts import pictures
-from eulen.accounts.institutions import InstitutionSeat
+from eulen.accounts.institutions import InstitutionExport, InstitutionSeat
 from eulen.accounts.metering import (
     CreditBucket,
     CreditLedgerEntry,
@@ -510,6 +510,12 @@ def extracts(
         (
             "institution_seats",
             select(InstitutionSeat).where(InstitutionSeat.redeemed_by_user_id == subject_user_id),
+        ),
+        # The student lists the account downloaded as an institution's admin (§19.6): its own act,
+        # scoped by the column naming who took the file.
+        (
+            "institution_exports",
+            select(InstitutionExport).where(InstitutionExport.admin_user_id == subject_user_id),
         ),
         ("credit_buckets", select(CreditBucket).where(CreditBucket.user_id == subject_user_id)),
         (

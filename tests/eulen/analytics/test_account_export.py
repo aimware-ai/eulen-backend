@@ -22,13 +22,16 @@ import json
 import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.institutions import Institution, InstitutionExport, InstitutionStatus
 from eulen.accounts.models import User
+from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.agent.models import (
     GroupRole,
     StudyGroup,
@@ -94,6 +97,8 @@ EXPECTED_TABLES = {
     "subscriptions",
     "entitlement_snapshots",
     "institution_seats",
+    # §19.6: the student lists it downloaded as an institution's admin.
+    "institution_exports",
     "credit_buckets",
     "web_search_quota",
     "overage_balances",
@@ -259,6 +264,42 @@ async def test_the_archive_holds_every_table_section_25_4_names(session: AsyncSe
     assert account_export.MANIFEST_NAME in files
     extracted = {name.removesuffix(".jsonl") for name in files if name.endswith(".jsonl")}
     assert extracted == EXPECTED_TABLES
+
+
+async def test_the_student_lists_an_admin_downloaded_are_their_own_record(
+    session: AsyncSession,
+) -> None:
+    """§19.6: an export of an institution's student list is the admin's act, so its audit row is
+    in the admin's archive — and another admin's export of the same institution is not."""
+    user_id = await seed(session)
+    other = User(email="registrar@example.edu.jo", email_verified_at=datetime.now(UTC))
+    institution = Institution(
+        name="University",
+        tier=Tier.PLUS,
+        billing_interval=BillingInterval.YEAR,
+        seat_count=1,
+        discount=Decimal(0),
+        status=InstitutionStatus.ACTIVE,
+    )
+    session.add_all([other, institution])
+    await session.flush()
+    at = datetime.now(UTC)
+    session.add_all(
+        [
+            InstitutionExport(
+                institution_id=institution.id, admin_user_id=user_id, row_count=3, at=at
+            ),
+            InstitutionExport(
+                institution_id=institution.id, admin_user_id=other.id, row_count=4, at=at
+            ),
+        ]
+    )
+    await session.flush()
+
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
+
+    exported = rows(files["institution_exports.jsonl"])
+    assert [(row["admin_user_id"], row["row_count"]) for row in exported] == [(str(user_id), 3)]
 
 
 async def test_soft_deleted_messages_and_superseded_memories_are_included(

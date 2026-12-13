@@ -216,7 +216,7 @@ class MeResponse(BaseModel):
 
     institution_admin: bool
     """Whether this account is an institution's one designated admin (§19.6) — whether
-    `GET /v1/institution/seats` and `GET /v1/institution/usage` answer it.
+    `GET /v1/institution/seats`, `GET /v1/institution/usage` and its export answer it.
 
     Stated so a client offers the institution page only to the account it is for, and never
     probes the admin routes to find out: a refusal used as a signal is a request made to be
