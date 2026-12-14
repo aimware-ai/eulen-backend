@@ -589,6 +589,34 @@ A thread answers **one turn at a time**. Everything a student sends — a messag
 
 The submission's own response is still its SSE stream: `accepted` (the submission as recorded), `waiting` with its place **in this thread's queue** while it waits — never §20.3's capacity queue, whose position is never exposed — then the answer's events, ending `done`, `stopped`, `error` or `withdrawn`. `GET /v1/turn-requests/{id}` says what became of a submission after the connection is gone.
 
+### 7.10 Answer feedback
+
+A reader may mark an answer **helpful** or **not helpful**, optionally with reasons and a note of their own, and may change or remove it. **[DECIDED — founder, 2026-12-14; §32.124]**
+
+| Question | Answer |
+|---|---|
+| **Kept how** | One row per answer per account (`answer_feedback`, migration 0086; key `(message_id, user_id)`): `rating` (`helpful`\|`not_helpful`), `reasons`, `note`, `created_at`, `updated_at`. A new rating replaces the reader's earlier one whole |
+| **Routes** | `PUT /v1/messages/{id}/feedback` with `{rating, reasons, note}` (strict: unknown fields `422`) answers `{rating, reasons, note, updated_at}`; `DELETE` the same path is `204` and idempotent. Every message read carries the reader's own as `MessageResponse.feedback`, null where they gave none and on every student message, batch-loaded with the thread (`chat.feedback.own`) |
+| **Reasons** | `incorrect`, `not_what_i_asked`, `hard_to_follow`, `sources_dont_support`, `too_long` — **the list may grow**, so it is stored as text and a client shows a reason it does not know as nothing. Only with `not_helpful`, each once, at most five; otherwise `422` |
+| **Note** | Invisible and control characters removed (§21.4's rule, line breaks kept), trimmed, null when blank, at most 1,000 characters (`422` beyond, never cut). Allowed with either rating. **Untrusted text**: never logged, never sent to a model, returned only to its writer |
+| **Who** | Anyone who can read the answer (`service.readable`, so a member whose plan no longer admits them to a shared thread is `not_entitled`); removing one's own needs only to be a participant. **Never shown to another member of a group**: each reader reads back their own and nobody else's |
+| **What** | Only an answer (`422 not_an_answer` for a student's message), and only once it has ended — `409 answer_not_finished` while it is being written or waits its turn. A stopped answer has ended and may be rated. A hidden message, or one the reader cannot see, is `not_found` (§21.2) |
+| **What it is for** | Judging answer quality inside Eulen. Each rating logs its shape — rating, reasons, whether there is a note — and never the note. In the account's archive (§25.4); copied onto a departed member's snapshot with the answers it rates (§16.5.1); kept on account deletion like the rest of the account's data (§4.6) |
+
+### 7.11 Follow-up questions
+
+Beneath an answer, Eulen writes **up to three short questions the student would plausibly ask next**. A client shows them on the thread's newest answer only and sends the one pressed as an ordinary message. **[DECIDED — founder, 2026-12-14; §32.124]**
+
+| Question | Answer |
+|---|---|
+| **Which answers** | An ordinary chat answer delivered whole — its generation a `chat` one that ended `complete` or `truncated`. Never a stopped or failed answer, a Deep Research report, an agent task's result or a Council's. An edited message's answer and a regenerated answer each get their own |
+| **When** | After the answer is stored and its `done` sent, by the post-turn job `generate_follow_ups` (enqueued by `conductor.conclude`), so it never delays an answer. A failure is logged and leaves the answer without questions; it never fails the turn |
+| **From what** | The question the answer answered and the answer, and nothing else — no memory, no profile, no earlier messages, no other participant's context — so every reader of a shared thread sees the same ones (§16.5.1). The question is cut to 2,000 characters and the answer to 8,000; both sit between markers the model is told are data, with lookalikes disarmed (`chat/follow_ups.py`) |
+| **Who pays** | **Eulen** (§18.9 Group A): `MeteredInference.platform`, `Purpose.FOLLOW_UPS`, at the internal level, output bounded at 4,096 tokens. Never charged to a student's bucket, retention or ceiling |
+| **Shape** | Each made one line of plain text, stripped of list markers and quotation marks; one past 120 characters is dropped, never cut; empties, the question just asked and near-duplicates (case, spacing and a closing mark ignored) are dropped; at most three. None is an honest answer |
+| **Where** | `messages.follow_ups` (jsonb, migration 0086), read as `MessageResponse.follow_ups` by every reader. Announced live as a `follow_ups` event — `{message_id, questions}` — on the thread's activity stream (`GET /v1/threads/{id}/activity`, which resumes with `Last-Event-ID`), only when there is at least one. A departed member's copy of the answer gets them too |
+| **Switch** | `FOLLOW_UPS_ENABLED` (default on): off, nothing is enqueued or called, and answers already written keep theirs |
+
 ---
 
 ## 8. Context Assembly & the 256K Budget
@@ -745,7 +773,7 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 
 Every model call declares a `purpose` from a closed enum:
 
-`chat` · `router` · `deep_research_plan` · `deep_research_round` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_selection` · `work_record`
+`chat` · `router` · `deep_research_plan` · `deep_research_round` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_selection` · `work_record` · `follow_ups`
 
 **The enum stays closed, and it classifies request-path calls only.** Development,
 evaluation and calibration spend (§18.9 Group D) is not a kind of request-path call and is
@@ -773,8 +801,12 @@ every condition below holds, recorded in a §32 decision record before the code 
 
 Admitted under this rule: `deep_research_round` — a Deep Research run's research batches, the
 tool-calling rounds of §12.3, previously recorded as `deep_research_plan` (§32.84, migration 0038);
-and `work_record` — the evaluator that keeps a conversation's work record (§8.6.1, §32.123,
-migration 0084), a post-turn call no existing member describes.
+`work_record` — the evaluator that keeps a conversation's work record (§8.6.1, §32.123,
+migration 0084), a post-turn call no existing member describes; and `follow_ups` — the call that
+writes the questions beneath an answer (§7.11, §32.124, migration 0086), which proposes the
+student's next message, as no other member does. `follow_ups` is the one post-turn call that is
+**platform cost** rather than the student's (founder decision, 2026-12-14), so rule 2 below does
+not apply to it and it is in neither of the reporting sets of student-charged post-turn work.
 
 **Generation and compute purposes are separate. [DECIDED — founder, 2026-10-14]**
 PostgreSQL's `model_purpose` and `Purpose` carry exactly the generation values above.
@@ -2216,6 +2248,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 |---|---|---|
 | Weekly study recap generation (§17.3) | One call per Plus, Pro or Max user per week, and only in weeks with something real to report | **No** |
 | Provider readiness probing (§25.5) | Health checks that touch the inference endpoint | **No** — negligible but real |
+| Follow-up questions (§7.11) | One call per chat answer delivered whole, while `FOLLOW_UPS_ENABLED`. It has a triggering turn, and is Eulen's by founder decision (2026-12-14, §32.124) rather than by having none | **No** — unmeasured; about 1,000 to 5,000 input tokens and a few dozen output tokens a call |
 
 **Group B — work a student caused that must not be charged to them**
 
@@ -2762,7 +2795,7 @@ This is deliberately not the same thing as a data-portability feature. Its purpo
 
 **Shape.** An internal job producing a single archive per account: newline-delimited JSON per table (`users` minus credentials, `threads`, `messages` including soft-deleted rows, `turn_requests` — every submission, including those withdrawn or refused before they became messages (§7.9) — `generations`, `message_citations`, `user_memories` including superseded rows, `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`, `ledger_lines`, `notifications`, and the account's own part in its study groups — `study_groups` (those it owns or ever was in), `study_group_members` (its own rows), `study_group_invites` (issued or redeemed, token hashes redacted), `study_group_reports` (filed or received) and `study_group_events` (§16.5.1)), plus a **manifest of object-storage keys rather than the objects themselves** — the archive references attachments, it does not inline hundreds of megabytes of lecture recordings.
 
-**The Shape list above is the archive's floor, not its ceiling, and it has been extended to the schema as it now is.** It was written when the schema had twenty tables; it now has eighty-two — sixty-one carried and twenty-one excluded with reasons (counted at migration 0085) — and a capability that is only worth its access controls because it is *complete* cannot be complete over the schema as it stood on the day it was described. The archive therefore carries every table an account's own rows reach — including `user_identities`, `subscriptions` and the seat it holds, its uploads, its Library's `corpus_documents` and `corpus_chunks` and the bibliography read out of them, `retrieval_events` (what a turn asked for and what it was allowed to see), its imported references and its reference-manager connections (tokens redacted by the same predicate as everything else), `document_citations` and `document_edit_requests`, `card_sets`, `cards`, `card_set_attempts`, `card_attempts` and `card_schedules`, the page it was last on in each of its files (`reading_positions`), `exports`, `deep_research_runs`, `council_sessions` and `council_takes`, `skills` and `skill_publications`, `notification_preferences`, `daily_activity`, `recaps`, the audit rows of its own exports, the student lists it downloaded as an institution's admin (`institution_exports`, §19.6), and the admin designations that named it, as the account made the admin or the one replaced, including a provisioning that named it the first admin (`institution_events`, scoped by those two columns; migration 0085). Those rows carry what concerns the student — the kind, when, the two accounts, the standing moved between and the term a provisioning set — and leave out the operator's own record of the act: who acted (`actor`), on what evidence (`evidence`), and the processor's identifiers only a Stripe report carries (`account_export.OMITTED_COLUMNS`; founders, 2026-12-13). **The scope is a decision rather than a remainder**: `account_export.extracts` and `account_export.OUT_OF_SCOPE` must between them name every table in the schema, and a test fails if they do not — so a table is either carried or excluded **with a reason written down** (reference data, shared caches, the platform's outbound queue and webhook log, derived vectors and page renders, and raw device signals, which the control above already excludes). **[ARCHITECTURE — the mechanism is §32.69; the exclusion rule is the credential-exclusion control below]** **[DECIDED — founder, 2026-08-21; extended 2026-10-13]**
+**The Shape list above is the archive's floor, not its ceiling, and it has been extended to the schema as it now is.** It was written when the schema had twenty tables; it now has eighty-three — sixty-two carried and twenty-one excluded with reasons (counted at migration 0086) — and a capability that is only worth its access controls because it is *complete* cannot be complete over the schema as it stood on the day it was described. The archive therefore carries every table an account's own rows reach — including `user_identities`, `subscriptions` and the seat it holds, its uploads, its Library's `corpus_documents` and `corpus_chunks` and the bibliography read out of them, `retrieval_events` (what a turn asked for and what it was allowed to see), its imported references and its reference-manager connections (tokens redacted by the same predicate as everything else), `document_citations` and `document_edit_requests`, how it rated answers (`answer_feedback`, §7.10), `card_sets`, `cards`, `card_set_attempts`, `card_attempts` and `card_schedules`, the page it was last on in each of its files (`reading_positions`), `exports`, `deep_research_runs`, `council_sessions` and `council_takes`, `skills` and `skill_publications`, `notification_preferences`, `daily_activity`, `recaps`, the audit rows of its own exports, the student lists it downloaded as an institution's admin (`institution_exports`, §19.6), and the admin designations that named it, as the account made the admin or the one replaced, including a provisioning that named it the first admin (`institution_events`, scoped by those two columns; migration 0085). Those rows carry what concerns the student — the kind, when, the two accounts, the standing moved between and the term a provisioning set — and leave out the operator's own record of the act: who acted (`actor`), on what evidence (`evidence`), and the processor's identifiers only a Stripe report carries (`account_export.OMITTED_COLUMNS`; founders, 2026-12-13). **The scope is a decision rather than a remainder**: `account_export.extracts` and `account_export.OUT_OF_SCOPE` must between them name every table in the schema, and a test fails if they do not — so a table is either carried or excluded **with a reason written down** (reference data, shared caches, the platform's outbound queue and webhook log, derived vectors and page renders, and raw device signals, which the control above already excludes). **[ARCHITECTURE — the mechanism is §32.69; the exclusion rule is the credential-exclusion control below]** **[DECIDED — founder, 2026-08-21; extended 2026-10-13]**
 
 **Five controls, because this is a bulk-PII operation and treating it casually is how one becomes an incident.**
 
@@ -2798,7 +2831,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Capabilities | `GET /v1/capabilities` (entitlements, caps, limits), `GET /v1/capabilities/attachments` (§7.6: accepted types, per-file caps, `max_per_message`), `GET /v1/capabilities/pictures` (§16.6), `GET /v1/capabilities/library` (§16.1: tag, note, title and query bounds, EndNote's file limits, storage allowance and use), `GET /v1/capabilities/tasks` (§14.2: `max_standing`, `standing`, `monitoring_check_credits`) |
 | People | `GET /v1/pictures/{id}?size=96\|192\|384` (WebP, bearer-authenticated, to its owner and the people who share a live group with them), `GET /v1/presence` (snapshot), `GET /v1/presence/stream` (SSE, `Last-Event-ID`), `POST /v1/presence/activity` (§16.6) |
 | Threads | `GET/POST /v1/threads` (`GET` most recently active first — `last_activity_at`, an opaque `(last_activity_at, id)` cursor, §26.3), `GET/PATCH/DELETE /v1/threads/{id}` (`GET` takes `through_message_id` to read another branch, §7.3, and lists the thread's working Deep Research runs, §12.3; `DELETE` archives), `POST /v1/threads/{id}/restore` (archiving's undo, §7.3), `GET /v1/threads?archived=true` (the archived threads, same order and cursor, §7.3), `GET /v1/threads/search?q=` (the student's own threads by title or message, Arabic-folded, §7.3) |
-| Messages | `POST /v1/threads/{id}/messages` (SSE; `through_message_id` continues the branch being read, §7.3), `POST /v1/messages/{id}/regenerate`, `PATCH /v1/messages/{id}` (edit → fork), `DELETE /v1/messages/{id}` (soft; a student's message with its answers, `answer_in_progress` while one is coming, §7.4), `POST /v1/messages/{id}/restore` (its undo, §7.4) — each submission `mode: queue` (default) or `steer` (§7.9). Every message read carries its branch neighbours, the files it carried, and `report` — whether it is an exportable report (§7.3, §7.7, §16.4) |
+| Messages | `POST /v1/threads/{id}/messages` (SSE; `through_message_id` continues the branch being read, §7.3), `POST /v1/messages/{id}/regenerate`, `PATCH /v1/messages/{id}` (edit → fork), `DELETE /v1/messages/{id}` (soft; a student's message with its answers, `answer_in_progress` while one is coming, §7.4), `POST /v1/messages/{id}/restore` (its undo, §7.4), `PUT/DELETE /v1/messages/{id}/feedback` (the reader's own rating of an answer, §7.10) — each submission `mode: queue` (default) or `steer` (§7.9). Every message read carries its branch neighbours, the files it carried, `report` — whether it is an exportable report — the reader's own `feedback`, and an answer's `follow_ups` (§7.3, §7.7, §7.10, §7.11, §16.4) |
 | Turn queue | `GET/PATCH/DELETE /v1/turn-requests/{id}` (read, reword or withdraw a waiting submission), `GET /v1/threads/{id}/activity` (SSE: what runs and what waits, §7.9) |
 | Generations | `GET /v1/generations/{id}/stream` (reattach and follow live, `Last-Event-ID`), `POST /v1/generations/{id}/cancel` (Stop, §7.9) |
 | Deep Research | `POST /v1/threads/{id}/deep-research` (`Idempotency-Key`), `GET /v1/deep-research/{id}`, `POST /v1/deep-research/{id}/cancel`, `GET /v1/deep-research/{id}/stream` (SSE, `Last-Event-ID`) |
@@ -4445,6 +4478,19 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **What is not established.** None of it is measured: how often the evaluator proposes a change the code refuses, whether a record makes answers to long work better, and what the call costs in practice. The hold record predates it **[DECIDED — founder, 2026-12-13]** (`eval/economics/holds/deferred_remeasurement.json`): a measured turn's hold adds the block's bound (`TURN_WORK_RECORD_TOKENS`, 2,500), and the uncalibrated retention counts the call (`POST_TURN_CALLS`, 6); a refresh that costs more than the turn's retention is debited the difference (§18.6).
 
 **Governs.** §7.9, §8.4, §8.6.1, §9.4, §14.2, `eulen/chat/work.py`, `eulen/chat/jobs.py`, `eulen/chat/conductor.py`, `eulen/chat/turn.py`, `eulen/inference/context.py`, `eulen/agent/context.py`, `eulen/agent/tasks.py`, `eulen/accounts/pricing/holds.py`, `eulen/analytics/account_export.py`.
+
+### 32.124 Answers can be rated, and a finished answer suggests what to ask next
+**Decision** (2026-12-14, founder: a student marks an answer Helpful or Not helpful, with optional reasons and a note, per answer and per account, changeable and removable, used only internally and never shown to other members; up to three follow-up questions are written after each finished answer and stored on it, at Eulen's cost, never counting against the student's allowance or credits).
+
+**What was built.**
+- Answer feedback (§7.10): `answer_feedback` (migration 0086), `eulen/chat/feedback.py`, `PUT/DELETE /v1/messages/{id}/feedback`, `MessageResponse.feedback`, the error codes `not_an_answer` and `answer_not_finished`. Exported with the account (§25.4) and copied onto a departure snapshot with the answers it rates.
+- Follow-up questions (§7.11): `messages.follow_ups` (migration 0086), `eulen/chat/follow_ups.py`, the job `generate_follow_ups`, the activity event `follow_ups`, `MessageResponse.follow_ups`, the switch `FOLLOW_UPS_ENABLED`, and `Purpose.FOLLOW_UPS`, admitted to §9.4's enum under its rule.
+
+**Why Group A and not Group B.** "Never against the student's allowance" could have been met by attributing the call to the turn as an absorbed line (§18.9 Group B). That was not chosen: Group B is bounded by the student's absorbed budget and cleared against their 31-day cost ceiling, so a student near either would lose their questions, or have Eulen's spending count against a limit that is theirs. The call is made through `MeteredInference.platform` instead, which gained `PlatformWork.parse` for it — streamed with no student, no reservation and no ceiling.
+
+**What is not established.** None of it is measured: what follow-ups cost in practice, how often an answer gets none, whether students press them, and what ratings say about answers. The hold record is unaffected by the call, which no student is held for, and its re-measurement deferral names the new module (`eval/economics/holds/deferred_remeasurement.json`).
+
+**Governs.** §7.10, §7.11, §9.4, §18.9, §25.4, §26.2, `eulen/chat/feedback.py`, `eulen/chat/follow_ups.py`, `eulen/chat/jobs.py`, `eulen/chat/conductor.py`, `eulen/chat/router.py`, `eulen/chat/service.py`, `eulen/chat/streaming.py`, `eulen/inference/metered.py`, `eulen/analytics/account_export.py`.
 
 ---
 

@@ -1014,6 +1014,30 @@ by §21.1's own predicate — including the reference-manager tokens, which is t
 person's record that *is* a credential. **Every run leaves a row in `account_exports` naming who
 ran it and why** — that is a control, not bookkeeping, so state a real reason.
 
+### Follow-up questions and answer ratings (§7.10, §7.11)
+
+**Follow-up questions are Eulen's own cost** (§18.9 Group A, founder decision 2026-12-14): after
+an ordinary chat answer is delivered whole, the post-turn job `generate_follow_ups` makes one call
+(purpose `follow_ups`, internal level) and stores up to three questions on the answer. It is
+recorded on the platform cost stream with no student, so it never touches a student's credits.
+**To stop that spend at once**, set `FOLLOW_UPS_ENABLED=false` (default `true`) and restart the API
+and the post-turn worker: no call is made and no question written while it is off; answers that
+already have questions keep them. A failure leaves an answer without questions and logs
+`Follow-up questions could not be written`; nothing a student does is affected.
+
+**Ratings** (`answer_feedback`, one row per answer per account) are for reviewing answer quality.
+Each `PUT /v1/messages/{id}/feedback` logs `Answer rated` with the rating, the reasons and whether
+there is a note — never the note itself. Read the notes, when a review needs them, from the table:
+
+```
+SELECT f.rating, f.reasons, f.note, f.updated_at, m.thread_id, m.id AS message_id
+FROM answer_feedback f JOIN messages m ON m.id = f.message_id
+WHERE f.rating = 'not_helpful' ORDER BY f.updated_at DESC LIMIT 100;
+```
+
+A note is a student's own words: treat it as untrusted text, and as personal data of the account
+that wrote it (it is in that account's archive, §25.4).
+
 ---
 
 ## 6. Secret rotation
