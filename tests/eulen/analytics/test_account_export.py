@@ -49,6 +49,8 @@ from eulen.agent.models import (
 from eulen.analytics import account_export
 from eulen.analytics.models import AccountExportStatus
 from eulen.chat.models import (
+    AnswerFeedback,
+    AnswerRating,
     Generation,
     GenerationStatus,
     Message,
@@ -120,6 +122,7 @@ EXPECTED_TABLES = {
     "generations",
     "work_records",
     "message_citations",
+    "answer_feedback",
     "retrieval_events",
     "attachments",
     "message_attachments",
@@ -981,6 +984,43 @@ async def test_a_students_reading_positions_are_theirs_and_nobody_elses(
 
     [position] = rows(files["reading_positions.jsonl"])
     assert (position["page"], position["user_id"]) == (12, str(subject_id))
+
+
+async def test_a_students_ratings_of_answers_are_theirs_and_nobody_elses(
+    session: AsyncSession,
+) -> None:
+    """How the subject rated an answer, with their reasons and note, is their record (§7.10);
+    another reader's rating of the very same answer is not."""
+    subject_id = await seed(session)
+    other = User(email="classmate@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    answer_id = (
+        await session.execute(
+            select(Message.id).where(Message.role == MessageRole.ASSISTANT).limit(1)
+        )
+    ).scalar_one()
+    session.add(
+        AnswerFeedback(
+            message_id=answer_id,
+            user_id=subject_id,
+            rating=AnswerRating.NOT_HELPFUL,
+            reasons=["incorrect"],
+            note="The second step is wrong.",
+        )
+    )
+    session.add(AnswerFeedback(message_id=answer_id, user_id=other.id, rating=AnswerRating.HELPFUL))
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
+
+    [rated] = rows(files["answer_feedback.jsonl"])
+    assert (rated["user_id"], rated["rating"], rated["reasons"], rated["note"]) == (
+        str(subject_id),
+        "not_helpful",
+        ["incorrect"],
+        "The second step is wrong.",
+    )
 
 
 # ------------------------------------------------------------- audit before execution ---

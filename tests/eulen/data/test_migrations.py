@@ -142,7 +142,7 @@ def test_generation_purposes_exclude_ledger_only_compute() -> None:
     assert isinstance(stored_type.impl_instance, Enum)
     values = set(stored_type.impl_instance.enums)
     assert values == {purpose.value for purpose in Purpose}
-    assert len(values) == 14
+    assert len(values) == 15
     assert not values & {purpose.value for purpose in ComputePurpose}
 
 
@@ -320,6 +320,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "card_schedule_state",
         "card_attempt_scope",
         "card_set_source_kind",
+        # 0086 — §7.10: whether a reader found an answer helpful.
+        "answer_rating",
     }
     assert after_types == set()
 
@@ -484,6 +486,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "institution_exports",
         # 0084 — §8.6.1: a conversation's work record, one version per refresh.
         "work_records",
+        # 0086 — §7.10: one reader's rating of one answer.
+        "answer_feedback",
     }
 
 

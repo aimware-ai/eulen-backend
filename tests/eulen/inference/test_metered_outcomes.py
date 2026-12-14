@@ -25,6 +25,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import AbsorbedCause, Attribution
@@ -35,6 +36,7 @@ from eulen.inference.client import (
     ProviderTimeoutError,
 )
 from eulen.inference.metered import PlatformWork
+from eulen.inference.structured import StructuredOutput, StructuredOutputError
 from eulen.inference.wire import Message
 from tests.eulen.inference.conftest import (
     ATTACHMENT_BYTE_BUDGET,
@@ -59,6 +61,7 @@ def _platform_request() -> InferenceRequest:
 def _work(client: InferenceClient, scripts: _Scripts | None = None) -> PlatformWork:
     return PlatformWork(
         client=client,
+        structured=StructuredOutput(client),
         admission=_controller(scripts if scripts is not None else _Scripts()),
         attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
     )
@@ -191,6 +194,79 @@ async def test_a_platform_call_cancelled_after_dispatch_is_filed_as_an_estimate(
     [filed] = work.calls
     assert filed.estimated
     assert filed.output_tokens > 0
+
+
+class _Verdict(BaseModel):
+    questions: list[str]
+
+
+async def test_a_structured_platform_call_is_filed_at_the_providers_own_counts() -> None:
+    """`PlatformWork.parse`: the accepted attempt is Eulen's, at what the provider reported."""
+    work = _work(
+        build_client(
+            lambda _: httpx.Response(
+                200, json=completion_payload(content='{"questions": ["What next?"]}')
+            )
+        )
+    )
+
+    result = await work.parse(_platform_request(), _Verdict)
+
+    assert result.value.questions == ["What next?"]
+    [call] = work.calls
+    assert (call.input_tokens, call.output_tokens) == (
+        usage_payload()["prompt_tokens"],
+        usage_payload()["completion_tokens"],
+    )
+    assert not call.estimated
+
+
+async def test_a_structured_platform_calls_discarded_attempts_are_filed_too() -> None:
+    """Both attempts of a call that never validated were billed, and both are Eulen's: there is
+    no student and no absorbed budget, so the retry is always made and each is filed."""
+    work = _work(
+        build_client(
+            lambda _: httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"questions": "not a list"}', prompt_tokens=90, completion_tokens=12
+                ),
+            )
+        )
+    )
+
+    with pytest.raises(StructuredOutputError):
+        await work.parse(_platform_request(), _Verdict)
+
+    assert [(call.input_tokens, call.output_tokens) for call in work.calls] == [(90, 12), (90, 12)]
+
+
+async def test_a_structured_platform_call_that_timed_out_is_filed_as_an_estimate() -> None:
+    def timed_out(_: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("the provider did not answer")
+
+    client = build_client(timed_out)
+    work = _work(client)
+
+    with pytest.raises(ProviderTimeoutError):
+        await work.parse(_platform_request(), _Verdict)
+
+    [call] = work.calls
+    assert call.estimated
+    assert call.output_tokens == client.max_output_tokens("high")
+
+
+async def test_a_structured_platform_call_cancelled_while_queued_is_not_filed() -> None:
+    scripts = _Scripts(grant=False)
+    work = _work(build_client(), scripts)
+
+    call = asyncio.create_task(work.parse(_platform_request(), _Verdict))
+    await _within(lambda: "acquire" in scripts.calls)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    assert work.calls == ()
 
 
 # --------------------------------------------- the same boundary on a student's turn ---

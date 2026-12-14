@@ -277,6 +277,45 @@ async def test_a_shared_thread_is_read_by_every_member_and_by_nobody_else(
     assert listed.json()["next_cursor"] is None
 
 
+async def test_every_member_may_rate_an_answer_and_reads_back_only_their_own(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """§7.10 (founder decision, 2026-12-14): a rating is per answer and per account. A reader may
+    rate as well as a contributor, each reads back their own and nobody else's, and to anyone
+    outside the group the answer does not exist."""
+    circle = await _circle(api, identity, subscribe)
+    await _on(api, identity, subscribe, STRANGER, Tier.MAX)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
+    [_, answer] = await _messages(api, thread_id, OWNER)
+    path = f"/v1/messages/{answer['id']}/feedback"
+
+    owner = await api.put(path, json={"rating": "helpful"}, headers=bearer(OWNER))
+    reader = await api.put(
+        path,
+        json={"rating": "not_helpful", "reasons": ["hard_to_follow"], "note": "Too dense."},
+        headers=bearer(READER),
+    )
+    stranger = await api.put(path, json={"rating": "helpful"}, headers=bearer(STRANGER))
+
+    assert owner.status_code == status.HTTP_200_OK, owner.text
+    assert reader.status_code == status.HTTP_200_OK, reader.text
+    assert stranger.status_code == status.HTTP_404_NOT_FOUND
+    assert _code(stranger) == "not_found"
+    [_, as_owner] = await _messages(api, thread_id, OWNER)
+    [_, as_reader] = await _messages(api, thread_id, READER)
+    [_, as_member] = await _messages(api, thread_id, MEMBER)
+    assert as_owner["feedback"]["rating"] == "helpful"
+    assert as_owner["feedback"]["note"] is None
+    assert as_reader["feedback"]["rating"] == "not_helpful"
+    assert as_reader["feedback"]["reasons"] == ["hard_to_follow"]
+    assert as_reader["feedback"]["note"] == "Too dense."
+    assert as_member["feedback"] is None
+
+
 async def test_a_contributors_turn_is_theirs_and_draws_on_their_own_window(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

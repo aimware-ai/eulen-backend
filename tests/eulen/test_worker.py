@@ -63,6 +63,7 @@ from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
 from eulen.chat.jobs import (
     embed_memory,
     extract_memory,
+    generate_follow_ups,
     generate_title,
     maintain_work_record,
     run_turn,
@@ -290,6 +291,8 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
         generate_title,
         embed_memory,
         maintain_work_record,
+        # §7.11: the questions beneath a finished answer, at Eulen's own cost.
+        generate_follow_ups,
         record_activity,
         # §16.6: an identity provider's picture, fetched after the request that noticed it.
         ingest_provider_picture,
@@ -1378,6 +1381,7 @@ def test_every_job_that_waits_for_capacity_is_registered() -> None:
         extract_memory,
         generate_title,
         maintain_work_record,
+        generate_follow_ups,
         run_council,
         run_deep_research,
         run_scheduled_task,
