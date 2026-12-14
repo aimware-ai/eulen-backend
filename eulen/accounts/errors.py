@@ -414,10 +414,11 @@ class ErrorCode(StrEnum):
     really holds."""
 
     SCOPE_UNAVAILABLE = "scope_unavailable"
-    """§10.6's scope names Library items this student cannot use: they do not exist, were
-    deleted, are not theirs, or are not cleared for use. **One code for all four**, so the answer
-    cannot be used to learn which identifiers belong to someone else. `details.ids` is only what
-    the client sent."""
+    """§10.6's scope names Library items or attachments this student cannot use: they do not
+    exist, were deleted, are not theirs, or are not cleared for use. **One code for every
+    reason**, so the answer cannot be used to learn which identifiers belong to someone else.
+    `details.ids` is only what the client sent. An edit or a regeneration carries its original's
+    scope and is refused the same way when it no longer can be used."""
 
 
 class ErrorBody(BaseModel):
@@ -967,7 +968,7 @@ def skill_conflict(category: str, skills: Sequence[str]) -> ApiError:
 
 
 def scope_unavailable(ids: Sequence[uuid.UUID]) -> ApiError:
-    """A turn's Library scope names items the student cannot use (`ErrorCode.SCOPE_UNAVAILABLE`).
+    """A turn's scope names items the student cannot use (`ErrorCode.SCOPE_UNAVAILABLE`).
 
     `422`, as `invalid_scope`: the scope is the part of the request that cannot be honoured.
     `ids` are the client's own values, echoed so it can drop them and send the rest; nothing

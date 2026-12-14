@@ -606,8 +606,9 @@ async def send_message(
 
 async def _own_message(
     request: Request, message_id: uuid.UUID, principal: Principal
-) -> tuple[Message, Thread]:
-    """A student message this participant wrote, in a thread they can read (§7.3).
+) -> tuple[Message, Thread, Scope | None]:
+    """A student message this participant wrote, in a thread they can read (§7.3), and the
+    scope it was asked with (`conductor.scope_sent_with`).
 
     Edit and regenerate both re-send a student's words as a new turn, so both are the
     author's alone: in a shared thread, another participant editing or re-asking someone
@@ -623,8 +624,9 @@ async def _own_message(
             raise errors.not_editable()
         if service.author_of(message, thread) != principal.user_id:
             raise errors.not_editable()
+        scope = await conductor.scope_sent_with(session, message)
         session.expunge_all()
-    return message, thread
+    return message, thread, scope
 
 
 @router.patch("/messages/{message_id}", summary="Edit a message (forks the thread)")
@@ -640,10 +642,11 @@ async def edit_message(
     **Nothing is overwritten and nothing is truncated.** Both subtrees survive and the new
     one becomes the active path, which is what makes the client's branch arrows possible.
     Queued or steered like any submission (§7.9). The edited message keeps the original's skills
-    (§15.6), as it keeps its attachments: an edit rewords a request, it does not change how it
-    is to be answered.
+    (§15.6), attachments and scope (§10.6): an edit rewords a request, it does not change how it
+    is to be answered. The scope is checked again as a send's is, so an item that can no longer
+    be used refuses the edit with `scope_unavailable` rather than being dropped from it.
     """
-    message, thread = await _own_message(request, message_id, principal)
+    message, thread, scope = await _own_message(request, message_id, principal)
     return await _submitted(
         request,
         principal,
@@ -652,6 +655,7 @@ async def edit_message(
         mode=patch.mode,
         content=patch.content,
         source=message,
+        scope=scope,
         skills=skill_library.recall(message.skills),
         idempotency_key=idempotency_key,
     )
@@ -669,10 +673,11 @@ async def regenerate(
 
     The variation is the backend's own and no setting is involved (§7.3). The optional
     body says only how it meets a running turn (§7.9). The message is re-asked with its own
-    skills (§15.6), so an alternative answer is another answer to the same request rather than an
-    answer to a different one.
+    skills (§15.6), files and scope (§10.6), so an alternative answer is another answer to the
+    same request rather than an answer to a different one. The scope is checked again as a
+    send's is (`scope_unavailable`).
     """
-    message, thread = await _own_message(request, message_id, principal)
+    message, thread, scope = await _own_message(request, message_id, principal)
     return await _submitted(
         request,
         principal,
@@ -681,6 +686,7 @@ async def regenerate(
         mode=body.mode if body is not None else TurnRequestMode.QUEUE,
         content=message.content,
         source=message,
+        scope=scope,
         skills=skill_library.recall(message.skills),
         idempotency_key=idempotency_key,
     )

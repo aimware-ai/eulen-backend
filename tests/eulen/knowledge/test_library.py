@@ -891,12 +891,13 @@ async def test_only_the_unreadable_ids_are_named_in_the_order_given(database: Da
     assert unavailable == (missing,)
 
 
-@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.COURSE_CONTEXT, None])
-async def test_only_a_library_scope_is_checked_here(
+@pytest.mark.parametrize("kind", [ScopeKind.COURSE_CONTEXT, None])
+async def test_a_scope_naming_no_objects_has_nothing_to_check(
     database: Database, kind: ScopeKind | None
 ) -> None:
-    ids = () if kind is ScopeKind.COURSE_CONTEXT else (uuid.uuid4(),)
-    scope = None if kind is None else Scope(kind=kind, ids=ids)
+    """`course_context` and an absent scope name nothing to refuse. Attachments are checked
+    here too (`tests/eulen/chat/test_turn_library_scope.py`)."""
+    scope = None if kind is None else Scope(kind=kind)
     async with database.session() as session:
         student = await _new_student(session)
 
