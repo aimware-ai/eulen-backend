@@ -699,6 +699,43 @@ async def _start(
     return None
 
 
+def _stored_scope(stored: dict[str, Any] | None) -> Scope | None:
+    """A request's `scope` column read back as the `Scope` it was stored from."""
+    if stored is None:
+        return None
+    return scoping.of(stored["kind"], [uuid.UUID(value) for value in stored["ids"]])
+
+
+async def scope_sent_with(session: AsyncSession, message: Message) -> Scope | None:
+    """The scope the student message `message` was asked with (§7.3, §10.6), or `None`.
+
+    Every turn writes its own student message (`TurnRunner.open_turn`), so the request behind a
+    message is the one whose generation answers it. An edit and a regeneration are asked from
+    the same sources as the message they stand beside, as they keep its skills and its files;
+    the conductor checks the scope again when they are submitted, exactly as a send's.
+
+    A departed member's copy (§16.5.1) was asked with its original's scope. A message no
+    request wrote — written before requests were kept — was asked unscoped.
+    """
+    asked = aliased(Message)
+    for written in (message.id, message.copied_from_message_id):
+        if written is None:
+            continue
+        stored = (
+            await session.execute(
+                select(TurnRequest.scope)
+                .join(Generation, Generation.id == TurnRequest.generation_id)
+                .join(asked, asked.id == Generation.message_id)
+                .where(asked.parent_message_id == written)
+                .order_by(TurnRequest.created_at)
+                .limit(1)
+            )
+        ).first()
+        if stored is not None:
+            return _stored_scope(stored.scope)
+    return None
+
+
 def _continuable(message: Message | None, thread: Thread) -> bool:
     """Whether a send may continue the branch through `message` (§7.3): a message of this
     thread that is not hidden. Anything else is `not_found` to the sender (§21.2)."""
@@ -1114,11 +1151,7 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
     university, major = await load_reference_names(
         session, author, arabic=author.preferred_language.value == "ar"
     )
-    scope = (
-        scoping.of(request.scope["kind"], [uuid.UUID(value) for value in request.scope["ids"]])
-        if request.scope is not None
-        else None
-    )
+    scope = _stored_scope(request.scope)
     # Read back leniently: a skill Eulen retired after this message was sent is skipped rather
     # than failing a turn the student already asked for (§15.6).
     requested = skill_library.recall(request.skills)
