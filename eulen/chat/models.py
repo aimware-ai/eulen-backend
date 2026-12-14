@@ -64,7 +64,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import FailureCause
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
 class MessageRole(StrEnum):
@@ -529,7 +529,9 @@ class Generation(Base, UserScopedMixin):
         native_enum(GenerationStatus, "generation_status"), nullable=False
     )
 
-    purpose: Mapped[Purpose] = mapped_column(native_enum(Purpose, "model_purpose"), nullable=False)
+    purpose: Mapped[Purpose | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(Purpose, "model_purpose"), nullable=False
+    )
     """§9.4's closed enum, stored so a generation is classifiable without the ledger.
 
     The same value reaches §25.2's cost ledger through the reservation. Keeping it here
@@ -658,8 +660,8 @@ class Generation(Base, UserScopedMixin):
     finished were the same row.
     """
 
-    failure_cause: Mapped[FailureCause | None] = mapped_column(
-        native_enum(FailureCause, "failure_cause"), default=None
+    failure_cause: Mapped[FailureCause | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(FailureCause, "failure_cause"), default=None
     )
     """Why this generation failed, in Eulen's own vocabulary, or null (§20.5, §25.3).
 

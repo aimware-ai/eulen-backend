@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -602,7 +602,14 @@ class ReportResponse(BaseModel):
     """The title of the thread the message is in, on the same terms as `message_text`, and null
     while the thread is untitled."""
 
-    resolution: ReportResolution | None
+    resolution: ReportResolution | Literal["unknown"] | None
+    """How the owner closed the report, null while it is open, or `unknown` for a resolution
+    this release does not know (one a later release recorded, read after a rollback);
+    `unknown_resolution` then says what was stored."""
+
+    unknown_resolution: str | None
+    """The stored resolution exactly as it is, when `resolution` is `unknown`; null otherwise."""
+
     resolved_at: datetime | None
     created_at: datetime
 

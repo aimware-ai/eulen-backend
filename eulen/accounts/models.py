@@ -44,7 +44,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
 class Role(StrEnum):
@@ -522,8 +522,8 @@ class PictureModeration(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    action: Mapped[PictureModerationAction] = mapped_column(
-        native_enum(PictureModerationAction, "picture_moderation_action"), nullable=False
+    action: Mapped[PictureModerationAction | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(PictureModerationAction, "picture_moderation_action"), nullable=False
     )
 
     operator: Mapped[str] = mapped_column(Text(), nullable=False)

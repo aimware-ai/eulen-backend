@@ -82,7 +82,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 # --------------------------------------------------------------------------- Library ---
 
@@ -937,8 +937,8 @@ class CardSetAttempt(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     card_set_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    scope: Mapped[CardAttemptScope] = mapped_column(
-        native_enum(CardAttemptScope, "card_attempt_scope"),
+    scope: Mapped[CardAttemptScope | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(CardAttemptScope, "card_attempt_scope"),
         server_default=CardAttemptScope.SET.value,
         nullable=False,
     )

@@ -79,6 +79,7 @@ from eulen.accounts.institutions import (
 )
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
+from eulen.data.base import shown, unknown_label
 from eulen.security.signed_requests import operator_signature
 
 router = APIRouter(prefix="/internal/v1/admin", tags=["internal"], include_in_schema=False)
@@ -228,8 +229,20 @@ class InstitutionEventResponse(BaseModel):
     previous_admin_deleted: bool | None
     """Whether `previous_admin_user_id`'s account is deleted; null when the row names none."""
 
-    from_status: InstitutionStatus | None
-    to_status: InstitutionStatus
+    from_status: InstitutionStatus | Literal["unknown"] | None
+    """The status the row moved the institution from, null where it records no move from one,
+    or `unknown` for a status this release does not know (a row a later release wrote, read
+    after a rollback); `unknown_from_status` then says what was stored."""
+
+    unknown_from_status: str | None
+    """The stored status exactly as it is, when `from_status` is `unknown`; null otherwise."""
+
+    to_status: InstitutionStatus | Literal["unknown"]
+    """The status the row left the institution in, or `unknown` as `from_status` is."""
+
+    unknown_to_status: str | None
+    """The stored status exactly as it is, when `to_status` is `unknown`; null otherwise."""
+
     paid_through: datetime | None
     actor: str | None
     evidence: str | None
@@ -603,16 +616,18 @@ def _event_response(
     admin = _account(accounts, event.admin_user_id)
     previous = _account(accounts, event.previous_admin_user_id)
     return InstitutionEventResponse(
-        kind=event.kind if isinstance(event.kind, InstitutionEventKind) else "unknown",
-        unknown_kind=None if isinstance(event.kind, InstitutionEventKind) else event.kind.value,
+        kind=shown(event.kind),
+        unknown_kind=unknown_label(event.kind),
         admin_user_id=event.admin_user_id,
         admin_email=admin.email,
         admin_deleted=admin.deleted,
         previous_admin_user_id=event.previous_admin_user_id,
         previous_admin_email=previous.email,
         previous_admin_deleted=previous.deleted,
-        from_status=event.from_status,
-        to_status=event.to_status,
+        from_status=shown(event.from_status),
+        unknown_from_status=unknown_label(event.from_status),
+        to_status=shown(event.to_status),
+        unknown_to_status=unknown_label(event.to_status),
         paid_through=event.paid_through,
         actor=event.actor,
         evidence=event.evidence,

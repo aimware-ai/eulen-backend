@@ -366,9 +366,11 @@ class InstitutionEvent(Base):
     names the admin is the institution's first designation, so its row names that account and no
     previous one. No other kind may name either (`admins_only_on_designation`).
 
-    **Readable after a rollback.** `kind` is read through `read_tolerant_enum`, so a row of a
-    kind a later release added surfaces as an `UnknownEnumValue` instead of failing every read
-    of the institution's history.
+    **Readable after a rollback.** `kind`, `from_status` and `to_status` are read through
+    `read_tolerant_enum`, so a row of a kind or status a later release added surfaces as an
+    `UnknownEnumValue` instead of failing every read of the institution's history. Nothing
+    decides anything from a stored row's values; `Institution.status`, which the lifecycle does
+    branch on, stays strict (`tests/eulen/data/test_enum_tolerance.py`).
     """
 
     __tablename__ = "institution_events"
@@ -421,13 +423,13 @@ class InstitutionEvent(Base):
     would take the institution's whole history with it (the founders' decision of 2026-12-12,
     `ReadTolerantEnum`). Writes accept only an `InstitutionEventKind`."""
 
-    from_status: Mapped[InstitutionStatus | None] = mapped_column(
-        native_enum(InstitutionStatus, "institution_status"), default=None
+    from_status: Mapped[InstitutionStatus | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(InstitutionStatus, "institution_status"), default=None
     )
     """The status before the event, or null on provisioning, which has no before."""
 
-    to_status: Mapped[InstitutionStatus] = mapped_column(
-        native_enum(InstitutionStatus, "institution_status"), nullable=False
+    to_status: Mapped[InstitutionStatus | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(InstitutionStatus, "institution_status"), nullable=False
     )
     """The status once the event applied. Equal to `from_status` on a Stripe report, which
     moves nothing, and on a renewal of an institution that had not lapsed."""

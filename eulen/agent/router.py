@@ -115,6 +115,7 @@ from eulen.chat.streaming import (
     resume_cursor,
     stopped,
 )
+from eulen.data.base import shown, unknown_label
 from eulen.data.engine import Database
 from eulen.services import pagination
 from eulen.services import skills as skill_library
@@ -1096,7 +1097,8 @@ def _report_response(listing: study_groups.ReportListing) -> ReportResponse:
         note=report.note,
         message_text=listing.message_text,
         thread_title=listing.thread_title,
-        resolution=report.resolution,
+        resolution=shown(report.resolution),
+        unknown_resolution=unknown_label(report.resolution),
         resolved_at=report.resolved_at,
         created_at=report.created_at,
     )
