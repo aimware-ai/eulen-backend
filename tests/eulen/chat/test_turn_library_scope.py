@@ -108,7 +108,7 @@ async def _regenerate(api: httpx2.AsyncClient, message_id: str) -> httpx2.Respon
 
 async def _scope_of(database: Database, kind: TurnRequestKind) -> dict[str, Any] | None:
     async with database.session() as session:
-        stored = (
+        stored: dict[str, Any] | None = (
             await session.execute(select(TurnRequest.scope).where(TurnRequest.kind == kind))
         ).scalar_one()
     return stored
