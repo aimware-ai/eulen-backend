@@ -50,9 +50,11 @@ from typing import Any, Final
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     ForeignKeyConstraint,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     func,
@@ -367,6 +369,18 @@ class Message(Base):
     `memory.service.referenced`, so a corrected fact reads as corrected and a deleted one is no
     longer named. Empty on a student's message, on every answer in a shared thread (which draws on
     no memory, §16.5.1), and on everything written before references existed.
+    """
+
+    follow_ups: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    """Up to three questions the student might ask next, written beneath a finished answer
+    (§7.11, `chat.follow_ups`), in the order a client shows them.
+
+    Written once, after the answer was delivered, by `generate_follow_ups`; an answer that was
+    stopped, failed or is a report never gets any. Made of the answered question and the answer
+    alone, so every reader of the thread sees the same ones (§16.5.1). Empty on a student's
+    message, on an answer none would help, and on everything written before follow-ups existed.
     """
 
 
@@ -938,3 +952,86 @@ class WorkRecordRow(Base):
 
     record: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     """The record (`work.Record`), or null for a claim whose call has not landed or failed."""
+
+
+class AnswerRating(StrEnum):
+    """Whether a reader found an answer helpful (§7.10)."""
+
+    HELPFUL = "helpful"
+    NOT_HELPFUL = "not_helpful"
+
+
+class FeedbackReason(StrEnum):
+    """Why an answer was not helpful, as the reader chose from a short list (§7.10).
+
+    **The list may grow**, and a client must show an identifier it does not know as nothing
+    rather than fail: a reason added later is a new chip, not a new shape. Stored as text
+    (`answer_feedback.reasons`) rather than as a native enum for that reason, so adding one is a
+    code change and never a migration.
+    """
+
+    INCORRECT = "incorrect"
+    NOT_WHAT_I_ASKED = "not_what_i_asked"
+    HARD_TO_FOLLOW = "hard_to_follow"
+    SOURCES_DONT_SUPPORT = "sources_dont_support"
+    TOO_LONG = "too_long"
+
+
+class AnswerFeedback(Base, UserScopedMixin):
+    """`answer_feedback`: one reader's rating of one answer (§7.10, migration 0086).
+
+    **One row per answer per account** — the primary key — so a second rating replaces the
+    first (`chat.feedback.record`) and removing it deletes the row. Any participant who can read
+    the answer may rate it, and each reads back their own only: a rating is used to judge answer
+    quality inside Eulen and is never shown to another member of a group (founder decision,
+    2026-12-14).
+
+    `reasons` only with `not_helpful` and `note` at most 1,000 characters are checked here as well
+    as at the route, for `messages.content`'s reason: a constraint outlives the code that
+    currently protects it. Both keys cascade on delete; neither row is ever hard-deleted today
+    (§4.6, §7.4). Retained with the account, exported with it (§25.4), and copied onto a departed
+    member's snapshot with the answer it rates (`service.snapshot`).
+    """
+
+    __tablename__ = "answer_feedback"
+    __table_args__ = (
+        PrimaryKeyConstraint("message_id", "user_id", name="pk_answer_feedback"),
+        ForeignKeyConstraint(
+            ["message_id"],
+            ["messages.id"],
+            name="fk_answer_feedback_message_id_messages",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["user_id"],
+            ["users.id"],
+            name="fk_answer_feedback_user_id_users",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "rating = 'not_helpful' OR cardinality(reasons) = 0",
+            name="reasons_only_when_not_helpful",
+        ),
+        CheckConstraint("note IS NULL OR char_length(note) <= 1000", name="note_is_bounded"),
+    )
+
+    message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The answer rated — always an assistant message."""
+
+    rating: Mapped[AnswerRating] = mapped_column(
+        native_enum(AnswerRating, "answer_rating"), nullable=False
+    )
+
+    reasons: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    """`FeedbackReason` values, in the order chosen, without repeats; empty unless `not_helpful`."""
+
+    note: Mapped[str | None] = mapped_column(default=None)
+    """The reader's own words, trimmed, or null. Untrusted text: never logged, never sent to a
+    model."""
+
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    """When the rating was last set."""
