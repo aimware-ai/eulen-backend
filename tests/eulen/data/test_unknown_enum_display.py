@@ -19,14 +19,7 @@ from eulen.agent.router import _report_response
 from eulen.agent.study_groups import ReportListing
 from eulen.data.base import UnknownEnumValue
 from eulen.workspace.cards_router import _attempt_response, _attempt_summary
-from eulen.workspace.models import (
-    CardAttemptScope,
-    CardSetAttempt,
-    DocumentRevision,
-    RevisionOrigin,
-)
-from eulen.workspace.writer import RevisionEntry
-from eulen.workspace.writer_router import _revision_response
+from eulen.workspace.models import CardAttemptScope, CardSetAttempt
 
 LATER = UnknownEnumValue("from_a_later_release")
 NOW = datetime.now(UTC)
@@ -53,24 +46,6 @@ def test_an_attempt_of_a_scope_this_release_does_not_know_is_shown_as_unknown() 
     for response in (_attempt_response(later, ()), _attempt_summary(later)):
         assert (response.scope, response.unknown_scope) == ("unknown", LATER.value)
         assert (response.score, response.total) == (1, 2)
-
-
-def _revision(origin: RevisionOrigin | UnknownEnumValue) -> RevisionEntry:
-    return RevisionEntry(
-        revision=DocumentRevision(
-            id=uuid.uuid4(), document_id=uuid.uuid4(), origin=origin, sequence=3, created_at=NOW
-        ),
-        instruction=None,
-    )
-
-
-def test_a_revision_of_an_origin_this_release_does_not_know_is_shown_as_unknown() -> None:
-    known = _revision_response(_revision(RevisionOrigin.USER))
-    later = _revision_response(_revision(LATER))
-
-    assert (known.origin, known.unknown_origin) == (RevisionOrigin.USER, None)
-    assert (later.origin, later.unknown_origin) == ("unknown", LATER.value)
-    assert later.sequence == 3
 
 
 def _report(resolution: ReportResolution | UnknownEnumValue | None) -> ReportListing:

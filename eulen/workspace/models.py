@@ -577,8 +577,8 @@ class DocumentRevision(Base):
     """The document's `version` at the moment of this write — a total order for the history
     (§16.2). `created_at` alone cannot order it: two revisions written in one transaction
     share that transaction's instant exactly, which leaves "the one before this" to chance."""
-    origin: Mapped[RevisionOrigin | UnknownEnumValue] = mapped_column(
-        read_tolerant_enum(RevisionOrigin, "revision_origin"), nullable=False
+    origin: Mapped[RevisionOrigin] = mapped_column(
+        native_enum(RevisionOrigin, "revision_origin"), nullable=False
     )
     generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The assistant turn that produced this revision, or null for a user edit. Not a

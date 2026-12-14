@@ -54,6 +54,10 @@ STRICT: Final[dict[tuple[str, str], str]] = {
     ("deep_research_runs", "status"): FAILS_CLOSED,
     ("deep_research_runs", "stop_reason"): FAILS_CLOSED,
     ("document_edit_requests", "status"): FAILS_CLOSED,
+    ("document_revisions", "origin"): (
+        f"{FAILS_CLOSED}: the history attaches a request's instruction only to an assistant "
+        "revision (`writer._instructions`)"
+    ),
     ("documents", "kind"): FAILS_CLOSED,
     ("exports", "format"): FAILS_CLOSED,
     ("exports", "status"): FAILS_CLOSED,

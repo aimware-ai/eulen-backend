@@ -2601,19 +2601,20 @@ with this: the Postgres types and labels are unchanged.
   `entitlement_snapshots.from_tier`, `.to_tier`, `.from_status`, `.to_status`, `.reason`;
   `picture_moderations.action`; `ledger_lines.kind`, `.attribution`, `.cause`;
   `retrieval_events.state`, `.not_checked_reason`; `generations.purpose`, `.failure_cause`;
-  `document_revisions.origin`; `card_set_attempts.scope`; `study_group_reports.resolution`.
+  `card_set_attempts.scope`; `study_group_reports.resolution`.
   A response that shows one carries `unknown` with the stored label in an `unknown_…` field beside
   it: the operator's institution history (`unknown_from_status`, `unknown_to_status`) and picture
-  moderation history (`unknown_action`), and the student's card attempts (`unknown_scope`), writer
-  revisions (`unknown_origin`) and group reports (`unknown_resolution`). The account export (§25.4)
+  moderation history (`unknown_action`), and the student's card attempts (`unknown_scope`) and
+  group reports (`unknown_resolution`). The account export (§25.4)
   carries the label as stored, and the capability-state metric counts it under its label. SQL that
   only filters or sums on these columns never reads a value back and is unaffected.
 - **Strict: every column a business rule branches on fails closed.** Subscription, institution,
   seat and fallback state; the credit ledger, balance movements and windows; roles; job, run,
-  export and ingest states; editor and card kinds; languages and preferences; and two columns that
-  look like display but are not: `notifications.category` (delivery decides from it whether the
-  category is on, which unsubscribe link to sign and which email to write) and
-  `profile_pictures.source` (it chooses which picture is shown). Read as an `UnknownEnumValue`, an
+  export and ingest states; editor and card kinds; languages and preferences; and three columns
+  that look like display but are not: `notifications.category` (delivery decides from it whether
+  the category is on, which unsubscribe link to sign and which email to write),
+  `profile_pictures.source` (it chooses which picture is shown) and `document_revisions.origin`
+  (the writer's history attaches a request's instruction only to an assistant revision). Read as an `UnknownEnumValue`, an
   unknown status would make every `is` / `in` test on it quietly false, and a rule could grant
   entitlement, charge or skip a refund on the wrong branch, so the read raises `LookupError`
   instead. During a rollback past a new value in one of these columns, every request that loads

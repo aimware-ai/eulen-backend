@@ -455,7 +455,7 @@ class AttemptResponse(BaseModel):
     """What the attempt reviewed (`AttemptSummary.scope`), or `unknown` for a scope this release
     does not know (an attempt a later release recorded, read after a rollback)."""
 
-    unknown_scope: str | None = None
+    unknown_scope: str | None
     """The stored scope exactly as it is, when `scope` is `unknown`; null otherwise."""
 
     retake_of: uuid.UUID | None = None
@@ -479,7 +479,7 @@ class AttemptSummary(BaseModel):
     scope: CardAttemptScope | Literal["unknown"]
     """Or `unknown` for a scope this release does not know, as `AttemptResponse.scope` is."""
 
-    unknown_scope: str | None = None
+    unknown_scope: str | None
     """The stored scope exactly as it is, when `scope` is `unknown`; null otherwise."""
 
     retake_of: uuid.UUID | None = None
