@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.data.base import shown, unknown_label
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
@@ -450,7 +451,13 @@ class AttemptResponse(BaseModel):
     card_set_id: uuid.UUID
     score: int
     total: int
-    scope: CardAttemptScope
+    scope: CardAttemptScope | Literal["unknown"]
+    """What the attempt reviewed (`AttemptSummary.scope`), or `unknown` for a scope this release
+    does not know (an attempt a later release recorded, read after a rollback)."""
+
+    unknown_scope: str | None = None
+    """The stored scope exactly as it is, when `scope` is `unknown`; null otherwise."""
+
     retake_of: uuid.UUID | None = None
     created_at: datetime
     results: tuple[CardAttemptResponse, ...] = ()
@@ -469,9 +476,26 @@ class AttemptSummary(BaseModel):
     id: uuid.UUID
     score: int
     total: int
-    scope: CardAttemptScope
+    scope: CardAttemptScope | Literal["unknown"]
+    """Or `unknown` for a scope this release does not know, as `AttemptResponse.scope` is."""
+
+    unknown_scope: str | None = None
+    """The stored scope exactly as it is, when `scope` is `unknown`; null otherwise."""
+
     retake_of: uuid.UUID | None = None
     created_at: datetime
+
+
+def _attempt_summary(attempt: CardSetAttempt) -> AttemptSummary:
+    return AttemptSummary(
+        id=attempt.id,
+        score=attempt.score,
+        total=attempt.total,
+        scope=shown(attempt.scope),
+        unknown_scope=unknown_label(attempt.scope),
+        retake_of=attempt.retake_of_attempt_id,
+        created_at=attempt.created_at,
+    )
 
 
 def _attempt_response(attempt: CardSetAttempt, results: Sequence[CardAttempt]) -> AttemptResponse:
@@ -480,7 +504,8 @@ def _attempt_response(attempt: CardSetAttempt, results: Sequence[CardAttempt]) -
         card_set_id=attempt.card_set_id,
         score=attempt.score,
         total=attempt.total,
-        scope=attempt.scope,
+        scope=shown(attempt.scope),
+        unknown_scope=unknown_label(attempt.scope),
         retake_of=attempt.retake_of_attempt_id,
         created_at=attempt.created_at,
         results=tuple(
@@ -553,17 +578,7 @@ async def list_card_set_attempts(
     async with runtime.database.session() as session:
         attempts = await cards.list_attempts(session, principal.user_id, card_set_id)
         session.expunge_all()
-    return [
-        AttemptSummary(
-            id=attempt.id,
-            score=attempt.score,
-            total=attempt.total,
-            scope=attempt.scope,
-            retake_of=attempt.retake_of_attempt_id,
-            created_at=attempt.created_at,
-        )
-        for attempt in attempts
-    ]
+    return [_attempt_summary(attempt) for attempt in attempts]
 
 
 @router.get(

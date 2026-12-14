@@ -43,6 +43,7 @@ from config import get_settings
 from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.chat.models import Generation
+from eulen.data.base import ReadTolerantEnum
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace.models import (
@@ -137,8 +138,9 @@ async def _tables_at(url: str) -> set[str]:
 
 def test_generation_purposes_exclude_ledger_only_compute() -> None:
     stored_type = Generation.__table__.c.purpose.type
-    assert isinstance(stored_type, Enum)
-    values = set(stored_type.enums)
+    assert isinstance(stored_type, ReadTolerantEnum)
+    assert isinstance(stored_type.impl_instance, Enum)
+    values = set(stored_type.impl_instance.enums)
     assert values == {purpose.value for purpose in Purpose}
     assert len(values) == 14
     assert not values & {purpose.value for purpose in ComputePurpose}

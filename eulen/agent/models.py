@@ -45,7 +45,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
 def _credits() -> Numeric[Decimal]:
@@ -810,8 +810,8 @@ class StudyGroupReport(Base):
     note: Mapped[str | None] = mapped_column(default=None)
     """What the reporter chose to add, or null. Shown to the owner and to nobody else."""
 
-    resolution: Mapped[ReportResolution | None] = mapped_column(
-        native_enum(ReportResolution, "study_group_report_resolution"), default=None
+    resolution: Mapped[ReportResolution | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(ReportResolution, "study_group_report_resolution"), default=None
     )
     resolved_at: Mapped[datetime | None] = mapped_column(default=None)
     """Both null while the report is open; both set, together, when the owner closes it."""
@@ -872,8 +872,8 @@ class StudyGroupEvent(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    kind: Mapped[StudyGroupEventKind] = mapped_column(
-        native_enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
+    kind: Mapped[StudyGroupEventKind | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
     )
 
     actor_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
@@ -886,8 +886,8 @@ class StudyGroupEvent(Base):
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The thread a share or unshare concerned."""
 
-    role: Mapped[GroupRole | None] = mapped_column(
-        native_enum(GroupRole, "study_group_role"), default=None
+    role: Mapped[GroupRole | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(GroupRole, "study_group_role"), default=None
     )
     """The role an invite offered or a member joined at."""
 

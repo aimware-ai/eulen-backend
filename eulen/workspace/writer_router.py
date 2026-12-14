@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
+from eulen.data.base import shown, unknown_label
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
@@ -569,7 +570,14 @@ class RevisionResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: uuid.UUID
-    origin: RevisionOrigin
+    origin: RevisionOrigin | Literal["unknown"]
+    """Who wrote the revision, or `unknown` for an origin this release does not know (a revision
+    a later release recorded, read after a rollback); `unknown_origin` then says what was
+    stored."""
+
+    unknown_origin: str | None
+    """The stored origin exactly as it is, when `origin` is `unknown`; null otherwise."""
+
     created_at: datetime
     sequence: int
     """The revision's place in the document's history — the document's `version` when it was
@@ -586,7 +594,8 @@ def _revision_response(entry: writer.RevisionEntry) -> RevisionResponse:
     revision = entry.revision
     return RevisionResponse(
         id=revision.id,
-        origin=revision.origin,
+        origin=shown(revision.origin),
+        unknown_origin=unknown_label(revision.origin),
         created_at=revision.created_at,
         sequence=revision.sequence,
         instruction=entry.instruction,

@@ -46,7 +46,7 @@ from sqlalchemy import (
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 CREDIT_PRECISION: Final = 18
 CREDIT_SCALE: Final = 6
@@ -839,14 +839,14 @@ class LedgerLine(Base, UserScopedMixin):
     step_key: Mapped[str] = mapped_column(nullable=False)
     """This line's identity within its action — what makes a retried recording a no-op."""
 
-    kind: Mapped[LineKind] = mapped_column(
-        native_enum(LineKind, "ledger_line_kind"), nullable=False
+    kind: Mapped[LineKind | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(LineKind, "ledger_line_kind"), nullable=False
     )
-    attribution: Mapped[Attribution] = mapped_column(
-        native_enum(Attribution, "ledger_attribution"), nullable=False
+    attribution: Mapped[Attribution | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(Attribution, "ledger_attribution"), nullable=False
     )
-    cause: Mapped[AbsorbedCause | None] = mapped_column(
-        native_enum(AbsorbedCause, "absorbed_cause"), default=None
+    cause: Mapped[AbsorbedCause | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(AbsorbedCause, "absorbed_cause"), default=None
     )
     """Why Eulen absorbed this line; null on every student line."""
 

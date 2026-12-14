@@ -35,6 +35,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.data.base import UnknownEnumValue
 from eulen.data.engine import Database
 from tests.conftest import stripe_signature
 from tests.eulen.billing.test_webhook import (
@@ -78,7 +79,9 @@ async def _account(
         )
 
 
-async def _reasons(database: Database, user_id: uuid.UUID) -> list[TransitionReason]:
+async def _reasons(
+    database: Database, user_id: uuid.UUID
+) -> list[TransitionReason | UnknownEnumValue]:
     async with database.session() as session:
         rows = (
             (

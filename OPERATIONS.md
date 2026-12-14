@@ -2588,11 +2588,42 @@ Postgres cannot drop an enum value, so a kind a later release adds to `instituti
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
 label in `unknown_kind`, in `GET /internal/v1/admin/institutions/{id}` and every response that
 carries the history; it never writes one. A release built before it (0079 to 0084) cannot read an
-unknown kind and fails that institution's history until the newer image is restored. Only `kind` is
-tolerant: every other native enum is still strict on read, including this table's own `from_status`
-and `to_status` and the other histories' kinds (`study_group_events.kind`,
-`entitlement_snapshots.reason`, `picture_moderations.action`, `ledger_lines.kind`), so adding a
-value to any of them carries the old rollback cost.
+unknown kind and fails that institution's history until the newer image is restored.
+
+**What every other native enum column does with a value it does not know, from the release that
+shipped this note on** (the founders' decision of 2026-12-14). Each column is one of two kinds, and
+`tests/eulen/data/test_enum_tolerance.py` fails on a new column that is neither. No migration came
+with this: the Postgres types and labels are unchanged.
+
+- **Tolerant: histories, audit records and values only ever shown.** Nothing decides anything from
+  them, so a later release's value is read as an `UnknownEnumValue` and the row is kept:
+  `institution_events.kind`, `.from_status`, `.to_status`; `study_group_events.kind`, `.role`;
+  `entitlement_snapshots.from_tier`, `.to_tier`, `.from_status`, `.to_status`, `.reason`;
+  `picture_moderations.action`; `ledger_lines.kind`, `.attribution`, `.cause`;
+  `retrieval_events.state`, `.not_checked_reason`; `generations.purpose`, `.failure_cause`;
+  `document_revisions.origin`; `card_set_attempts.scope`; `study_group_reports.resolution`.
+  A response that shows one carries `unknown` with the stored label in an `unknown_…` field beside
+  it: the operator's institution history (`unknown_from_status`, `unknown_to_status`) and picture
+  moderation history (`unknown_action`), and the student's card attempts (`unknown_scope`), writer
+  revisions (`unknown_origin`) and group reports (`unknown_resolution`). The account export (§25.4)
+  carries the label as stored, and the capability-state metric counts it under its label. SQL that
+  only filters or sums on these columns never reads a value back and is unaffected.
+- **Strict: every column a business rule branches on fails closed.** Subscription, institution,
+  seat and fallback state; the credit ledger, balance movements and windows; roles; job, run,
+  export and ingest states; editor and card kinds; languages and preferences; and two columns that
+  look like display but are not: `notifications.category` (delivery decides from it whether the
+  category is on, which unsubscribe link to sign and which email to write) and
+  `profile_pictures.source` (it chooses which picture is shown). Read as an `UnknownEnumValue`, an
+  unknown status would make every `is` / `in` test on it quietly false, and a rule could grant
+  entitlement, charge or skip a refund on the wrong branch, so the read raises `LookupError`
+  instead. During a rollback past a new value in one of these columns, every request that loads
+  a row holding it fails until the newer image is restored, and an account export that reaches
+  such a row is retried and then closed as `failed` with `error_reason = LookupError`, never
+  assembled from part of the record. The full list, with the reason for each, is `STRICT` in that
+  test. Adding a value to one of them carries the old rollback cost, so treat it as such.
+
+**This protects rollbacks to this release and later ones only.** A release built before it reads
+every one of these columns strictly, as before.
 
 ---
 

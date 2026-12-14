@@ -68,7 +68,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.data.base import Base, native_enum
+from eulen.data.base import Base, UnknownEnumValue, native_enum, read_tolerant_enum
 
 EMBEDDING_DIMENSIONS: Final = 1024
 """The dimensionality of `corpus_chunk_embeddings.embedding` (§10.4's `vector(N)`,
@@ -1097,12 +1097,12 @@ class RetrievalEvent(Base):
     after the ordering is retuned against §10.13's harness.
     """
 
-    state: Mapped[CapabilityState] = mapped_column(
-        native_enum(CapabilityState, "capability_state"), nullable=False
+    state: Mapped[CapabilityState | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(CapabilityState, "capability_state"), nullable=False
     )
 
-    not_checked_reason: Mapped[NotCheckedReason | None] = mapped_column(
-        native_enum(NotCheckedReason, "not_checked_reason"), default=None
+    not_checked_reason: Mapped[NotCheckedReason | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(NotCheckedReason, "not_checked_reason"), default=None
     )
     """Why the rung was skipped. Non-null exactly when `state` is `not_checked`."""
 

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,6 +31,7 @@ from eulen.accounts import pictures
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.models import PictureModerationAction, PictureSource
 from eulen.agent.runtime import runtime_of
+from eulen.data.base import shown, unknown_label
 from eulen.security.signed_requests import operator_signature
 
 router = APIRouter(prefix="/internal/v1/admin", tags=["internal"], include_in_schema=False)
@@ -62,7 +63,13 @@ class HeldPictureResponse(BaseModel):
 class ModerationRecordResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    action: PictureModerationAction
+    action: PictureModerationAction | Literal["unknown"]
+    """What the operator did, or `unknown` for an act this release does not know (a row a later
+    release wrote, read after a rollback); `unknown_action` then says what was stored."""
+
+    unknown_action: str | None
+    """The stored act exactly as it is, when `action` is `unknown`; null otherwise."""
+
     operator: str
     evidence: str
     at: datetime
@@ -130,7 +137,11 @@ async def _account(request: Request, user_id: uuid.UUID) -> PictureModerationRes
         suspended_at=state.suspended_at,
         history=[
             ModerationRecordResponse(
-                action=act.action, operator=act.operator, evidence=act.evidence, at=act.created_at
+                action=shown(act.action),
+                unknown_action=unknown_label(act.action),
+                operator=act.operator,
+                evidence=act.evidence,
+                at=act.created_at,
             )
             for act in state.history
         ],

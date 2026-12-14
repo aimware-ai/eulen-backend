@@ -36,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Final
+from typing import Any, Final, Literal, overload
 
 from sqlalchemy import DateTime, Dialect, Enum, MetaData, Text, TypeDecorator, func
 from sqlalchemy.dialects.postgresql import UUID
@@ -148,6 +148,12 @@ class ReadTolerantEnum[E: StrEnum](TypeDecorator[E | UnknownEnumValue]):
     **It protects from the release that ships it onward.** A release built before a column used
     this type still raises on a later value; nothing here can reach back into it.
 
+    **Only for a column nothing branches on** (the founders' decision of 2026-12-14): a history,
+    audit or display column. An `UnknownEnumValue` makes every `is` / `in` test on the value
+    quietly false, and mypy cannot force those tests to face it, so a column a business rule
+    reads stays `native_enum` and fails closed instead. Every native enum column is one or the
+    other, and `tests/eulen/data/test_enum_tolerance.py` holds the strict list with its reasons.
+
     The schema is identical to `native_enum`'s: same Postgres type, same labels, so a column can
     move between the two without a migration.
     """
@@ -212,3 +218,26 @@ def read_tolerant_enum[E: StrEnum](python_type: type[E], name: str) -> ReadToler
     """`native_enum` for a column whose rows must stay readable after a rollback past a new
     value (`ReadTolerantEnum`)."""
     return ReadTolerantEnum(python_type, name)
+
+
+UNKNOWN: Final = "unknown"
+"""What a response shows in place of a value this release does not know (`shown`)."""
+
+
+@overload
+def shown[E: StrEnum](value: E | UnknownEnumValue) -> E | Literal["unknown"]: ...
+@overload
+def shown[E: StrEnum](value: E | UnknownEnumValue | None) -> E | Literal["unknown"] | None: ...
+def shown[E: StrEnum](value: E | UnknownEnumValue | None) -> E | Literal["unknown"] | None:
+    """A read-tolerant column's value as a response carries it: the member, or `unknown` for a
+    value this release does not know, whose stored label `unknown_label` gives beside it.
+
+    Only for showing a value. A response field typed `SomeEnum | Literal["unknown"]` keeps its
+    schema a closed set a client can switch on, where the raw label would be any string.
+    """
+    return UNKNOWN if isinstance(value, UnknownEnumValue) else value
+
+
+def unknown_label(value: StrEnum | UnknownEnumValue | None) -> str | None:
+    """The stored label of a value this release does not know; `None` for a member or no value."""
+    return value.value if isinstance(value, UnknownEnumValue) else None
