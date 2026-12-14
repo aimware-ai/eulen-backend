@@ -280,7 +280,13 @@ class InlineQueue:
         try:
             async with asyncio.timeout(cls.SETTLE_SECONDS):
                 while cls.running:
-                    await asyncio.gather(*tuple(cls.running), return_exceptions=True)
+                    # `wait`, not `gather`: a turn leaves `running` in `_finished`, a done
+                    # callback the loop runs one step after the turn ends, and `gather` over
+                    # turns that have all ended returns without yielding — so a turn ending in
+                    # the step just before this one left it here, and this loop spun without
+                    # ever letting that callback (or the timeout above) run. `wait` always
+                    # yields, and its own callback is queued behind `_finished`.
+                    await asyncio.wait(tuple(cls.running))
         except TimeoutError:
             where = io.StringIO()
             for task in cls.running:
