@@ -975,6 +975,8 @@ class FeedbackReason(StrEnum):
     HARD_TO_FOLLOW = "hard_to_follow"
     SOURCES_DONT_SUPPORT = "sources_dont_support"
     TOO_LONG = "too_long"
+    UNSAFE = "unsafe"
+    """Unsafe or harmful (founder decision, 2026-12-14)."""
 
 
 class AnswerFeedback(Base, UserScopedMixin):

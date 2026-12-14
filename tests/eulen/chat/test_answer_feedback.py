@@ -18,7 +18,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select, update
 
 from eulen.chat import feedback
-from eulen.chat.models import AnswerFeedback, Generation, GenerationStatus
+from eulen.chat.models import AnswerFeedback, FeedbackReason, Generation, GenerationStatus
 from eulen.chat.runtime import ChatRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import answering, install
@@ -124,6 +124,7 @@ async def test_a_rating_is_set_replaced_read_back_and_removed(
     "body",
     [
         {"rating": "helpful", "reasons": ["incorrect"]},
+        {"rating": "helpful", "reasons": ["unsafe"]},
         {"rating": "not_helpful", "reasons": ["incorrect", "incorrect"]},
         {"rating": "not_helpful", "reasons": ["not_a_reason"]},
         {"rating": "fine"},
@@ -140,6 +141,29 @@ async def test_a_body_out_of_shape_is_refused(
     refused = await _rate(api, answer_id, body)
 
     assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_unsafe_is_a_reason_and_every_reason_may_be_given_at_once(
+    api: httpx2.AsyncClient, student: ChatRuntime
+) -> None:
+    """`unsafe` (founder decision, 2026-12-14) is kept and read back like the other reasons, and
+    a reader who picks every reason there is is not refused for it."""
+    thread_id, _, answer_id = await _exchange(api)
+
+    unsafe = await _rate(api, answer_id, {"rating": "not_helpful", "reasons": ["unsafe"]})
+
+    assert unsafe.status_code == status.HTTP_200_OK, unsafe.text
+    assert unsafe.json()["reasons"] == ["unsafe"]
+    assert (await _answer(api, thread_id))["feedback"] == unsafe.json()
+    async with student.database.session() as session:
+        stored = (await session.execute(select(AnswerFeedback))).scalar_one()
+    assert stored.reasons == ["unsafe"]
+
+    every = [reason.value for reason in reversed(FeedbackReason)]
+    all_of_them = await _rate(api, answer_id, {"rating": "not_helpful", "reasons": every})
+
+    assert all_of_them.status_code == status.HTTP_200_OK, all_of_them.text
+    assert all_of_them.json()["reasons"] == every
 
 
 async def test_a_blank_note_is_no_note_and_a_full_one_is_kept(
