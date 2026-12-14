@@ -237,7 +237,7 @@ class MemoryReference(BaseModel):
     """The fact in the student's or Eulen's plain words, as it reads now."""
 
 
-MAX_FEEDBACK_REASONS: Final = 5
+MAX_FEEDBACK_REASONS: Final = 6
 """The most reasons one rating may carry (§7.10) — every reason there is today, once each."""
 
 MAX_FEEDBACK_NOTE_CHARACTERS: Final = 1_000
