@@ -1076,6 +1076,10 @@ paths = [
     # §8.6.1's work record: the block every turn and every agent run started from a thread with
     # a record reads, and the evaluator call that keeps it (§32.123).
     "eulen/chat/work.py",
+    # §7.11's follow-up questions: the instruction and the delimited exchange of the one call that
+    # writes them beneath a finished answer (§32.124). §18.9 Group A, like the weekly recap below:
+    # Eulen's own cost, so no student's balance would ever surface a regression in it.
+    "eulen/chat/follow_ups.py",
     # Phase 12's one entry. §17.3's weekly recap is the only surface in this phase that
     # puts text in front of the model — the Dashboard, notifications, the outbox and the
     # metrics all read rows and author nothing. Its declaration matters because the call

@@ -256,6 +256,15 @@ class EventKind(StrEnum):
     Published on the thread's own activity stream, never on a generation's. A snapshot
     rather than a delta, so a client that missed one needs only the next."""
 
+    FOLLOW_UPS = "follow_ups"
+    """An answer's follow-up questions were written (§7.11): `message_id`, and `questions`, the
+    same list `GET /v1/threads/{id}` now returns on that message.
+
+    Published on the thread's activity stream, never on a generation's: the questions are
+    written after the answer's `done`, by a job of their own, so the answer is never held back
+    for them. Sent only when there is at least one; an answer with none sends nothing. A client
+    that missed it reads the questions with the thread."""
+
     DIAGRAMS = "diagrams"
     """Which of the answer's diagram blocks may be drawn (§16.4.1).
 
@@ -971,3 +980,9 @@ def withdrawn(*, code: str) -> Event:
 
 def turns(snapshot: Mapping[str, Any]) -> Event:
     return Event(kind=EventKind.TURNS, data=dict(snapshot))
+
+
+def follow_ups(*, message_id: str, questions: Sequence[str]) -> Event:
+    return Event(
+        kind=EventKind.FOLLOW_UPS, data={"message_id": message_id, "questions": list(questions)}
+    )

@@ -1,5 +1,5 @@
-"""Running a turn, and what happens after the answer: memory extraction, titling, and
-embedding (§7.9, §11.3, §11.4, §18.3, §24.3).
+"""Running a turn, and what happens after the answer: memory extraction, titling, follow-up
+questions and embedding (§7.9, §7.11, §11.3, §11.4, §18.3, §24.3).
 
 `run_turn` is the interactive worker's one job: it runs a started turn to its end
 (`chat/conductor.py::execute`). `sweep_stalled_turns` is the scheduled repair for a turn
@@ -17,7 +17,9 @@ it.
 **Post-turn work is charged to the turn that triggered it, at exactly what it cost** (§9.4
 rule 2, §18.3, §18.9). It runs through `MeteredInference.attributed`, which takes §20.2's
 admission and charges every call against the retention the turn kept back when it settled
-— and past it, if the work cost more. **[DECIDED — founder, 2026-09-27]**
+— and past it, if the work cost more. **[DECIDED — founder, 2026-09-27]** The one exception is
+the follow-up questions beneath an answer, which are Eulen's own cost by a later decision and run
+through `MeteredInference.platform` (§18.9 Group A; founder, 2026-12-14).
 """
 
 from __future__ import annotations
@@ -41,11 +43,12 @@ from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import conductor, service, titles, work
-from eulen.chat.models import Generation, MessageRole, Thread
+from eulen.chat import conductor, follow_ups, service, streaming, titles, work
+from eulen.chat.models import ANSWERED, Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.service import wire_history
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.client import InferenceError, InferenceRequest, answer_of
 from eulen.inference.reasoning import (
     MissingReasoningLevelError,
@@ -667,6 +670,91 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         if stored is not None:
             await service.record_generated_title(session, stored, title)
     return "titled"
+
+
+async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
+    """Write up to three next questions beneath a finished answer (§7.11, §32.124).
+
+    `message_id` is the answer. **Only an ordinary chat answer that was delivered whole**: the
+    latest generation behind it is a `chat` one that ended `complete` or `truncated` — never a
+    stopped or failed answer, a Deep Research report, a task's result or a Council's. The call
+    reads the question that answer answered and the answer, nothing else (`follow_ups`), so the
+    questions are the same for every reader of a shared thread.
+
+    **Eulen's own cost, never the student's** (§18.9 Group A, founder decision 2026-12-14): made
+    through `MeteredInference.platform`, recorded on the platform stream, and charged to no
+    bucket, retention or ceiling of the student's. Off entirely while `follow_ups_enabled` is.
+
+    **Never fails the turn and never delays it**: it runs after the answer's `done`, and a
+    failure is logged and leaves the answer without questions. Idempotent enough for §24.3's
+    at-least-once delivery: an answer that already has questions is left alone. The questions are
+    also written onto a departed member's copy of the answer (`service.snapshot`), and each thread
+    that holds one is told on its activity stream (`streaming.follow_ups`).
+    """
+    runtime = _runtime(ctx)
+    if not runtime.settings.follow_ups_enabled:
+        return "disabled"
+    answer_id = uuid.UUID(message_id)
+    async with runtime.database.session() as session:
+        answer = await session.get(MessageRow, answer_id)
+        if (
+            answer is None
+            or answer.role is not MessageRole.ASSISTANT
+            or answer.deleted_at is not None
+            or not answer.content
+            or answer.parent_message_id is None
+        ):
+            return "not_a_candidate"
+        if answer.follow_ups:
+            return "already_written"
+        generation = (
+            await session.execute(
+                select(Generation)
+                .where(Generation.message_id == answer.id)
+                .order_by(Generation.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if (
+            generation is None
+            or generation.purpose != Purpose.CHAT
+            or generation.status not in ANSWERED
+        ):
+            return "not_a_candidate"
+        question = await session.get(MessageRow, answer.parent_message_id)
+        if question is None or question.role is not MessageRole.USER or not question.content:
+            return "not_a_candidate"
+        asked = question.content
+        written = answer.content
+        session.expunge_all()
+
+    request = follow_ups.build_request(asked, written, runtime.metered.client.levels)
+    try:
+        async with runtime.metered.platform() as platform:
+            result = await platform.parse(request, follow_ups.Suggested)
+    except InferenceError:
+        logger.warning(
+            "Follow-up questions could not be written; the answer has none", exc_info=True
+        )
+        return "failed"
+
+    questions = follow_ups.clean(result.value.questions, asked=asked)
+    if not questions:
+        return "none"
+    async with runtime.database.session() as session:
+        threads = await service.record_follow_ups(session, answer_id, questions)
+    for thread_id, shown_id in threads:
+        try:
+            await runtime.activity.publish(
+                str(thread_id),
+                streaming.follow_ups(message_id=str(shown_id), questions=questions),
+            )
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "Follow-up questions could not be announced; the thread shows them when read",
+                exc_info=True,
+            )
+    return "written"
 
 
 async def _latest_turn(

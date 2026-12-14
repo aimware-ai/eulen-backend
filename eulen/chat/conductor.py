@@ -55,7 +55,7 @@ from eulen.accounts import errors
 from eulen.accounts.credits import Refusal as AdmissionRefusal
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
-from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.ledger import Purpose, Reservation, reservation_for
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
 from eulen.accounts.service import load_reference_names
@@ -1273,7 +1273,8 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
     Post-turn work runs only for a turn that answered — one that finished, or was stopped
     after its answer began. A turn that failed paid for nothing, and one stopped before its
     first word has no answer to remember, title from or count as "sent and answered"
-    (§17.2), whatever the classification it had already paid for.
+    (§17.2), whatever the classification it had already paid for. Follow-up questions (§7.11)
+    are written only beneath an answer that finished, and only while `follow_ups_enabled`.
     """
     follow_up: list[tuple[str, str]] = []
     started: Started | None = None
@@ -1308,6 +1309,13 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
                 ("generate_title", str(request.thread_id)),
                 ("record_activity", str(generation_id)),
             ]
+            # §7.11: only an answer delivered whole gets questions beneath it — never a stopped one.
+            if (
+                runtime.settings.follow_ups_enabled
+                and generation.status in ANSWERED
+                and generation.purpose == Purpose.CHAT
+            ):
+                follow_up.append(("generate_follow_ups", str(assistant.id)))
         if advance:
             thread = await session.get(Thread, request.thread_id)
             if thread is not None:

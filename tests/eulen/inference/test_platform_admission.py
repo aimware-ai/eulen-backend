@@ -83,6 +83,7 @@ class Provider:
 def work(admission: Admission, provider: Provider) -> PlatformWork:
     return PlatformWork(
         client=provider,  # type: ignore[arg-type]
+        structured=None,  # type: ignore[arg-type]
         admission=admission,  # type: ignore[arg-type]
         attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
     )
