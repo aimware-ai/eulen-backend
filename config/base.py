@@ -2095,6 +2095,14 @@ class AppSettings(BaseSettings):
     """How many messages a thread's queue holds in all (§7.9) — a bound on how far behind
     a new message can start, whoever sent it."""
 
+    follow_ups_enabled: bool = True
+    """Whether a finished chat answer gets follow-up questions written beneath it (§7.11).
+
+    On by default (founder decision, 2026-12-14). Every one is Eulen's own cost (§18.9 Group A),
+    so this is the switch an operator turns off to stop that spend at once — while off no call
+    is made and no question is written; answers already written keep theirs. Read when a turn
+    ends, so a change applies from the next answer."""
+
     turn_heartbeat_seconds: float = Field(default=10.0, gt=0)
     """How often the worker running a turn says it is still alive (§7.9)."""
 

@@ -34,6 +34,11 @@ FAILS_CLOSED: Final = "fails closed on rollback rather than taking a wrong branc
 
 STRICT: Final[dict[tuple[str, str], str]] = {
     ("account_exports", "status"): FAILS_CLOSED,
+    ("answer_feedback", "rating"): (
+        f"{FAILS_CLOSED}: only `not_helpful` may carry reasons (`AnswerFeedbackRequest`, "
+        "`ck_answer_feedback_reasons_only_when_not_helpful`), and the reader's own rating is "
+        "returned as an `AnswerRating`"
+    ),
     ("attachments", "ingest_status"): FAILS_CLOSED,
     ("balance_movements", "kind"): FAILS_CLOSED,
     ("balance_movements", "pool"): FAILS_CLOSED,

@@ -1119,20 +1119,23 @@ class AdmissionDeadlineError(TimeoutError):
 
 
 class PlatformWork:
-    """Model calls with no triggering student, recorded against no one (§18.9 Group A).
+    """Model calls Eulen pays for, recorded against no one (§18.9 Group A).
 
-    Deliberately smaller than `Turn`: no `parse`, no `stream`, no attribution. A Group A
-    call has one payer and it is not a choice — a recap's phrasing, a readiness probe.
+    Deliberately smaller than `Turn`: no `stream`, no attribution, no absorbed budget. A Group A
+    call has one payer and it is not a choice — a recap's phrasing, a readiness probe, the
+    follow-up questions beneath an answer (§7.11, founder decision 2026-12-14).
     """
 
     def __init__(
         self,
         *,
         client: InferenceClient,
+        structured: StructuredOutput,
         admission: AdmissionController,
         attachment_byte_budget: int,
     ) -> None:
         self._client = client
+        self._structured = structured
         self._admission = admission
         self._attachment_byte_budget = attachment_byte_budget
         self._calls: list[ModelCall] = []
@@ -1210,6 +1213,49 @@ class PlatformWork:
             provider_request_id=completion.provider_request_id,
         )
         return completion
+
+    async def parse[T: BaseModel](
+        self, request: InferenceRequest, response_model: type[T]
+    ) -> StructuredResult[T]:
+        """One admitted, recorded structured platform call (§9.6).
+
+        `Turn.parse`'s filing without its student: the accepted attempt and every discarded one
+        are filed at their reported counts — a discarded attempt **when it is discarded**, so a
+        retry that then fails keeps it — and a call abandoned by a timeout, a cancellation or a
+        lost connection is filed at the request's own bound. §9.6's retry is always allowed:
+        there is no absorbed budget to protect, because every attempt is already Eulen's.
+
+        A call cancelled while still queued never reached the provider and is not filed.
+        """
+        started = datetime.now(UTC)
+        dispatched = False
+
+        def record_discarded(usage: Usage) -> None:
+            self._result(request, usage, started=started, provider_request_id=None)
+
+        try:
+            async with (
+                self._admission.admit(QueuePriority.STANDARD) as lease,
+                reported(self._admission, self._client, lease, request),
+            ):
+                dispatched = True
+                result = await self._structured.parse(
+                    request, response_model, allow_retry=True, on_discarded=record_discarded
+                )
+        except (
+            ProviderTimeoutError,
+            asyncio.CancelledError,
+            ProviderConnectionLostError,
+            WireContractViolationError,
+        ):
+            if dispatched:
+                self._abandoned(request, started=started)
+            raise
+        except ProviderServerError:
+            self._abandoned(request, started=started, output_tokens=0)
+            raise
+        self._result(request, result.usage, started=started, provider_request_id=None)
+        return result
 
     def _result(
         self,
@@ -1413,6 +1459,7 @@ class MeteredInference:
         await self._require_open_account()
         work = PlatformWork(
             client=self._client,
+            structured=self._structured,
             admission=self._admission,
             attachment_byte_budget=self._credits.settings.inference_attachment_byte_budget,
         )

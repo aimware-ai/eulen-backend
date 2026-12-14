@@ -75,6 +75,7 @@ from eulen.billing.models import (
 )
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
+    AnswerFeedback,
     Generation,
     Message,
     MessageCitation,
@@ -131,6 +132,7 @@ MAPPED_MODELS = (
     AccountExport,
     Announcement,
     AnnouncementDismissal,
+    AnswerFeedback,
     Attachment,
     BalanceMovement,
     CallExposure,

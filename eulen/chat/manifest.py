@@ -1,8 +1,8 @@
 """The conversation block's manifest (`EULEN_MODULAR_MONOLITH.md` §5).
 
 Threads, turns, attachments and streaming (§7), and the work a turn causes after it answers — the
-memory judge, the fact's embedding, the work record and the title — which run as this block's jobs
-because a turn is what causes them (§11.3, §8.6.1).
+memory judge, the fact's embedding, the work record, the title and the follow-up questions — which
+run as this block's jobs because a turn is what causes them (§11.3, §8.6.1, §7.11).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from eulen.chat.conductor import ensure_chat_schedules
 from eulen.chat.jobs import (
     embed_memory,
     extract_memory,
+    generate_follow_ups,
     generate_title,
     maintain_work_record,
     run_turn,
@@ -32,6 +33,7 @@ MANIFEST: Final = BlockManifest(
         QueuedJob(embed_memory, JobQueue.POST_TURN),
         QueuedJob(maintain_work_record, JobQueue.POST_TURN),
         QueuedJob(generate_title, JobQueue.POST_TURN),
+        QueuedJob(generate_follow_ups, JobQueue.POST_TURN),
         QueuedJob(sweep_stalled_turns, JobQueue.SCHEDULED),
     ),
     # §7.9's stalled-turn sweep, due immediately: a restart after an incident repairs the threads
@@ -41,6 +43,7 @@ MANIFEST: Final = BlockManifest(
         {
             "attachment_ready_wait_seconds",
             "deep_research_suggest_threshold",
+            "follow_ups_enabled",
             "turn_heartbeat_seconds",
             "turn_pickup_grace_seconds",
             "turn_queue_max_pending_per_author",
@@ -51,6 +54,7 @@ MANIFEST: Final = BlockManifest(
     prompts=(
         "eulen/chat/attachment_context.py",
         "eulen/chat/compaction.py",
+        "eulen/chat/follow_ups.py",
         "eulen/chat/recall.py",
         "eulen/chat/titles.py",
         "eulen/chat/work.py",

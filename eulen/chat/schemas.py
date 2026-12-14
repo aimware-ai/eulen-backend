@@ -33,6 +33,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    model_validator,
 )
 
 from eulen.chat import titles
@@ -40,6 +41,8 @@ from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason, R
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachments import IngestStatus
 from eulen.chat.models import (
+    AnswerRating,
+    FeedbackReason,
     GenerationStatus,
     MessageRole,
     Thread,
@@ -47,6 +50,7 @@ from eulen.chat.models import (
     TurnRequestMode,
     TurnRequestStatus,
 )
+from eulen.knowledge.external.sanitize import strip_invisible_characters
 from eulen.knowledge.scope import ScopeKind
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillChoice
@@ -233,6 +237,74 @@ class MemoryReference(BaseModel):
     """The fact in the student's or Eulen's plain words, as it reads now."""
 
 
+MAX_FEEDBACK_REASONS: Final = 5
+"""The most reasons one rating may carry (§7.10) — every reason there is today, once each."""
+
+MAX_FEEDBACK_NOTE_CHARACTERS: Final = 1_000
+"""The longest note a rating may carry, once trimmed (§7.10). `422` beyond, never cut: a note cut
+short says something its writer did not."""
+
+
+def _unique_reasons(reasons: tuple[FeedbackReason, ...]) -> tuple[FeedbackReason, ...]:
+    if len(set(reasons)) != len(reasons):
+        raise ValueError("Each reason may be given once.")
+    return reasons
+
+
+def _feedback_note(note: str | None) -> str | None:
+    """A note as stored: invisible and control characters removed (§21.4's rule, which keeps line
+    breaks), trimmed, and null where nothing is left; refused past
+    `MAX_FEEDBACK_NOTE_CHARACTERS`."""
+    if note is None:
+        return None
+    cleaned = strip_invisible_characters(note).strip()
+    if len(cleaned) > MAX_FEEDBACK_NOTE_CHARACTERS:
+        raise ValueError(f"A note may be at most {MAX_FEEDBACK_NOTE_CHARACTERS} characters.")
+    return cleaned or None
+
+
+class AnswerFeedbackRequest(BaseModel):
+    """`PUT /v1/messages/{id}/feedback` — the reader's rating of one answer (§7.10).
+
+    Replaces any rating the reader gave before, whole: what is sent is what is kept.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rating: AnswerRating
+    reasons: Annotated[
+        tuple[FeedbackReason, ...],
+        Field(max_length=MAX_FEEDBACK_REASONS),
+        AfterValidator(_unique_reasons),
+    ] = ()
+    """Why it was not helpful, in the order chosen, each at most once — only with `not_helpful`.
+    The list of reasons may grow; an unknown one is `422`."""
+
+    note: Annotated[str | None, AfterValidator(_feedback_note)] = None
+    """The reader's own words, with either rating: trimmed, null when blank, at most 1,000
+    characters (`422` beyond). Kept for Eulen's own review of answers and returned only to its
+    writer."""
+
+    @model_validator(mode="after")
+    def _reasons_need_not_helpful(self) -> AnswerFeedbackRequest:
+        if self.reasons and self.rating is not AnswerRating.NOT_HELPFUL:
+            raise ValueError("Reasons are given only with `not_helpful`.")
+        return self
+
+
+class AnswerFeedbackResponse(BaseModel):
+    """The reader's own rating of one answer (§7.10), as stored."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rating: AnswerRating
+    reasons: tuple[str, ...]
+    """`FeedbackReason` values. A client shows one it does not know as nothing: the list may
+    grow."""
+    note: str | None
+    updated_at: datetime
+
+
 class MessageResponse(BaseModel):
     """One message as a client sees it."""
 
@@ -327,6 +399,22 @@ class MessageResponse(BaseModel):
     shared thread (which draws on no one's memory, §16.5.1), on another participant's answer,
     and on answers written before references existed. Managed at `GET/PATCH/DELETE
     /v1/memories`."""
+
+    follow_ups: tuple[str, ...] = ()
+    """Up to three questions the student might ask next, beneath a finished answer (§7.11), in
+    order. A client shows them on the thread's newest answer only, and sends the one pressed as
+    an ordinary message (`POST /v1/threads/{id}/messages`).
+
+    Written after the answer ends, by a job of its own: empty until then, and announced by a
+    `follow_ups` event on `GET /v1/threads/{id}/activity` when there are any. The same for every
+    reader. Empty on every student message, on an answer that was stopped or failed, on a report,
+    on an answer none would help, and on answers written before follow-ups existed."""
+
+    feedback: AnswerFeedbackResponse | None = None
+    """The reader's own rating of this answer (§7.10), or null where they have given none.
+
+    Only ever the reader's: another participant's rating is never returned, to anyone. Null on
+    every student message. Set with `PUT /v1/messages/{id}/feedback`, removed with `DELETE`."""
 
     report: ReportKind | None = None
     """What makes this message an exportable report, or null (§16.4).

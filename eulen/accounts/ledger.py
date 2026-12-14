@@ -107,6 +107,15 @@ class Purpose(StrEnum):
     answer delivered against the student's requirements after it, so recording it as either
     `compaction` or `memory_lifecycle` would leave §25.2's ledger unable to separate it. Post-turn
     work, at the turn's own level, as compaction is."""
+    FOLLOW_UPS = "follow_ups"
+    """Writing the next questions a student might ask beneath a finished answer
+    (`chat.follow_ups`, §7.10). Admitted 2026-12-14 under §9.4's rule (§32.124): no member names
+    a call that proposes the student's next message, and recording it as `title` — the nearest
+    shape — would leave §25.2's cost register unable to say what follow-ups cost Eulen. **Platform
+    cost** (§18.9 Group A, founder decision 2026-12-14): never charged to the student, so it is in
+    neither `AUXILIARY_PURPOSES` nor `POST_TURN_PURPOSES`, which classify work a turn pays for;
+    sent at the internal level by its call site rather than by `UNREASONED_PURPOSES`, whose three
+    members §9.5 names."""
 
 
 class ComputePurpose(StrEnum):

@@ -77,6 +77,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # Deleting's undo (§7.4).
         "/v1/messages/{message_id}/restore",
         "/v1/messages/{message_id}/regenerate",
+        # The reader's own rating of an answer (§7.10).
+        "/v1/messages/{message_id}/feedback",
         "/v1/generations/{generation_id}/stream",
         "/v1/generations/{generation_id}/cancel",
         # §7.9's turn queue: a submission, and a thread's live activity.
