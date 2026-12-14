@@ -103,6 +103,7 @@ from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
+    AnswerFeedback,
     Generation,
     Message,
     MessageCitation,
@@ -591,6 +592,14 @@ def extracts(
         (
             "message_citations",
             select(MessageCitation).where(MessageCitation.message_id.in_(subject_messages)),
+        ),
+        # How the account rated answers, with its reasons and its own notes (§7.10). Its own
+        # rows by `user_id`, in any thread it could read — never another reader's rating.
+        (
+            "answer_feedback",
+            select(AnswerFeedback)
+            .where(AnswerFeedback.user_id == subject_user_id)
+            .order_by(AnswerFeedback.created_at),
         ),
         # What a turn asked the retrieval layer for and what it was allowed to see (§10.1.1) —
         # the closest thing in the schema to "what this turn actually saw" without the prompt.
