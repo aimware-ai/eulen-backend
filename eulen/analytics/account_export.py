@@ -650,6 +650,7 @@ def extracts(
         contributed.take("scheduled_tasks"),
         contributed.take("task_runs"),
         contributed.take("deep_research_runs"),
+        contributed.take("deep_research_trail_items"),
         contributed.take("council_sessions"),
         contributed.take("council_takes"),
         (

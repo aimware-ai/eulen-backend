@@ -35,7 +35,7 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.schemas import PictureResponse
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import council, deep_research, presence, runs, study_groups, tasks
+from eulen.agent import council, deep_research, presence, runs, study_groups, tasks, trail
 from eulen.agent import pictures as group_pictures
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
@@ -92,6 +92,7 @@ from eulen.agent.schemas import (
     TaskRunResponse,
     TaskUpdate,
 )
+from eulen.agent.trail import DeepResearchTrailResponse
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.schemas import (
@@ -214,6 +215,25 @@ async def get_deep_research(
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
+@router.get("/deep-research/{run_id}/trail", summary="Read a Deep Research run's activity trail")
+async def get_deep_research_trail(
+    request: Request, principal: PrincipalDep, run_id: uuid.UUID
+) -> DeepResearchTrailResponse:
+    """What the run has done so far, step by step, as its student is shown it while it works
+    (`eulen/agent/trail.py`) — for a page opened after the run started, or reopened.
+
+    Read by the same rule as the run itself: its student alone. `last_seq` is where to pick the
+    live stream up from; `DeepResearchTrailResponse` says how to apply what follows so the client
+    holds exactly the stored trail. The whole trail, in order: a run's allowances bound it (63
+    steps at the defaults), so it is never paged."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        if run is None or run.user_id != principal.user_id:
+            raise errors.not_found()
+        return await trail.snapshot(session, run)
+
+
 async def _deep_research_response(
     database: Database, run_id: uuid.UUID, user_id: uuid.UUID
 ) -> DeepResearchResponse:
@@ -308,9 +328,12 @@ async def follow_deep_research(
     run_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    """The run's progress as it happens — one event per finished round, then its ending —
-    resumable with `Last-Event-ID`. Only the student who started the run; everyone who shares
-    its thread sees the same progress on `GET /v1/threads/{id}/activity`."""
+    """The run as it happens — its activity trail step by step (`research_trail`, and
+    `research_trail_reset` when a resumed run drops steps it is redoing), one `research_progress`
+    per finished round, then the delivered report as `delta`s and its ending — resumable with
+    `Last-Event-ID`. Only the student who started the run; everyone who shares its thread sees
+    its progress on `GET /v1/threads/{id}/activity`. A page opening on a run that has already
+    started reads `GET /v1/deep-research/{id}/trail` and follows this from its beginning."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         run = await session.get(DeepResearchRun, run_id)

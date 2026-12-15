@@ -111,6 +111,12 @@ class EventKind(StrEnum):
     On an ungrounded turn these arrive as the provider produces them. On a grounded one
     they arrive after §10.12's verification has passed, because a citation that is stripped
     and regenerated cannot be un-read — see `chat/turn.py`.
+
+    A Deep Research report arrives the same way on its run's stream, and later still: after the
+    citation check and after the transaction that delivered it, immediately before the run's
+    `done`, so no fragment is ever of a report a Cancel then withheld. Joined, the fragments are
+    exactly the delivered message's `content` — but the stream is a courtesy: on `done`, the
+    message it names is the report, and the fragments before it may be missing or partial.
     """
 
     REASONING = "reasoning"
@@ -195,7 +201,37 @@ class EventKind(StrEnum):
     reason for this mechanism to exist: "agent tasks produce results with no client
     attached at all", of which a Deep Research run is the first concrete case), and on
     the thread's activity stream, which is how a study group watching a shared thread sees a
-    member's run (`GET /v1/threads/{id}/activity`)."""
+    member's run (`GET /v1/threads/{id}/activity`).
+
+    **Its shape only grows.** The run's own stream also carries the run's activity trail
+    (`RESEARCH_TRAIL`) and, once the report is delivered, the report itself as `delta`s; this
+    event is unchanged by either."""
+
+    RESEARCH_TRAIL = "research_trail"
+    """One step of a Deep Research run's activity trail (`eulen/agent/trail.py`): exactly the item
+    `GET /v1/deep-research/{id}/trail` returns, `seq` and all.
+
+    **Published on the run's own stream only**, never on the thread's activity stream: a run's
+    steps arrive several a minute from tasks running at once, and the activity stream is what
+    every participant of a shared thread follows for a run's progress, which `RESEARCH_PROGRESS`
+    already gives them once a round. Reading and following a run stay its student's alone.
+
+    **Student-facing by construction.** The sub-questions the run set, the queries it searched
+    for, the titles of the sources it read, a sentence the run wrote for the student as each part
+    of the work ended, and when it began writing — never a prompt, a model's reasoning, a model or
+    provider, a tool's name, a budget, a score or an internal identifier (§26.3). A client must
+    ignore a `kind` it does not know: the kinds may grow.
+
+    **Positions are contiguous across steps and resets.** A client applies only the event at the
+    position after the highest it holds, ignores any at or below it — a late copy from an executor
+    that has since lost the run is one — and reads the trail again on a jump, which is a step the
+    stream never carried, and once more when the run ends (`trail.DeepResearchTrailResponse`)."""
+
+    RESEARCH_TRAIL_RESET = "research_trail_reset"
+    """A resumed Deep Research run is redoing work it had not finished (`eulen/agent/trail.py`):
+    drop every trail item held whose `seq` is greater than `after_seq`. Carries its own `seq`, in
+    the trail's order, so a client that took a snapshot at a later position ignores it like any
+    other step it already has. On the run's own stream only, like `RESEARCH_TRAIL`."""
 
     COUNCIL_STAGE = "council_stage"
     """One Council stage's calls have all finished (§13.2, Phase 10).
@@ -907,6 +943,16 @@ def research_progress(
     if message_id is not None:
         data["message_id"] = message_id
     return Event(kind=EventKind.RESEARCH_PROGRESS, data=data)
+
+
+def research_trail(item: Mapping[str, Any]) -> Event:
+    """One step of a run's activity trail, as its read returns it (`EventKind.RESEARCH_TRAIL`)."""
+    return Event(kind=EventKind.RESEARCH_TRAIL, data=dict(item))
+
+
+def research_trail_reset(*, seq: int, after_seq: int) -> Event:
+    """Drop the trail items after `after_seq` (`EventKind.RESEARCH_TRAIL_RESET`)."""
+    return Event(kind=EventKind.RESEARCH_TRAIL_RESET, data={"seq": seq, "after_seq": after_seq})
 
 
 def council_stage(*, session_id: str, stage: str) -> Event:

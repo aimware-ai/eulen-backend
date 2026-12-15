@@ -103,6 +103,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/deep-research/{run_id}",
         "/v1/deep-research/{run_id}/cancel",
         "/v1/deep-research/{run_id}/stream",
+        "/v1/deep-research/{run_id}/trail",
         "/v1/council/sessions",
         "/v1/council/sessions/{session_id}",
         "/v1/council/sessions/{session_id}/cancel",

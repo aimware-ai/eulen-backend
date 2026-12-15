@@ -1399,8 +1399,24 @@ async def test_a_members_deep_research_lands_in_the_shared_thread_as_theirs(
 
     run = await _research(api, researching, provider, shared, MEMBER)
     shown_to_group = json.dumps(provider.bodies("deep_research_synthesis"), ensure_ascii=False)
-    await _research(api, researching, provider, private, MEMBER)
+    private_run = await _research(api, researching, provider, private, MEMBER)
     shown_privately = json.dumps(provider.bodies("deep_research_synthesis"), ensure_ascii=False)
+
+    # The trail names exactly what the report could cite: in the shared thread the book and
+    # never the member's own notes; in their private thread, their notes too. Each trail is the
+    # member's alone to read.
+    def read_sources(trail: httpx2.Response) -> set[str]:
+        assert trail.status_code == status.HTTP_200_OK, trail.text
+        return {item["title"] for item in trail.json()["items"] if item["kind"] == "source"}
+
+    in_group = await api.get(f"/v1/deep-research/{run.id}/trail", headers=bearer(MEMBER))
+    in_private = await api.get(f"/v1/deep-research/{private_run.id}/trail", headers=bearer(MEMBER))
+    assert read_sources(in_group) == {"Introduction to Cell Biology"}
+    assert "My private notes" in read_sources(in_private)
+    for token in (OWNER, READER):
+        for run_id in (run.id, private_run.id):
+            read = await api.get(f"/v1/deep-research/{run_id}/trail", headers=bearer(token))
+            assert read.status_code == status.HTTP_404_NOT_FOUND
 
     assert run.user_id == circle.member_id
     assert run.status is DeepResearchStatus.COMPLETED
@@ -1485,12 +1501,17 @@ async def test_every_participant_reads_a_members_working_run_and_only_its_studen
     assert run["user_id"] == str(circle.member_id)
     assert run["status"] == DeepResearchStatus.QUEUED.value
     assert (await _read(api, shared, STRANGER)).status_code == status.HTTP_404_NOT_FOUND
-    for request in (
-        api.get(f"/v1/deep-research/{run['id']}", headers=bearer(OWNER)),
-        api.post(f"/v1/deep-research/{run['id']}/cancel", headers=bearer(OWNER)),
-        api.get(f"/v1/deep-research/{run['id']}/stream", headers=bearer(OWNER)),
-    ):
-        assert (await request).status_code == status.HTTP_404_NOT_FOUND
+    for token in (OWNER, READER, STRANGER):
+        for request in (
+            api.get(f"/v1/deep-research/{run['id']}", headers=bearer(token)),
+            api.post(f"/v1/deep-research/{run['id']}/cancel", headers=bearer(token)),
+            api.get(f"/v1/deep-research/{run['id']}/stream", headers=bearer(token)),
+            api.get(f"/v1/deep-research/{run['id']}/trail", headers=bearer(token)),
+        ):
+            assert (await request).status_code == status.HTTP_404_NOT_FOUND, token
+    trail = await api.get(f"/v1/deep-research/{run['id']}/trail", headers=bearer(MEMBER))
+    assert trail.status_code == status.HTTP_200_OK, trail.text
+    assert trail.json()["run_id"] == run["id"]
 
 
 # --------------------------------------------------------- whose conversation it is ---

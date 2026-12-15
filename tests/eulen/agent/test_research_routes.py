@@ -278,12 +278,32 @@ async def test_another_students_run_is_not_found_to_read_or_to_cancel(
 
     read = await api.get(f"/v1/deep-research/{run_id}", headers=bearer(OTHER))
     cancel = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(OTHER))
+    trail = await api.get(f"/v1/deep-research/{run_id}/trail", headers=bearer(OTHER))
     missing = await api.get(f"/v1/deep-research/{uuid.uuid4()}", headers=bearer(TOKEN))
+    no_trail = await api.get(f"/v1/deep-research/{uuid.uuid4()}/trail", headers=bearer(TOKEN))
 
     assert read.status_code == status.HTTP_404_NOT_FOUND
     assert cancel.status_code == status.HTTP_404_NOT_FOUND
+    assert trail.status_code == status.HTTP_404_NOT_FOUND
     assert missing.status_code == status.HTTP_404_NOT_FOUND
+    assert no_trail.status_code == status.HTTP_404_NOT_FOUND
     assert (await _run(agent, uuid.UUID(run_id))).status is DeepResearchStatus.QUEUED
+
+
+async def test_a_run_not_yet_started_has_an_empty_trail_to_its_student(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = (await _start(api, thread_id, confirmed=True)).json()["id"]
+
+    read = await api.get(f"/v1/deep-research/{run_id}/trail", headers=bearer(TOKEN))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert read.json() == {"run_id": run_id, "status": "queued", "items": [], "last_seq": 0}
 
 
 async def _research_runs(api: httpx2.AsyncClient, thread_id: uuid.UUID) -> list[dict[str, object]]:
