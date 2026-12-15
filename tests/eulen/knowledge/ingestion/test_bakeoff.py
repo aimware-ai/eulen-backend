@@ -756,20 +756,17 @@ def test_a_report_carries_an_interval_and_a_count_beside_every_mean(image: Path)
 class _PricedEngine(StubEngine):
     """A stub that bills a cent a page and can be told to fail some cases."""
 
-    def __init__(self, name: str, answer: str, *, failing: frozenset[str] = frozenset()) -> None:
+    def __init__(self, name: str, answer: str, *, failing: frozenset[bytes] = frozenset()) -> None:
         super().__init__(name, answer)
         self.cost_usd = 0.0
         self.failing = failing
-        self.read: list[str] = []
 
     def recognise(
         self, images: Sequence[PageImage], *, language: str | None = None
     ) -> ParsedDocument:
         from eulen.knowledge.ingestion.parsers import DocumentParseError
 
-        case = images[0].content  # one page per case: its bytes identify it below
-        self.read.append(language or "")
-        if case in self.failing:
+        if images[0].content in self.failing:
             raise DocumentParseError(self.name, "it could not read the page")
         self.cost_usd += 0.01
         return super().recognise(images, language=language)
