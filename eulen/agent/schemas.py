@@ -110,8 +110,9 @@ class CouncilResponse(BaseModel):
     """The thread the answer is in: where the session was asked — for a session posed before
     Council became a mode of Chat, the thread migration 0088 gave it — or, where its student has
     since lost access to that thread, their own copy of it (§16.5.1). A link to the session leads
-    to its conversation through this. Null only on a session the previous release opened that has
-    not started yet: it is given a thread of its own when it starts."""
+    to its conversation through this. Null on a session posed before then that ended with no
+    answer (failed or cancelled) — a link to it falls back to Chat — and, until it starts, on one
+    that was still waiting then or that the previous release opened since."""
 
     user_id: uuid.UUID
     question: str

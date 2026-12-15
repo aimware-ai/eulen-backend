@@ -1905,6 +1905,30 @@ async def test_a_departed_members_deep_research_lands_in_their_copy(
     assert exported.status_code == status.HTTP_202_ACCEPTED, exported.text
 
 
+async def _export_title(runtime: AgentRuntime, reader: uuid.UUID, message_id: str) -> str:
+    """The title an export of this message by `reader` is rendered under (`exports.report`)."""
+    from eulen.workspace import exports
+    from eulen.workspace.models import ExportSubjectKind
+
+    async with runtime.database.session() as session:
+        rendered = await exports.report(
+            session,
+            owner_id=reader,
+            subject_kind=ExportSubjectKind.MESSAGE,
+            subject_id=uuid.UUID(message_id),
+        )
+    return rendered.title
+
+
+async def _neutral_title(api: httpx2.AsyncClient, thread_id: str, token: str) -> str:
+    """What a participant who is not the work's student sees the work under: the thread's own
+    title, or the export's neutral fallback where the thread has none."""
+    from eulen.workspace import exports
+
+    title = (await _read(api, thread_id, token)).json()["thread"]["title"]
+    return title if title is not None else exports.DOWNLOAD_FALLBACK
+
+
 async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -1955,6 +1979,14 @@ async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
     trail = await api.get(f"/v1/deep-research/{run_id}/trail", headers=bearer(MEMBER))
     assert trail.status_code == status.HTTP_200_OK, trail.text
     assert trail.json()["status"] == DeepResearchStatus.COMPLETED.value
+    # An export follows the same rule: titled with the question for its student alone; another
+    # participant's is titled as they see the work, and never carries the hidden question.
+    report_id = (await _read(api, thread_id, MEMBER)).json()["messages"][-1]["id"]
+    assert await _export_title(researching, circle.member_id, report_id) == question
+    for other in ((circle.owner_id, OWNER), (circle.reader_id, READER)):
+        title = await _export_title(researching, other[0], report_id)
+        assert question not in title
+        assert title == await _neutral_title(api, thread_id, other[1])
 
     removed = await api.delete(
         f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
@@ -2023,6 +2055,12 @@ async def test_a_members_council_answer_names_its_session_to_them_alone_and_on_t
     assert trail.json()["status"] == "completed"
     theirs = await api.get(f"/v1/council/sessions/{session_id}/trail", headers=bearer(OWNER))
     assert theirs.status_code == status.HTTP_404_NOT_FOUND
+    answer_id = (await _read(api, thread_id, MEMBER)).json()["messages"][-1]["id"]
+    assert await _export_title(researching, circle.member_id, answer_id) == question
+    for other in ((circle.owner_id, OWNER), (circle.reader_id, READER)):
+        title = await _export_title(researching, other[0], answer_id)
+        assert question not in title
+        assert title == await _neutral_title(api, thread_id, other[1])
 
     removed = await api.delete(
         f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)

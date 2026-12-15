@@ -654,9 +654,10 @@ async def _own_thread(session: AsyncSession, row: CouncilSession) -> uuid.UUID:
     """A thread of the student's own for a session that names none, titled with its question
     (`chat.service.question_title`).
 
-    Only a session the previous application version opened after migration 0088 ran has none
-    (expand-only, §30.4): that migration gave one, by the same rule, to every session already
-    there. The caller holds the row lock."""
+    A session still waiting or running when migration 0088 ran has none, and so has one the
+    previous application version opened or completed since (expand-only, §30.4): that migration
+    gave one, by the same rule, only to every completed session. The caller holds the row
+    lock."""
     thread = Thread(
         user_id=row.user_id, title=chat_service.question_title(row.question), title_generated=True
     )
@@ -1135,6 +1136,74 @@ class _Execution:
             )
 
 
+async def deliver_undelivered(database: Database, channels: Channels) -> int:
+    """Deliver into Chat each answer the previous release completed without delivering, once,
+    and return how many were (migration 0088 is expand-only, §30.4).
+
+    That release's worker can still finish a session after the migration ran: it stores the
+    synthesis, completes the session and raises its notice, and knows nothing of a thread. Each
+    such session — completed, its synthesis stored, no message — is delivered here as `_complete`
+    would have: under its row lock, re-read so two sweeps deliver it once; into its thread, or a
+    thread of its student's own where it has none (`_own_thread`); with its notice given the
+    message, so it leads there; and announced to the thread after the commit. Its settlement was
+    that release's, and is not touched. Called by the recovery sweep (`recovery`)."""
+    async with database.session() as session:
+        found = await session.execute(
+            select(CouncilSession.id).where(
+                CouncilSession.status == CouncilStatus.COMPLETED,
+                CouncilSession.message_id.is_(None),
+                select(CouncilTake.id)
+                .where(
+                    CouncilTake.session_id == CouncilSession.id,
+                    CouncilTake.stage == CouncilStage.SYNTHESIS,
+                )
+                .exists(),
+            )
+        )
+        waiting = list(found.scalars().all())
+    delivered = 0
+    for session_id in waiting:
+        async with database.session() as session:
+            row = await session.get(CouncilSession, session_id, with_for_update=True)
+            if row is None or row.status is not CouncilStatus.COMPLETED or row.message_id:
+                continue
+            answer = await session.scalar(
+                select(CouncilTake.content).where(
+                    CouncilTake.session_id == session_id,
+                    CouncilTake.stage == CouncilStage.SYNTHESIS,
+                )
+            )
+            if answer is None:
+                continue
+            asked_in = row.thread_id or await _own_thread(session, row)
+            message = await chat_service.deliver(
+                session,
+                asked_in,
+                author=row.user_id,
+                content=answer,
+                title=row.question,
+                skills=row.applied_skills if row.applied_skills is not None else row.skills,
+            )
+            row.message_id = message.id
+            notices = await session.execute(
+                select(Notification).where(
+                    Notification.user_id == row.user_id,
+                    Notification.category == NotificationCategory.COUNCIL_READY,
+                    Notification.payload["council_session_id"].astext == str(session_id),
+                )
+            )
+            for notice in notices.scalars().all():
+                notice.payload = {**notice.payload, "message_id": str(message.id)}
+            user_id, message_id = row.user_id, message.id
+        delivered += 1
+        logger.warning(
+            "A Council answer the previous release completed was delivered into its thread",
+            extra={"council_session_id": str(session_id)},
+        )
+        await announce(channels, session_id, asked_in, user_id, "completed", message_id=message_id)
+    return delivered
+
+
 async def execute(
     session_id: uuid.UUID, collaborators: RunCollaborators, *, final_attempt: bool = True
 ) -> Outcome:
@@ -1160,6 +1229,7 @@ __all__ = [
     "Channels",
     "RunCollaborators",
     "announce",
+    "deliver_undelivered",
     "execute",
     "opening_hold",
     "request_cancel",

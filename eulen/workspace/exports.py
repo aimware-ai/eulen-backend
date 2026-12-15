@@ -30,7 +30,7 @@ from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import ReportKind, agent_reads
-from eulen.chat.models import Message, MessageRole
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.services.labels import label
 from eulen.workspace.models import (
@@ -324,6 +324,10 @@ async def report(
     report it copies (`chat.service.origin`). Access is read from the student's live plan
     here, because the render job re-checks it with no request to read it from.
 
+    **A question is its student's alone.** A Deep Research or Council report is titled with its
+    question only in its own student's export; any other reader's is titled with the thread's
+    title, or `DOWNLOAD_FALLBACK`, as the thread's read names the question to its student alone.
+
     What makes a message a report is `chat.service.reports_among`'s rule — the same one a
     thread's read marks messages with (`MessageResponse.report`), so a client offers Export
     exactly where this accepts it. It and the deliberation read `agent`'s rows through
@@ -359,9 +363,19 @@ async def report(
     source = (await chat_service.reports_among(session, [message])).get(message.id)
     if source is None:
         raise NotExportableError("a chat answer stays in the conversation and is not exported")
-    # A question is the student's own words and titles its report as written; a task's raw
-    # instruction is shaped into a label.
-    title = source.title if source.kind is not ReportKind.TASK_RESULT else label(source.title)
+    if source.kind is ReportKind.TASK_RESULT:
+        # A task's raw instruction is shaped into a label.
+        title = label(source.title)
+    elif source.run_user_id == owner_id:
+        # A Deep Research or Council question is its student's own words, and theirs alone
+        # (`MessageResponse.research_query`, `council_question`): it titles their export as
+        # written.
+        title = source.title
+    else:
+        # Anyone else who may read the report sees the work under the thread's title, never
+        # the hidden question, and so does their export.
+        thread = await session.get(Thread, message.thread_id)
+        title = thread.title if thread is not None and thread.title else DOWNLOAD_FALLBACK
     return Report(title=title, text=message.content, message_id=message.id)
 
 

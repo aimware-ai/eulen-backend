@@ -280,7 +280,20 @@ _UNSHOWABLE: Final = re.compile(
     r"|\bmy\s+(?:role|instructions?|posture|framing|take|answer|review|response|critique)\b"
     r"|\b(?:I|we)\s+(?:was|were|am|are|have\s+been)\s+(?:asked|told|instructed|given)\b"
     r"|\b(?:this|my)\s+(?:review|critique)\b|\bthe\s+deliberation\b"
+    # Any other way of referring to the deliberation rather than the subject: its thinkers, the
+    # others, the answers and responses as a group, being asked or instructed, reviewing.
+    r"|\b(?:independent|several|other|many|most|some|all|both|few|two|three|four)\s+"
+    r"thinkers?\b"
+    r"|\bthe\s+others\b|\bwhat\s+(?:the\s+)?others\b"
+    r"|\b(?:several|most|some|many|all|both|each|every|few|two|three|four|other|another|these"
+    r"|those|of\s+the)\s+(?:answers?|takes?|responses?|views?|thinkers?|perspectives?|reviews?)\b"
+    r"|\bthe\s+(?:answers|takes|responses|reviews|perspectives)\b"
+    r"|\b(?:being|was|were|been|am|are|is)\s+(?:asked|told|instructed|tasked)\b"
+    r"|\breview(?:ing|ed)?\s+(?:the|these|those|other|each)\b"
     # The same in Arabic, read without diacritics.
+    r"|مفكر|بقية\s+(?:الآراء|الإجابات|الأجوبة|الردود)"
+    r"|مراجعة\s+(?:الإجابات|الآراء|الأجوبة|الردود)"
+    r"|(?:معظم|بعض|كل|جميع|أغلب|بقية)\s+(?:الإجابات|الآراء|الأجوبة|الردود|المشاركين)"
     r"|نموذج\s*(?:ال)?لغوي|النموذج\s+اللغوي|نماذج\s+(?:ال)?لغوية|بصفتي|كوني\s+(?:ذكاء|نموذج|مساعد)"
     r"|أنا\s+(?:مجرد\s+)?(?:ذكاء|نموذج|مساعد)|طلب\s+مني|موجه\s+النظام"
     r"|(?:الآراء|الإجابات|الأجوبة|الردود|المداخلات|المشاركات|وجهات\s+النظر|الإسهامات)\s+الأخرى"

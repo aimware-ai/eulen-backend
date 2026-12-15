@@ -9,7 +9,7 @@ Council stops being a surface of its own and becomes a mode of Chat, as Deep Res
 and delivers its answer into the thread as an assistant message (`eulen/agent/council.py`,
 `eulen/agent/council_trail.py`).
 
-- **`council_sessions.thread_id`** (not null, a foreign key to `threads`): where the session was
+- **`council_sessions.thread_id`** (nullable, a foreign key to `threads`): where the session was
   asked and its answer goes. **`council_sessions.message_id`** (nullable, no foreign key, for
   `deep_research_runs.message_id`'s reason): the answer's message. **`council_sessions.trail_seq`**
   (integer, not null, default 0): the last trail position handed out. Indexed by
@@ -18,19 +18,22 @@ and delivers its answer into the thread as an assistant message (`eulen/agent/co
 - **`council_trail_items`**: one row per step, `(session_id, seq)` unique; `kind` text, `data`
   jsonb, `perspective` nullable; the foreign key to `council_sessions` cascades.
 
-**Every past deliberation is kept, in Chat.** A session posed before this revision had no
-thread. Each is given one of its own, owned by its student, titled with its question (one line,
-at most 80 characters, cut with an ellipsis), dated when it was posed and last active when it
-ended. A completed session's synthesis becomes that thread's one message — an assistant message
-authored by its student, carrying the skills the deliberation followed — and the session names it
-(`message_id`). Each session with stored takes or reviews gets the trail they describe, as the
-application writes it: `convened` (the perspectives by position, labelled as
-`council.PANELIST_LABELS` labels them: the panel its stored calls name, and for a session still
-deliberating the default panel of four unless it stored more), a `take` per stored take and a
-`review` per stored review by position, with `conclusion` and `note` null (no sentence for the
-student was ever written), and `writing` where a synthesis exists. A `council_ready` notification
-of a session that now has an answer gains its `message_id`, so it leads to the thread
-(`GET /v1/notifications`' `thread_id`).
+**Every past answer is kept, in Chat** (founder, 2026-12-15). A session posed before this
+revision had no thread. Each **completed** one is given one of its own, owned by its student,
+titled with its question (one line, at most 80 characters, cut with an ellipsis), dated when it
+was posed and last active when it ended; its synthesis becomes that thread's one message — an
+assistant message authored by its student, carrying the skills the deliberation followed — and
+the session names it (`message_id`). It gets the trail its stored calls describe, as the
+application writes it: `convened` (the panel its stored calls name, labelled as
+`council.PANELIST_LABELS` labels them), a `take` per stored take and a `review` per stored review
+by position, with `conclusion` and `note` null (no sentence for the student was ever written), and
+`writing`. Its `council_ready` notification gains the `message_id`, so it leads to the thread
+(`GET /v1/notifications`' `thread_id`). **No other session gets a thread here**: one that failed
+or was cancelled has no answer, and a thread of its own would be a blank conversation in the
+student's list, so it keeps `thread_id` null and its read says so; one still queued or running
+gets its thread when the application first starts it (`council._own_thread`), and one the
+previous release completes after this ran is delivered by the recovery sweep
+(`council.deliver_undelivered`).
 
 **Idempotent.** The thread, message and trail rows have identifiers derived from the session's
 (`md5` of a fixed prefix and the session id), every insert skips a row that is already there, and
@@ -75,8 +78,16 @@ _MESSAGE = "md5('council-message:' || {session}::text)::uuid"
 _LABELS = "(ARRAY['precision', 'lateral', 'practical', 'skeptic'])"
 """`council.PANELIST_LABELS`, which a position cycles through (`council._panelist_label`)."""
 
-_DEFAULT_PANEL = 4
-"""`council_panelist_count`'s default: the panel a session still deliberating is taken to have."""
+_INVISIBLE = (
+    r"[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f­᠎​"
+    r"‪-‮⁠-⁤⁦-⁯﻿￹-￻]"
+)
+"""What `chat.titles.safe` removes from a title before whitespace is collapsed, as an ASCII
+Postgres regular expression: the C0 and C1 controls but the whitespace ones, and the format
+characters a question can carry — the soft hyphen, zero-width padding, the bidirectional
+embeddings, overrides and isolates, the invisible operators and the byte-order mark. Like `safe`,
+it keeps the orthographic marks Arabic needs (`knowledge.external.sanitize.
+ORTHOGRAPHIC_CHARACTERS`: U+200C, U+200D, U+200E, U+200F, U+061C)."""
 
 TITLE_CHARACTERS = 80
 """`chat.titles.MAX_TITLE_LENGTH`, as `chat.service.question_title` keeps it."""
@@ -116,26 +127,35 @@ def upgrade() -> None:
 
     thread = _THREAD.format(session="session.id")
     message = _MESSAGE.format(session="session.id")
-    # A thread of its own for every session that has none, titled with its question on one line.
+    # A thread of its own for every completed session, titled with its question on one line.
     op.execute(
         f"""
         INSERT INTO threads
             (id, user_id, title, title_generated, created_at, last_activity_at)
         SELECT {thread}, session.user_id,
                CASE WHEN char_length(asked.line) > {TITLE_CHARACTERS}
-                    THEN left(asked.line, {TITLE_CHARACTERS - 1}) || '…'
+                    THEN left(asked.line, {TITLE_CHARACTERS - 1}) || chr(8230)
                     ELSE asked.line END,
                true, session.created_at, coalesce(session.finished_at, session.created_at)
         FROM council_sessions AS session
         CROSS JOIN LATERAL (
-            SELECT nullif(btrim(regexp_replace(session.question, '\\s+', ' ', 'g')), '') AS line
+            SELECT nullif(
+                btrim(
+                    regexp_replace(
+                        regexp_replace(session.question, '{_INVISIBLE}', '', 'g'),
+                        '\\s+', ' ', 'g'
+                    )
+                ),
+                ''
+            ) AS line
         ) AS asked
-        WHERE session.thread_id IS NULL
+        WHERE session.thread_id IS NULL AND session.status = 'completed'
         ON CONFLICT (id) DO NOTHING
         """
     )
     op.execute(
-        f"UPDATE council_sessions AS session SET thread_id = {thread} WHERE thread_id IS NULL"
+        f"UPDATE council_sessions AS session SET thread_id = {thread}"
+        " WHERE thread_id IS NULL AND status = 'completed'"
     )
     # A completed session's synthesis, as its thread's one message.
     op.execute(
@@ -183,9 +203,7 @@ def upgrade() -> None:
                        )
                        FROM generate_series(
                            0,
-                           CASE WHEN session.status IN ('queued', 'running')
-                                THEN greatest({_DEFAULT_PANEL - 1}, panelists.last)
-                                ELSE panelists.last END
+                           panelists.last
                        ) AS panel(position)
                    )) AS data,
                    session.created_at AS at
@@ -194,7 +212,7 @@ def upgrade() -> None:
                 SELECT max(take.position) AS last FROM council_takes AS take
                 WHERE take.session_id = session.id AND take.stage <> 'synthesis'
             ) AS panelists
-            WHERE panelists.last IS NOT NULL
+            WHERE panelists.last IS NOT NULL AND session.status = 'completed'
             UNION ALL
             SELECT take.session_id,
                    CASE take.stage WHEN 'take' THEN 1 WHEN 'review' THEN 2 ELSE 3 END,
@@ -206,6 +224,8 @@ def upgrade() -> None:
                                    ELSE '{{}}'::jsonb END,
                    take.created_at
             FROM council_takes AS take
+            JOIN council_sessions AS asked
+              ON asked.id = take.session_id AND asked.status = 'completed'
         ) AS step
         WHERE NOT EXISTS (SELECT 1 FROM council_trail_items AS item
                           WHERE item.session_id = step.session_id)

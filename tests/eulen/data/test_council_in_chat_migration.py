@@ -1,11 +1,11 @@
 """Migration 0088 makes Council a mode of Chat without stranding a past deliberation.
 
-Every session posed before it gets a thread of its own, owned by its student and titled with its
-question; a completed one's synthesis becomes that thread's answer, named on the session; a session
-with stored takes or reviews gets the trail they describe, with no sentence invented for any step;
-and a past "your session is ready" leads to the answer. The rollback drops what 0088 added and
-keeps the threads and messages, which are the students' conversations now; upgrading again links
-the same rows rather than making second ones.
+Every completed session posed before it gets a thread of its own, owned by its student and titled
+with its question; its synthesis becomes that thread's answer, named on the session; it gets the
+trail its stored calls describe, with no sentence invented for any step; and its "your session is
+ready" leads to the answer. A session with no answer gets no thread, so no blank conversation.
+The rollback drops what 0088 added and keeps the threads and messages, which are the students'
+conversations now; upgrading again links the same rows rather than making second ones.
 
 Against a database of its own, staged at 0087, for the reason `test_migrations.py` gives: a
 downgrade drops what every other test depends on.
@@ -34,7 +34,7 @@ __all__ = ["unmigrated_url"]  # the fixture this module requests
 POSED = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
 LABELS = ("precision", "lateral", "practical", "skeptic")
 LONG_QUESTION = "Why " + "does the expansion of the universe accelerate " * 4 + "?"
-NAMES = ("completed", "running", "queued", "failed", "small")
+NAMES = ("completed", "running", "queued", "failed", "small", "spoofed")
 
 
 def _session(
@@ -102,7 +102,7 @@ def _stage(connection: Connection) -> dict[str, Any]:
         "running": _session(
             connection, user.id, question="Is P equal to NP?", status="running", takes=2
         ),
-        "queued": _session(connection, user.id, question=LONG_QUESTION, status="queued"),
+        "queued": _session(connection, user.id, question="And then?", status="queued"),
         "failed": _session(
             connection, user.id, question="Why?", status="failed", takes=4, reviews=2
         ),
@@ -110,11 +110,22 @@ def _stage(connection: Connection) -> dict[str, Any]:
         "small": _session(
             connection,
             user.id,
-            question="And the cosmological constant?",
+            question=LONG_QUESTION,
             status="completed",
             takes=2,
             reviews=2,
             synthesis="It is constant.",
+        ),
+        # A question carrying a bidi override, a control and an isolate: its title, like any
+        # title `chat.titles.safe` writes, carries none of them.
+        "spoofed": _session(
+            connection,
+            user.id,
+            question="‮Is it real?⁦",
+            status="completed",
+            takes=1,
+            reviews=1,
+            synthesis="Yes.",
         ),
     }
     connection.execute(
@@ -213,21 +224,27 @@ async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives
     finally:
         await engine.dispose()
 
-    # A thread of its own for every session, its student's, titled with its question on one line.
-    assert len(threads) == 5
-    assert {sessions[staged[name]]["thread_id"] for name in NAMES} == set(threads)
+    # A thread of its own for every completed session, its student's, titled with its question on
+    # one line — and none for a session with no answer: no blank conversation in the list.
+    answered = ("completed", "small", "spoofed")
+    assert len(threads) == 3
+    assert {sessions[staged[name]]["thread_id"] for name in answered} == set(threads)
+    assert threads[sessions[staged["spoofed"]]["thread_id"]]["title"] == "Is it real?"
+    assert all(
+        sessions[staged[name]]["thread_id"] is None for name in ("running", "queued", "failed")
+    )
     completed_thread = threads[sessions[staged["completed"]]["thread_id"]]
     assert completed_thread["title"] == "Is dark matter a particle?"
     assert completed_thread["title_generated"] is True
     assert completed_thread["created_at"] == POSED
     assert completed_thread["last_activity_at"] == POSED + timedelta(minutes=3)
-    queued_title = threads[sessions[staged["queued"]]["thread_id"]]["title"]
-    assert len(queued_title) == 80 and queued_title.endswith("…")
-    assert queued_title[:-1] == " ".join(LONG_QUESTION.split())[:79]
+    long_title = threads[sessions[staged["small"]]["thread_id"]]["title"]
+    assert len(long_title) == 80 and long_title.endswith("…")
+    assert long_title[:-1] == " ".join(LONG_QUESTION.split())[:79]
 
     # A completed session's synthesis is its thread's one message, an answer by its student.
     [message] = [found for found in messages if found["content"].startswith("Probably")]
-    assert len(messages) == 2
+    assert len(messages) == 3
     assert message["id"] == sessions[staged["completed"]]["message_id"]
     assert message["thread_id"] == sessions[staged["completed"]]["thread_id"]
     assert message["role"] == "assistant"
@@ -258,19 +275,9 @@ async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives
     assert all(data == {"note": None} for _, kind, _, data in completed if kind == "review")
     assert completed[-1][3] == {}
     assert sessions[staged["completed"]]["trail_seq"] == 10
-    # Still deliberating: the default panel, and only the takes it has.
-    assert [(kind, perspective) for _, kind, perspective, _ in trails["running"]] == [
-        ("convened", None),
-        ("take", 0),
-        ("take", 1),
-    ]
-    assert trails["running"][0][3] == _panel(4)
-    assert sessions[staged["running"]]["trail_seq"] == 3
-    assert trails["queued"] == [] and sessions[staged["queued"]]["trail_seq"] == 0
-    assert [kind for _, kind, _, _ in trails["failed"]] == ["convened"] + ["take"] * 4 + [
-        "review"
-    ] * 2
-    assert sessions[staged["failed"]]["trail_seq"] == 7
+    # Every other session is left as the application will find it: no trail rebuilt.
+    for name in ("running", "queued", "failed"):
+        assert trails[name] == [] and sessions[staged[name]]["trail_seq"] == 0, name
 
     # A past "your session is ready" leads to the answer.
     assert notice == {

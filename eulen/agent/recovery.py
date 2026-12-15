@@ -21,6 +21,10 @@ under load a run legitimately queues for a long time, and enqueueing a second jo
 would only grow the backlog; the lease is what keeps a duplicate from doing the work twice if
 one ever does slip through.
 
+**It also delivers a Council answer the previous release completed without delivering**
+(`council.deliver_undelivered`; migration 0088 is expand-only), once, under the session's row
+lock.
+
 The sweep does not end a run. A run whose hold was closed meanwhile is failed, and one whose
 lifetime has run out is failed honestly, by the executor the new job starts (`execute`), which
 is the one place that knows how to settle or release it.
@@ -39,7 +43,7 @@ from typing import Any, Final
 from arq.jobs import Job, JobStatus
 from sqlalchemy import or_, select
 
-from eulen.agent import runs
+from eulen.agent import council, runs
 from eulen.agent.jobs import CONTEXT_AGENT, RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import CouncilSession, CouncilStatus, DeepResearchRun, DeepResearchStatus
 from eulen.agent.runtime import AgentRuntime
@@ -133,6 +137,8 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
         await DueWorkRepository(session).ensure_scheduled(
             SWEEP_AGENT_RUNS, now + SWEEP_INTERVAL, reference=SWEEP_AGENT_RUNS
         )
+    # Needs no queue: the work was done, only its delivery is owed.
+    await council.deliver_undelivered(runtime.database, runtime)
     if runtime.queue is None or runtime.queue_of is None:
         logger.warning("No job queue is reachable; orphaned agent runs cannot be dispatched")
         return "no_queue"

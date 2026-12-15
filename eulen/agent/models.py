@@ -266,12 +266,15 @@ class CouncilSession(Base, UserScopedMixin):
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The thread the session was asked in, where its answer is delivered (§13.2; founder,
     2026-12-15). A real foreign key, as `deep_research_runs.thread_id` is: a session has no life
-    beyond the conversation that asked for it. A session posed before Council became a mode of
-    Chat was given a thread of its own by migration 0088.
+    beyond the conversation that asked for it. A completed session posed before Council became a
+    mode of Chat was given a thread of its own by migration 0088 (founder, 2026-12-15).
 
-    Null only on a session the previous application version opened after that migration ran
-    (expand-only, §30.4): it is given a thread of its own when it first starts
-    (`council._own_thread`), and every session this version opens names its thread."""
+    Null on a session posed before then that ended with no answer (failed or cancelled), which
+    has no conversation to show; and on one still waiting or running then, or opened by the
+    previous application version since (expand-only, §30.4), until it first starts and is given a
+    thread of its own (`council._own_thread`) — or, completed by that version, until the
+    recovery sweep delivers its answer (`council.deliver_undelivered`). Every session this
+    version opens names its thread."""
 
     message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The assistant message carrying the answer, or null until it is delivered — written in the
