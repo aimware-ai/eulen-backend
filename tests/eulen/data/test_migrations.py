@@ -488,6 +488,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "work_records",
         # 0086 — §7.10: one reader's rating of one answer.
         "answer_feedback",
+        # 0087 — §12.3: a Deep Research run's activity trail, one row per step.
+        "deep_research_trail_items",
     }
 
 
