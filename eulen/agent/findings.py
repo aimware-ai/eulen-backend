@@ -109,11 +109,13 @@ class Finding:
 
 @dataclass(frozen=True, slots=True)
 class Note:
-    """A task's note, read: what it established, what it says is missing, what was dropped."""
+    """A task's note, read: what it established, what it says is missing, what was dropped, and
+    the sentence it wrote for the student (`summary`, empty where it wrote none that is usable)."""
 
     findings: tuple[Finding, ...] = ()
     missing: str = ""
     dropped: int = 0
+    summary: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +157,9 @@ _QUOTED: Final = re.compile(
 )
 _BULLET: Final = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 _MISSING: Final = re.compile(r"^\W*missing\W*?:\W*(.*)$", re.IGNORECASE)
+_SUMMARY: Final = re.compile(r"^\W*summary\W*?:[\s*_]*(.*?)[\s*_]*$", re.IGNORECASE)
+"""The note's last line, its sentence for the student; markdown emphasis around it is not part of
+it."""
 _NOTHING_MISSING: Final = frozenset({"", "nothing", "none", "n/a"})
 _MARKER: Final = re.compile(r"\s*\[\s*\d[^\]\n]*\]")
 """A bracketed number. Passages are numbered afresh in every search result, so a number a task
@@ -166,6 +171,11 @@ _GROUPED: Final = re.compile(r"[,\u066c](?=\d{3}(?!\d))")
 """A separator of thousands, as against a decimal comma."""
 
 FIGURES_NOT_FOUND: Final = "(not in the quoted source: {figures})"
+
+MAX_SUMMARY_CHARACTERS: Final = 300
+"""How long the sentence a note writes for the student may be. A longer one is not one sentence,
+and is dropped rather than cut, for `MAX_LINE_CHARACTERS`' reason: a cut sentence can say
+something the whole one did not."""
 
 
 def _figures(text: str) -> dict[str, str]:
@@ -200,10 +210,15 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
     """
     findings: list[Finding] = []
     missing = ""
+    summary = ""
     dropped = 0
     for raw in note.splitlines():
         line = _MARKER.sub("", _BULLET.sub("", raw)).strip()
         if not line:
+            continue
+        summarised = _SUMMARY.match(line)
+        if summarised is not None:
+            summary = _summary(summarised.group(1))
             continue
         said = _MISSING.match(line)
         if said is not None:
@@ -235,7 +250,14 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
                 ),
             )
         )
-    return Note(findings=tuple(findings), missing=missing, dropped=dropped)
+    return Note(findings=tuple(findings), missing=missing, dropped=dropped, summary=summary)
+
+
+def _summary(said: str) -> str:
+    """The note's sentence for the student, as they are shown it: on one line, or nothing where it
+    is too long to be the one sentence it was asked for."""
+    sentence = " ".join(said.split())
+    return sentence if len(sentence) <= MAX_SUMMARY_CHARACTERS else ""
 
 
 def _source_of(quote: str, shown: Sequence[Passage]) -> Passage | None:
@@ -357,6 +379,7 @@ __all__ = [
     "FINDINGS_PER_TASK",
     "MAX_ANGLES",
     "MAX_LINE_CHARACTERS",
+    "MAX_SUMMARY_CHARACTERS",
     "MINIMUM_QUOTED_WORDS",
     "SUPPORTING_SOURCES",
     "TASKS_PER_ROUND",

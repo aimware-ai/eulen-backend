@@ -450,6 +450,9 @@ class RecordingStream:
         self.published.append((key, event))
         return event
 
+    async def publish_many(self, key: str, events: list[Event]) -> list[Event]:
+        return [await self.publish(key, event) for event in events]
+
     def kinds(self, key: str | None = None) -> list[str]:
         return [event.kind.value for stream, event in self.published if key in (None, stream)]
 

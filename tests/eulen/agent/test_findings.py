@@ -120,6 +120,36 @@ def test_a_task_that_is_missing_nothing_reports_no_gap(said: str) -> None:
     assert findings.read_note(said, []).missing == ""
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        'Summary: Sleep after learning improved recall, and "naps" did not.',
+        '**Summary:** Sleep after learning improved recall, and "naps" did not.',
+        '- summary:   Sleep after learning   improved recall, and "naps" did not. ',
+    ],
+)
+def test_a_notes_sentence_for_the_student_is_read_and_is_never_a_finding(said: str) -> None:
+    note = findings.read_note(
+        f'- Sleep helps memory: "improved recall by 20 percent"\nMissing: nothing\n{said}',
+        [SLEEP],
+    )
+
+    assert note.summary == 'Sleep after learning improved recall, and "naps" did not.'
+    assert len(note.findings) == 1
+    assert note.dropped == 0
+
+
+def test_an_arabic_sentence_keeps_its_punctuation() -> None:
+    sentence = "يحسن النوم بعد التعلم القدرة على التذكر لدى البالغين."
+    assert findings.read_note(f"Summary: {sentence}", [ARABIC]).summary == sentence
+
+
+def test_a_sentence_too_long_to_be_one_is_dropped_rather_than_cut() -> None:
+    long = "Sleep helps. " * (findings.MAX_SUMMARY_CHARACTERS // 10)
+    assert findings.read_note(f"Summary: {long}", [SLEEP]).summary == ""
+    assert findings.read_note("No summary line at all.", [SLEEP]).summary == ""
+
+
 def test_a_note_cannot_flood_the_record() -> None:
     line = '- Sleep helps: "improved recall by 20 percent"'
     note = findings.read_note("\n".join([line] * 20), [SLEEP])

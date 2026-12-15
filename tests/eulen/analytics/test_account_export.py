@@ -151,6 +151,7 @@ EXPECTED_TABLES = {
     "scheduled_tasks",
     "task_runs",
     "deep_research_runs",
+    "deep_research_trail_items",
     "council_sessions",
     "council_takes",
     # What it was charged, and what it was told.

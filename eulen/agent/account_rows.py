@@ -19,6 +19,7 @@ from eulen.agent.models import (
     CouncilSession,
     CouncilTake,
     DeepResearchRun,
+    DeepResearchTrailItem,
     ScheduledTask,
     StudyGroup,
     StudyGroupEvent,
@@ -36,6 +37,11 @@ class AgentAccountRows:
         subject_tasks = (
             select(ScheduledTask.id)
             .where(ScheduledTask.user_id == subject_user_id)
+            .scalar_subquery()
+        )
+        subject_runs = (
+            select(DeepResearchRun.id)
+            .where(DeepResearchRun.user_id == subject_user_id)
             .scalar_subquery()
         )
         subject_sessions = (
@@ -59,6 +65,9 @@ class AgentAccountRows:
             "deep_research_runs": select(DeepResearchRun).where(
                 DeepResearchRun.user_id == subject_user_id
             ),
+            "deep_research_trail_items": select(DeepResearchTrailItem)
+            .where(DeepResearchTrailItem.run_id.in_(subject_runs))
+            .order_by(DeepResearchTrailItem.run_id, DeepResearchTrailItem.seq),
             "council_sessions": select(CouncilSession).where(
                 CouncilSession.user_id == subject_user_id
             ),

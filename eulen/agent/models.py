@@ -163,6 +163,51 @@ class DeepResearchRun(Base, UserScopedMixin):
     (`run_deep_research:{id}:{n}`), so one dispatch retried is one job and a recovery sweep's is
     another."""
 
+    trail_seq: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """The last position given out on the run's activity trail (`eulen/agent/trail.py`).
+
+    Kept here rather than read back as the trail's highest row, because a resumed run deletes the
+    rows of the work it is about to redo, and a position must never be handed out twice: a client
+    tells an item it holds, and the reset that drops it, apart by position alone."""
+
+
+class DeepResearchTrailItem(Base):
+    """`deep_research_trail_items`: one step of a run's activity trail, as its student is shown
+    it (`eulen/agent/trail.py`, migration 0087).
+
+    Written as the run works, one short transaction per item fenced by the run's lease, so a
+    reopened page reads what a live one was shown. `seq` orders a run's items and is unique within
+    it; `data` is the kind's own fields, exactly as a client receives them. `document_id` is the
+    document a `source` item names, kept so a resumed run still names each source once, and never
+    sent to a client. The rows go with their run.
+    """
+
+    __tablename__ = "deep_research_trail_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id"],
+            ["deep_research_runs.id"],
+            name="fk_deep_research_trail_items_run_id_deep_research_runs",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("run_id", "seq", name="uq_deep_research_trail_items_run_id_seq"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    """`trail.TrailKind`'s value. Text rather than a native enum: the kinds may grow, and a
+    release rolled back past a new one skips those rows rather than failing the whole read."""
+
+    sub_question: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The sub-question the step served, numbered from 1 as the plan lists them, or null for the
+    question as a whole and for a step that serves no one sub-question."""
+
+    document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    data: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+
 
 # ----------------------------------------------------------------------------- Council ---
 
@@ -900,6 +945,7 @@ __all__ = [
     "DeepResearchRun",
     "DeepResearchStatus",
     "DeepResearchStopReason",
+    "DeepResearchTrailItem",
     "GroupRole",
     "ReportResolution",
     "ScheduleKind",
