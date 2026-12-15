@@ -170,7 +170,8 @@ def test_a_sentence_is_read_wherever_the_note_put_it_and_never_becomes_the_gap(
     [
         "Two sources agree that sleep helps recall [3].",
         "The search found two studies on sleep.",
-        "Both passages say sleep helps recall.",
+        "The passages say sleep helps recall.",
+        "I searched for naps and found nothing.",
         "No query returned anything on naps.",
         "لم تُظهر عمليات البحث شيئاً عن القيلولة.",
     ],
@@ -179,9 +180,47 @@ def test_a_sentence_that_cites_or_tells_how_the_work_was_done_is_withheld(said: 
     assert findings.read_note(f"Summary: {said}", [SLEEP]).summary == ""
 
 
-def test_research_is_not_a_search() -> None:
-    said = "Research on adults shows sleep helps recall."
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Research on adults shows sleep helps recall.",
+        "B-tree indexes make database queries faster.",
+        "Search engines rank pages by the links that point to them.",
+        "يتناول المقطع الثاني من القصيدة الحنين إلى الوطن.",
+    ],
+)
+def test_a_sentence_about_a_subject_that_shares_those_words_is_shown(said: str) -> None:
     assert findings.read_note(f"Summary: {said}", [SLEEP]).summary == said
+
+
+FOUND_LINE = '- Sleep helps memory: "improved recall by 20 percent"'
+NAPS_LINE = '- Naps may not: "no measurable effect on recall"'
+
+
+@pytest.mark.parametrize(
+    ("note", "kept", "missing"),
+    [
+        # A bare label used as a heading: the findings under it are findings, as they always were.
+        (f"**Summary:**\n{FOUND_LINE}\n{NAPS_LINE}\nMissing: nothing", 2, ""),
+        # A bare label with nothing after it: the gap after it is the gap.
+        (
+            f"{FOUND_LINE}\nSummary:\nMissing: anything on adolescents",
+            1,
+            "anything on adolescents",
+        ),
+        (f"{FOUND_LINE}\nSummary:\nMissing: nothing", 1, ""),
+    ],
+)
+def test_a_bare_label_never_takes_the_notes_own_next_line(
+    note: str, kept: int, missing: str
+) -> None:
+    read = findings.read_note(note, [SLEEP, NAPS])
+    assert (len(read.findings), read.missing, read.dropped, read.summary) == (kept, missing, 0, "")
+
+
+def test_a_gap_that_mentions_a_summary_stays_the_gap() -> None:
+    read = findings.read_note("Missing: a chapter summary: not found", [SLEEP])
+    assert (read.missing, read.summary) == ("a chapter summary: not found", "")
 
 
 def test_a_sentence_too_long_to_be_one_is_dropped_rather_than_cut() -> None:

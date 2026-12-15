@@ -204,8 +204,11 @@ class DeepResearchTrailResponse(BaseModel):
     was dropped before this read, or is a late copy from an executor that has since been
     replaced); apply it and set `high` to its `seq` if its `seq` is `high + 1`; and if its `seq`
     is greater than `high + 1`, a step was never published — read this again and carry on from
-    its `last_seq`. Positions are contiguous across steps and resets, so that rule leaves the
-    client holding exactly the stored trail.
+    its `last_seq`. While that read is in flight, hold the events that arrive and then apply
+    them by the same rule against the new `last_seq`; and read once more when the run ends
+    (`done`, `stopped` or `error`) to settle what the stream may not have carried. Positions are
+    contiguous across steps and resets, so that rule leaves the client holding exactly the
+    stored trail.
 
     **The report.** Its `delta`s arrive after it is delivered and before `done`, but a stream is
     a courtesy: on `done`, the message `done` names is the report, and the deltas before it may
@@ -402,7 +405,7 @@ class TrailWriter:
     async def plan(self, round_number: int, sub_questions: Sequence[tuple[int, str]]) -> None:
         if not sub_questions:
             return
-        await self._add(
+        written = await self._add(
             [
                 _Pending(
                     TrailKind.PLAN,
@@ -417,7 +420,9 @@ class TrailWriter:
                 )
             ]
         )
-        self._listed.update(number for number, _ in sub_questions)
+        if written:
+            # Only a plan the trail holds lists its sub-questions for a note's `states`.
+            self._listed.update(number for number, _ in sub_questions)
 
     async def searching(self, round_number: int, sub_question: int, queries: Sequence[str]) -> None:
         await self._add(
@@ -480,13 +485,13 @@ class TrailWriter:
     def for_task(self, round_number: int, sub_question: int) -> TaskTrail:
         return TaskTrail(self, round_number, sub_question)
 
-    async def _add(self, steps: Sequence[_Pending]) -> None:
+    async def _add(self, steps: Sequence[_Pending]) -> bool:
         """Write `steps` in one transaction under the run's row lock, then publish them together.
 
         Under one lock from the write to the publish, so this executor's steps reach the stream
         in the order of their positions however many tasks write at once. A lost lease is raised
         before anything is written; any other failure writes nothing, gives out no position, and
-        is logged rather than ending the research."""
+        is logged rather than ending the research. Returns whether anything was written."""
         async with self._order:
             pending: list[_Pending] = []
             documents: set[uuid.UUID] = set()
@@ -497,7 +502,7 @@ class TrailWriter:
                     documents.add(step.document_id)
                 pending.append(step)
             if not pending:
-                return
+                return False
             try:
                 async with self._database.session() as session:
                     run = await self._lock(session)
@@ -529,11 +534,12 @@ class TrailWriter:
                         "trail_kind": pending[0].kind.value,
                     },
                 )
-                return
+                return False
             written = [item for item in items if item is not None]
             self._checkpoint.trail_seq = rows[-1].seq
             self._documents.update(documents)
             await self.publish([research_trail(item.model_dump(mode="json")) for item in written])
+            return True
 
 
 @dataclass(frozen=True, slots=True)
