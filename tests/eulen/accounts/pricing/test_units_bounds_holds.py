@@ -204,12 +204,10 @@ def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() ->
     price = _price()
     skill_text = price.cost_usd(
         input_tokens=holds.TURN_SKILL_TOKENS
-        + holds.TURN_SKILL_CHOICE_TOKENS
         + holds.TURN_CONTEXT_TOKENS
         + holds.TURN_WORK_RECORD_TOKENS
     )
     assert skill_text > price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS) > 0
-    assert holds.TURN_SKILL_CHOICE_TOKENS == 293
     for level, shapes in calibration.turns.items():
         predicted = held_quantile([shape.cost_usd(price) for shape in shapes])
         assert policy.turn_usd(price, level, calibration) == predicted + skill_text, level

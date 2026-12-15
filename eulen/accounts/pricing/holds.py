@@ -144,19 +144,6 @@ Research's, a task run's, a draft's and a card set's do. A turn held at its hard
 no addition: its answer is already held at the whole context budget, which a turn with its
 skills must fit (`chat.turn.TurnRunner.ensure_fits`)."""
 
-TURN_SKILL_CHOICE_TOKENS: Final = 293
-"""The most the skill choice adds to a chat turn's router call (§15.6): the lead, the menu and
-the selection rule — 274 tokens — and up to 22 more where the rule names the skill the previous
-answer followed (`knowledge.routing.instruction`).
-
-**Stated here for `TURN_SKILL_TOKENS`' reason, and held equal to the router's own text by
-`tests/eulen/knowledge/test_routing.py`.** The hold record measured turns whose router call
-carried no menu, so **a measured turn's hold adds it** (`HoldPolicy.turn_usd`) beside the
-instruction, at the uncached input price: the menu rides the trailing message, which no call
-reads from cache. A turn whose student chose a skill in every category is not sent the menu
-and is held for it anyway — the hold is taken before that is known to matter, and what is not
-spent is given back at settlement."""
-
 TURN_CONTEXT_TOKENS: Final = 3_500
 """The most a turn's own earlier conversation is predicted to add to its answer: the original
 messages brought back (`chat.recall.RECALL_TOKENS`) and the passages an earlier answer cited
@@ -542,10 +529,9 @@ class HoldPolicy:
         """The predicted cost a turn at reasoning `level` holds, in dollars.
 
         A record that measured `level` predicts it, with the most skill text the answer could
-        still be given (`TURN_SKILL_TOKENS`), the skill choice its router call carries
-        (`TURN_SKILL_CHOICE_TOKENS`), what it may bring back from earlier in its conversation
-        (`TURN_CONTEXT_TOKENS`) and its conversation's work record (`TURN_WORK_RECORD_TOKENS`) on
-        top; otherwise the turn holds every call it can
+        still be given (`TURN_SKILL_TOKENS`), what it may bring back from earlier in its
+        conversation (`TURN_CONTEXT_TOKENS`) and its conversation's work record
+        (`TURN_WORK_RECORD_TOKENS`) on top; otherwise the turn holds every call it can
         make at its hard bound — including when the record is for this model but measured a
         different set of levels, because a level it never saw has no measurement to stand on.
         """
@@ -553,10 +539,7 @@ class HoldPolicy:
             return held_quantile(
                 [shape.cost_usd(price) for shape in calibration.turns[level]]
             ) + price.cost_usd(
-                input_tokens=TURN_SKILL_TOKENS
-                + TURN_SKILL_CHOICE_TOKENS
-                + TURN_CONTEXT_TOKENS
-                + TURN_WORK_RECORD_TOKENS
+                input_tokens=TURN_SKILL_TOKENS + TURN_CONTEXT_TOKENS + TURN_WORK_RECORD_TOKENS
             )
         internal = reasoning_levels(self._settings).internal
         budget = self._settings.context_budget_tokens

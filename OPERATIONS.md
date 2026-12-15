@@ -1821,37 +1821,25 @@ it produced is committed here. Every evidence branch written up to 2026-11-12 is
 `archive/2026-11-12-consolidation`, whose `ARCHIVE.md` lists each run, its tip, and whether its
 files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` retrieves them.
 
-**The measurement in force** is runs `42795630635` and `42803595322`, measured 2026-11-10 at
-`6512872f` and `32d46498`, whose tracked modules and configuration are identical: 144 units and 432
-turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
-windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
-`deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
-High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **10 / 21 / 20 / 46**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens), the skill choice its router call carries (`TURN_SKILL_CHOICE_TOKENS`, 296; architecture §15.6) and the most it may bring back from earlier in its conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120). Holding out each scenario in
-turn, 2.78% of 432 turns went over their hold, at every level
-(`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
+**The measurement in force** is runs `49610273359` and `49628157832`, measured 2026-12-15 on
+DeepSeek-V4.1-Flash-1214. The first measured 107 of the 144 units before the spend fuse paused it;
+the second resumed from its evidence under identical inputs (`measure --resume`, CI
+`calibrate_resume`) and measured the other 37: 432 turns over all 18 scenarios, 2,775 calls, **no
+failed unit**. Provider `deepseek`, model `deepseek-flash`, tier `standard`. It derives to holds of
+**13 / 27 / 41 / 66** credits at None / Low / High / Max at DeepSeek's peak price, with a post-turn
+retention of 30; a chat turn's hold also adds the longest skill instruction its answer could be
+given (`TURN_SKILL_TOKENS`, 543 input tokens), the most it may bring back from earlier in its
+conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120) and its conversation's work record
+(`TURN_WORK_RECORD_TOKENS`, 2,500), which round into the same credits. Holding out each scenario in
+turn, 13 of 432 turns (3.0%) went over their hold (`eval/reservations/hold_validation.json`).
 
-**Its re-measurement is deferred by five founder decisions.** On 2026-11-11 for
-`eulen/agent/tasks.py`, which changed to file a monitoring check's unanswered scrape as Eulen's
-estimate and moves nothing a model receives (architecture §32.110); and on 2026-11-13 for the
-skills redesign's ten further modules, which do change what a turn sends (architecture §32.112);
-on 2026-11-16 for the dialect's removal from the router and `eulen/inference/prompt.py`
-(architecture §22.2); and on 2026-12-11 for the context layer's `eulen/chat/compaction.py` and
-`eulen/chat/recall.py` (architecture §32.120), and for research orchestration's
-`eulen/agent/deep_research.py`, `eulen/agent/research_tools.py` and the new
-`eulen/agent/findings.py` (architecture §32.121).
-A full re-measurement costs about $2.02 of DeepSeek off-peak. Until it runs, every hold adds the
-longest skill instruction a request could still pick, and the selection call's own prediction
-where the channel makes one. A chat turn's hold also adds the skill choice its router call
-carries — the menu and its rule, 274 tokens, 296 where it names the previous answer's skill —
-because that call is part of the measured turn and was measured without it
-(`TURN_SKILL_CHOICE_TOKENS`), and the most it may bring back from earlier in its conversation
-(`TURN_CONTEXT_TOKENS`). What a compaction costs under its new instruction, and
-what a research step writes under orchestration, are unmeasured.
-`eval/economics/holds/deferred_remeasurement.json` names exactly those fifteen modules; the next
-authorized measurement replaces the record and the file is deleted.
-
-**The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
-216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.
+**What moved since the measurement of 2026-11-10** (runs `42795630635` and `42803595322`, holds
+8 / 20 / 18 / 44, retention 3). The retention is the work record's maintenance (architecture
+§8.6.1), measured here for the first time: it runs at the turn's own reasoning level, and at Max it
+writes a median of 15,350 output tokens per refresh. The turn holds follow the served model's longer
+answers at High and Max and the larger prompts of the context layer and research orchestration,
+which were unmeasured until this run. The memory judge and the title call now open with region A,
+and read 49% and 18% of their input from cache (21% and 0% before).
 
 **The previous measurement** is run `41823358126`, measured 2026-11-04 at `66231864`
 (`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,

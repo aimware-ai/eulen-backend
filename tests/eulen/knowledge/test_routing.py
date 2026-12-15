@@ -25,9 +25,7 @@ from typing import Any
 import pytest
 
 from eulen.accounts.entitlements import DeepResearchAccess
-from eulen.accounts.pricing import holds
 from eulen.inference.client import InferenceError
-from eulen.inference.tokens import count_text
 from eulen.knowledge import routing
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.routing import Router, RoutingDecision
@@ -579,17 +577,3 @@ def test_a_key_without_the_skill_choice_ignores_what_its_prompt_did_not_carry() 
     assert routing.cache_key("t", "q", registered=registered) != routing.cache_key(
         "t", "q", registered=registered, skill_choice=False
     )
-
-
-def test_a_chat_turns_hold_carries_the_most_the_skill_choice_adds_to_the_router() -> None:
-    """The kernel cannot read the router above it, so it states the figure a measured turn's
-    hold adds for the menu (`TURN_SKILL_CHOICE_TOKENS`). Held equal here to the router's own
-    text at its longest — with the previous answer's skill named — so a menu, a rule or a
-    skill identifier that moves it fails until the hold follows."""
-    without = count_text(routing.instruction(REGISTERED, escalation=True, skill_choice=False))
-    most = max(
-        count_text(routing.instruction(REGISTERED, escalation=True, previous=previous))
-        for previous in ((), *((skill,) for skill in skills.LIBRARY))
-    )
-
-    assert most - without == holds.TURN_SKILL_CHOICE_TOKENS
