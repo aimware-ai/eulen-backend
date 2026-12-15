@@ -54,9 +54,9 @@ short session, for the reason `inference/metered.py` records: a turn that held a
 connection for the length of a High-reasoning generation would make the pool, rather than
 §20.2's semaphore, the concurrency limit.
 
-**Alternative responses vary sampling, with no user-facing setting** (§7.3).
-`ALTERNATIVE_TEMPERATURE` is what "the backend varies sampling itself" means concretely —
-a value the client neither sends nor sees.
+**An alternative response is a fresh generation of the same request** (§7.3): sampled at the
+provider's default, it differs from the first answer without any setting, the student's or the
+backend's.
 """
 
 from __future__ import annotations
@@ -124,15 +124,6 @@ from eulen.services.diagrams import inline_diagrams
 from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
-
-ALTERNATIVE_TEMPERATURE: Final = 0.9
-"""The sampling temperature an alternative response is generated at (§7.3).
-
-**The backend varies sampling itself; no user-facing setting is involved, and none is
-required** — §7.3 states that as a decision, so this is not a knob and appears in no
-request body and no response. A first answer takes the provider's own default; an
-alternative asks for a different one, which is the whole of what "alternative" means here.
-"""
 
 MAX_CITATION_ATTEMPTS: Final = 2
 """How many times an answer may be generated before citations are stripped (§10.12).
@@ -254,7 +245,6 @@ class Prepared:
     silo: Silo
     scope: Scope | None
     user_id: uuid.UUID
-    temperature: float | None
     dial: str
     """The reasoning level the student's turn is held for and sent at — their stored
     level, resolved against the levels the served model offers (`ReasoningLevels.resolve`)."""
@@ -777,7 +767,6 @@ class TurnRunner:
         content: str,
         university: str | None,
         major: str | None,
-        alternative: bool = False,
         scope: Scope | None = None,
         skills: Sequence[Skill] = (),
         situation: assembly.Situation | None = None,
@@ -881,7 +870,6 @@ class TurnRunner:
             silo=Silo(university_id=user.university_id, major_id=user.major_id),
             scope=scope,
             user_id=user.id,
-            temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
             dial=dial,
             depth=depth,
             shared=shared,
@@ -910,7 +898,6 @@ class TurnRunner:
         parent: MessageRow | None,
         idempotency_key: str | None,
         at_tip: bool = False,
-        alternative: bool = False,
         scope: Scope | None = None,
         skills: Sequence[Skill] = (),
     ) -> Prepared:
@@ -948,7 +935,6 @@ class TurnRunner:
                 content=content,
                 university=university,
                 major=major,
-                alternative=alternative,
                 scope=scope,
                 skills=skills,
             )
@@ -1516,7 +1502,6 @@ class TurnRunner:
                         messages=assembled.messages,
                         purpose=Purpose.CHAT,
                         effort=self.effort(prepared.dial),
-                        temperature=prepared.temperature,
                     )
                     held = grounding.is_grounded
                     marks.generation_started_at = now()
@@ -1767,7 +1752,6 @@ class TurnRunner:
             ),
             purpose=Purpose.CHAT,
             effort=self.effort(prepared.dial),
-            temperature=prepared.temperature,
         )
         try:
             completion = await metered.complete(

@@ -698,9 +698,15 @@ class AppSettings(BaseSettings):
     DeepSeek counts concurrency per account, whichever key is used, and documents
     **2,500** concurrent requests for `deepseek-flash`; a request counts from when it is sent
     until its response completes, and one over the limit is answered `429`
-    (`eval/launch/deepseek_pricing.json`). 400 doubles the previous bound while staying well
-    inside that limit, and inside what Eulen's own workers, connection pools and database
-    are sized for — the provider's number is a ceiling, not an operating point.
+    (`eval/launch/deepseek_api_contract.json`). The provider's number is a ceiling, not an
+    operating point, and 400 is kept below it on the backend's own evidence (re-evaluated
+    2026-12-15): the bound sets the interactive replica count (`interactive_worker_max_jobs`,
+    `OPERATIONS.md`), so raising it raises standing cost for demand that load queues safely
+    anyway (§20.1); Redis, one core, carried ~52k commands/s at 76% with ~200 streams in flight
+    (`eval/launch/capacity_sim/REPORT.md` §4), so it saturates long before 2,500; and the
+    account's limit is shared with every evaluation and CI run that uses the same account.
+    Raise it when admission's own queue shows sustained waiting at 400, together with the
+    replicas and Redis headroom that number needs.
 
     Enforced in Redis rather than per process, because the bound belongs to the provider
     and `api` scales horizontally (§30.1): a per-process semaphore under N replicas is

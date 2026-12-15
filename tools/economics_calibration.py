@@ -493,15 +493,12 @@ def _routing_sends(module: Any) -> dict[str, Any]:
 def _structured_sends(module: Any) -> dict[str, Any]:
     """What `eulen/inference/structured.py` puts in front of a model.
 
-    The primary path sends nothing in the message array: `json_schema` mode carries the schema
-    in `response_format`, built by the library. The fallback appends one user message, the
-    instruction over the response model's schema, and asks for a JSON object. Those two
-    constants are everything the module authors; the bound it puts around the call is transport
-    and sends nothing.
+    Every structured call appends one user message, the instruction over the response model's
+    schema, and asks for a JSON object. Those two constants are everything the module authors.
     """
     return {
         "instruction": module.SCHEMA_INSTRUCTION,
-        "fallback_response_format": module.JSON_OBJECT_FORMAT,
+        "response_format": module.JSON_OBJECT_FORMAT,
     }
 
 

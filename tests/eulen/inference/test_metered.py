@@ -840,13 +840,15 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
 ) -> None:
     """§18.9 Group B, end to end.
 
-    The rejected `json_schema` attempt validated to nothing, so its tokens are held apart
-    from the turn's: the ledger row carries only the accepted call, and the discarded one
-    reaches the cost stream with no student attached.
+    The first attempt validated to nothing, so its tokens are held apart from the turn's: the
+    ledger row carries only the accepted call, and the discarded one reaches the cost stream
+    with no student attached.
     """
+    attempts: list[int] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+        attempts.append(1)
+        if len(attempts) == 1:
             return httpx.Response(
                 200,
                 json=completion_payload(
@@ -870,7 +872,7 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
         platform = [r for r in turn.recorded if r.attribution is Attribution.PLATFORM]
         reservation_id = turn.reservation.id
 
-    assert result.fallback_used is True
+    assert result.discarded[0].input_tokens == 500
     assert [r.call.input_tokens for r in platform] == [500]
     assert {r.cause for r in platform} == {AbsorbedCause.STRUCTURED_RETRY}
 
@@ -891,8 +893,11 @@ async def test_a_discarded_attempt_is_recorded_before_a_retry_that_fails(
     invoice named a call the register could not.
     """
 
+    attempts: list[int] = []
+
     def respond(request: httpx.Request) -> httpx.Response:
-        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+        attempts.append(1)
+        if len(attempts) == 1:
             return httpx.Response(
                 200,
                 json=completion_payload(

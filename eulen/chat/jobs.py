@@ -726,11 +726,12 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
             return "not_a_candidate"
         asked = question.content
         written = answer.content
+        student = generation.user_id
         session.expunge_all()
 
     request = follow_ups.build_request(asked, written, runtime.metered.client.levels)
     try:
-        async with runtime.metered.platform() as platform:
+        async with runtime.metered.platform(on_behalf_of=student) as platform:
             result = await platform.parse(request, follow_ups.Suggested)
     except InferenceError:
         logger.warning(

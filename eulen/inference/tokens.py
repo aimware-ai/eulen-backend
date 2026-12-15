@@ -10,9 +10,12 @@ competition.
 use "the provider's own tokenizer semantics" and the estimate to be **reconciled against
 the provider's returned `usage` block on every generation**, with a persistent divergence
 beyond a small tolerance raising an operational alert — because a drifting estimator
-silently corrupts both the context budget and the credit model. There is no published
-tokenizer for the served model, so §27's `tiktoken`-class tokenizer is what estimates,
-and the reconciliation is what makes relying on it safe rather than hopeful.
+silently corrupts both the context budget and the credit model. §27's `tiktoken`-class
+tokenizer is what estimates, and the reconciliation is what makes relying on it safe rather
+than hopeful. The served model's provider has since published its tokenizer; run offline
+against it, this estimate under-counts Arabic text by a median of 5.2% and over-counts English
+by 3.9% (`eval/launch/deepseek_api_contract.json`, `tokenizer`), and whether to count with it
+instead is a decision that has not been taken.
 
 **Estimates round up, never down.** A budget built on an underestimate overruns the real
 window, and the failure lands on the provider as a rejected request after the reservation
@@ -41,8 +44,9 @@ logger = logging.getLogger(__name__)
 ENCODING: Final = "o200k_base"
 """The `tiktoken` encoding used to estimate.
 
-Not the served model's own tokenizer, which is not published — this is the closest
-widely-available modern encoding, and §8.7's reconciliation against the provider's real
+Not the served model's own tokenizer — this is the closest widely-available modern encoding,
+chosen before that tokenizer was published (see the module docstring), and §8.7's
+reconciliation against the provider's real
 counts is what turns "closest available" into a controlled approximation rather than an
 assumption. `RECONCILIATION_TOLERANCE` below is where the control lives.
 """

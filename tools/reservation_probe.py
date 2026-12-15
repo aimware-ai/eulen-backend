@@ -19,7 +19,8 @@ The four facts, none of which recorded usage can settle because they concern the
 - disconnect: is a stream the client closed billed for what was delivered, or for all of it?
 
 `council` measures what a Council session's calls write, which nothing has recorded. `gateway`
-compares what OpenRouter reports charging with what the catalog would charge.
+compares what OpenRouter reports charging with what the catalog would charge. `tokenizer`,
+`titles` and `search` are `tools.deepseek_probe`'s.
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ from eulen.chat.runtime import pooled_vector
 from eulen.inference.prompt import region_a
 from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import Message, serialise
+from tools import deepseek_probe
 from tools import spend as development_spend
 
 ACTIVITY: Final = Activity.LOAD_TEST
@@ -1007,6 +1009,9 @@ CASES: Final = (
     "embedding",
     "rerank",
     "data_policy",
+    "tokenizer",
+    "titles",
+    "search",
 )
 
 
@@ -1064,6 +1069,12 @@ async def run(
                 report["gateway"] = await gateway(probe)
             elif case == "data_policy":
                 report["data_policy"] = await data_policy(probe)
+            elif case == "tokenizer":
+                report["tokenizer"] = await deepseek_probe.tokenizer(probe, corpus)
+            elif case == "titles":
+                report["titles"] = await deepseek_probe.title_comparison(probe, scenarios)
+            elif case == "search":
+                report["search"] = await deepseek_probe.search(probe, scenarios)
     finally:
         report["held_at_end_usd"] = str(spend.held)
         (out / "report.json").write_text(

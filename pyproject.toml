@@ -55,11 +55,11 @@ dependencies = [
     # SDK's connection pool, separate from the `httpx2` client every other outbound call
     # uses, and neither is a substitute for the other.
     "openai>=2.54",
-    # Structured output (§9.6, §32.10). `instructor` for native `json_schema` mode and
-    # its validation, `json-repair` for the JSON-object retry beneath it. `outlines` and
-    # `guidance` are ruled out by architecture, not preference: both need logit access a
-    # managed provider does not expose. Licences: MIT (§28's standing check).
-    "instructor>=1.15",
+    # Structured output (§9.6, §32.10): the served route has JSON-object mode only, so the
+    # schema travels in the prompt and `json-repair` closes what the model left unbalanced
+    # before Pydantic validates it. `outlines` and `guidance` are ruled out by architecture,
+    # not preference: both need logit access a managed provider does not expose. Licence: MIT
+    # (§28's standing check).
     "json-repair>=0.63",
     "pgvector>=0.5.0",
     # The estimator's tokenizer (§8.7, §9.3), and a ceiling rather than an open floor
@@ -220,8 +220,7 @@ dependencies = [
     # Markdown the model wrote, and `eulen/workspace/export/message_content.py` turns them
     # into Writer's document model. CommonMark's reference-conformant parser rather than a
     # hand-written splitter, for the reason every other parser here is adopted (§8.3).
-    # Already in the runtime tree through `instructor` -> `rich`; declared because this
-    # code imports it directly. Licence: MIT (§28's standing check).
+    # Licence: MIT (§28's standing check).
     "markdown-it-py>=4.0",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
     # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses

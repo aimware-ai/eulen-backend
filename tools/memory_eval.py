@@ -1514,7 +1514,6 @@ async def _judge_once(
             "cached_input_tokens": result.usage.cached_input_tokens,
             "output_tokens": result.usage.output_tokens,
             "reasoning_tokens": result.usage.reasoning_tokens,
-            "fallback_used": result.fallback_used,
             "discarded_calls": len(result.discarded),
         }
     )

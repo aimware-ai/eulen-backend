@@ -9,8 +9,11 @@ the turn it titles.
 rather than once per turn. It is charged exactly to the triggering turn, through that
 turn's retention (§18.6).
 
-**KV cache effect:** none. Appended after the unchanged prefix (§9.4, §32.32), so the
-conversation in front of it is read from cache.
+**KV cache effect:** the instruction is appended after the history (§9.4, §32.32), but
+the call does not replay region A or the answer's own request, so it begins with nothing an
+earlier call persisted and is read almost wholly uncached on the served route: 1,152 of
+242,000 input tokens hit over 149 measured title calls (`eval/launch/deepseek_api_contract.json`,
+`context_caching`).
 
 ---
 

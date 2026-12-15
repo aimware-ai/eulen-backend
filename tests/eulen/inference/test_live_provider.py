@@ -2,10 +2,8 @@
 
 **This module is the one place in the suite that reaches a provider.** §29.3 exercises the
 inference provider against recorded fixtures in CI and against a live sandbox in staging,
-and §32.10 requires one thing that a fixture cannot give: *"reproduce the documented
-`json_schema`-rejection failure against the real route before relying on default
-mode selection."* A recorded fixture answers whatever it was recorded to answer, so it can
-prove the fallback works and cannot prove which path the real route takes.
+and a recorded fixture answers whatever it was recorded to answer: it cannot prove that the
+real route honours the contract the client is written against.
 
 Every test here **skips** unless a provider is configured in the ambient environment — and
 **fails instead under `CI`**, which injects the three variables from the `ci` environment's
@@ -13,13 +11,10 @@ secrets, so a run that cannot reach the route is never read as one that passed. 
 costs real tokens when it runs. That is deliberate and it is the point: the answer is only
 worth having when it came from the endpoint the product will actually use.
 
-**What running these settles.** `StructuredResult.fallback_used` on the real route answers
-§32.10's open question with a measurement rather than an assumption: if it is always true,
-native `json_schema` is dead weight on this route and the mode selection should be
-inverted; if it is always false, the fallback is insurance and stays. The
-`cached_input_tokens` assertion is the same idea for §33.1 item 4 — it establishes whether
-the route reports cached input at all, which is the precondition for measuring §32.32's
-prefix-cache saving.
+**What running these settles.** That a structured call in JSON-object mode validates on the real
+route (§9.6), and — the `cached_input_tokens` assertion, §33.1 item 4 — whether the route
+reports cached input at all, which is the precondition for measuring §32.32's prefix-cache
+saving.
 """
 
 from __future__ import annotations
@@ -228,16 +223,10 @@ async def test_the_route_refuses_a_level_outside_its_vocabulary(
     assert raised.value.status_code in (400, 422), "parameter validation, not a balance refusal"
 
 
-async def test_the_route_answers_a_structured_call_one_way_or_the_other(
+async def test_the_route_answers_a_structured_call(
     live_client: InferenceClient,
 ) -> None:
-    """§32.10, reproduced rather than assumed.
-
-    The assertion is deliberately not "the primary path works" or "the fallback runs" —
-    either outcome is a valid answer, and which one it is has never been established for
-    this route. What must hold is that a structured call **succeeds**, and that whichever
-    path produced it is reported rather than hidden.
-    """
+    """§9.6 against the real route: JSON-object mode, schema inlined, validated locally."""
     try:
         result = await StructuredOutput(live_client).parse(_request(), Classification)
     except InferenceError as error:
@@ -248,12 +237,6 @@ async def test_the_route_answers_a_structured_call_one_way_or_the_other(
 
     assert isinstance(result.value, Classification)
     assert result.usage.output_tokens > 0
-    # Recorded to stderr rather than asserted: the value is the measurement §32.10 asks
-    # for, and pinning it would turn a provider-side change into a red test rather than
-    # into the signal it actually is.
-    print(  # noqa: T201
-        f"[§32.10] json_schema rejected on this route: {result.fallback_used}",
-    )
 
 
 async def test_a_streamed_call_returns_usage_before_it_finishes(

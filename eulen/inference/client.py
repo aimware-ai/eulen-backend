@@ -39,6 +39,7 @@ accident.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import random
 import re
@@ -53,7 +54,6 @@ from typing import Any, Final
 
 import httpx
 import openai
-from instructor.core.exceptions import InstructorRetryException
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.completion_usage import CompletionUsage
@@ -652,28 +652,20 @@ class InferenceRequest:
 
     tools: tuple[ToolDefinition, ...] = ()
 
-    temperature: float | None = None
-    """Sampling variation for §7.3's alternative responses, or the provider's default.
-
-    **No user-facing setting is involved, and none is required** (§7.3): the backend
-    varies sampling itself when a student asks for another answer to the same question.
-    It is on the request rather than on the client because it varies per call, and it is
-    optional because a first answer takes the provider's own default — a value Eulen does
-    not need to have an opinion about.
-
-    Deliberately not exposed through any API body or response. It is not the reasoning
-    dial and must never read as one: §9.5's decoupling and `EULEN_VOICE.md` §2.7 both turn
-    on the dial meaning exactly one thing, and a second sampling control on the same
-    surface would be the coupling they rule out arriving under a different name.
-    """
-
     response_format: Mapping[str, Any] | None = None
     """The provider's `response_format`, set only by `structured.py`.
 
     Present here rather than as a keyword on `complete` because it is part of what the
-    request *is*: the structured-output fallback of §9.6 differs from its primary path in
-    this field and in one appended message, and a request object that could not express
-    the difference would push the fallback into a second code path.
+    request *is*: a structured call (§9.6) differs from any other in this field and in one
+    appended message.
+    """
+
+    end_user: str | None = None
+    """The student the call is made for, as `provider_user_id` names them, or `None`.
+
+    Sent as the route's `user_id`, which keeps each student's content-safety handling, KV cache
+    and scheduling apart from every other student's (`eval/launch/deepseek_api_contract.json`,
+    `rate_limit_and_isolation`). Set by the metered layer, which is what knows whose call it is.
     """
 
     max_output_tokens: int | None = None
@@ -847,6 +839,85 @@ turn (keeps the answer the student already read, settles it, and records the gen
 change to it would land."""
 
 
+FILTERED_REASON: Final = "content_filter"
+"""The `finish_reason` that means the provider's content filter withheld the answer.
+
+What the route returns then is not an answer: the reply is emptied, and text already streamed
+before the review finished is text the provider has taken back
+(`eval/launch/deepseek_api_contract.json`, `finish_reasons`). So the call is the provider
+completing and answering nothing — `EmptyResponseError` — whatever reached the stream first."""
+
+INTERRUPTED_REASONS: Final = frozenset({"insufficient_system_resource", "aborted"})
+"""The `finish_reason`s that mean the provider stopped the generation itself, mid-answer.
+
+The route documents both (`eval/launch/deepseek_api_contract.json`, `finish_reasons`): the first
+for a request "interrupted due to insufficient resource of the inference system", the second for a
+generation that "was interrupted". Neither is the model choosing to stop, nor the output bound
+§18.5 sizes and the student's dial chose, so what arrived is not the whole answer and the turn is
+the provider's failure (`InterruptedResponseError`)."""
+
+
+class InterruptedResponseError(EmptyResponseError):
+    """The provider stopped the generation itself, so the answer is not the whole answer.
+
+    **An `EmptyResponseError` because it is handled as one, and for the same reasons**: the
+    provider billed the call and reported its usage, so it is filed at exactly those counts as
+    Eulen's absorbed cost, and the turn fails with nothing charged to the student — the
+    interruption was not theirs (§20.5). Raised from the same place, before either entry point's
+    usage is reported, so the call is filed once.
+
+    **Unlike an empty response, it is an outage rather than a reply worth asking again for**:
+    `failure_of` reports it as the provider failing to serve (`provider_unavailable`, `server`),
+    which is what the provider said happened.
+    """
+
+    def __init__(
+        self, usage: Usage, *, provider_request_id: str | None, finish_reason: str | None
+    ) -> None:
+        super().__init__(
+            usage, provider_request_id=provider_request_id, finish_reason=finish_reason
+        )
+        self.args = (
+            f"The provider interrupted the generation ({finish_reason}), so the answer is "
+            "incomplete.",
+        )
+
+
+def _unusable(
+    message: Message, usage: Usage, *, provider_request_id: str | None, finish_reason: str | None
+) -> EmptyResponseError | None:
+    """The failure a finished call is, where it carries no usable answer (§9.3).
+
+    One rule for both entry points: no answer text and no tool call, an answer the content
+    filter withheld, or a generation the provider interrupted. `None` for a usable one.
+    """
+    if finish_reason in INTERRUPTED_REASONS:
+        return InterruptedResponseError(
+            usage, provider_request_id=provider_request_id, finish_reason=finish_reason
+        )
+    if finish_reason == FILTERED_REASON or not (answered(message) or message.tool_calls):
+        return EmptyResponseError(
+            usage, provider_request_id=provider_request_id, finish_reason=finish_reason
+        )
+    return None
+
+
+PROVIDER_USER_ID_DOMAIN: Final = b"eulen/inference/user_id/v1:"
+"""Separates this hash from any other Eulen might take of a user id."""
+
+
+def provider_user_id(user_id: uuid.UUID) -> str:
+    """The pseudonym a student's calls carry to the provider (`InferenceRequest.end_user`).
+
+    The route asks for an id that holds no personal information, in ASCII letters and digits,
+    of at most 512 bytes. A SHA-256 of Eulen's random user id meets all three: the same student
+    always maps to the same 64 hex digits — which is what isolation needs — and the provider
+    cannot turn them back into an account. Domain-separated, so the value matches no other
+    digest of the same id.
+    """
+    return hashlib.sha256(PROVIDER_USER_ID_DOMAIN + user_id.bytes).hexdigest()
+
+
 class TruncatedCompletionError(WireContractViolationError):
     """The provider stopped at the output bound, so the answer is not the whole answer.
 
@@ -937,14 +1008,25 @@ class _ToolCallAccumulator:
 def usage_from(usage: CompletionUsage | None, *, model_served: str | None = None) -> Usage | None:
     """Read §9.3's `usage` block, splitting cached input out of the prompt total.
 
-    The reasoning breakdown is read the same defensive way as the cached one: both details
-    objects are optional on this route, and both are absent on some real responses.
-    `model_served` is the response's own `model`, carried so the call is priced by what ran.
+    **The cached count is read from `prompt_cache_hit_tokens` where the response carries it.**
+    The served route declares that field required, and `prompt_tokens_details.cached_tokens`
+    optional and equal to it (`eval/launch/deepseek_api_contract.json`), so a response without
+    the details object would otherwise price every cached token at the uncached rate and read as a
+    cache that never hits. `cached_tokens` stays the fallback, for a route that sends only the
+    OpenAI-shaped field.
+
+    The reasoning breakdown is read the same defensive way: the details objects are optional on
+    this route, and both are absent on some real responses. `model_served` is the response's own
+    `model`, carried so the call is priced by what ran.
     """
     if usage is None:
         return None
-    details = usage.prompt_tokens_details
-    cached = details.cached_tokens if details is not None and details.cached_tokens else 0
+    hit = (usage.model_extra or {}).get("prompt_cache_hit_tokens")
+    if isinstance(hit, int) and not isinstance(hit, bool) and hit >= 0:
+        cached = hit
+    else:
+        details = usage.prompt_tokens_details
+        cached = details.cached_tokens if details is not None and details.cached_tokens else 0
     completion = usage.completion_tokens_details
     reasoning = completion.reasoning_tokens if completion is not None else None
     return Usage(
@@ -979,12 +1061,6 @@ _RETRY_AFTER_CEILING_SECONDS: Final = 60.0
 """The SDK's own schedule (`openai._constants`): the retries that used to be left to it."""
 
 
-def _root_failure(error: BaseException) -> BaseException:
-    """The provider error beneath `instructor`'s wrapper, or `error` itself."""
-    cause = error.__cause__
-    return cause if isinstance(error, InstructorRetryException) and cause is not None else error
-
-
 GATEWAY_DATA_POLICY: Final[Mapping[str, str]] = MappingProxyType({"data_collection": "deny"})
 """Sent as `provider` on every model-gateway call that carries a student's content (§32.109).
 
@@ -1013,25 +1089,22 @@ def may_retry(error: BaseException) -> bool:
     generated the answer and billed it, and a second copy would be a second bill the ledger could
     never name. The SDK's own retry could not tell the two apart, which is why this replaced it.
     """
-    root = _root_failure(error)
-    if isinstance(root, openai.APITimeoutError):
+    if isinstance(error, openai.APITimeoutError):
         return False
-    if isinstance(root, openai.APIConnectionError):
-        return isinstance(root.__cause__, _NEVER_SENT)
-    if isinstance(root, openai.APIStatusError):
-        return root.status_code in (408, 409, 429) or root.status_code >= 500
+    if isinstance(error, openai.APIConnectionError):
+        return isinstance(error.__cause__, _NEVER_SENT)
+    if isinstance(error, openai.APIStatusError):
+        return error.status_code in (408, 409, 429) or error.status_code >= 500
     return False
 
 
 def _answered_server_error(error: BaseException) -> bool:
-    root = _root_failure(error)
-    return isinstance(root, openai.APIStatusError) and root.status_code >= 500
+    return isinstance(error, openai.APIStatusError) and error.status_code >= 500
 
 
 def _retry_delay(attempt: int, error: BaseException) -> float:
-    root = _root_failure(error)
-    if isinstance(root, openai.APIStatusError):
-        after = _retry_after_seconds(root)
+    if isinstance(error, openai.APIStatusError):
+        after = _retry_after_seconds(error)
         if after is not None and 0 < after <= _RETRY_AFTER_CEILING_SECONDS:
             return float(after)
     # `random` is right here: this spreads retries out, and decides nothing about security.
@@ -1098,6 +1171,11 @@ def translate(
                 provider_request_id=request_id,
                 retry_after_seconds=retry_after,
             )
+        if status == 408:
+            # The provider gave up waiting for the request body, so nothing ran: a transport
+            # failure, retried by `may_retry` like one, and not a refusal that retrying cannot
+            # fix — reporting it as one would file a slow connection as Eulen's own bad request.
+            return ProviderError("The provider timed out receiving the request (status 408).")
         if 400 <= status < 500:
             refusal = _refusal_of(
                 status,
@@ -1150,6 +1228,8 @@ def failure_of(failure: InferenceError) -> tuple[ErrorCode, FailureCause]:
         # for a reader rather than for the result.
         (InferenceNotConfiguredError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.NOT_CONFIGURED),
         (CredentialError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CREDENTIAL),
+        # Before its parent, which it would otherwise match: the provider stopped serving.
+        (InterruptedResponseError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.SERVER),
         (EmptyResponseError, ErrorCode.EMPTY_RESPONSE, FailureCause.EMPTY_RESPONSE),
         (FreeAllowanceSpentError, ErrorCode.FREE_ALLOWANCE_EXHAUSTED, FailureCause.COST_CEILING),
         (CostCeilingReachedError, ErrorCode.COST_CEILING_REACHED, FailureCause.COST_CEILING),
@@ -1289,13 +1369,7 @@ class InferenceClient:
 
     @property
     def sdk(self) -> AsyncOpenAI:
-        """The underlying SDK client, for `structured.py`'s `instructor` wrapper.
-
-        Exposed to exactly one collaborator and deliberately not to callers: §9.6 puts
-        `instructor` over this same client so that structured calls carry the same
-        endpoint, the same credential reference and the same retry policy as every other
-        call. A second client would be a second configuration to keep in step.
-        """
+        """The underlying SDK client, which every call this client makes is sent through."""
         if self._client is None:
             raise InferenceNotConfiguredError
         return self._client
@@ -1364,7 +1438,8 @@ class InferenceClient:
             # The parameter goes through `extra_body` because the SDK types it as its
             # own literal, which is not the served model's vocabulary.
             # The wire vocabulary is this backend's responsibility, not the SDK's (§9.2).
-            "extra_body": {"reasoning_effort": request.effort},
+            "extra_body": {"reasoning_effort": request.effort}
+            | ({} if request.end_user is None else {"user_id": request.end_user}),
             "extra_headers": self.request_headers(request.purpose),
             # The hard output bound every call carries (§18.5): what makes every call's cost,
             # and every hold, a number known before the call is made. Reasoning tokens count
@@ -1373,8 +1448,6 @@ class InferenceClient:
         }
         if request.tools:
             body["tools"] = list(request.tool_payloads())
-        if request.temperature is not None:
-            body["temperature"] = request.temperature
         if request.response_format is not None:
             body["response_format"] = dict(request.response_format)
         return body
@@ -1421,7 +1494,7 @@ class InferenceClient:
         while True:
             try:
                 return await send()
-            except (openai.OpenAIError, InstructorRetryException) as error:
+            except openai.OpenAIError as error:
                 if attempt >= self._max_retries or not may_retry(error):
                     raise
                 if _answered_server_error(error) and (file := attempt_failed.get()) is not None:
@@ -1475,10 +1548,11 @@ class InferenceClient:
             reasoning_content=_reasoning_of(choice.message),
             tool_calls=tool_calls,
         )
-        if not (answered(message) or message.tool_calls):
-            raise EmptyResponseError(
-                usage, provider_request_id=response.id, finish_reason=choice.finish_reason
-            )
+        failure = _unusable(
+            message, usage, provider_request_id=response.id, finish_reason=choice.finish_reason
+        )
+        if failure is not None:
+            raise failure
         return Completion(
             message=message,
             usage=usage,
@@ -1600,15 +1674,16 @@ class InferenceClient:
             reasoning_content="".join(reasoning) if reasoning else None,
             tool_calls=tuple(accumulated[index].as_tool_call() for index in sorted(accumulated)),
         )
-        if not (answered(message) or message.tool_calls):
+        failure = _unusable(
+            message, usage, provider_request_id=provider_request_id, finish_reason=finish_reason
+        )
+        if failure is not None:
             # **Before either event is emitted, and that ordering is load-bearing.**
             # `UsageReported` is what the metered layer records the call from, so raising
             # after it would file the same call twice — once at the provider's real counts
             # and once as the abandoned estimate its error handler adds. Nothing has been
             # announced yet, so the caller's own handler files this one exactly once.
-            raise EmptyResponseError(
-                usage, provider_request_id=provider_request_id, finish_reason=finish_reason
-            )
+            raise failure
         yield UsageReported(usage=usage)
         yield Finished(
             message=message,
@@ -1770,6 +1845,7 @@ __all__ = [
     "InferenceError",
     "InferenceNotConfiguredError",
     "InferenceRequest",
+    "InterruptedResponseError",
     "ModelNotServedError",
     "ProviderBusyError",
     "ProviderError",
@@ -1788,6 +1864,7 @@ __all__ = [
     "answered",
     "failure_facts",
     "failure_of",
+    "provider_user_id",
     "translate",
     "truncated",
     "usage_from",

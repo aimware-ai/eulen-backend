@@ -1070,7 +1070,6 @@ async def _run_within(
                 content=loaded.request.content,
                 university=loaded.university,
                 major=loaded.major,
-                alternative=loaded.request.kind is TurnRequestKind.REGENERATE,
                 scope=loaded.scope,
                 skills=loaded.skills,
                 situation=loaded.situation,
