@@ -540,6 +540,14 @@ def test_a_takes_closing_line_is_read_off_its_end_and_nowhere_else(
         ("المفكر ابن خلدون درس العمران.", "ar"),
         ("بعض الآراء الفلسفية ترى أن الحرية وهم.", "ar"),
         ("كل الإجابات الممكنة للمعادلة حقيقية.", "ar"),
+        # Ordinary sentences that share only stopword-heavy runs with an instruction (the
+        # re-review of c8febae4): an echo needs two content words.
+        ("Peer review is how the other scientists check a result.", "en"),
+        ("Classical Arabic poetry was written in the language of the desert tribes.", "en"),
+        ("The final answer to the question depends on the definition of life.", "en"),
+        ("There is no knowledge of what happened before the Big Bang.", "en"),
+        ("It is easy to miss that the sample was self-selected.", "en"),
+        ("Newton's laws are what the student can actually test in a lab.", "en"),
     ],
 )
 def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, language: str) -> None:
@@ -580,6 +588,12 @@ def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, langu
         # Repeating its own instructions, word for word.
         ("I would rather be narrowly right than broadly plausible: it is a particle.", "en"),
         ("Where would it break, what would a skeptic say? It holds.", "en"),
+        ("There is an assumption worth questioning here: the halo is smooth.", "en"),
+        ("Stress-testing the obvious response, the particle view holds.", "en"),
+        ("What is strong in what they said is the lensing evidence.", "en"),
+        ("In your own voice, it is a particle.", "en"),
+        ("This is not a summary of a discussion: it is a particle.", "en"),
+        ("Oriented toward what the student can actually do, measure the halo.", "en"),
         # The same in Arabic.
         ("بصفتي نموذجًا لغويًا أرى أنها جسيم.", "ar"),
         ("كمفكر مستقل، أرى أنها جسيم.", "ar"),

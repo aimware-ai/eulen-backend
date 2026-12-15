@@ -284,6 +284,10 @@ _UNSHOWABLE: Final = re.compile(
     r"|\b(?:I|we)\s+(?:was|were|am|are|have\s+been)\s+(?:asked|told|instructed|given|tasked)\b"
     r"|\bbeing\s+(?:asked|told|instructed|tasked)\s+to\b"
     r"|\b(?:this|my)\s+(?:review|critique)\b|\bthe\s+deliberation\b"
+    # The instructions' own phrasings too common in their words for an echo to catch.
+    r"|\bwhat\s+would\s+a\s+skeptic\s+say\b|\bwhere\s+would\s+it\s+break\b"
+    r"|\bwhat\s+is\s+strong\s+in\s+what\b|\bin\s+(?:your|my)\s+own\s+voice\b"
+    r"|\bsummary\s+of\s+a\s+discussion\b|\boriented\s+toward\s+what\b"
     # The same in Arabic, read without diacritics.
     r"|نموذج\s*(?:ال)?لغوي|النموذج\s+اللغوي|نماذج\s+(?:ال)?لغوية|بصفتي|كوني\s+(?:ذكاء|نموذج|مساعد)"
     r"|أنا\s+(?:مجرد\s+)?(?:ذكاء|نموذج|مساعد)|طلب\s+مني|موجه\s+النظام"
@@ -305,6 +309,134 @@ repeating it (`echoes`)."""
 
 _WORD: Final = re.compile(r"\w+")
 
+_STOPWORDS: Final = frozenset(
+    [
+        "a",
+        "about",
+        "above",
+        "after",
+        "again",
+        "all",
+        "also",
+        "am",
+        "an",
+        "and",
+        "any",
+        "are",
+        "as",
+        "at",
+        "be",
+        "because",
+        "been",
+        "before",
+        "being",
+        "below",
+        "between",
+        "both",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "doing",
+        "down",
+        "during",
+        "each",
+        "few",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "having",
+        "he",
+        "her",
+        "here",
+        "hers",
+        "him",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "me",
+        "more",
+        "most",
+        "my",
+        "no",
+        "nor",
+        "not",
+        "now",
+        "of",
+        "off",
+        "on",
+        "once",
+        "only",
+        "or",
+        "other",
+        "others",
+        "our",
+        "out",
+        "over",
+        "own",
+        "same",
+        "she",
+        "should",
+        "so",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "to",
+        "too",
+        "under",
+        "until",
+        "up",
+        "very",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "whom",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+        "yours",
+    ]
+)
+"""English function words, which an echo's words must mostly not be (`ECHO_CONTENT_WORDS`)."""
+
+ECHO_CONTENT_WORDS: Final = 3
+"""How many of an instruction's run of `ECHO_WORDS` words must be other than function words for
+the run to count as an echo. Fewer leave runs such as "final answer to the" or "is easy to miss"
+that ordinary sentences share; the instructions' own phrasings that such runs would have caught
+are named in `_UNSHOWABLE` instead."""
+
 
 def _words(text: str) -> list[str]:
     plain = _DIACRITICS.sub("", unicodedata.normalize("NFC", text)).casefold()
@@ -313,13 +445,15 @@ def _words(text: str) -> list[str]:
 
 def echoes(*instructions: str) -> frozenset[tuple[str, ...]]:
     """Every run of `ECHO_WORDS` consecutive words in `instructions`, casefolded and without
-    punctuation: what `shown_sentence` withholds a sentence for repeating."""
+    punctuation, that holds `ECHO_CONTENT_WORDS` words other than function words: what
+    `shown_sentence` withholds a sentence for repeating."""
     runs: set[tuple[str, ...]] = set()
     for instruction in instructions:
         words = _words(instruction)
-        runs.update(
-            tuple(words[start : start + ECHO_WORDS]) for start in range(len(words) - ECHO_WORDS + 1)
-        )
+        for start in range(len(words) - ECHO_WORDS + 1):
+            run = tuple(words[start : start + ECHO_WORDS])
+            if sum(word not in _STOPWORDS for word in run) >= ECHO_CONTENT_WORDS:
+                runs.add(run)
     return frozenset(runs)
 
 
