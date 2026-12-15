@@ -748,3 +748,69 @@ def test_a_report_carries_an_interval_and_a_count_beside_every_mean(image: Path)
     intervals = engine["intervals"]["ar"]["handwritten"]
     assert set(intervals) == {"reading_order", "text_fidelity", "table_structure"}
     assert intervals["text_fidelity"] == (1.0, 1.0)
+
+
+# ------------------------------------------- a run resumes from its checkpoint (resumable rule) ---
+
+
+class _PricedEngine(StubEngine):
+    """A stub that bills a cent a page and can be told to fail some cases."""
+
+    def __init__(self, name: str, answer: str, *, failing: frozenset[str] = frozenset()) -> None:
+        super().__init__(name, answer)
+        self.cost_usd = 0.0
+        self.failing = failing
+        self.read: list[str] = []
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        from eulen.knowledge.ingestion.parsers import DocumentParseError
+
+        case = images[0].content  # one page per case: its bytes identify it below
+        self.read.append(language or "")
+        if case in self.failing:
+            raise DocumentParseError(self.name, "it could not read the page")
+        self.cost_usd += 0.01
+        return super().recognise(images, language=language)
+
+
+def test_a_resumed_run_keeps_its_scored_cases_and_rescores_only_the_failed_one(
+    image: Path, tmp_path: Path
+) -> None:
+    checkpoint = tmp_path / "checkpoint.jsonl"
+    case_set = _perfect_set(image)
+    page = image.read_bytes()
+    first = _PricedEngine("hosted", TRUTH, failing=frozenset({page}))
+    failed = run([first], case_set, checkpoint=checkpoint)
+    assert all(score.failed for score in failed.engines[0].scores)
+
+    # Every case failed, so every case is scored again; nothing is kept from a failure.
+    second = _PricedEngine("hosted", TRUTH)
+    repaired = run([second], case_set, checkpoint=checkpoint)
+    assert second.calls == len(case_set.cases)
+    assert repaired.engines[0].cost_usd == pytest.approx(0.04)
+
+    # A third run has nothing left to do: every case is kept, at what it cost.
+    third = _PricedEngine("hosted", TRUTH)
+    resumed = run([third], case_set, checkpoint=checkpoint)
+    assert third.calls == 0
+    assert resumed.engines[0].scores == repaired.engines[0].scores
+    assert resumed.engines[0].cost_usd == pytest.approx(0.04)
+
+
+def test_a_checkpoint_from_another_case_set_is_not_reused(image: Path, tmp_path: Path) -> None:
+    checkpoint = tmp_path / "checkpoint.jsonl"
+    run([_PricedEngine("hosted", TRUTH)], _perfect_set(image), checkpoint=checkpoint)
+    other = CaseSet(
+        name="other",
+        cases=(
+            _case("ar-hand", "ar", Modality.HANDWRITTEN, image),
+            _case("en-hand", "en", Modality.HANDWRITTEN, image),
+        ),
+    )
+
+    engine = _PricedEngine("hosted", TRUTH)
+    run([engine], other, checkpoint=checkpoint)
+
+    assert engine.calls == len(other.cases)

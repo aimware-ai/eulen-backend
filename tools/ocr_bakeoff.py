@@ -257,6 +257,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--grounding-limit", type=int, default=DEFAULT_GROUNDING_LIMIT)
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "a JSON-lines file each scored case is appended to; a rerun pointed at it keeps every "
+            "case scored successfully on the same set and scores only the failed and missing ones"
+        ),
+    )
     arguments = parser.parse_args(argv)
 
     try:
@@ -269,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
             handwriting_floor=arguments.handwriting_floor,
             reference=reference,
             grounding_limit=arguments.grounding_limit,
+            checkpoint=arguments.checkpoint,
         )
     except (OSError, KeyError, ValueError) as error:
         sys.stderr.write(f"The bake-off could not run: {error}\n")

@@ -180,6 +180,14 @@ on:
         required: false
         default: ""
         type: string
+      ocr_resume:
+        description: >-
+          A previous ocr_bakeoff run's id. Every case it scored successfully
+          (ocr-evidence/<id>, checkpoint.jsonl) is kept, and only the failed and missing ones are
+          scored.
+        required: false
+        default: ""
+        type: string
       reservation_budget_usd:
         description: The approved hard cap for this reservation_probe run, in US dollars.
         required: false
@@ -1620,11 +1628,20 @@ jobs:
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           ENGINE: ${{ inputs.ocr_bakeoff }}
+          RESUME: ${{ inputs.ocr_resume }}
         run: |
           mkdir -p "eval/ocr/bakeoff/${GITHUB_RUN_ID}"
+          checkpoint="eval/ocr/bakeoff/${GITHUB_RUN_ID}/checkpoint.jsonl"
+          # Completed cases are kept, never scored again (the resumable-work rule).
+          if [ -n "$RESUME" ]; then
+            case "$RESUME" in *[!0-9]*) echo "::error::ocr_resume must be a run id"; exit 1;; esac
+            git fetch --depth 1 origin "ocr-evidence/$RESUME"
+            git show "FETCH_HEAD:eval/ocr/bakeoff/$RESUME/checkpoint.jsonl" > "$checkpoint"
+          fi
           status=0
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.ocr_bakeoff --set "$RUNNER_TEMP/acceptance-v1" --engine "$ENGINE" \
+            --checkpoint "$checkpoint" \
             --out "eval/ocr/bakeoff/${GITHUB_RUN_ID}/report.json" || status=$?
           # 1 is a scored engine that did not clear the handwriting bar: a result, not a failure.
           if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then exit "$status"; fi

@@ -19,6 +19,8 @@ import json
 import sys
 import time
 import types
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -261,10 +263,38 @@ def _bucket(**overrides: Any) -> Bucket:
     return Bucket(**fields)
 
 
+@dataclass(frozen=True)
+class _ImageFeature:
+    """The shape of `datasets.Image`: a `decode` flag, and a decoder for one stored value.
+    The rows here already hold the image, so decoding returns it."""
+
+    decode: bool = True
+
+    def decode_example(self, value: Any) -> Any:
+        assert self.decode, "the builder must decode with a decoding-enabled copy of the feature"
+        return value
+
+
+class _Stream:
+    """A streamed split as `load_dataset(..., streaming=True)` returns one: iterable, with
+    features, and with decoding switched off by `.decode(False)`."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+        self.features: dict[str, Any] = {"image": _ImageFeature()}
+
+    def decode(self, enable: bool = True) -> _Stream:
+        self.features = {"image": _ImageFeature(decode=enable)}
+        return self
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return iter(self._rows)
+
+
 def _loader(rows: list[dict[str, Any]]) -> Any:
-    def load_dataset(dataset: str, split: str, streaming: bool) -> list[dict[str, Any]]:
+    def load_dataset(dataset: str, split: str, streaming: bool) -> _Stream:
         assert streaming, "a shard runs to gigabytes; the corpus needs a few dozen rows"
-        return rows
+        return _Stream(rows)
 
     return load_dataset
 

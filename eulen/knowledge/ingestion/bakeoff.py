@@ -928,17 +928,7 @@ class RunReport:
                         for capture in Capture
                         if report.by(capture=capture)
                     },
-                    "scores": [
-                        {
-                            **asdict(score),
-                            "modality": score.modality.value,
-                            "capture": score.capture.value,
-                            "grounding": (
-                                asdict(score.grounding) if score.grounding is not None else None
-                            ),
-                        }
-                        for score in report.scores
-                    ],
+                    "scores": [_score_payload(score) for score in report.scores],
                 }
                 for report in self.engines
             ],
@@ -1094,12 +1084,80 @@ def score_case(
     )
 
 
+class Checkpoint:
+    """Each scored case, kept as it is scored, so an interrupted run resumes rather than
+    restarts (the project's resumable-work rule).
+
+    One JSON line per case: the engine, the case-set fingerprint, the score, and what the case
+    cost. A resumed run keeps every case scored successfully against the same set by the same
+    engine, and scores only the failed and missing ones; a case that failed is scored again,
+    because a failure is what the resume exists to fix. Written before the next case starts, so
+    an interruption loses at most the case in flight.
+    """
+
+    def __init__(self, path: Path, *, fingerprint: str) -> None:
+        self._path = path
+        self._fingerprint = fingerprint
+        self._kept: dict[tuple[str, str], tuple[CaseScore, float]] = {}
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if entry["fingerprint"] != fingerprint or entry["score"]["failed"]:
+                    continue
+                score = _case_score(entry["score"])
+                self._kept[(entry["engine"], score.case)] = (score, float(entry["cost_usd"]))
+
+    def kept(self, engine: str, case: str) -> tuple[CaseScore, float] | None:
+        """The successful score `engine` already has for `case`, and what it cost."""
+        return self._kept.get((engine, case))
+
+    def record(self, engine: str, score: CaseScore, cost_usd: float) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with self._path.open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "engine": engine,
+                        "fingerprint": self._fingerprint,
+                        "cost_usd": cost_usd,
+                        "score": _score_payload(score),
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+
+
+def _score_payload(score: CaseScore) -> dict[str, Any]:
+    return {
+        **asdict(score),
+        "modality": score.modality.value,
+        "capture": score.capture.value,
+        "grounding": asdict(score.grounding) if score.grounding is not None else None,
+    }
+
+
+def _case_score(payload: dict[str, Any]) -> CaseScore:
+    grounding = payload.get("grounding")
+    return CaseScore(
+        **{
+            **payload,
+            "modality": Modality(payload["modality"]),
+            "capture": Capture(payload["capture"]),
+            "grounding": GroundingScore(**grounding) if grounding is not None else None,
+        }
+    )
+
+
 def score_engine(
     engine: OcrEngine,
     case_set: CaseSet,
     *,
     reference: OcrEngine | None = None,
     grounding_limit: int = DEFAULT_GROUNDING_LIMIT,
+    checkpoint: Checkpoint | None = None,
 ) -> EngineReport:
     """Every case, for one engine.
 
@@ -1109,16 +1167,25 @@ def score_engine(
     locally.
     """
     started = time.monotonic()
-    scores = tuple(
-        score_case(engine, case, reference=reference, grounding_limit=grounding_limit)
-        for case in case_set.cases
-    )
+    scores: list[CaseScore] = []
+    kept_cost = 0.0
+    for case in case_set.cases:
+        kept = checkpoint.kept(engine.name, case.identifier) if checkpoint is not None else None
+        if kept is not None:
+            scores.append(kept[0])
+            kept_cost += kept[1]
+            continue
+        before = float(getattr(engine, "cost_usd", 0.0))
+        score = score_case(engine, case, reference=reference, grounding_limit=grounding_limit)
+        scores.append(score)
+        if checkpoint is not None:
+            checkpoint.record(engine.name, score, float(getattr(engine, "cost_usd", 0.0)) - before)
     return EngineReport(
         engine=engine.name,
-        scores=scores,
+        scores=tuple(scores),
         pages=len(scores),
         seconds=time.monotonic() - started,
-        cost_usd=float(getattr(engine, "cost_usd", 0.0)),
+        cost_usd=kept_cost + float(getattr(engine, "cost_usd", 0.0)),
         input_tokens=int(getattr(engine, "input_tokens", 0)),
         output_tokens=int(getattr(engine, "output_tokens", 0)),
     )
@@ -1131,6 +1198,7 @@ def run(
     handwriting_floor: float = DEFAULT_HANDWRITING_FLOOR,
     reference: OcrEngine | None = None,
     grounding_limit: int = DEFAULT_GROUNDING_LIMIT,
+    checkpoint: Path | None = None,
 ) -> RunReport:
     """The bake-off (§10.3.4, §33.1 item 1).
 
@@ -1146,12 +1214,23 @@ def run(
     engine gets adopted.
     """
     case_set.validate()
+    kept = (
+        Checkpoint(checkpoint, fingerprint=case_set.fingerprint())
+        if checkpoint is not None
+        else None
+    )
     return RunReport(
         case_set=case_set.name,
         fingerprint=case_set.fingerprint(),
         started_at=datetime.now(UTC),
         engines=tuple(
-            score_engine(engine, case_set, reference=reference, grounding_limit=grounding_limit)
+            score_engine(
+                engine,
+                case_set,
+                reference=reference,
+                grounding_limit=grounding_limit,
+                checkpoint=kept,
+            )
             for engine in engines
         ),
         handwriting_floor=handwriting_floor,
@@ -1171,6 +1250,7 @@ __all__ = [
     "Case",
     "CaseScore",
     "CaseSet",
+    "Checkpoint",
     "EngineReport",
     "Modality",
     "RunReport",
