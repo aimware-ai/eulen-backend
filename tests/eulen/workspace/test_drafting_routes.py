@@ -517,7 +517,7 @@ async def test_a_draft_follows_the_students_skill_and_records_what_was_asked_and
 
     assert drafted.status_code == status.HTTP_200_OK, drafted.text
     [body] = answering.bodies(PURPOSE)
-    assert body["messages"][-1]["content"].startswith(skill_library.get("apa").body)
+    assert body["messages"][-2]["content"].startswith(skill_library.get("apa").body)
     assert answering.bodies(SELECTION) == []
     [recorded] = await _requests(workspace, student)
     assert (recorded.skills, recorded.applied_skills) == (["apa"], ["apa"])
@@ -541,7 +541,7 @@ async def test_a_draft_with_a_free_category_lets_eulen_pick_from_the_instruction
     [selection] = answering.bodies(SELECTION)
     assert "Harvard style" in json.dumps(selection["messages"])
     [body] = answering.bodies(PURPOSE)
-    assert body["messages"][-1]["content"].startswith(skill_library.get("harvard").body)
+    assert body["messages"][-2]["content"].startswith(skill_library.get("harvard").body)
     [recorded] = await _requests(workspace, student)
     assert (recorded.skills, recorded.applied_skills) == ([], ["harvard"])
     [entry] = await _actions(workspace, student)

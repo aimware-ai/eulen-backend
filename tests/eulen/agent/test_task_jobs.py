@@ -1436,7 +1436,7 @@ async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     assert content.index(APA) < content.index("The student is preparing for")
     assert len(writing["messages"]) == 2
     assert "tools" not in writing
-    assert cards["messages"][-1]["content"].startswith(f"{APA}\n\n")
+    assert cards["messages"][-2]["content"].startswith(f"{APA}\n\n")
     assert provider.bodies(SELECTION) == []
 
 
@@ -1465,9 +1465,9 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instr
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    assert all(
-        f"{APA}\n\n" in body["messages"][-1]["content"] for body in provider.bodies(AGENT_TASK)
-    )
+    writing, cards = provider.bodies(AGENT_TASK)
+    assert f"{APA}\n\n" in writing["messages"][-1]["content"]
+    assert f"{APA}\n\n" in cards["messages"][-2]["content"]
 
 
 async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it(

@@ -25,6 +25,7 @@ from eulen.agent import context as agent_context
 from eulen.chat import jobs, work
 from eulen.chat import service as chat_service
 from eulen.chat.models import Generation, MessageRole, WorkRecordRow
+from eulen.inference import structured
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
 from tests.eulen.chat.test_jobs import TOKEN, _ctx, _on_plus, _sign_in
@@ -142,7 +143,8 @@ async def test_a_due_record_is_written_from_what_the_messages_prove(
 
     assert outcome == "recorded"
     [call] = _calls(sent)
-    [message] = call["messages"]
+    [message, schema] = call["messages"]
+    assert schema["content"].startswith(structured.SCHEMA_INSTRUCTION.split("{schema}")[0])
     assert message["content"].startswith(work.MAINTENANCE_INSTRUCTION)
     assert "Message 6, your answer:" in message["content"]
     async with runtime.database.session() as session:

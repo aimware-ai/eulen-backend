@@ -211,44 +211,12 @@ async def _titled_answer(
 ) -> tuple[str, str | None, float | None, Mapping[str, Any] | None]:
     """A first answer streamed with the built-in title on: the answer, the title, and how long the
     stream stayed open after the answer's last token."""
-    from tools.reservation_probe import provider_cost, wire_body
+    from tools.reservation_probe import wire_body
 
     body = wire_body(messages, level="none", max_tokens=TITLE_ANSWER_TOKENS, stream=True)
     body["title"] = {"enabled": True}
-    worst = probe._hold(body)
-    probe.journal.write("request", case="titles", body=body, held_usd=str(worst))
-    answer: list[str] = []
-    title: str | None = None
-    usage: Mapping[str, Any] | None = None
-    last_content: float | None = None
-    async with probe.client.stream(
-        "POST",
-        probe._url("https://api.deepseek.com", "/chat/completions"),
-        headers=probe._headers(probe.deepseek_key),
-        json=body,
-    ) as response:
-        async for line in response.aiter_lines():
-            if not line.startswith("data: ") or line == "data: [DONE]":
-                continue
-            chunk = json.loads(line.removeprefix("data: "))
-            if chunk.get("usage"):
-                usage = chunk["usage"]
-            for choice in chunk.get("choices") or []:
-                delta = choice.get("delta") or {}
-                if delta.get("content"):
-                    answer.append(str(delta["content"]))
-                    last_content = time.monotonic()
-                if delta.get("title"):
-                    title = str(delta["title"])
-        ended = time.monotonic()
-    probe.journal.write(
-        "stream_end", case="titles", status=response.status_code, title=title, usage=usage
-    )
-    if usage is not None:
-        probe.spend.settle(worst, provider_cost(probe.price, usage))
-        await probe._file("titles", usage)
-    held_open = None if last_content is None else round(ended - last_content, 3)
-    return "".join(answer), title, held_open, usage
+    seen = await probe.stream("titles", body)
+    return seen.answer, seen.title, seen.held_open_seconds, seen.usage
 
 
 async def title_comparison(

@@ -28,6 +28,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
 from eulen.chat.runtime import ChatRuntime
 from eulen.chat.streaming import Event, EventKind
+from eulen.inference import structured
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
 from tests.eulen.chat.test_jobs import TOKEN, _cost_events, _ctx, _sign_in
@@ -133,7 +134,8 @@ async def test_the_questions_are_written_beneath_the_answer_and_read_with_it(
 
     # The call reads the question and the answer, and nothing else.
     [call] = _calls(sent)
-    [system, user] = call["messages"]
+    [system, user, schema] = call["messages"]
+    assert schema["content"].startswith(structured.SCHEMA_INSTRUCTION.split("{schema}")[0])
     assert system["content"] == follow_ups.FOLLOW_UPS_INSTRUCTION
     assert QUESTION in user["content"]
     assert ANSWERED in user["content"]

@@ -193,6 +193,10 @@ class Observed:
     delivered_characters: int
     status: int
     answer: str = ""
+    title: str | None = None
+    """The conversation title a stream carried (`title: {"enabled": true}`), if one came."""
+    held_open_seconds: float | None = None
+    """How long a stream stayed open after its answer's last token."""
 
 
 def wire_body(
@@ -320,6 +324,9 @@ class Probe:
         finish: str | None = None
         delivered = 0
         chunks = 0
+        answer: list[str] = []
+        title: str | None = None
+        last_content: float | None = None
         async with self.client.stream(
             "POST",
             self._url(DEEPSEEK, "/chat/completions"),
@@ -335,11 +342,17 @@ class Probe:
                     usage = chunk["usage"]
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
+                    if delta.get("content"):
+                        answer.append(str(delta["content"]))
+                        last_content = time.monotonic()
+                    if delta.get("title"):
+                        title = str(delta["title"])
                     delivered += len(delta.get("content") or "")
                     delivered += len(delta.get("reasoning_content") or "")
                     finish = choice.get("finish_reason") or finish
                 if stop_after_chunks is not None and chunks >= stop_after_chunks:
                     break
+        ended = time.monotonic()
         self.journal.write(
             "stream_end",
             case=case,
@@ -348,11 +361,20 @@ class Probe:
             usage=usage,
             finish_reason=finish,
             status=response.status_code,
+            title=title,
         )
         if usage is not None:
             self.spend.settle(worst, provider_cost(self.price, usage))
             await self._file(case, usage)
-        return Observed(usage, finish, delivered, response.status_code)
+        return Observed(
+            usage,
+            finish,
+            delivered,
+            response.status_code,
+            answer="".join(answer),
+            title=title,
+            held_open_seconds=None if last_content is None else round(ended - last_content, 3),
+        )
 
     async def abandon(self, case: str, body: dict[str, Any], *, after: float) -> None:
         """A non-streamed request the client walks away from after `after` seconds."""
