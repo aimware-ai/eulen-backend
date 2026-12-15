@@ -422,6 +422,17 @@ async def extend(
     return await append(session, thread, role=role, content=content, parent=parent, author=author)
 
 
+def question_title(question: str) -> str | None:
+    """A thread titled with the question that opened it — a Deep Research run's or a Council
+    session's, where the work lands in a thread of its own (`deliver`, `agent.council`): one
+    line (`titles.safe`), cut to `titles.MAX_TITLE_LENGTH` with an ellipsis, or `None` where
+    nothing is left."""
+    line = titles.safe(question)
+    if len(line) > titles.MAX_TITLE_LENGTH:
+        line = f"{line[: titles.MAX_TITLE_LENGTH - 1]}…"
+    return line or None
+
+
 async def deliver(
     session: AsyncSession,
     thread_id: uuid.UUID,
@@ -460,7 +471,7 @@ async def deliver(
     if thread is None:
         thread = Thread(
             user_id=author,
-            title=title,
+            title=question_title(title) if title is not None else None,
             snapshot_of_thread_id=thread_id,
             snapshot_at=datetime.now(UTC),
         )
@@ -775,7 +786,8 @@ async def reports_among(
     """Which of these messages are reports, by message id (§16.4).
 
     **The one rule for what a report is**: an answer — never a student's message — that a Deep
-    Research run wrote or an agent task's run posted, or a copy of one (`origin`). The export
+    Research run wrote, a Council session delivered or an agent task's run posted, or a copy of
+    one (`origin`). The export
     accepts exactly these (`workspace.exports.report`) and a thread's read marks exactly these
     (`MessageResponse.report`), so a client never offers an export the server would refuse. One
     batch through `agent_reads()` (B6) for the whole list, so a long thread is not a query per

@@ -313,6 +313,14 @@ def _summary(said: str) -> str:
     return sentence
 
 
+def summary_line(line: str) -> str | None:
+    """What a `Summary:` line says — empty for the label alone — or `None` for a line that is not
+    one. The label is read as `read_note` reads it, so a Council take's closing line
+    (`council_trail.split_conclusion`) is recognised exactly as a task note's is."""
+    said = _SUMMARY.match(_BULLET.sub("", line).strip())
+    return None if said is None else said.group(1)
+
+
 def _source_of(quote: str, shown: Sequence[Passage]) -> Passage | None:
     return next((p for p in shown if text_tools.contains(p.text, quote) >= 0), None)
 
@@ -449,5 +457,6 @@ __all__ = [
     "question_key",
     "quotations",
     "read_note",
+    "summary_line",
     "tasks_for_gaps",
 ]

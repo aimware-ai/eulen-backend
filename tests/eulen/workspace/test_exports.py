@@ -531,6 +531,56 @@ async def test_a_council_deliberation_exports_its_synthesis_only(
     assert texts == ["Is dark matter a particle?", "The answer."]
 
 
+async def test_a_council_answer_in_its_thread_exports_titled_with_its_question(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """Council in Chat (founder, 2026-12-15): the answer a session delivered into its thread is a
+    report, exported from the thread like a Deep Research report, under the student's own
+    question."""
+    from eulen.chat import service as chat_service
+
+    user_id = await signed_in_fresh(api, identity, TOKEN)
+    async with stored.database.session() as session:
+        thread = Thread(user_id=user_id)
+        session.add(thread)
+        await session.flush()
+        message = await chat_service.append(
+            session,
+            thread,
+            role=MessageRole.ASSISTANT,
+            content="The answer.",
+            parent=None,
+            author=user_id,
+        )
+        session.add(
+            CouncilSession(
+                user_id=user_id,
+                thread_id=thread.id,
+                message_id=message.id,
+                question="is dark matter a particle?",
+                status=CouncilStatus.COMPLETED,
+                reasoning_effort="high",
+            )
+        )
+        message_id = message.id
+    export_id = (await _export(api, "message", message_id, "docx")).json()["id"]
+
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None
+    texts = [
+        paragraph.text
+        for paragraph in DocxDocument(io.BytesIO(await bucket.get(row.storage_key))).paragraphs
+    ]
+    # The question as asked — a student's words, never reshaped as a task's instruction is.
+    assert texts == ["is dark matter a particle?", "The answer."]
+
+
 async def test_a_deliberation_with_no_synthesis_yet_is_refused(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
 ) -> None:

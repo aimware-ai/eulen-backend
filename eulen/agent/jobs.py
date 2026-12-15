@@ -92,7 +92,7 @@ async def run_council(ctx: dict[str, Any], session_id: str) -> str:
         admission=runtime.admission,
         credit_service=runtime.credits,
         stream=runtime.stream,
-        notifications=runtime.notifications,
+        activity=runtime.activity,
         notifier=runtime.notifier,
         settings=runtime.settings,
     )

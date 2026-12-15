@@ -1,28 +1,39 @@
-"""Council — independent takes, cross-review, first-person synthesis (§13).
+"""Council — independent takes, cross-review, first-person synthesis (§13), as a mode of Chat.
 
 ## Model Experience
 
 **Model-visible text:** the shared question, replayed unchanged for every stage, behind the
-instructions of the skills the session follows (`services.skills.fold`); one trailing role
-message per panelist at the take stage (`PANELIST_ROLES`); each other panelist's take, at the
-review stage; and `SYNTHESIS_INSTRUCTION` at the last. Before the first take, where the student
-left a skill category free, one selection call (`services.skills.selection_request`).
+instructions of the skills the session follows (`services.skills.fold`); one trailing message per
+panelist at the take stage — its role (`PANELIST_ROLES`) and `CONCLUSION_INSTRUCTION`; at the
+review stage, each other panelist's take and `REVIEW_NOTE_INSTRUCTION`; and
+`SYNTHESIS_INSTRUCTION` at the last. Before the first take, where the student left a skill
+category free, one selection call (`services.skills.selection_request`).
 
 **Token effect:** the most token-hungry surface in the product (§13.3) —
 `council_panelist_count` independent takes, the same number of cross-reviews, and one
 synthesis pass, all at the student's own Council reasoning setting (§13.4). Charged exactly
 what those calls cost at catalogued prices (§18.6), like every other action. Each skill the session
 follows adds its body (468 to 550 tokens) to the shared question every call rereads, and the
-selection call, at the internal level, is region A, the question and 276 tokens of menu.
+selection call, at the internal level, is region A, the question and 276 tokens of menu. The
+closing sentence a take and a review write for the student's trail (`council_trail`) adds 53
+input tokens to each take (`CONCLUSION_INSTRUCTION`) and 57 to each review
+(`REVIEW_NOTE_INSTRUCTION`) — 440 a session at the default panel, measured with
+`inference.tokens.count_text` — and one sentence of output to each, never a separate call. It
+is cut from what is stored, so the reviews and the synthesis do not reread it.
 
 **KV cache effect:** this is §32.32's whole point. **Panelists differ by a trailing
-role message, never by system prompt** — every take request replays the identical
-`(region A, region C where the session carries one, question)` prefix and appends one
-different final message, so N-1 of the N
-takes read that shared prefix from the provider's cache instead of paying full price
-for it N times over.
+message, never by system prompt** — every take request replays the identical
+`(region A, region C, question)` prefix and appends one different final message, so N-1 of the
+N takes read that shared prefix from the provider's cache instead of paying full price for it N
+times over. The closing-sentence instructions join those trailing messages and change no prefix.
 
 ---
+
+**Asked in a thread, answered in it** (founder, 2026-12-15, superseding §13.1's "independent,
+top-level surface... not a mode inside Chat"). A student turns Council on in a thread's composer
+and asks; the session reads that thread's recent conversation as region C, deliberates in the
+background, shows its work on its own stream as an activity trail (`council_trail`), and
+delivers its answer into the thread as an assistant message in the transaction that completes it.
 
 **Independent means independent: no panelist sees another's take until the review
 stage** (§13.2). The take calls are issued concurrently precisely so none of them can
@@ -50,19 +61,20 @@ fails on Eulen's or the provider's side is released and its calls recorded as Eu
 
 The same machinery as Deep Research (`runs.py`; see `deep_research.py`): one executor at a
 time under a fenced lease; every call written to the ledger as it completes; the ending —
-completed, cancelled or failed — one transaction that settles or releases the hold.
+completed, cancelled or failed — one transaction that settles or releases the hold, and that
+delivers the answer when it completes.
 
 **Each take and each review is stored the moment it completes**, under its stage and
-position, so a session that is interrupted resumes owing only the calls it has not made: the
-takes that finished are read back, not asked again, and the review stage starts from them. The
+position and with its trail step, in one transaction fenced by the lease, so a session that is
+interrupted resumes owing only the calls it has not made: the takes that finished are read back,
+not asked again, the review stage starts from them, and the trail already shows them. The
 stored `reasoning_effort` is the setting the hold was sized for and the setting every call runs
 at, whatever the student's dial says by the time the session starts. When one call of a
 concurrent stage fails, its siblings are cancelled rather than left running unrecorded.
 
-**Each stage's completion is announced as it happens**, on §7.5's per-student channel — the one
-stream §7.5 names for Council progress — so a deliberation is watched unfolding rather than
-polled (§13.2's "visibly shown", `EULEN_UX_BLUEPRINT.md` §4.7). The event carries the stage and
-the session; the deliberation itself is read where it already is, `GET /v1/council/sessions/{id}`.
+**The answer streams once delivered.** The synthesis is never streamed as it is written: after
+the transaction that delivers it, it is published on the session's stream as `delta`s, then
+`done` with the message's id, as a Deep Research report is (`trail.stream_delivered`).
 """
 
 from __future__ import annotations
@@ -74,7 +86,7 @@ from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -91,15 +103,20 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
-from eulen.agent import runs
+from eulen.agent import council_trail, runs, trail
 from eulen.agent.checkpoint import message_from_json, message_to_json
+from eulen.agent.council_trail import CouncilTrailKind
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.agent.runs import Outcome
 from eulen.agent.toolloop import StopRequestedError
+from eulen.chat import service as chat_service
+from eulen.chat.models import Thread
 from eulen.chat.streaming import (
+    Event,
     GenerationStream,
-    NotificationStream,
-    council_stage,
+    ThreadActivity,
+    council_progress,
+    council_trail_event,
     done,
     error,
     stopped,
@@ -115,6 +132,7 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
+from eulen.knowledge.text import query_language
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
@@ -153,6 +171,24 @@ REVIEW_INSTRUCTION_TEMPLATE: Final = (
     "and brief."
 )
 
+CONCLUSION_INSTRUCTION: Final = (
+    "End with a last line of its own that starts with Summary: and gives your conclusion as one "
+    "plain sentence for the student, in the language of their question. In that sentence say "
+    "nothing about yourself, about any other answer, or about how you reached it."
+)
+"""What a take writes for the student's trail (`council_trail.TakeStep.conclusion`): read and cut
+from the take by `council_trail.split_conclusion`, so the reviews, the synthesis and a reader of
+the take never see it, and shown only where `council_trail.shown_sentence` passes it."""
+
+REVIEW_NOTE_INSTRUCTION: Final = (
+    "End with a last line of its own that starts with Summary: and says in one plain sentence "
+    "for the student, in the language of their question, where the question stands once the "
+    "other answers are weighed. In that sentence name no answer and say nothing about yourself "
+    "or about reviewing."
+)
+"""What a review writes for the student's trail (`council_trail.ReviewStep.note`), by
+`CONCLUSION_INSTRUCTION`'s rules."""
+
 SYNTHESIS_INSTRUCTION: Final = (
     "Several independent takes on the student's question were produced and each was "
     "reviewed by the others. Here is the full deliberation:\n\n{deliberation}\n\n"
@@ -178,8 +214,37 @@ instruction to the model in front of the student — exactly the implementation 
 the answer. The label names the posture for a reader; the prompt stays in the request."""
 
 
+INSTRUCTION_ECHOES: Final = council_trail.echoes(
+    *PANELIST_ROLES,
+    REVIEW_INSTRUCTION_TEMPLATE.format(others=""),
+    SYNTHESIS_INSTRUCTION.format(deliberation=""),
+    CONCLUSION_INSTRUCTION,
+    REVIEW_NOTE_INSTRUCTION,
+)
+"""Every run of words a take or review was instructed with: a sentence for the student that
+repeats one is the instruction speaking, and is withheld (`shown_sentence`). Eulen's Council
+instructions are English only, so there is no Arabic counterpart to add."""
+
+
+def shown_sentence(said: str, *, language: str) -> str | None:
+    """A take's or review's closing sentence as the student is shown it, or `None`
+    (`council_trail.shown_sentence`, with this module's own instructions as what it may not
+    repeat)."""
+    return council_trail.shown_sentence(said, language=language, instructions=INSTRUCTION_ECHOES)
+
+
 def _panelist_role(index: int) -> str:
     return PANELIST_ROLES[index % len(PANELIST_ROLES)]
+
+
+def take_message(index: int) -> str:
+    """The trailing message panelist `index`'s take differs by: its role, then what it writes for
+    the student's trail."""
+    return f"{_panelist_role(index)}\n\n{CONCLUSION_INSTRUCTION}"
+
+
+def review_message(others: str) -> str:
+    return f"{REVIEW_INSTRUCTION_TEMPLATE.format(others=others)}\n\n{REVIEW_NOTE_INSTRUCTION}"
 
 
 def _panelist_label(index: int) -> str:
@@ -243,7 +308,7 @@ def opening_hold(
     measured = metering.predicted_session(f"council:{panelists}", take_effort, at)
     if measured is not None:
         usual = metering.predicted_input(Purpose.COUNCIL_TAKE.value, take_effort, at) or 0
-        take_prompt = (*prefix, WireMessage.user(_panelist_role(0)))
+        take_prompt = (*prefix, WireMessage.user(take_message(0)))
         longer = max(0, _estimate(take_prompt, metering) - usual)
         calls = 2 * panelists + 1
         return hold_credits(
@@ -264,13 +329,13 @@ def opening_hold(
             metering,
             client,
             InferenceRequest(
-                messages=(*prefix, WireMessage.user(_panelist_role(index))),
+                messages=(*prefix, WireMessage.user(take_message(index))),
                 purpose=Purpose.COUNCIL_TAKE,
                 effort=take_effort,
             ),
             at,
         )
-    review_prompt = (*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others="")))
+    review_prompt = (*prefix, WireMessage.user(review_message("")))
     total += panelists * predicted_cost(
         metering,
         client,
@@ -316,15 +381,15 @@ async def start(
     *,
     user: User,
     subscription: Subscription,
+    thread_id: uuid.UUID,
     question: str,
     credit_service: CreditService,
     client: InferenceClient,
     now: datetime | None = None,
-    thread_id: uuid.UUID | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
 ) -> CouncilSession:
-    """Reserve and open one Council session (§13.2, §18.5).
+    """Reserve and open one Council session in a thread (§13.2, §18.5).
 
     `skills` are the student's own choice, already checked (§15.6); stored on the session, and
     joined by Eulen's own pick for any category left free when the session first runs.
@@ -335,12 +400,12 @@ async def start(
     reused manually here for the reason `deep_research.py`'s own docstring gives:
     settlement, not release, is what a run's real cost needs.
 
-    Where `thread_id` is given, the thread's recent messages travel with the question as region C
-    (§13.2, founder 2026-10-13) — the same context Deep Research carries, under the same
-    boundaries (`eulen/agent/context.py`). They are read once, here, sized into the hold and kept
-    on the session (`council_sessions.context`), so the calls send exactly what was held for.
-    The caller has already proved the student may read that thread. Council itself stays a
-    top-level surface: the thread is where its question came from, not where its answer goes.
+    The thread's recent messages travel with the question as region C (§13.2, founder
+    2026-10-13) — the same context Deep Research carries, under the same boundaries
+    (`eulen/agent/context.py`). They are read once, here, sized into the hold and kept on the
+    session (`council_sessions.context`), so the calls send exactly what was held for. The caller
+    has already proved the student may post in that thread (`chat.service.postable`), because the
+    answer is delivered there: Council is a mode of Chat (founder, 2026-12-15).
 
     **A retried request with the same `idempotency_key` is the same session** (§26.3): the
     existing session is returned before any hold is taken, so a double-click convenes one
@@ -362,11 +427,9 @@ async def start(
     moment = now if now is not None else datetime.now(UTC)
     dial = client.levels.resolve(user.council_reasoning_default)
     effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
-    context: tuple[WireMessage, ...] = ()
-    if thread_id is not None:
-        context = await agent_context.conversation(
-            session, thread_id, limit=credit_service.settings.agent_context_max_messages
-        )
+    context = await agent_context.conversation(
+        session, thread_id, limit=credit_service.settings.agent_context_max_messages
+    )
 
     admission = await credit_service.reserve(
         subscription,
@@ -388,6 +451,7 @@ async def start(
 
     council_session = CouncilSession(
         user_id=user.id,
+        thread_id=thread_id,
         question=question,
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort,
@@ -414,7 +478,7 @@ class RunCollaborators:
         admission: AdmissionController,
         credit_service: CreditService,
         stream: GenerationStream,
-        notifications: NotificationStream,
+        activity: ThreadActivity,
         notifier: Notifier,
         settings: AppSettings,
     ) -> None:
@@ -424,7 +488,7 @@ class RunCollaborators:
         self.admission = admission
         self.credits = credit_service
         self.stream = stream
-        self.notifications = notifications
+        self.activity = activity
         self.notifier = notifier
         self.settings = settings
 
@@ -478,11 +542,65 @@ async def _close_cancelled(
     )
 
 
+class Channels(Protocol):
+    """The two streams a session's start and ending are announced on — carried by a worker's
+    `RunCollaborators` and by the API process's `AgentRuntime` alike, because a Cancel the route
+    itself carried out is announced from the route."""
+
+    @property
+    def stream(self) -> GenerationStream: ...
+
+    @property
+    def activity(self) -> ThreadActivity: ...
+
+
+async def announce(
+    channels: Channels,
+    session_id: uuid.UUID,
+    thread_id: uuid.UUID | None,
+    user_id: uuid.UUID,
+    status: str,
+    *,
+    message_id: uuid.UUID | None = None,
+) -> None:
+    """Tell everyone watching how a session ended — its student on the session's own stream, and
+    everyone who shares its thread on the thread's activity stream (`council_progress`).
+
+    After the commit that decided it, and never able to fail the session: a stream is a courtesy
+    on top of rows that already say the same thing."""
+    terminal: Event
+    if status == "completed" and message_id is not None:
+        terminal = done(message_id=str(message_id))
+    elif status == "cancelled":
+        terminal = stopped(message_id="", by=str(user_id))
+    else:
+        terminal = error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
+    try:
+        await channels.stream.publish(str(session_id), terminal)
+        if thread_id is None:  # never started, so never shown in a thread (`_own_thread`)
+            return
+        await channels.activity.publish(
+            str(thread_id),
+            council_progress(
+                session_id=str(session_id),
+                status=status,
+                message_id=str(message_id) if message_id is not None else None,
+            ),
+        )
+    except Exception:
+        logger.warning(
+            "A Council session's ending could not be announced; its row says it",
+            exc_info=True,
+            extra={"council_session_id": str(session_id)},
+        )
+
+
 @dataclass(slots=True)
 class _Claimed:
     session_id: uuid.UUID
     token: uuid.UUID
     user_id: uuid.UUID
+    thread_id: uuid.UUID
     question: str
     context: tuple[WireMessage, ...]
     language: Language
@@ -500,7 +618,7 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
     """Take the lease on a session, or say why there is nothing to do (see
     `deep_research._claim`, which this mirrors)."""
     now = datetime.now(UTC)
-    ended: tuple[str, uuid.UUID] | None = None
+    ended: tuple[str, uuid.UUID | None, uuid.UUID] | None = None
     async with c.database.session() as session:
         row = await session.get(CouncilSession, session_id, with_for_update=True)
         if row is None or row.status not in (CouncilStatus.QUEUED, CouncilStatus.RUNNING):
@@ -517,19 +635,21 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             row.status = CouncilStatus.FAILED
             row.finished_at = now
             runs.surrender(row)
-            ended = ("failed", row.user_id)
+            ended = ("failed", row.thread_id, row.user_id)
         elif row.cancel_requested_at is not None:
             await _close_cancelled(
                 c.credits, session, row, subscription, at=now, reservation=reservation
             )
-            ended = ("cancelled", row.user_id)
+            ended = ("cancelled", row.thread_id, row.user_id)
         else:
             token = runs.grant(row, now, c.settings.agent_run_lease_seconds)
             row.status = CouncilStatus.RUNNING
+            asked_in = row.thread_id or await _own_thread(session, row)
             return _Claimed(
                 session_id=row.id,
                 token=token,
                 user_id=row.user_id,
+                thread_id=asked_in,
                 question=row.question,
                 context=tuple(message_from_json(item) for item in row.context or ()),
                 language=user.preferred_language,
@@ -544,30 +664,26 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
                 ),
             )
     assert ended is not None
-    status, user_id = ended
-    await _announce(c, session_id, user_id, status)
+    status, thread_id, user_id = ended
+    await announce(c, session_id, thread_id, user_id, status)
     return Outcome(status)
 
 
-async def _announce(
-    c: RunCollaborators, session_id: uuid.UUID, user_id: uuid.UUID, status: str
-) -> None:
-    """The session's ending on its own stream. After the commit that decided it, and never able
-    to fail the run."""
-    if status == "completed":
-        event = done(message_id=str(session_id))
-    elif status == "cancelled":
-        event = stopped(message_id="", by=str(user_id))
-    else:
-        event = error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-    try:
-        await c.stream.publish(str(session_id), event)
-    except Exception:
-        logger.warning(
-            "A Council session's ending could not be announced; its row says it",
-            exc_info=True,
-            extra={"council_session_id": str(session_id)},
-        )
+async def _own_thread(session: AsyncSession, row: CouncilSession) -> uuid.UUID:
+    """A thread of the student's own for a session that names none, titled with its question
+    (`chat.service.question_title`).
+
+    A session still waiting or running when migration 0088 ran has none, and so has one the
+    previous application version opened or completed since (expand-only, §30.4): that migration
+    gave one, by the same rule, only to every completed session. The caller holds the row
+    lock."""
+    thread = Thread(
+        user_id=row.user_id, title=chat_service.question_title(row.question), title_generated=True
+    )
+    session.add(thread)
+    await session.flush()
+    row.thread_id = thread.id
+    return thread.id
 
 
 async def _all[T](awaitables: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
@@ -585,6 +701,10 @@ async def _all[T](awaitables: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
     return [task.result() for task in tasks]
 
 
+_Step = tuple[CouncilTrailKind, dict[str, Any], int | None]
+"""One trail step to write: its kind, its fields and its perspective."""
+
+
 class _Execution:
     """One executor's work on one claimed Council session."""
 
@@ -597,6 +717,7 @@ class _Execution:
             *claimed.context,
             WireMessage.user(claimed.question),
         )
+        self.question_language = query_language(claimed.question, fallback=claimed.language.value)
         self.turn = MeteredTurn(
             client=c.client,
             structured=c.structured,
@@ -616,6 +737,12 @@ class _Execution:
             lease_seconds=c.settings.agent_run_lease_seconds,
             heartbeat_seconds=c.settings.agent_run_heartbeat_seconds,
         )
+        self.log = trail.StepLog(
+            c.stream,
+            claimed.session_id,
+            failure="A Council session's trail could not be published; its rows say it",
+            extra={"council_session_id": str(claimed.session_id)},
+        )
 
     # ------------------------------------------------------------------------ running ---
 
@@ -628,7 +755,7 @@ class _Execution:
                 )
                 try:
                     async with deadline:
-                        await self._deliberate()
+                        answer = await self._deliberate()
                 except TimeoutError:
                     if not deadline.expired():
                         raise
@@ -637,7 +764,7 @@ class _Execution:
                         extra={"council_session_id": str(self.claimed.session_id)},
                     )
                     return await self._fail()
-                return await self._complete()
+                return await self._complete(answer)
         except runs.LeaseLostError:
             return Outcome("lost")
         except StopRequestedError:
@@ -672,28 +799,75 @@ class _Execution:
         stage: CouncilStage,
         position: int,
         label: str | None,
-        content: str,
+        text: str,
         provider_request_id: str | None,
     ) -> None:
-        """Keep one finished call. A conflict means an earlier executor already did.
+        """Keep one finished call, and the trail step that shows it, in one transaction fenced by
+        the lease. A conflict means an earlier executor already kept it — and showed it.
 
-        `provider_request_id` is the provider's own id for the call — the identifier the
+        A take or review is kept without its closing sentence for the student
+        (`council_trail.split_conclusion`), which goes on its trail step alone, where it may be
+        shown. `provider_request_id` is the provider's own id for the call — the identifier the
         ledger's cost row carries for it (`ModelCall.provider_request_id`) — so a take can be
         traced to what it cost; a locally minted id would name no call at all."""
-        async with self.c.database.session() as session:
-            await session.execute(
-                insert(CouncilTake)
-                .values(
-                    id=uuid.uuid4(),
-                    session_id=self.claimed.session_id,
-                    stage=stage,
-                    position=position,
-                    agent_role=label,
-                    content=content,
-                    provider_request_id=provider_request_id,
+        content, said = (
+            (text, "") if stage is CouncilStage.SYNTHESIS else council_trail.split_conclusion(text)
+        )
+        async with self.log.ordered():
+            events: list[Event] = []
+            async with self.c.database.session() as session:
+                row = await self._lock(session)
+                kept = await session.scalar(
+                    insert(CouncilTake)
+                    .values(
+                        id=uuid.uuid4(),
+                        session_id=self.claimed.session_id,
+                        stage=stage,
+                        position=position,
+                        agent_role=label,
+                        content=content,
+                        provider_request_id=provider_request_id,
+                    )
+                    .on_conflict_do_nothing(constraint="uq_council_takes_session_id_stage_position")
+                    .returning(CouncilTake.id)
                 )
-                .on_conflict_do_nothing(constraint="uq_council_takes_session_id_stage_position")
-            )
+                if kept is not None and stage is not CouncilStage.SYNTHESIS:
+                    sentence = shown_sentence(said, language=self.question_language)
+                    kind, field = (
+                        (CouncilTrailKind.TAKE, "conclusion")
+                        if stage is CouncilStage.TAKE
+                        else (CouncilTrailKind.REVIEW, "note")
+                    )
+                    events = await self._steps(session, row, [(kind, {field: sentence}, position)])
+            await self.log.publish(events)
+
+    async def _once(self, kind: CouncilTrailKind, data: dict[str, Any]) -> None:
+        """A step the trail holds once a session — `convened`, `writing` — written under the row
+        lock unless an earlier executor already wrote it."""
+        async with self.log.ordered():
+            events: list[Event] = []
+            async with self.c.database.session() as session:
+                row = await self._lock(session)
+                if not await council_trail.written(session, row.id, kind):
+                    events = await self._steps(session, row, [(kind, data, None)])
+            await self.log.publish(events)
+
+    async def _steps(
+        self, session: AsyncSession, row: CouncilSession, steps: Sequence[_Step]
+    ) -> list[Event]:
+        """Add `steps` to the session's trail in the caller's transaction, and return their
+        events for after it commits."""
+        items = [
+            council_trail.step(row, kind, data, perspective=perspective)
+            for kind, data, perspective in steps
+        ]
+        session.add_all(items)
+        await session.flush()
+        return [
+            council_trail_event(described.model_dump(mode="json"))
+            for item in items
+            if (described := council_trail.describe(item)) is not None
+        ]
 
     async def _settle_skills(self) -> None:
         """Decide the skills the whole deliberation follows, once, and fold them into the
@@ -728,8 +902,19 @@ class _Execution:
             WireMessage.user(skill_library.fold(applied, self.claimed.question)),
         )
 
-    async def _deliberate(self) -> None:
+    async def _deliberate(self) -> str:
+        """The takes, the reviews and the synthesis — each read back where an earlier executor
+        already kept it — and the answer they came to."""
         effort = self.claimed.effort
+        await self._once(
+            CouncilTrailKind.CONVENED,
+            {
+                "perspectives": [
+                    {"id": str(index), "label": _panelist_label(index)}
+                    for index in range(self.panelists)
+                ]
+            },
+        )
         await self._settle_skills()
         done_rows = await self._rows()
 
@@ -737,49 +922,25 @@ class _Execution:
         await _all([self._take(index, effort) for index in owed])
         done_rows = await self._rows()
         takes = [done_rows[(CouncilStage.TAKE, i)] for i in range(self.panelists)]
-        await self._stage_finished(CouncilStage.TAKE)
 
         owed = [i for i in range(self.panelists) if (CouncilStage.REVIEW, i) not in done_rows]
         await _all([self._review(index, effort, takes) for index in owed])
         done_rows = await self._rows()
         reviews = [done_rows[(CouncilStage.REVIEW, i)] for i in range(self.panelists)]
-        await self._stage_finished(CouncilStage.REVIEW)
 
         if (CouncilStage.SYNTHESIS, 0) not in done_rows:
+            await self.guard.check()
+            await self._once(CouncilTrailKind.WRITING, {})
             await self._synthesise(effort, takes, reviews)
-        await self._stage_finished(CouncilStage.SYNTHESIS)
-
-    async def _stage_finished(self, stage: CouncilStage) -> None:
-        """Announce one finished stage on the student's own channel (§7.5, §13.2).
-
-        After the stage's rows are stored, never before: a client told a stage is in can read all
-        of it, which is what makes the event worth having. Published on every attempt that reaches
-        the boundary, a resumed one included — the previous attempt may have died between storing
-        a stage and announcing it, and a stage that is genuinely finished is still finished
-        however many times that is said.
-
-        Never able to fail the session, for the reason `_announce` gives: an unreachable Redis
-        costs the student a progress event, not their deliberation.
-        """
-        try:
-            await self.c.notifications.publish(
-                str(self.claimed.user_id),
-                council_stage(session_id=str(self.claimed.session_id), stage=stage.value),
-            )
-        except Exception:
-            logger.warning(
-                "A Council stage's completion could not be announced",
-                exc_info=True,
-                extra={"council_session_id": str(self.claimed.session_id)},
-            )
+            done_rows = await self._rows()
+        return done_rows[(CouncilStage.SYNTHESIS, 0)]
 
     async def _take(self, index: int, effort: str) -> None:
         """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
         await self.guard.check()
-        role = _panelist_role(index)
         completion = await self.turn.complete(
             InferenceRequest(
-                messages=(*self.prefix, WireMessage.user(role)),
+                messages=(*self.prefix, WireMessage.user(take_message(index))),
                 purpose=Purpose.COUNCIL_TAKE,
                 effort=effort,
             )
@@ -802,10 +963,7 @@ class _Execution:
         )
         completion = await self.turn.complete(
             InferenceRequest(
-                messages=(
-                    *self.prefix,
-                    WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others=others)),
-                ),
+                messages=(*self.prefix, WireMessage.user(review_message(others))),
                 purpose=Purpose.COUNCIL_REVIEW,
                 effort=effort,
             )
@@ -819,8 +977,8 @@ class _Execution:
         )
 
     async def _synthesise(self, effort: str, takes: list[str], reviews: list[str]) -> None:
-        """§13.2 step 4: one final pass, in Eulen's own voice."""
-        await self.guard.check()
+        """§13.2 step 4: one final pass, in Eulen's own voice. Kept, and never streamed until the
+        session's ending has delivered it (`_complete`)."""
         deliberation = "\n\n".join(
             (
                 "\n\n".join(f"Take: {content}" for content in takes),
@@ -857,11 +1015,17 @@ class _Execution:
             raise runs.LeaseLostError
         return row
 
-    async def _complete(self) -> Outcome:
-        """Complete the session and settle its hold in one transaction, unless the student
-        cancelled — read under the row lock the cancel route writes it under."""
+    async def _complete(self, answer: str) -> Outcome:
+        """Deliver the answer into the thread, complete the session and settle its hold: one
+        transaction, unless the student cancelled — read under the row lock the cancel route
+        writes it under, so an answer is never delivered after a Cancel was honoured.
+
+        The answer lands where a Deep Research report would (`chat.service.deliver`): the thread
+        it was asked in, or — where its student can no longer read that thread — their own copy
+        of it (§16.5.1). Only then does it stream, as `delta`s ahead of `done`."""
         now = datetime.now(UTC)
         notice: Notification | None = None
+        message_id: uuid.UUID | None = None
         async with self.c.database.session() as session:
             row = await self._lock(session)
             if row.cancel_requested_at is not None:
@@ -874,9 +1038,17 @@ class _Execution:
                     reservation=self.turn.reservation,
                     recorded=self.turn.recorded,
                 )
-                status = "cancelled"
             else:
+                message = await chat_service.deliver(
+                    session,
+                    self.claimed.thread_id,
+                    author=row.user_id,
+                    content=answer,
+                    title=row.question,
+                    skills=skill_library.identifiers(self.claimed.applied or ()),
+                )
                 row.status = CouncilStatus.COMPLETED
+                row.message_id = message.id
                 row.finished_at = now
                 runs.surrender(row)
                 await self.c.credits.settle(
@@ -887,14 +1059,26 @@ class _Execution:
                     unresolved=self.turn.unresolved,
                     at=now,
                 )
-                status = "completed"
+                message_id = message.id
                 notice = await self.c.notifier.record_for(
                     session,
                     self.claimed.user_id,
                     category=NotificationCategory.COUNCIL_READY,
-                    payload={"council_session_id": str(self.claimed.session_id)},
+                    payload={
+                        "council_session_id": str(self.claimed.session_id),
+                        "message_id": str(message.id),
+                    },
                 )
-        await _announce(self.c, self.claimed.session_id, self.claimed.user_id, status)
+        status = "completed" if message_id is not None else "cancelled"
+        if message_id is not None:
+            await trail.stream_delivered(
+                self.c.stream,
+                self.claimed.session_id,
+                answer,
+                failure="A Council answer could not be streamed; its message holds it",
+                extra={"council_session_id": str(self.claimed.session_id)},
+            )
+        await self._announce(status, message_id)
         if notice is not None:
             try:
                 await self.c.notifier.deliver(notice, at=now)
@@ -919,7 +1103,7 @@ class _Execution:
                 reservation=self.turn.reservation,
                 recorded=self.turn.recorded,
             )
-        await _announce(self.c, self.claimed.session_id, self.claimed.user_id, "cancelled")
+        await self._announce("cancelled", None)
         return Outcome("cancelled")
 
     async def _fail(self) -> Outcome:
@@ -942,8 +1126,18 @@ class _Execution:
                 )
         except runs.LeaseLostError:
             return Outcome("lost")
-        await _announce(self.c, self.claimed.session_id, self.claimed.user_id, "failed")
+        await self._announce("failed", None)
         return Outcome("failed")
+
+    async def _announce(self, status: str, message_id: uuid.UUID | None) -> None:
+        await announce(
+            self.c,
+            self.claimed.session_id,
+            self.claimed.thread_id,
+            self.claimed.user_id,
+            status,
+            message_id=message_id,
+        )
 
     async def _yield_lease(self) -> None:
         try:
@@ -961,10 +1155,99 @@ class _Execution:
             )
 
 
+async def _deliver_one(database: Database, channels: Channels, session_id: uuid.UUID) -> bool:
+    """`deliver_undelivered`'s work on one session; whether it delivered."""
+    async with database.session() as session:
+        row = await session.get(CouncilSession, session_id, with_for_update=True)
+        if row is None or row.status is not CouncilStatus.COMPLETED or row.message_id:
+            return False
+        answer = await session.scalar(
+            select(CouncilTake.content).where(
+                CouncilTake.session_id == session_id,
+                CouncilTake.stage == CouncilStage.SYNTHESIS,
+            )
+        )
+        if answer is None:
+            return False
+        asked_in = row.thread_id or await _own_thread(session, row)
+        message = await chat_service.deliver(
+            session,
+            asked_in,
+            author=row.user_id,
+            content=answer,
+            title=row.question,
+            skills=skill_library.identifiers(
+                skill_library.recall(
+                    row.applied_skills if row.applied_skills is not None else row.skills
+                )
+            ),
+        )
+        row.message_id = message.id
+        notices = await session.execute(
+            select(Notification).where(
+                Notification.user_id == row.user_id,
+                Notification.category == NotificationCategory.COUNCIL_READY,
+                Notification.payload["council_session_id"].astext == str(session_id),
+            )
+        )
+        for notice in notices.scalars().all():
+            notice.payload = {**notice.payload, "message_id": str(message.id)}
+        user_id, message_id = row.user_id, message.id
+    logger.warning(
+        "A Council answer the previous release completed was delivered into its thread",
+        extra={"council_session_id": str(session_id)},
+    )
+    await announce(channels, session_id, asked_in, user_id, "completed", message_id=message_id)
+    return True
+
+
+async def deliver_undelivered(database: Database, channels: Channels) -> int:
+    """Deliver into Chat each answer the previous release completed without delivering, once,
+    and return how many were (migration 0088 is expand-only, §30.4).
+
+    That release's worker can still finish a session after the migration ran: it stores the
+    synthesis, completes the session and raises its notice, and knows nothing of a thread. Each
+    such session — completed, its synthesis stored, no message — is delivered here as `_complete`
+    would have: under its row lock, re-read so two sweeps deliver it once; into its thread, or a
+    thread of its student's own where it has none (`_own_thread`); with its notice given the
+    message, so it leads there; and announced to the thread after the commit. Its settlement was
+    that release's, and is not touched. Called by the recovery sweep (`recovery`)."""
+    async with database.session() as session:
+        found = await session.execute(
+            select(CouncilSession.id).where(
+                CouncilSession.status == CouncilStatus.COMPLETED,
+                CouncilSession.message_id.is_(None),
+                select(CouncilTake.id)
+                .where(
+                    CouncilTake.session_id == CouncilSession.id,
+                    CouncilTake.stage == CouncilStage.SYNTHESIS,
+                )
+                .exists(),
+            )
+        )
+        waiting = list(found.scalars().all())
+    delivered = 0
+    for session_id in waiting:
+        try:
+            done_here = await _deliver_one(database, channels, session_id)
+        except Exception:
+            # One answer that cannot be delivered now is left for the next sweep, never in the
+            # way of the others.
+            logger.warning(
+                "A completed Council answer could not be delivered; the next sweep tries again",
+                exc_info=True,
+                extra={"council_session_id": str(session_id)},
+            )
+            continue
+        delivered += done_here
+    return delivered
+
+
 async def execute(
     session_id: uuid.UUID, collaborators: RunCollaborators, *, final_attempt: bool = True
 ) -> Outcome:
-    """The worker job body: takes, reviews, synthesis, and the one transaction that ends it.
+    """The worker job body: takes, reviews, synthesis, and the one transaction that ends the
+    session — delivering its answer into the thread when it completes.
 
     Idempotent against a redelivery (§24.3) and resumable from the calls already stored; see
     `deep_research.execute` for the contract, which this shares.
@@ -976,13 +1259,22 @@ async def execute(
 
 
 __all__ = [
+    "CONCLUSION_INSTRUCTION",
+    "INSTRUCTION_ECHOES",
     "PANELIST_LABELS",
     "PANELIST_ROLES",
     "REVIEW_INSTRUCTION_TEMPLATE",
+    "REVIEW_NOTE_INSTRUCTION",
     "SYNTHESIS_INSTRUCTION",
+    "Channels",
     "RunCollaborators",
+    "announce",
+    "deliver_undelivered",
     "execute",
     "opening_hold",
     "request_cancel",
+    "review_message",
+    "shown_sentence",
     "start",
+    "take_message",
 ]

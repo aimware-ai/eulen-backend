@@ -20,7 +20,7 @@ from config.base import AppSettings
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
 from eulen.accounts.models import User
-from eulen.agent import council
+from eulen.agent import council, trail
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
@@ -50,7 +50,7 @@ def _collaborators(world: World) -> council.RunCollaborators:
         admission=world.admission,  # type: ignore[arg-type]
         credit_service=world.credits,
         stream=world.stream,  # type: ignore[arg-type]
-        notifications=world.notifications,  # type: ignore[arg-type]
+        activity=world.activity,  # type: ignore[arg-type]
         notifier=world.notifier,  # type: ignore[arg-type]
         settings=world.settings,
     )
@@ -64,6 +64,7 @@ async def _start(world: World, *, skills: tuple[str, ...] = ()) -> uuid.UUID:
             session,
             user=user,
             subscription=world.subscription(),
+            thread_id=world.thread_id,
             question=QUESTION,
             credit_service=world.credits,
             client=world.client,  # type: ignore[arg-type]
@@ -157,30 +158,15 @@ async def test_a_session_completes_stores_every_call_in_order_and_notifies_once(
     assert [raised["category"] for raised in world.notifier.raised] == [
         NotificationCategory.COUNCIL_READY
     ]
-    assert world.stream.kinds(str(session_id)) == [EventKind.DONE.value]
-    # §7.5's progress channel, which is where Council progress belongs: one event per stage
-    # boundary, in the order the stages ran, each naming its session and carrying nothing about
-    # the calls behind it. A client watching the deliberation sees it unfold instead of polling
-    # `GET /v1/council/sessions/{id}` for it.
-    assert [
-        (key, event.kind.value, event.data) for key, event in world.notifications.published
-    ] == [
-        (
-            str(world.user.id),
-            EventKind.COUNCIL_STAGE.value,
-            {"session_id": str(session_id), "stage": CouncilStage.TAKE.value},
-        ),
-        (
-            str(world.user.id),
-            EventKind.COUNCIL_STAGE.value,
-            {"session_id": str(session_id), "stage": CouncilStage.REVIEW.value},
-        ),
-        (
-            str(world.user.id),
-            EventKind.COUNCIL_STAGE.value,
-            {"session_id": str(session_id), "stage": CouncilStage.SYNTHESIS.value},
-        ),
-    ]
+    # The deliberation shows on its own stream as a trail, then its delivered answer, then `done`
+    # naming the answer's message (`test_council_trail` pins each part).
+    kinds = world.stream.kinds(str(session_id))
+    assert kinds[-2:] == [EventKind.DELTA.value, EventKind.DONE.value]
+    assert set(kinds[:-2]) == {EventKind.COUNCIL_TRAIL.value}
+    assert row.message_id is not None
+    assert world.stream.published[-1][1].data == {"message_id": str(row.message_id)}
+    # Nothing rides the student's own channel any more: the trail replaced `council_stage`.
+    assert world.notifications.published == []
 
 
 async def test_a_crash_after_commit_preserves_the_council_notice_without_duplicate_rows(
@@ -204,7 +190,11 @@ async def test_a_crash_after_commit_preserves_the_council_notice_without_duplica
         )
         [notice] = found.scalars().all()
     assert notice.category is NotificationCategory.COUNCIL_READY
-    assert notice.payload["council_session_id"] == str(session_id)
+    row = await _row(world, session_id)
+    assert notice.payload == {
+        "council_session_id": str(session_id),
+        "message_id": str(row.message_id),
+    }
 
 
 async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running(
@@ -329,12 +319,8 @@ async def test_the_last_attempt_failing_releases_the_hold_and_does_not_say_the_s
     assert entry.status is LedgerStatus.RELEASED and entry.charged_credits == 0
     assert all(line.attribution is Attribution.PLATFORM for line in await _lines(world, row))
     assert world.notifier.raised == []
-    assert world.stream.kinds(str(session_id)) == [EventKind.ERROR.value]
-    # Progress never outruns the outcome: the take stage finished and was announced, the review
-    # stage failed and was not, and nothing said "ready" about a session with no answer.
-    assert [event.data["stage"] for _, event in world.notifications.published] == [
-        CouncilStage.TAKE.value
-    ]
+    assert world.stream.kinds(str(session_id))[-1] == EventKind.ERROR.value
+    assert row.message_id is None
 
 
 async def test_a_cancel_stops_before_the_next_call_and_charges_for_what_was_done(
@@ -365,7 +351,8 @@ async def test_a_cancel_stops_before_the_next_call_and_charges_for_what_was_done
     assert entry.charged_credits == sum(line.credits for line in lines)
     assert len(lines) >= count
     assert world.notifier.raised == []
-    assert world.stream.kinds(str(session_id)) == [EventKind.STOPPED.value]
+    assert world.stream.kinds(str(session_id))[-1] == EventKind.STOPPED.value
+    assert row.message_id is None
 
 
 async def test_a_cancel_with_no_executor_alive_closes_the_session_here(world: World) -> None:
@@ -538,6 +525,9 @@ class _Unreachable:
         self.attempted += 1
         raise ConnectionError("the stream is unreachable")
 
+    async def publish_many(self, key: str, events: Any) -> Any:
+        return await self.publish(key, events)
+
 
 async def test_a_session_whose_stream_and_push_are_down_still_completes_and_is_recorded(
     world: World, monkeypatch: pytest.MonkeyPatch
@@ -549,19 +539,20 @@ async def test_a_session_whose_stream_and_push_are_down_still_completes_and_is_r
     session_id = await _start(world)
     collaborators = _collaborators(world)
     stream = _Unreachable()
-    progress = _Unreachable()
+    activity = _Unreachable()
     collaborators.stream = stream  # type: ignore[assignment]
-    collaborators.notifications = progress  # type: ignore[assignment]
+    collaborators.activity = activity  # type: ignore[assignment]
     monkeypatch.setattr(world.notifier, "deliver", undeliverable)
+    monkeypatch.setattr(trail, "PUBLISH_BACKOFF_SECONDS", 0)
 
     assert (await council.execute(session_id, collaborators)).status == "completed"
 
-    assert (await _row(world, session_id)).status is CouncilStatus.COMPLETED
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.COMPLETED and row.message_id is not None
+    # Every stream event is a courtesy the deliberation does not depend on: an unreachable
+    # stream costs the student the events, never their answer (§7.5's delivery is after the
+    # commit that decided it, and its failure is not the session's).
     assert stream.attempted >= 1
-    # A progress event is a courtesy the deliberation does not depend on: an unreachable
-    # channel costs the student the event, never their answer (§7.5's delivery is after the
-    # commit that decided it, and its failure is not the run's).
-    assert progress.attempted == 3
     async with world.database.session() as session:
         found = await session.execute(
             select(Notification).where(Notification.user_id == world.user.id)

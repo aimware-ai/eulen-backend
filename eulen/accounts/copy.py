@@ -955,6 +955,12 @@ bibliographic data — it points into the source as printed — and bibliographi
 own digits (`eulen-frontend` `FRONTEND_TECH_STACK.md` §5.4). It matches the Western-digit
 `[n]` markers beside it (`knowledge/passages.py`)."""
 
+EXPORT_NEUTRAL_TITLE: Final = LocalisedText(en="Eulen export", ar="تصدير من Eulen")
+"""The title of an exported Deep Research or Council report for a reader who is not its student,
+where its thread has no title of its own: the question is that student's alone (§12.3, §13.2),
+so the export names the work neutrally, in the exporter's language (§22.1). The product name is
+kept as it is."""
+
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",
     ar="المصدر محذوف",

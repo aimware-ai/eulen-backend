@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.chat import conductor, feedback, search, service, streaming
-from eulen.chat.agent_reads import ReportKind, agent_reads
+from eulen.chat.agent_reads import ReportKind, ReportSource, agent_reads
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
     AnswerFeedback,
@@ -119,6 +119,8 @@ def _message(
     report: ReportKind | None = None,
     research_run_id: uuid.UUID | None = None,
     research_query: str | None = None,
+    council_session_id: uuid.UUID | None = None,
+    council_question: str | None = None,
     memories: Mapping[uuid.UUID, str] | None = None,
     rated: AnswerFeedback | None = None,
     diagram_max_characters: int,
@@ -154,6 +156,8 @@ def _message(
         report=report,
         research_run_id=research_run_id,
         research_query=research_query,
+        council_session_id=council_session_id,
+        council_question=council_question,
         memories=_memories(message, author, viewer, memories),
         created_at=message.created_at,
     )
@@ -352,6 +356,16 @@ def _search_result(hit: service.ThreadHit, terms: tuple[str, ...]) -> ThreadSear
     )
 
 
+def _run_of(sources: Mapping[uuid.UUID, ReportSource], message_id: uuid.UUID) -> uuid.UUID | None:
+    source = sources.get(message_id)
+    return source.run_id if source is not None else None
+
+
+def _question_of(sources: Mapping[uuid.UUID, ReportSource], message_id: uuid.UUID) -> str | None:
+    source = sources.get(message_id)
+    return source.title if source is not None else None
+
+
 @router.get("/threads/{thread_id}", summary="A thread along its active path, or a chosen branch")
 async def read_thread(
     request: Request,
@@ -369,10 +383,12 @@ async def read_thread(
 
     Any participant may read: the creator, and — in a shared thread — every member of its
     study group at any of §16.5's three roles, while their plan still admits them. Each of them
-    also gets the thread's Deep Research runs that are still working, whoever started them
-    (`ThreadDetail.research_runs`). A Deep Research report names the run that wrote it, and its
-    question, to that run's student alone (`MessageResponse.research_run_id`,
-    `research_query`), as its trail is theirs alone.
+    also gets the thread's Deep Research runs and Council sessions that are still working, whoever
+    started them (`ThreadDetail.research_runs`, `council_sessions`). A Deep Research report names
+    the run that wrote it, and its question, to that run's student alone
+    (`MessageResponse.research_run_id`, `research_query`), as its trail is theirs alone; a
+    Council answer names its session and question the same way (`council_session_id`,
+    `council_question`).
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -392,18 +408,23 @@ async def read_thread(
         )
         sources = await service.reports_among(session, path)
         reports = {message_id: source.kind for message_id, source in sources.items()}
-        # A report's run and its question, named only to its student: the trail is theirs
-        # alone (§12.3). A task's result names no run's student, so it never matches.
-        own_research = {
+        # A report's run or session and its question, named only to its student: the trail is
+        # theirs alone (§12.3, §13.2). A task's result names no run's student, so it never
+        # matches.
+        own = {
             message_id: source
             for message_id, source in sources.items()
             if source.run_user_id == principal.user_id
         }
-        research_runs_of = {
-            message_id: source.run_id for message_id, source in own_research.items()
+        own_research = {
+            message_id: source
+            for message_id, source in own.items()
+            if source.kind is ReportKind.DEEP_RESEARCH
         }
-        research_queries_of = {
-            message_id: source.title for message_id, source in own_research.items()
+        own_council = {
+            message_id: source
+            for message_id, source in own.items()
+            if source.kind is ReportKind.COUNCIL
         }
         memories = await memory_service.referenced(
             session,
@@ -419,6 +440,7 @@ async def read_thread(
         rated = await feedback.own(session, principal.user_id, ids)
         turns = await conductor.turns_of(session, thread.id)
         research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
+        council_sessions = await agent_reads().open_council_sessions(session, thread_id=thread.id)
         session.expunge_all()
     return ThreadDetail(
         thread=ThreadResponse.of(thread),
@@ -432,8 +454,10 @@ async def read_thread(
                 attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
                 report=reports.get(message.id),
-                research_run_id=research_runs_of.get(message.id),
-                research_query=research_queries_of.get(message.id),
+                research_run_id=_run_of(own_research, message.id),
+                research_query=_question_of(own_research, message.id),
+                council_session_id=_run_of(own_council, message.id),
+                council_question=_question_of(own_council, message.id),
                 memories=memories,
                 rated=rated.get(message.id),
                 diagram_max_characters=runtime.settings.diagram_max_characters,
@@ -442,6 +466,7 @@ async def read_thread(
         ),
         turns=turns,
         research_runs=research_runs,
+        council_sessions=council_sessions,
     )
 
 

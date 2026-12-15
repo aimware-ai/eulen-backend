@@ -18,6 +18,7 @@ from sqlalchemy import Select, or_, select
 from eulen.agent.models import (
     CouncilSession,
     CouncilTake,
+    CouncilTrailItem,
     DeepResearchRun,
     DeepResearchTrailItem,
     ScheduledTask,
@@ -74,6 +75,9 @@ class AgentAccountRows:
             "council_takes": select(CouncilTake).where(
                 CouncilTake.session_id.in_(subject_sessions)
             ),
+            "council_trail_items": select(CouncilTrailItem)
+            .where(CouncilTrailItem.session_id.in_(subject_sessions))
+            .order_by(CouncilTrailItem.session_id, CouncilTrailItem.seq),
             "study_groups": select(StudyGroup)
             .where(
                 or_(

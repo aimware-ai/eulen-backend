@@ -1206,8 +1206,8 @@ async def test_the_notification_stream_follows_live_and_ends_on_a_terminal_event
     """The channel is followed, not replayed and closed.
 
     What the route returned was everything recorded so far, and then it ended — so a student
-    watching a Council deliberation in progress, the one case §7.5 names Council progress for,
-    learned about each stage on their client's next reconnect rather than when it happened. The
+    learned of a notification raised while their page was open on their client's next reconnect
+    rather than when it happened. The
     three facts here are that the response is still open while nothing has ended it, that the
     quiet stretches carry a keep-alive comment through a proxy that would otherwise close the
     connection, and that an event published *after* it opened arrives on it.
@@ -1234,7 +1234,10 @@ async def test_the_notification_stream_follows_live_and_ends_on_a_terminal_event
     assert not following.done(), "the stream ended before anything had happened on it"
 
     await runtime.notifications.publish(
-        str(student), streaming.council_stage(session_id="council-1", stage="take")
+        str(student),
+        streaming.notification_event(
+            notification_id="notice-1", category="council_ready", payload={}
+        ),
     )
     await runtime.notifications.publish(str(student), streaming.done(message_id="task-1"))
 
@@ -1242,6 +1245,6 @@ async def test_the_notification_stream_follows_live_and_ends_on_a_terminal_event
 
     assert response.text.startswith(":")  # at least one keep-alive comment came first
     assert [kind for kind, _ in _events(response.text) if kind] == [
-        streaming.EventKind.COUNCIL_STAGE.value,
+        streaming.EventKind.NOTIFICATION.value,
         streaming.EventKind.DONE.value,
     ]

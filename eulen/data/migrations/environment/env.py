@@ -57,6 +57,7 @@ from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.agent.models import (
     CouncilSession,
     CouncilTake,
+    CouncilTrailItem,
     DeepResearchRun,
     DeepResearchTrailItem,
     ScheduledTask,
@@ -153,6 +154,7 @@ MAPPED_MODELS = (
     CorpusPageImage,
     CouncilSession,
     CouncilTake,
+    CouncilTrailItem,
     CreditBucket,
     CreditLedgerEntry,
     DailyActivity,
