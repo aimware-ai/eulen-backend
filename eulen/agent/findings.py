@@ -161,16 +161,27 @@ _SUMMARY_LABEL: Final = r"(?:summary|الملخص|ملخص)"
 _SUMMARY: Final = re.compile(rf"^\W*{_SUMMARY_LABEL}\W*?:[\s*_]*(.*?)[\s*_]*$", re.IGNORECASE)
 """The note's last line, its sentence for the student; markdown emphasis around it is not part of
 it. The label is asked for in English, and accepted in Arabic as well."""
-_SUMMARY_WITHIN: Final = re.compile(rf"[\s*_]*{_SUMMARY_LABEL}\s*:", re.IGNORECASE)
-"""A summary run onto the end of the `Missing:` line rather than given a line of its own."""
+_SUMMARY_WITHIN: Final = re.compile(
+    rf"(?:(?<=[.!?؟])\s*|\s*[*_]+\s*){_SUMMARY_LABEL}[*_]*\s*:[\s*_]*", re.IGNORECASE
+)
+"""A summary run onto the end of the `Missing:` line rather than given a line of its own: the label
+after a sentence's end or behind emphasis, so a gap that merely mentions a summary ("a chapter
+summary: not found") stays the gap."""
 _INTERNAL: Final = re.compile(
-    r"\[\s*\d|\b(?:search(?:es|ed|ing)?|quer(?:y|ies)|tools?|index(?:es|ed)?|passages?"
-    r"|databases?|snippets?)\b|محرك البحث|أداة البحث|عمليات البحث|الفهرس|المقطع",
+    r"\[\s*\d"
+    r"|\b(?:I|we)\s+(?:searched|queried|looked\s+up)\b"
+    r"|\b(?:my|our)\s+(?:search(?:es)?|quer(?:y|ies)|tools?)\b"
+    r"|\bthe\s+(?:search(?:es)?|quer(?:y|ies)|passages?|snippets?|search\s+tool|tool)\b"
+    r"|\bsearch\s+(?:results?|tool|engine)\b"
+    r"|\bno\s+(?:search|query)\b"
+    r"|عمليات البحث|محرك البحث|أداة البحث|نتائج البحث",
     re.IGNORECASE,
 )
-"""What a sentence for the student must not contain: a citation marker, or a word that describes
-how the work was done rather than what it found (§26.3). A cheap guard, not a classifier: it
-withholds a sentence that may be fine rather than show one that is not."""
+"""What a sentence for the student must not contain: a citation marker, or a phrase about the run's
+own work — its searches, queries, tools or passages — rather than about what it found (§26.3). It
+looks for the run speaking of itself, not for the words, so a sentence about indexes or databases
+as a subject is shown. A cheap guard, not a classifier: it withholds a sentence that may be fine
+rather than show one that is not."""
 _NOTHING_MISSING: Final = frozenset({"", "nothing", "none", "n/a"})
 _MARKER: Final = re.compile(r"\s*\[\s*\d[^\]\n]*\]")
 """A bracketed number. Passages are numbered afresh in every search result, so a number a task
@@ -227,12 +238,19 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
     for raw in note.splitlines():
         if not raw.strip():
             continue
-        if awaiting:
-            # `Summary:` alone on its line, and the sentence on the next.
-            summary = _summary(_BULLET.sub("", raw))
-            awaiting = False
-            continue
         unmarked = _BULLET.sub("", raw).strip()
+        if awaiting:
+            awaiting = False
+            # `Summary:` alone on its line, and the sentence on the next — unless the next line is
+            # the note's own (a finding, a gap, another label), which is read as it always is.
+            if not (
+                _BULLET.match(raw)
+                or quotations(unmarked)
+                or _MISSING.match(unmarked)
+                or _SUMMARY.match(unmarked)
+            ):
+                summary = _summary(unmarked)
+                continue
         line = _MARKER.sub("", unmarked).strip()
         summarised = _SUMMARY.match(unmarked)
         if summarised is not None:

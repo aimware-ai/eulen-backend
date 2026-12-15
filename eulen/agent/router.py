@@ -220,9 +220,9 @@ async def get_deep_research_trail(
     request: Request, principal: PrincipalDep, run_id: uuid.UUID
 ) -> DeepResearchTrailResponse:
     """What the run has done so far, step by step, as its student is shown it while it works
-        (`eulen/agent/trail.py`) — for a page opened after the run started, or reopened.
+    (`eulen/agent/trail.py`) — for a page opened after the run started, or reopened.
 
-        Read by the same rule as the run itself: its student alone. `last_seq` is where to pick the
+    Read by the same rule as the run itself: its student alone. `last_seq` is where to pick the
     live stream up from; `DeepResearchTrailResponse` says how to apply what follows so the client
     holds exactly the stored trail. The whole trail, in order: a run's allowances bound it (63
     steps at the defaults), so it is never paged."""

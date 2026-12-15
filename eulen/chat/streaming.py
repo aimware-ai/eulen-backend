@@ -225,7 +225,7 @@ class EventKind(StrEnum):
     **Positions are contiguous across steps and resets.** A client applies only the event at the
     position after the highest it holds, ignores any at or below it — a late copy from an executor
     that has since lost the run is one — and reads the trail again on a jump, which is a step the
-    stream never carried (`trail.DeepResearchTrailResponse`)."""
+    stream never carried, and once more when the run ends (`trail.DeepResearchTrailResponse`)."""
 
     RESEARCH_TRAIL_RESET = "research_trail_reset"
     """A resumed Deep Research run is redoing work it had not finished (`eulen/agent/trail.py`):

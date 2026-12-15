@@ -488,6 +488,8 @@ async def test_a_step_that_cannot_be_written_does_not_stop_the_research(
     stored = _items(await _snapshot(world, run_id))
     assert "plan" not in {step["kind"] for step in stored}
     assert [step["seq"] for step in stored] == list(range(1, len(stored) + 1))
+    # A plan the trail does not hold lists nothing for a note's `states` to name.
+    assert all(step["states"] == {} for step in stored if step["kind"] == "note")
     assert stored[-1]["kind"] == "writing"
 
 
