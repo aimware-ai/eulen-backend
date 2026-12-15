@@ -426,6 +426,26 @@ class MessageResponse(BaseModel):
     message (DOCX or PDF), by the one rule both read (`chat.service.reports_among`), so a
     client offers Export here and nowhere else without guessing."""
 
+    research_run_id: uuid.UUID | None = None
+    """The Deep Research run that wrote this report, for its student alone, or null (§12.3).
+
+    Set where `report` is `deep_research` — on a departure snapshot's copy too, which names the
+    run that wrote the original — and the reader is the student who started that run: the one
+    reader `GET /v1/deep-research/{id}` and its `/trail` answer, so a client can show a finished
+    run's trail beside its report after the run has left `ThreadDetail.research_runs`. Null for
+    every other reader of the same message (a shared thread's other participants read the report,
+    not the run), on every other message, and on a task's result."""
+
+    research_query: str | None = None
+    """The question of the Deep Research run that wrote this report, for its student alone, or
+    null (§12.3).
+
+    The run's `query` exactly as stored, under `research_run_id`'s rule: set where that is set —
+    a `deep_research` report, or a departure snapshot's copy of one, read by the student who
+    started the run — so a client can show the finished run, its question included, beside its
+    report from the thread's read alone, before it reads `GET /v1/deep-research/{id}`. Null
+    wherever `research_run_id` is null, a task's result included."""
+
     created_at: datetime
 
 

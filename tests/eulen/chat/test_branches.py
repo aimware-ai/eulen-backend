@@ -522,7 +522,7 @@ async def test_a_cursor_this_list_did_not_issue_is_refused(
 
     for cursor in ("2026-12-05T10:00:00+00:00", "not-a-cursor"):
         read = await api.get("/v1/threads", params={"cursor": cursor}, headers=bearer(TOKEN))
-        assert read.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, read.text
+        assert read.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, read.text
 
 
 async def test_a_message_still_waiting_in_the_queue_is_not_yet_activity(
