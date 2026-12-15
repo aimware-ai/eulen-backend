@@ -826,13 +826,17 @@ def test_the_declared_configuration_is_the_configuration_the_record_carries() ->
         "model_gateway_base_url",
         "model_gateway_provider",
         "embedding_model",
-        "web_search_provider",
     }
     # Both retrieval stages are served since their activation (§32.109), so the record carries them.
     assert {"visual_embedding_model", "retrieval_reranker_model"} <= set(declared)
     # The secrets are exactly the ones deliberately absent: they decide who may call, not
     # how many tokens a turn sends, and a record must never carry one.
-    assert not {"inference_api_key", "model_gateway_api_key", "web_search_api_key"} & set(declared)
+    assert not {
+        "inference_api_key",
+        "model_gateway_api_key",
+        "web_search_api_key",
+        "web_search_fallback_api_key",
+    } & set(declared)
 
 
 def test_no_command_is_unrunnable() -> None:

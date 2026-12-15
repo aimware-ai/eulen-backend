@@ -1488,7 +1488,7 @@ async def test_a_request_timeout_status_is_retried_and_then_reported_as_transien
 
 def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:
     client = build_client()
-    assert client.transport_timeout > client.request_timeout
+    assert client.transport_timeout > client._timeout
 
 
 def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None:

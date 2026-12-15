@@ -106,6 +106,11 @@ class ExaSearch:
     def name(self) -> str:
         return "exa"
 
+    @property
+    def bills_unanswered(self) -> bool:
+        """Exa bills every search request, whatever it returned."""
+        return True
+
     def available(self) -> bool:
         return bool(self._key)
 

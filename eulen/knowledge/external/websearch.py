@@ -7,24 +7,18 @@ choke point decides what may become model-consumable text. Keeping those three s
 what lets Eulen change search provider without touching the security boundary, and change
 the fetch strategy without touching either.
 
-**Brave primary, Tavily secondary, one `WebSearch` protocol** (§32.11). Bing's classic Search
-API is retired (HTTP 410 since 2025-08-11) and its Azure replacement is an agent-shaped
-platform commitment rather than a drop-in, so it is not a candidate.
+**The chat provider's Search API first, then Brave, then Tavily, behind one `WebSearch`
+protocol** (§32.11; **[DECIDED — founder, 2026-12-15]**). DeepSeek's Search API answers over the
+credential the deployment already holds for chat, bills only a search that returns results
+($0.75 per 1,000) and allows 100 searches a second. Brave and Tavily stay configured behind it in
+that fixed order, so a search the first provider cannot answer — paced out, failing or empty —
+still has two independent providers to ask. Brave comes before Tavily on the measurement
+§33.1 item 7 took over 50 Arabic and 50 English queries: both found something readable for
+almost every question, and Brave's Arabic discovery p95 was 728 ms against Tavily's 4,531 ms, on
+a rung that is last in a descent sharing one 8-second budget. Bing's classic Search API is
+retired (HTTP 410 since 2025-08-11), so it is not a candidate.
 
-**The order was Tavily-first until 2026-09-17, and a measurement moved it** (§33.1 item 7).
-§32.11 ruled on Tavily's published 180 ms p50 and LLM-shaped output, and carried a caveat
-that neither provider was chosen finally until both were evaluated in Arabic as well as
-English. That run — 400 paired discovery calls over 50 Arabic and 50 English queries — found
-the pre-registered primary metric useless here: Arabic `rung_yield` **saturated** at 0.92–1.00
-for both, because both providers find *something* readable for almost any question a student
-types. The third pre-registered tie-break separated them instead, and not narrowly: **Arabic
-discovery p95 of 728 ms against 4,531 ms**, measured from this deployment's own network
-position rather than from either vendor's published figure. This rung is last in a descent
-sharing one 8-second budget and still owes up to three fetches afterwards, so that tail is
-the whole argument. Tavily cleared every correctness bar and is one configuration value
-away, which is what the single protocol is for.
-
-**The two implementations share a policy, not a connection pool, and that is deliberate.**
+**Brave and Tavily share a policy, not a connection pool, and that is deliberate.**
 `tavily-python` is used because the SDK carries the response schema and its own error
 mapping, neither of which is Eulen's to maintain for a provider whose selection is still
 open. It is given a **dedicated** `httpx` client rather than the shared `httpx2` one for two
@@ -32,9 +26,9 @@ measured reasons: `AsyncTavilyClient` writes its `Authorization` header into wha
 it is handed and sets that client's `base_url`, so sharing would put Eulen's Tavily
 credential on every request the backend makes to every other host (§21.1); and it catches
 `httpx.TimeoutException` throughout, which is not `httpx2.TimeoutException`, so its error
-mapping would silently stop firing on exactly the failure path it exists for. Brave publishes
-no SDK and uses the shared client. Both are constructed from one `FetchPolicy`, which is what
-§33.1 item 7's "scored on the same measure" actually requires.
+mapping would silently stop firing on exactly the failure path it exists for. Brave and
+DeepSeek publish no SDK and use the shared client. All three are constructed from one
+`FetchPolicy`.
 
 **Eulen's own rate ceiling, stated apart from the vendor's** (§32.11, §32.73). Discovery is one
 call per turn, only for a student who enabled it, and only from the separate quota — so the
@@ -53,7 +47,8 @@ gets `not_checked` with `not_entitled` — recorded, so an answer that could hav
 with the web says so rather than being quietly worse.
 
 **It draws the separate web-search quota, not the general pool** (§18.2, §18.3). One call is
-charged its exact catalogued vendor price from that pool (Brave at $0.005 a call today), and
+charged its exact catalogued vendor price from that pool ($0.00075 a call to the first provider
+today, and a fallback's own price only when a fallback is asked), and
 §18.2 shows the two budgets
 independently *"so a student who is out of web search but not out of messages is never told
 they are out."* A spent quota is `not_checked` with `quota_exhausted` — a rung skipped, never
@@ -65,14 +60,13 @@ a failed turn: the general pool paid for the turn and this pool paid for one opt
 including when Eulen falls back to general web results for an Arabic query because the
 academic path returned nothing.
 
-**The turn's language reaches the provider** (§22.1, §10.2). Both vendors take a language
-preference and neither was being told one, which is not the neutral position it looks like:
-**Brave applies `search_lang="en"` by default**, so every Arabic turn was being searched
-under an explicit English preference rather than under none. Tavily's SDK strips `None`
-before it builds the request body, so there the omission really was neutral. Either way a
-pipeline that detects the student's language (§10.2) and then discards it before the one call
-that could use it is the §22.1 failure — "a pipeline validated only in English is not
-validated" — happening a layer below where anyone would look for it.
+**The turn's language reaches every provider that takes it as a preference** (§22.1, §10.2).
+**Brave applies `search_lang="en"` by default**, so an Arabic turn not told otherwise is searched
+under an explicit English preference rather than under none; Tavily's SDK strips `None`, so
+there an omission is neutral. DeepSeek's Search API has no preference, only the `lang:` filter,
+so it is told nothing and searches the query as written. A pipeline that detects the student's
+language (§10.2) and then discards it before a call that could use it is the §22.1 failure — "a
+pipeline validated only in English is not validated" — a layer below where anyone would look.
 
 **A preference, never a filter, and that distinction is the whole design.** Tavily separates
 the two explicitly: `language` boosts matching-language results in ranking, and
@@ -83,9 +77,9 @@ the open web matched, made because Eulen narrowed the search and not because the
 bare. An imperfect result the reranker can demote is worth more than an honest-looking lie
 about coverage.
 
-**What may be kept, and what may not** (§10.10, and the vendors' own terms). The two
-vendors draw this line in opposite places, and the stricter one governs because the provider
-is a configuration value: **Brave's Search API Terms of Use 2(b)(i) forbid storing, caching
+**What may be kept, and what may not** (§10.10, and the vendors' own terms). The vendors draw
+this line in different places, and the strictest governs because any of them may answer a
+given search: **Brave's Search API Terms of Use 2(b)(i) forbid storing, caching
 or creating a database of Search Results "other than transient storage required for operation
 of Customer Applications"**, while Tavily's Platform Terms impose no storage restriction on
 Output at all. So this rung is built to the Brave line.
@@ -139,7 +133,7 @@ from typing import Any, Final, Protocol
 import httpx
 import httpx2
 
-from config.base import WebSearchProvider
+from config.base import AppSettings, WebSearchProvider
 from eulen.accounts import subscriptions
 from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.ledger import Purpose, Reservation
@@ -256,7 +250,7 @@ none of them is guessable:
 """
 
 _SUBTAG: Final = re.compile(r"[a-z]{2,3}")
-"""An ISO 639 primary subtag, which is what both vendors' language parameters are spelled in."""
+"""An ISO 639 primary subtag, which is what Brave's and Tavily's language parameters take."""
 
 MAX_FETCHES: Final = 3
 """How many discovered URLs are actually fetched.
@@ -289,7 +283,7 @@ class SearchResult:
 
 
 class WebSearch(Protocol):
-    """§32.11's one interface, so the provider choice is a configuration value.
+    """§32.11's one interface, so every provider in discovery's order is asked the same way.
 
     Deliberately narrow, and deliberately returns URLs rather than text: a provider that
     returned page content would be a second route into the model that never passed §21.4's
@@ -299,8 +293,8 @@ class WebSearch(Protocol):
     default here on purpose. It is spelled the way rung 3's providers already spell it
     (`providers/*.search(query, *, language, limit, timeout)`), because web search was the
     one retrieval interface in this package that took a query without the language it was
-    asked in. Both vendors take a language preference and both apply one whether or not they
-    are told (Brave's is `en`), and §22.1 makes an English-only retrieval path an unvalidated
+    asked in. Brave and Tavily take a language preference and Brave applies one whether or not
+    it is told (`en`), and §22.1 makes an English-only retrieval path an unvalidated
     one — so a provider added later must decide what it does with the turn's language, and a
     signature with a default would let it skip that decision silently. An implementation that
     genuinely has nowhere to put the value ignores it explicitly.
@@ -314,6 +308,12 @@ class WebSearch(Protocol):
     @property
     def name(self) -> str: ...
 
+    @property
+    def bills_unanswered(self) -> bool:
+        """Whether a search that matched nothing, or failed after reaching the vendor, may be on
+        the invoice (§32.110). Decides what is recorded for a search that returned no result."""
+        ...
+
     def available(self) -> bool: ...
 
     async def search(
@@ -323,8 +323,91 @@ class WebSearch(Protocol):
     async def aclose(self) -> None: ...
 
 
+DEEPSEEK_QUERY_CHARACTERS: Final = 128
+DEEPSEEK_MAX_RESULTS: Final = 50
+"""The Search API's documented bounds: a query of 1 to 128 characters and 1 to 50 results
+(api-docs.deepseek.com/api/search.md)."""
+
+
+class DeepSeekSearch:
+    """§32.11's first provider: the chat provider's own Search API, over the shared client.
+
+    **It answers over the credential the deployment already holds for chat**, so it adds no
+    account, no key and no contract; its spend is the chat account's and counts against that
+    account's fuse. A search that returns results is billed and one that returns none, or fails,
+    is not (api-docs.deepseek.com/guides/search.md), which `bills_unanswered` states.
+
+    **Only URLs and titles are kept, exactly as from the fallbacks.** The API can return a
+    model-ready summary and the page's own content, and neither is asked for: page text reaches
+    the model only through §21.4's choke point, after the fetch ladder has read it from its
+    origin, so a provider-written summary would be a second route around that boundary.
+
+    **The turn's language is not sent, deliberately.** The API's only language control is the
+    `lang:` operator, a strict filter, and this module never narrows a search to a language
+    (see the module docstring). `localization` is not sent either: it takes an IP address, and
+    a student's address is not Eulen's to share.
+    """
+
+    def __init__(
+        self,
+        api_key: str | None,
+        *,
+        endpoint: str,
+        client: httpx2.AsyncClient,
+        policy: FetchPolicy,
+    ) -> None:
+        self._api_key = api_key
+        self._endpoint = endpoint
+        self._client = client
+        self._policy = policy
+
+    @property
+    def name(self) -> str:
+        return WebSearchProvider.DEEPSEEK.value
+
+    @property
+    def bills_unanswered(self) -> bool:
+        return False
+
+    def available(self) -> bool:
+        return bool(self._api_key)
+
+    async def search(
+        self, query: str, *, language: str, limit: int, timeout: float
+    ) -> tuple[SearchResult, ...]:
+        """Discover URLs. `language` has nowhere to go that is not a filter, so it is unused."""
+        del language
+        if not self.available() or not query.strip():
+            return ()
+        response = await self._client.post(
+            self._endpoint,
+            json={
+                "query": bounded_query(query, characters=DEEPSEEK_QUERY_CHARACTERS),
+                "count": max(1, min(limit, DEEPSEEK_MAX_RESULTS)),
+            },
+            headers={
+                "Authorization": f"Bearer {self._api_key}",
+                "Accept": "application/json",
+                "User-Agent": self._policy.headers["User-Agent"],
+            },
+            timeout=timeout,
+        )
+        if response.status_code >= 400:
+            raise WebSearchError(
+                self.name, f"HTTP {response.status_code}", status=response.status_code
+            )
+        payload = response.json()
+        results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(results, list):
+            return ()
+        return _as_results(results, url_key="url", title_key="title", snippet_key="snippet")
+
+    async def aclose(self) -> None:
+        """Nothing to close. The shared client's lifetime belongs to the process."""
+
+
 class TavilySearch:
-    """§32.11's secondary provider, through `tavily-python`.
+    """§32.11's second fallback, through `tavily-python`.
 
     **Its own `httpx` client, and that is a security requirement rather than a style
     choice.** See this module's docstring: `AsyncTavilyClient` mutates the client it is given
@@ -343,6 +426,10 @@ class TavilySearch:
     @property
     def name(self) -> str:
         return WebSearchProvider.TAVILY.value
+
+    @property
+    def bills_unanswered(self) -> bool:
+        return True
 
     def available(self) -> bool:
         return bool(self._api_key)
@@ -412,27 +499,27 @@ BRAVE_QUERY_WORDS: Final = 50
 (https://github.com/brave/brave-search-skills, `skills/web-search/SKILL.md`)."""
 
 
-def brave_query(query: str) -> str:
-    """`query` inside Brave's bound, whole words from the start.
+def bounded_query(query: str, *, characters: int, words: int | None = None) -> str:
+    """`query` inside a provider's bound, whole words from the start.
 
     A turn's query can be the student's whole message, pasted text included. Sent unbounded,
-    Brave refuses it and the web rung reports an error on exactly the turns that needed it;
-    the corpus rungs bound their lexical query for the same reason. Only a single word longer
-    than the whole bound is cut inside itself.
+    a provider refuses it and the web rung reports an error on exactly the turns that needed
+    it; the corpus rungs bound their lexical query for the same reason. Only a single word
+    longer than the whole bound is cut inside itself.
     """
     kept: list[str] = []
     length = 0
-    for word in query.split()[:BRAVE_QUERY_WORDS]:
+    for word in query.split()[:words]:
         added = len(word) + (1 if kept else 0)
-        if length + added > BRAVE_QUERY_CHARACTERS:
+        if length + added > characters:
             break
         kept.append(word)
         length += added
-    return " ".join(kept) if kept else query.strip()[:BRAVE_QUERY_CHARACTERS]
+    return " ".join(kept) if kept else query.strip()[:characters]
 
 
 class BraveSearch:
-    """§32.11's primary provider, over the shared `httpx2` client.
+    """§32.11's first fallback, over the shared `httpx2` client.
 
     No first-party SDK exists, so this is raw HTTP — and because it takes the shared client
     it inherits that client's connection pool, which is the ordinary arrangement for every
@@ -452,6 +539,10 @@ class BraveSearch:
     @property
     def name(self) -> str:
         return WebSearchProvider.BRAVE.value
+
+    @property
+    def bills_unanswered(self) -> bool:
+        return True
 
     def available(self) -> bool:
         return bool(self._api_key)
@@ -480,7 +571,10 @@ class BraveSearch:
         """
         if not self.available() or not query.strip():
             return ()
-        params: dict[str, str | int] = {"q": brave_query(query), "count": limit}
+        params: dict[str, str | int] = {
+            "q": bounded_query(query, characters=BRAVE_QUERY_CHARACTERS, words=BRAVE_QUERY_WORDS),
+            "count": limit,
+        }
         search_lang = _primary_subtag(language)
         if search_lang is not None and search_lang in BRAVE_SEARCH_LANGUAGES:
             params["search_lang"] = search_lang
@@ -552,7 +646,7 @@ def _primary_subtag(language: str) -> str | None:
     """A BCP-47 language as the primary subtag a search API will take, or `None`.
 
     Normalises the way `text.is_arabic` already does — casefold, then cut at the first
-    hyphen — so `"ar-JO"` and `"AR"` both reach a provider as the `"ar"` both vendors
+    hyphen — so `"ar-JO"` and `"AR"` both reach a provider as the `"ar"` Brave and Tavily
     publish. One notion of "the language of this turn" across the codebase, rather than a
     second one that disagrees with the stemmer's at the margins.
 
@@ -590,16 +684,24 @@ def _as_results(
 class WebSearchSource:
     """§10.1.1's rung 5: discovery, then the ladder, then the boundary (§10.9, §18.2, §32.73).
 
-    Holds the provider, the fetch ladder, the shared cache, the metering service and §32.73's
-    pacing gate. The metering is here rather than in the descent because §18.2's quota is a
-    property of *this rung* — no other source in the hierarchy draws a pool of its own — and
-    putting it in the descent would make the descent know which rungs cost money.
+    Holds the providers in discovery's order, the fetch ladder, the shared cache, the metering
+    service and §32.73's pacing gate. The metering is here rather than in the descent because
+    §18.2's quota is a property of *this rung* — no other source in the hierarchy draws a pool
+    of its own — and putting it in the descent would make the descent know which rungs cost
+    money.
+
+    **One search, however many providers it asks** (§32.11). Discovery asks each provider in
+    order and stops at the first that returns results; one that is paced out, failing or empty
+    hands the search to the next. The search's hold is the first asked provider's price, and
+    each provider after it is held for just before it is asked (`SearchMeter.approve`), so a
+    student is charged exactly the calls that were made, and a window that cannot hold the next
+    call stops the search instead of overdrawing.
     """
 
     def __init__(
         self,
         *,
-        provider: WebSearch,
+        providers: Sequence[WebSearch],
         ladder: FetchLadder,
         cache: WebCache,
         database: Database,
@@ -610,7 +712,7 @@ class WebSearchSource:
         arabic_configuration: str,
         disabled: frozenset[str] = frozenset(),
     ) -> None:
-        self._provider = provider
+        self._providers = tuple(providers)
         self._ladder = ladder
         self._cache = cache
         self._database = database
@@ -626,7 +728,7 @@ class WebSearchSource:
         return SourceKind.WEB_SEARCH
 
     def available(self) -> bool:
-        """Whether a discovery provider is configured (§32.44).
+        """Whether any discovery provider is configured (§32.44).
 
         The student's own toggle is *not* checked here, and that separation is deliberate:
         `available()` answers "can this deployment do web search at all", which is
@@ -646,107 +748,134 @@ class WebSearchSource:
         bills it; without one the rung is `absent` rather than a search nobody can charge
         for.
         """
-        return (
-            self._provider.available()
-            and self._provider.name not in self._disabled
-            and self._priced(datetime.now(UTC))
+        return bool(self._usable(datetime.now(UTC)))
+
+    def _usable(self, at: datetime) -> tuple[WebSearch, ...]:
+        """The providers discovery may ask at `at`, in order: configured, not disabled, priced."""
+        return tuple(
+            provider
+            for provider in self._providers
+            if provider.available()
+            and provider.name not in self._disabled
+            and self._priced(provider, at)
         )
 
-    def _priced(self, at: datetime) -> bool:
-        vendor = billed_as(self._provider.name)
+    def _priced(self, provider: WebSearch, at: datetime) -> bool:
+        vendor = billed_as(provider.name)
         return vendor is None or self._credits.prices_vendor(vendor, at)
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4, §32.73).
 
-        **The vendor ceiling is taken before the credit reservation, and everything after it
-        runs inside the same context manager** (§32.11, §18.5). A call Eulen paced itself out
-        of never reaches the vendor, so it has nothing to charge for: reserving first and
-        settling later would bill a student for a discovery call that was never made, and
-        §18.3's weight is the cost of a call that happened. Holding the gate open across the
-        call is also what lets this vendor's two refusals — a `429` and a rejected credential
-        — cool it down, because the exception passes through the gate on its way out, before
-        the handler below records `error` for the turn.
+        **Each provider's vendor ceiling is taken before anything is held for it, and its call
+        runs inside that gate** (§32.11, §18.5). A call Eulen paced itself out of never reaches
+        the vendor, so it has nothing to charge for, and the next provider is asked instead.
+        Holding the gate open across the call is what lets a provider's `429` or rejected
+        credential cool it down, because the exception passes through the gate before discovery
+        moves on. Only when every provider is paced out is the rung `rate_limited`.
         """
         started = time.monotonic()
         permission = await self._permitted(request)
         if permission is not None:
-            return SourceOutcome(
-                source=self.kind,
-                rung=0,
-                state=CapabilityState.NOT_CHECKED,
-                not_checked_reason=permission,
-            )
+            return self._not_checked(permission)
 
-        async with self._pacer.reserve(
-            self._provider.name,
-            timeout_seconds=request.deadline_seconds,
-            background=request.background,
-        ) as decision:
-            if not decision.allowed:
-                logger.info(
-                    "Discovery is at Eulen's own provider ceiling; the rung is skipped",
-                    extra={
-                        "retrieval_source": self.kind.value,
-                        "provider_vendor": self._provider.name,
-                        "provider_refusal": (
-                            decision.refusal.value if decision.refusal is not None else ""
-                        ),
-                    },
-                )
-                return SourceOutcome(
-                    source=self.kind,
-                    rung=0,
-                    state=CapabilityState.NOT_CHECKED,
-                    not_checked_reason=NotCheckedReason.RATE_LIMITED,
-                )
-            return await self._consult_metered(request, started)
-
-    async def _consult_metered(self, request: SourceRequest, started: float) -> SourceOutcome:
-        """The hold, the consult, and the exact charge (§18.5, §18.6)."""
-        reservation = await self._reserve(request)
-        if reservation is None:
-            return SourceOutcome(
-                source=self.kind,
-                rung=0,
-                state=CapabilityState.NOT_CHECKED,
-                not_checked_reason=NotCheckedReason.QUOTA_EXHAUSTED,
-            )
-
-        meter = SearchMeter(
-            credits=self._credits, database=self._database, request=request, reservation=reservation
-        )
+        deadline = started + request.deadline_seconds
+        meter: SearchMeter | None = None
+        paced_out = False
         performed = False
+        passages: tuple[Passage, ...] = ()
         try:
-            passages = await asyncio.wait_for(
-                self._consult(request, meter), timeout=request.deadline_seconds
-            )
-            performed = True
+            answered: tuple[SearchResult, ...] | None = None
+            for provider in self._usable(datetime.now(UTC)):
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    async with self._pacer.reserve(
+                        provider.name,
+                        timeout_seconds=max(0.0, deadline - time.monotonic()),
+                        background=request.background,
+                    ) as decision:
+                        if not decision.allowed:
+                            paced_out = True
+                            logger.info(
+                                "Discovery is at Eulen's own ceiling for this provider; the next "
+                                "one is asked",
+                                extra={
+                                    "retrieval_source": self.kind.value,
+                                    "provider_vendor": provider.name,
+                                    "provider_refusal": (
+                                        decision.refusal.value
+                                        if decision.refusal is not None
+                                        else ""
+                                    ),
+                                },
+                            )
+                            continue
+                        if meter is None:
+                            reservation = await self._reserve(request, provider)
+                            if reservation is None:
+                                return self._not_checked(NotCheckedReason.QUOTA_EXHAUSTED)
+                            meter = SearchMeter(
+                                credits=self._credits,
+                                database=self._database,
+                                request=request,
+                                reservation=reservation,
+                            )
+                        elif not await self._held(meter, provider):
+                            continue
+                        results = await self._discover(provider, request, meter, deadline)
+                except Exception:
+                    logger.warning(
+                        "A web-search provider failed; the next one is asked",
+                        exc_info=True,
+                        extra={
+                            "retrieval_source": self.kind.value,
+                            "provider_vendor": provider.name,
+                        },
+                    )
+                    continue
+                answered = results
+                if results:
+                    break
+            if meter is not None and answered is not None:
+                passages = await asyncio.wait_for(
+                    self._consult(request, meter, answered, deadline=deadline),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+                performed = True
         except TimeoutError:
             logger.warning(
                 "Web-search rung timed out; recorded as error rather than empty",
                 extra={"retrieval_source": self.kind.value},
             )
-            passages = ()
         except Exception:
             logger.warning(
                 "Web-search rung failed; the descent continues",
                 exc_info=True,
                 extra={"retrieval_source": self.kind.value},
             )
-            passages = ()
         finally:
             # §18.6: charged exactly what the search and its reads cost. A search that failed
-            # after reaching the vendor was still billed, and whether the failure was Eulen's
-            # or the provider's, the student is not charged for it (§20.5): it is released,
-            # and what it had cost is recorded as Eulen's.
-            await self._settle(request, meter.reservation, meter.uses, performed=performed)
+            # after reaching a vendor was still billed, and whether the failure was Eulen's or
+            # the provider's, the student is not charged for it (§20.5): it is released, and
+            # what it had cost is recorded as Eulen's.
+            if meter is not None:
+                await self._settle(request, meter.reservation, meter.uses, performed=performed)
 
+        if meter is None:
+            return self._not_checked(
+                NotCheckedReason.RATE_LIMITED if paced_out else NotCheckedReason.SOURCE_UNAVAILABLE
+            )
         if not performed:
             return self._outcome(CapabilityState.ERROR, (), started)
         if not passages:
             return self._outcome(CapabilityState.EMPTY, (), started)
         return self._outcome(CapabilityState.OK, passages, started)
+
+    def _not_checked(self, reason: NotCheckedReason) -> SourceOutcome:
+        return SourceOutcome(
+            source=self.kind, rung=0, state=CapabilityState.NOT_CHECKED, not_checked_reason=reason
+        )
 
     def _outcome(
         self, state: CapabilityState, passages: tuple[Passage, ...], started: float
@@ -774,14 +903,14 @@ class WebSearchSource:
             enabled = bool(user is not None and user.web_search_enabled)
         return None if enabled else NotCheckedReason.NOT_ENTITLED
 
-    async def _reserve(self, request: SourceRequest) -> Reservation | None:
+    async def _reserve(self, request: SourceRequest, provider: WebSearch) -> Reservation | None:
         """Hold one search against §18.2's separate pool (§18.5).
 
-        The hold is the discovery call at the provider's catalogued price and nothing more:
-        every billed read the search goes on to make is held just before it is made
-        (`SearchMeter`), so a window too small for a hosted read still buys the search. A
-        refusal is not an error and does not surface as one: the rung is skipped with
-        `quota_exhausted` and the descent carries on.
+        The hold is the first asked provider's discovery call at its catalogued price and
+        nothing more: a fallback provider and every billed read the search goes on to make are
+        held just before they are made (`SearchMeter`), so a window too small for a hosted read
+        still buys the search. A refusal is not an error and does not surface as one: the rung
+        is skipped with `quota_exhausted` and the descent carries on.
         """
         user_id = principal(request)
         if user_id is None:  # pragma: no cover — a metered search always has its student
@@ -793,7 +922,7 @@ class WebSearchSource:
             subscription,
             action=Action.WEB_SEARCH_CALL,
             now=now,
-            hold=hold_credits(usd_of(self._discovery_credits(now))),
+            hold=hold_credits(usd_of(self._discovery_credits(provider, now))),
         )
         if admission.reservation is None:
             logger.info(
@@ -802,11 +931,16 @@ class WebSearchSource:
             )
         return admission.reservation
 
-    def _discovery_credits(self, at: datetime) -> Decimal:
-        """What the discovery call costs, in credits: one request or one basic-search credit
-        at the provider's catalogued price, and nothing where the provider bills nothing."""
-        vendor = billed_as(self._provider.name)
+    def _discovery_credits(self, provider: WebSearch, at: datetime) -> Decimal:
+        """What one discovery call costs, in credits: one request or one basic-search credit at
+        the provider's catalogued price, and nothing where the provider bills nothing."""
+        vendor = billed_as(provider.name)
         return Decimal(0) if vendor is None else self._credits.vendor_credits(vendor, 1, at)
+
+    async def _held(self, meter: SearchMeter, provider: WebSearch) -> bool:
+        """Whether the search's hold could grow by one call to a fallback `provider`."""
+        vendor = billed_as(provider.name)
+        return vendor is None or await meter.approve(vendor, 1)
 
     async def _settle(
         self,
@@ -848,35 +982,50 @@ class WebSearchSource:
                 extra={"retrieval_source": self.kind.value},
             )
 
-    async def _consult(self, request: SourceRequest, meter: SearchMeter) -> tuple[Passage, ...]:
-        started = asyncio.get_running_loop().time()
-        # The instant `search`'s `wait_for` ends this consult, for the rerank (`rerank.bounded`).
-        deadline = time.monotonic() + request.deadline_seconds
+    async def _discover(
+        self, provider: WebSearch, request: SourceRequest, meter: SearchMeter, deadline: float
+    ) -> tuple[SearchResult, ...]:
+        """One provider's discovery call, recorded as its vendor bills it (§32.110)."""
         query = request.hint.strip() if request.hint else request.query
-        vendor = billed_as(self._provider.name)
+        vendor = billed_as(provider.name)
+        remaining = max(0.0, deadline - time.monotonic())
         try:
-            results = await self._provider.search(
-                query,
-                language=request.language,
-                limit=max(MAX_FETCHES, request.wanted),
-                timeout=request.deadline_seconds * DISCOVERY_TIMEOUT_MARGIN,
+            results = await asyncio.wait_for(
+                provider.search(
+                    query,
+                    language=request.language,
+                    limit=max(MAX_FETCHES, request.wanted),
+                    timeout=remaining * DISCOVERY_TIMEOUT_MARGIN,
+                ),
+                timeout=remaining,
             )
         except BaseException as error:
-            # A refusal is not an invoice. A search that reached the vendor and ended without
-            # an answer may be one, so it is on the record at its one request (§32.110).
-            if vendor is not None and may_have_been_billed(error):
+            # A refusal is not an invoice. A search that reached a vendor that bills unanswered
+            # calls and ended without an answer may be one, so it is on the record at its one
+            # request (§32.110).
+            if vendor is not None and provider.bills_unanswered and may_have_been_billed(error):
                 meter.record(vendor, 1, estimated=True)
             raise
-        # Recorded after the provider returns and before anything is read from the result: a
-        # search that matched nothing is billed exactly as one that matched ten, so the unit
-        # is the request.
-        if vendor is not None:
+        # Recorded after the provider returns and before anything is read from the result. A
+        # provider that bills a search that matched nothing exactly as one that matched ten is
+        # recorded either way; one that bills only results is recorded only when it returned some.
+        if vendor is not None and (results or provider.bills_unanswered):
             meter.record(vendor, 1)
+        return results
+
+    async def _consult(
+        self,
+        request: SourceRequest,
+        meter: SearchMeter,
+        results: tuple[SearchResult, ...],
+        *,
+        deadline: float,
+    ) -> tuple[Passage, ...]:
         if not results:
             return ()
 
         now = datetime.now(UTC)
-        remaining = request.deadline_seconds - (asyncio.get_running_loop().time() - started)
+        remaining = deadline - time.monotonic()
         documents = await self._read(
             results[:MAX_FETCHES],
             now=now,
@@ -1141,28 +1290,40 @@ class SearchMeter:
             )
 
 
-def build_provider(
-    selected: WebSearchProvider | None,
-    *,
-    api_key: str | None,
-    client: httpx2.AsyncClient,
-    policy: FetchPolicy,
-) -> WebSearch:
-    """The configured discovery provider (§32.11).
+DEEPSEEK_SEARCH_PATH: Final = "/v1/tools/search"
 
-    **Brave is the default where a key is set and no provider was named.** It was Tavily
-    until 2026-09-17; §33.1 item 7's bilingual measurement moved it, on a 6.2× Arabic
-    discovery-latency gap (p95 728 ms against 4,531 ms) after the pre-registered primary
-    metric saturated and failed to separate the two. Tavily remains the secondary and is one
-    environment variable away, which is the whole point of §32.11's single protocol.
 
-    An unset provider *and* an unset key produce an implementation that reports unavailable —
-    a real object that answers honestly, rather than a `None` the caller has to branch on
-    (the same shape `rerank.build` uses).
+def build_providers(
+    settings: AppSettings, *, client: httpx2.AsyncClient, policy: FetchPolicy
+) -> tuple[WebSearch, ...]:
+    """The configured discovery providers, in the order discovery asks them (§32.11).
+
+    `AppSettings.web_search_providers` decides which are configured and the order. The chat
+    provider's Search API is reached at the chat route's own origin, so a deployment that
+    points the chat route elsewhere moves its search with it rather than splitting the two.
     """
-    if selected is WebSearchProvider.TAVILY:
-        return TavilySearch(api_key, policy=policy)
-    return BraveSearch(api_key, client=client, policy=policy)
+    providers: list[WebSearch] = []
+    for selected in settings.web_search_providers:
+        match selected:
+            case WebSearchProvider.DEEPSEEK:
+                origin = httpx2.URL(settings.inference_base_url or "").copy_with(
+                    path="/", query=None, fragment=None
+                )
+                providers.append(
+                    DeepSeekSearch(
+                        settings.inference_api_key,
+                        endpoint=str(origin.join(DEEPSEEK_SEARCH_PATH)),
+                        client=client,
+                        policy=policy,
+                    )
+                )
+            case WebSearchProvider.BRAVE:
+                providers.append(
+                    BraveSearch(settings.web_search_api_key, client=client, policy=policy)
+                )
+            case WebSearchProvider.TAVILY:
+                providers.append(TavilySearch(settings.web_search_fallback_api_key, policy=policy))
+    return tuple(providers)
 
 
 __all__ = [
@@ -1170,10 +1331,12 @@ __all__ = [
     "DISCOVERY_TIMEOUT_MARGIN",
     "MAX_FETCHES",
     "BraveSearch",
+    "DeepSeekSearch",
     "SearchResult",
     "TavilySearch",
     "WebSearch",
     "WebSearchError",
     "WebSearchSource",
-    "build_provider",
+    "bounded_query",
+    "build_providers",
 ]

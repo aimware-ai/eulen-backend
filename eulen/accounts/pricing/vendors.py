@@ -95,12 +95,17 @@ class Vendor(StrEnum):
     free lookup would overstate the line §33.1 item 9 is settled on.
     """
 
+    DEEPSEEK = "deepseek"
+    """§32.11's first web-search provider, the chat provider's own Search API, billed per
+    request that returns results. Its spend counts against the chat account's fuse, because it
+    is the same account and the same prepaid balance."""
+
     BRAVE = "brave"
-    """§32.11's web-search interface, one implementation, billed per request."""
+    """§32.11's first web-search fallback, billed per request."""
 
     TAVILY = "tavily"
-    """§32.11's web-search interface, the other implementation, billed in Tavily credits —
-    one per basic search, two per advanced."""
+    """§32.11's second web-search fallback, billed in Tavily credits — one per basic search,
+    two per advanced."""
 
     EXA = "exa"
     """§33.1 item 6's paper-rung comparison arm, billed per request.
@@ -138,7 +143,7 @@ def unit_for(vendor: Vendor) -> VendorUnit:
             return VendorUnit.PAGE
         case Vendor.FIRECRAWL | Vendor.TAVILY:
             return VendorUnit.CREDIT
-        case Vendor.OPENALEX | Vendor.BRAVE | Vendor.EXA:
+        case Vendor.OPENALEX | Vendor.DEEPSEEK | Vendor.BRAVE | Vendor.EXA:
             return VendorUnit.REQUEST
         case Vendor.HOSTED_BROWSER:
             return VendorUnit.MINUTE

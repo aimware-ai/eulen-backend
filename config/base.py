@@ -82,10 +82,13 @@ class LogLevel(StrEnum):
 
 
 class WebSearchProvider(StrEnum):
-    """The web-search implementations behind one internal interface (§32.11)."""
+    """The web-search implementations behind one internal interface, in the fixed order
+    discovery asks them (§32.11): the chat provider's own Search API, then the two
+    configured fallbacks."""
 
-    TAVILY = "tavily"
+    DEEPSEEK = "deepseek"
     BRAVE = "brave"
+    TAVILY = "tavily"
 
 
 class BlankConfigurationValueError(ValueError):
@@ -1286,7 +1289,7 @@ class AppSettings(BaseSettings):
 
     | account | $/day | what a day buys | against |
     |---|---|---|---|
-    | `deepseek` | 150 | the chat model; the previous chat account's figure | prepaid balance |
+    | `deepseek` | 150 | the chat model and its Search API | prepaid balance |
     | `openrouter` | 25 | embeddings, transcription, page embeddings, reranking | prepaid credits |
     | `azure_document_intelligence` | 50 | 5,000 pages | book runs: raise for a run |
     | `firecrawl` | 20 | 4,000 credits at $5 per 1,000 | Standard, $99 a month |
@@ -1407,17 +1410,20 @@ class AppSettings(BaseSettings):
     layer is read in-process (`knowledge/external/pdf.py`, up to 40,000 characters, for free)
     and reaches the hosted parser only when it is mostly a scan."""
 
-    web_search_provider: WebSearchProvider | None = None
-    """Which implementation the web-search interface resolves to (§32.11)."""
-
     web_search_api_key: str | None = None
-    """Credential for whichever provider `web_search_provider` selects. One variable,
-    not one per vendor, because the provider sits behind one interface (§32.11)."""
+    """Credential for web search's first fallback, Brave (§32.11). Discovery asks the chat
+    provider's own Search API first, over `inference_api_key`, and reaches this provider only
+    when that one is unconfigured, paced out, failing or empty (`web_search_providers`)."""
+
+    web_search_fallback_api_key: str | None = None
+    """Credential for web search's second fallback, Tavily (§32.11), asked only when both
+    providers before it did not answer. Named for its place in the order rather than for the
+    vendor, so a change of fallback costs no rename (§30.3)."""
 
     eval_tavily_api_key: str | None = None
     """§33.1 item 7's bilingual provider comparison (`tools/websearch_provider.py`),
     deliberately named after the vendor rather than sitting behind
-    `web_search_provider`/`web_search_api_key`'s one interface.
+    `web_search_api_key`/`web_search_fallback_api_key`'s fixed order.
 
     **Exempted from `SWAPPABLE_VENDOR_NAMES`'s rule for the same reason `stripe` and
     `firecrawl` already are** (`tests/config/test_configuration_surface.py`):
@@ -1441,6 +1447,28 @@ class AppSettings(BaseSettings):
     of the names that list guards (`tests/config/test_configuration_surface.py`). One
     surface, or eleven (§30.3)."""
 
+    @property
+    def web_search_providers(self) -> tuple[WebSearchProvider, ...]:
+        """The web-search providers this deployment can ask, in the order discovery asks them
+        (§32.11). **[DECIDED — founder, 2026-12-15]**
+
+        The chat provider's Search API comes first wherever the chat route is DeepSeek's: it
+        answers over the credential the deployment already holds, bills $0.75 per 1,000
+        searches that return results and nothing for an empty or failed one, and allows 100
+        searches a second (`eval/launch/deepseek_api_contract.json`). Brave and Tavily follow,
+        each where its key is set, so a search the first provider cannot answer still has two
+        independent ones behind it."""
+        order: list[WebSearchProvider] = []
+        if self.inference_provider == WebSearchProvider.DEEPSEEK.value and (
+            self.inference_api_key and self.inference_base_url
+        ):
+            order.append(WebSearchProvider.DEEPSEEK)
+        if self.web_search_api_key:
+            order.append(WebSearchProvider.BRAVE)
+        if self.web_search_fallback_api_key:
+            order.append(WebSearchProvider.TAVILY)
+        return tuple(order)
+
     disabled_retrieval_providers: tuple[str, ...] = ()
     """Outbound content vendors this deployment must not call (§32.44, §32.73).
 
@@ -1452,10 +1480,10 @@ class AppSettings(BaseSettings):
     has to be something configuration can decide.
 
     Names are §32.73's vendor keys: `arxiv`, `doaj`, `pubmed`, `openalex`, `springer`,
-    `crossref`, `core`, `semanticscholar`, `brave`, `tavily`, `firecrawl`. An unrecognised name is
-    a boot failure rather than a no-op, because a deployment that believed it had stopped calling
-    a vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
-    `["arxiv"]`; the empty default disables nothing.
+    `crossref`, `core`, `semanticscholar`, `deepseek`, `brave`, `tavily`, `firecrawl`. An
+    unrecognised name is a boot failure rather than a no-op, because a deployment that believed it
+    had stopped calling a vendor would otherwise still be calling it (§30.3). Supplied as a JSON
+    array, e.g. `["arxiv"]`; the empty default disables nothing.
 
     What a disabled vendor reports depends on who owns it. Rung 4 and rung 5 have one vendor
     each, so disabling it makes the rung `source_unavailable`. A disabled academic provider is

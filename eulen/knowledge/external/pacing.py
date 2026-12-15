@@ -329,6 +329,9 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
         interactive_reserve=0,
         rate_limit_penalty_seconds=1.1,
     ),
+    # The chat provider's Search API publishes 100 searches a second per account
+    # (api-docs.deepseek.com/guides/search.md). A tenth of it, for the reason Brave's row gives.
+    "deepseek": ProviderPolicy(vendor="deepseek", rate_per_second=10.0, burst=10),
     # 50 req/s published on the Search plan. A tenth of it, because headroom on a call that
     # happens once per turn is free.
     # Burst is one second of the rate, matching what the rung-5 gate already derived.

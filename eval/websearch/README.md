@@ -4,7 +4,8 @@ This directory holds the **query sets and raw evidence** behind §33.1 item 7 (t
 Brave-vs-Tavily provider decision) and the free-stack retrieval campaigns. It holds no
 report: by the repository's convention, an item's computed report is written under
 `eval/launch/`, and item 7's is **`eval/launch/websearch_provider.json`** — the artifact
-that carries the decision (`Brave primary, Tavily secondary`) and every figure recomputed
+that carries the decision (Brave before Tavily, both behind DeepSeek's Search API in
+discovery's order, architecture §32.11) and every figure recomputed
 from the raw evidence here.
 
 ## Files

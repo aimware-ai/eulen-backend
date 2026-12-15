@@ -183,7 +183,7 @@ Places where implementations plug in behind a protocol the owning package define
 | Model-visible tools | `ToolDefinition` / `ToolRegistry` (`eulen/inference/tools.py`, kernel) | the research search (`agent.research_tools`) | always on | declared in the agent manifest's `tools` |
 | Retrieval sources | `Source` (`eulen/knowledge/sources.py`) | book library and personal material (`knowledge.library`), `external.academic`, `external.papers`, `external.websearch` | per source, in `knowledge.runtime` | `retrieval-sources` (kept) |
 | Academic providers | `AcademicProvider` (`eulen/knowledge/external/providers/__init__.py`) | arXiv, CORE, Crossref, DataCite, DOAJ, OpenAlex, PubMed, Semantic Scholar, Springer | keys, `disabled_retrieval_providers` | `academic-providers` (kept) |
-| Web search | `WebSearch` (`eulen/knowledge/external/websearch.py`) | Brave, Tavily | `web_search_provider` and key | inside one module today |
+| Web search | `WebSearch` (`eulen/knowledge/external/websearch.py`) | DeepSeek's Search API, Brave, Tavily, in that order | `web_search_providers`: the chat credential and two fallback keys | inside one module today |
 | Fetch rungs | `FetchLadder` (`eulen/knowledge/external/fetch.py`) | `curl_cffi`, Firecrawl, hosted browser | key or URL, **and** a catalogued price | — |
 | Reranker | `Reranker` (`eulen/knowledge/rerank.py`) | hosted route, in-process `rerankers` | `retrieval_reranker_*` | — |
 | Document parsers, OCR engines | `DocumentParser`, `OcrEngine` (`eulen/knowledge/ingestion/parsers.py`) | Docling structural, plain/source, Azure OCR, local OCR, Grobid, transcription | accepted-type registry, import probe (§32.44) | `document-engines` (B11) |

@@ -1383,14 +1383,9 @@ class InferenceClient:
         return self._levels
 
     @property
-    def request_timeout(self) -> float:
-        """How long one non-streamed call may take, its transient retries included (§20.5)."""
-        return self._timeout
-
-    @property
     def transport_timeout(self) -> float:
-        """The SDK's own per-request timeout on a non-streamed call: just above
-        `request_timeout`, so the outer bound always fires first.
+        """The SDK's own per-request timeout on a non-streamed call: just above the client's own
+        bound on the call (`timeout_seconds`), so the outer bound always fires first.
 
         **A timed-out request is never retried.** The SDK retries a timeout like any other
         transient failure, and a non-streamed request the client gave up on may still be
