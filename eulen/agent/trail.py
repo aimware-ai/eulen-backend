@@ -399,10 +399,6 @@ class TrailWriter:
                     return
                 await asyncio.sleep(PUBLISH_BACKOFF_SECONDS * attempt)
 
-    def listed(self) -> frozenset[int]:
-        """The sub-questions the trail has listed so far."""
-        return frozenset(self._listed)
-
     async def plan(self, round_number: int, sub_questions: Sequence[tuple[int, str]]) -> None:
         if not sub_questions:
             return
