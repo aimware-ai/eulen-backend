@@ -95,6 +95,13 @@ usd_per_1000 = "0.75"
 source = "api-docs.deepseek.com/guides/search.md, Billing: $0.75 per 1,000 Search API requests that return results; an empty result or a failed request is not billed"
 evidence = "eval/launch/deepseek_api_contract.json"
 
+[[vendor]]
+vendor = "deepseek_ocr"
+effective_from = "2026-12-15T00:00:00Z"
+usd_per_1000 = "0.225"
+source = "api-docs.deepseek.com/guides/ocr.md, Billing: $0.225 per 1,000 pages recognised successfully; a failed or timed-out recognition is not billed"
+evidence = "eval/launch/deepseek_api_contract.json"
+
 # ------------------------------------------------------------------ the chat model ---
 # DeepSeek bills by time of day (off-peak half of peak). Catalogued at peak for every hour,
 # founder decision 2026-11-07: one rate per key, and never below what a call can cost.

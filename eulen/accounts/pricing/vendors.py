@@ -95,6 +95,11 @@ class Vendor(StrEnum):
     free lookup would overstate the line §33.1 item 9 is settled on.
     """
 
+    DEEPSEEK_OCR = "deepseek_ocr"
+    """§10.3.4's OCR candidate on the chat provider's account, billed per page recognised.
+    Not in `pacing.POLICIES`, for the reason Azure Document Intelligence is not: it is reached on
+    the ingestion path, not through the retrieval boundary."""
+
     DEEPSEEK = "deepseek"
     """§32.11's first web-search provider, the chat provider's own Search API, billed per
     request that returns results. Its spend counts against the chat account's fuse, because it
@@ -139,7 +144,7 @@ def unit_for(vendor: Vendor) -> VendorUnit:
     omission, and this is the shape that lets it do the work.
     """
     match vendor:
-        case Vendor.AZURE_DOCUMENT_INTELLIGENCE:
+        case Vendor.AZURE_DOCUMENT_INTELLIGENCE | Vendor.DEEPSEEK_OCR:
             return VendorUnit.PAGE
         case Vendor.FIRECRAWL | Vendor.TAVILY:
             return VendorUnit.CREDIT

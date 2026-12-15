@@ -166,6 +166,13 @@ on:
         required: false
         default: ""
         type: string
+      ocr_bakeoff:
+        description: >-
+          An OCR engine to score on the acceptance corpus (eval/ocr/README.md), e.g.
+          deepseek-ocr. Billed per page; empty skips it.
+        required: false
+        default: ""
+        type: string
       reservation_budget_usd:
         description: The approved hard cap for this reservation_probe run, in US dollars.
         required: false
@@ -1558,6 +1565,56 @@ jobs:
           git checkout -b "$branch"
           git add --force eval/reservations/probe
           git commit --message "Reservation probe run ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
+          git push origin "$branch"
+
+  # §10.3.4's OCR acceptance gate for one engine, on an explicit dispatch only: the corpus is
+  # fetched from its public sources, the engine reads every page, and only the report leaves the
+  # runner, as a commit to a branch of its own. The pages are never committed (eval/ocr/README.md).
+  ocr-bakeoff:
+    name: OCR bake-off
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.ocr_bakeoff != '' }}
+    needs: type-check
+    runs-on: ubuntu-24.04
+    environment: ci
+    timeout-minutes: 120
+    permissions:
+      contents: write # commit the report to ocr-evidence/<run>
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Build the acceptance corpus
+        run: uv run --frozen python -m tools.ocr_corpus --out "$RUNNER_TEMP/acceptance-v1"
+
+      - name: Score
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          ENGINE: ${{ inputs.ocr_bakeoff }}
+        run: |
+          mkdir -p "eval/ocr/bakeoff/${GITHUB_RUN_ID}"
+          status=0
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.ocr_bakeoff --set "$RUNNER_TEMP/acceptance-v1" --engine "$ENGINE" \
+            --out "eval/ocr/bakeoff/${GITHUB_RUN_ID}/report.json" || status=$?
+          # 1 is a scored engine that did not clear the handwriting bar: a result, not a failure.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then exit "$status"; fi
+
+      - name: Preserve the evidence
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="ocr-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/ocr/bakeoff
+          git commit --message "OCR bake-off run ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
           git push origin "$branch"
 
   # Whether the reranker and the page embedder earn activation, on an explicit dispatch only
