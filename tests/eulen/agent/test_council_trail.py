@@ -523,6 +523,7 @@ def test_a_takes_closing_line_is_read_off_its_end_and_nowhere_else(
         ("المادة المظلمة على الأرجح جسيم لم يُرصد بعد.", "ar"),
         ("الأدلة على أنها جسيم قوية لكنها غير مباشرة.", "ar"),
         ("Models of galaxy rotation favour unseen mass.", "en"),
+        ("Solar panels lose little output to dark matter.", "en"),
     ],
 )
 def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, language: str) -> None:
@@ -553,6 +554,9 @@ def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, langu
         ("I was asked to be precise: it is a particle.", "en"),
         ("This review finds the particle view strongest.", "en"),
         ("The deliberation settled on a particle.", "en"),
+        ("Both answers agree it is a particle.", "en"),
+        ("Answer 3 is right: it is a particle.", "en"),
+        ("GPT would call it a particle.", "en"),
         # The same in Arabic.
         ("بصفتي نموذجًا لغويًا أرى أنها جسيم.", "ar"),
         ("الإجابات الأخرى تغفل أدلة عدسة الجاذبية.", "ar"),

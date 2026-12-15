@@ -34,7 +34,7 @@ __all__ = ["unmigrated_url"]  # the fixture this module requests
 POSED = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
 LABELS = ("precision", "lateral", "practical", "skeptic")
 LONG_QUESTION = "Why " + "does the expansion of the universe accelerate " * 4 + "?"
-NAMES = ("completed", "running", "queued", "failed")
+NAMES = ("completed", "running", "queued", "failed", "small")
 
 
 def _session(
@@ -105,6 +105,16 @@ def _stage(connection: Connection) -> dict[str, Any]:
         "queued": _session(connection, user.id, question=LONG_QUESTION, status="queued"),
         "failed": _session(
             connection, user.id, question="Why?", status="failed", takes=4, reviews=2
+        ),
+        # A deployment with a smaller panel: its ended sessions show the panel they had.
+        "small": _session(
+            connection,
+            user.id,
+            question="And the cosmological constant?",
+            status="completed",
+            takes=2,
+            reviews=2,
+            synthesis="It is constant.",
         ),
     }
     connection.execute(
@@ -204,7 +214,7 @@ async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives
         await engine.dispose()
 
     # A thread of its own for every session, its student's, titled with its question on one line.
-    assert len(threads) == 4
+    assert len(threads) == 5
     assert {sessions[staged[name]]["thread_id"] for name in NAMES} == set(threads)
     completed_thread = threads[sessions[staged["completed"]]["thread_id"]]
     assert completed_thread["title"] == "Is dark matter a particle?"
@@ -215,8 +225,9 @@ async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives
     assert len(queued_title) == 80 and queued_title.endswith("…")
     assert queued_title[:-1] == " ".join(LONG_QUESTION.split())[:79]
 
-    # The completed session's synthesis is its thread's one message, an answer by its student.
-    [message] = messages
+    # A completed session's synthesis is its thread's one message, an answer by its student.
+    [message] = [found for found in messages if found["content"].startswith("Probably")]
+    assert len(messages) == 2
     assert message["id"] == sessions[staged["completed"]]["message_id"]
     assert message["thread_id"] == sessions[staged["completed"]]["thread_id"]
     assert message["role"] == "assistant"
@@ -227,6 +238,10 @@ async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives
     assert message["skills"] == ["apa"]
     assert all(
         sessions[staged[name]]["message_id"] is None for name in ("running", "queued", "failed")
+    )
+    assert trails["small"][0][3] == _panel(2)
+    assert [kind for _, kind, _, _ in trails["small"]] == (
+        ["convened"] + ["take"] * 2 + ["review"] * 2 + ["writing"]
     )
 
     # The trail its stored work describes, contiguous from 1, with no sentence invented.

@@ -25,16 +25,21 @@ ended. A completed session's synthesis becomes that thread's one message — an 
 authored by its student, carrying the skills the deliberation followed — and the session names it
 (`message_id`). Each session with stored takes or reviews gets the trail they describe, as the
 application writes it: `convened` (the perspectives by position, labelled as
-`council.PANELIST_LABELS` labels them — a session still deliberating is taken to have the default
-panel of four unless it stored more), a `take` per stored take and a `review` per stored review by
-position, with `conclusion` and `note` null (no sentence for the student was ever written), and
-`writing` where a synthesis exists. A `council_ready` notification of a session that now has an
-answer gains its `message_id`, so it leads to the thread (`GET /v1/notifications`' `thread_id`).
+`council.PANELIST_LABELS` labels them: the panel its stored calls name, and for a session still
+deliberating the default panel of four unless it stored more), a `take` per stored take and a
+`review` per stored review by position, with `conclusion` and `note` null (no sentence for the
+student was ever written), and `writing` where a synthesis exists. A `council_ready` notification
+of a session that now has an answer gains its `message_id`, so it leads to the thread
+(`GET /v1/notifications`' `thread_id`).
 
 **Idempotent.** The thread, message and trail rows have identifiers derived from the session's
 (`md5` of a fixed prefix and the session id), every insert skips a row that is already there, and
 the trail is reconstructed only for a session with none. Upgrading, downgrading and upgrading
-again links the same thread and message rather than making second ones.
+again links the same thread and message to every session this revision found, rather than making
+second ones. A session the new release ran between a downgrade and the upgrade after it is not one
+of those: its link to the thread it was asked in is what the downgrade dropped, so the upgrade
+after it gives it a thread of its own as it does any session without one, and a completed one's
+answer is then in both threads. A rollback is a development operation here (OPERATIONS.md §8).
 
 **Expand-only** (§30.4). `thread_id` stays nullable, so the previous application version — which
 knows nothing of it — still opens sessions after this has run, during the release step or after a
@@ -74,7 +79,7 @@ _DEFAULT_PANEL = 4
 """`council_panelist_count`'s default: the panel a session still deliberating is taken to have."""
 
 TITLE_CHARACTERS = 80
-"""`chat.schemas.ThreadTitle`'s bound, as `council._own_thread` keeps it."""
+"""`chat.titles.MAX_TITLE_LENGTH`, as `chat.service.question_title` keeps it."""
 
 
 def upgrade() -> None:
@@ -178,17 +183,18 @@ def upgrade() -> None:
                        )
                        FROM generate_series(
                            0,
-                           greatest(
-                               {_DEFAULT_PANEL - 1},
-                               (SELECT max(take.position) FROM council_takes AS take
-                                WHERE take.session_id = session.id AND take.stage <> 'synthesis')
-                           )
+                           CASE WHEN session.status IN ('queued', 'running')
+                                THEN greatest({_DEFAULT_PANEL - 1}, panelists.last)
+                                ELSE panelists.last END
                        ) AS panel(position)
                    )) AS data,
                    session.created_at AS at
             FROM council_sessions AS session
-            WHERE EXISTS (SELECT 1 FROM council_takes AS take
-                          WHERE take.session_id = session.id AND take.stage <> 'synthesis')
+            CROSS JOIN LATERAL (
+                SELECT max(take.position) AS last FROM council_takes AS take
+                WHERE take.session_id = session.id AND take.stage <> 'synthesis'
+            ) AS panelists
+            WHERE panelists.last IS NOT NULL
             UNION ALL
             SELECT take.session_id,
                    CASE take.stage WHEN 'take' THEN 1 WHEN 'review' THEN 2 ELSE 3 END,

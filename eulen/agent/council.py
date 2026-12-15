@@ -650,20 +650,16 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
     return Outcome(status)
 
 
-THREAD_TITLE_CHARACTERS: Final = 80
-"""`chat.schemas.ThreadTitle`'s bound, which a thread titled with a question keeps."""
-
-
 async def _own_thread(session: AsyncSession, row: CouncilSession) -> uuid.UUID:
-    """A thread of the student's own for a session that names none, titled with its question.
+    """A thread of the student's own for a session that names none, titled with its question
+    (`chat.service.question_title`).
 
     Only a session the previous application version opened after migration 0088 ran has none
-    (expand-only, §30.4): that migration gave one, by this rule, to every session already there.
-    The caller holds the row lock."""
-    line = " ".join(row.question.split())
-    if len(line) > THREAD_TITLE_CHARACTERS:
-        line = f"{line[: THREAD_TITLE_CHARACTERS - 1]}…"
-    thread = Thread(user_id=row.user_id, title=line or None, title_generated=True)
+    (expand-only, §30.4): that migration gave one, by the same rule, to every session already
+    there. The caller holds the row lock."""
+    thread = Thread(
+        user_id=row.user_id, title=chat_service.question_title(row.question), title_generated=True
+    )
     session.add(thread)
     await session.flush()
     row.thread_id = thread.id
