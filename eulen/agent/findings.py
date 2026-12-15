@@ -171,7 +171,8 @@ _INTERNAL: Final = re.compile(
     r"\[\s*\d"
     r"|\b(?:I|we)\s+(?:searched|queried|looked\s+up)\b"
     r"|\b(?:my|our)\s+(?:search(?:es)?|quer(?:y|ies)|tools?)\b"
-    r"|\bthe\s+(?:search(?:es)?|quer(?:y|ies)|passages?|snippets?|search\s+tool|tool)\b"
+    r"|\bthe\s+(?:search(?:es)?|passages?|snippets?|search\s+tool|tool)\b"
+    r"|\bthe\s+quer(?:y|ies)\s+(?:I|we|returned|found|made|ran|run|gave|showed)\b"
     r"|\bsearch\s+(?:results?|tool|engine)\b"
     r"|\bno\s+(?:search|query)\b"
     r"|عمليات البحث|محرك البحث|أداة البحث|نتائج البحث",
@@ -182,7 +183,13 @@ own work — its searches, queries, tools or passages — rather than about what
 looks for the run speaking of itself, not for the words, so a sentence about indexes or databases
 as a subject is shown. A cheap guard, not a classifier: it withholds a sentence that may be fine
 rather than show one that is not."""
-_NOTHING_MISSING: Final = frozenset({"", "nothing", "none", "n/a"})
+_NOTHING_MISSING: Final = frozenset(
+    {"", "nothing", "none", "n/a", "لا شيء", "لاشيء", "لا شىء", "لا يوجد"}
+)
+"""A gap that is no gap. The label is asked for in English (`deep_research.NOTE_INSTRUCTION`), and
+a note written in Arabic may answer it in Arabic."""
+_CLOSING: Final = " \t.!?؟۔،,؛;"
+"""Sentence punctuation in either script, which says nothing about whether a gap is one."""
 _MARKER: Final = re.compile(r"\s*\[\s*\d[^\]\n]*\]")
 """A bracketed number. Passages are numbered afresh in every search result, so a number a task
 wrote means nothing outside it; the quotation is what identifies the passage."""
@@ -266,7 +273,7 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
                 said_within = _SUMMARY_WITHIN.search(unmarked)
                 assert said_within is not None  # the same label, before markers were taken out
                 summary = _summary(unmarked[said_within.end() :])
-            if text.rstrip(".").casefold() not in _NOTHING_MISSING:
+            if text.rstrip(_CLOSING).casefold() not in _NOTHING_MISSING:
                 missing = text[:MAX_LINE_CHARACTERS]
             continue
         quoted = quotations(line)
