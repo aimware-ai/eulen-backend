@@ -72,6 +72,7 @@ async def describe_run(session: AsyncSession, run: DeepResearchRun) -> DeepResea
         confidence=run.confidence,
         stop_reason=run.stop_reason,
         message_id=run.message_id,
+        created_at=run.created_at,
         started_at=run.started_at,
         finished_at=run.finished_at,
         skills=skills_of(run),

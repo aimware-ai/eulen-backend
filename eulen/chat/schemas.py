@@ -689,6 +689,11 @@ class DeepResearchResponse(BaseModel):
     confidence: Decimal | None
     stop_reason: DeepResearchStopReason | None
     message_id: uuid.UUID | None
+    created_at: datetime
+    """When the run was asked for — set from the start, where `started_at` stays null until a
+    worker picks it up, so a client orders a thread's runs and Council sessions by it
+    (`CouncilSessionSummary.created_at`)."""
+
     started_at: datetime | None
     finished_at: datetime | None
     skills: tuple[str, ...] = ()

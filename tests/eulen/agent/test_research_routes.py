@@ -325,7 +325,8 @@ async def test_a_thread_read_lists_its_working_runs_as_each_is_read_alone(
     user_id = await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     elsewhere = await open_thread(api, TOKEN)
-    queued = (await _start(api, thread_id, confirmed=True)).json()["id"]
+    started = (await _start(api, thread_id, confirmed=True)).json()
+    queued = started["id"]
     running = (await _start(api, thread_id, confirmed=True)).json()["id"]
     await _start(api, elsewhere, confirmed=True)
     await _running(agent, uuid.UUID(running), lease_seconds=60)
@@ -343,6 +344,14 @@ async def test_a_thread_read_lists_its_working_runs_as_each_is_read_alone(
     assert [run["user_id"] for run in listed] == [str(user_id)] * 2
     assert [run["cancel_requested"] for run in listed] == [False, True]
     assert [run["thread_id"] for run in listed] == [str(thread_id)] * 2
+    # When each was asked, which a queued run has before it has started: what a client orders a
+    # thread's runs and Council sessions by.
+    created = [await _run(agent, uuid.UUID(run_id)) for run_id in (queued, running)]
+    assert [datetime.fromisoformat(str(run["created_at"])) for run in listed] == [
+        run.created_at for run in created
+    ]
+    assert started["created_at"] == listed[0]["created_at"]
+    assert started["started_at"] is None
 
 
 @pytest.mark.parametrize(
