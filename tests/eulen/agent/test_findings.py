@@ -114,7 +114,20 @@ def test_an_arabic_finding_is_held_to_the_same_rule() -> None:
 
 
 @pytest.mark.parametrize(
-    "said", ["Missing: nothing", "**Missing:** Nothing.", "- Missing: none", "missing:"]
+    "said",
+    [
+        "Missing: nothing",
+        "**Missing:** Nothing.",
+        "- Missing: none",
+        "missing:",
+        "Missing: nothing!",
+        "Missing: nothing?",
+        "Missing: nothing؟",
+        "Missing: nothing،",
+        "Missing: لا شيء.",
+        "Missing: لا يوجد۔",
+        "Missing: nothing؟ الملخص: يحسن النوم التذكر.",
+    ],
 )
 def test_a_task_that_is_missing_nothing_reports_no_gap(said: str) -> None:
     assert findings.read_note(said, []).missing == ""
@@ -173,6 +186,8 @@ def test_a_sentence_is_read_wherever_the_note_put_it_and_never_becomes_the_gap(
         "The passages say sleep helps recall.",
         "I searched for naps and found nothing.",
         "No query returned anything on naps.",
+        "The queries I ran found nothing on naps.",
+        "The query returned two studies on sleep.",
         "لم تُظهر عمليات البحث شيئاً عن القيلولة.",
     ],
 )
@@ -185,6 +200,8 @@ def test_a_sentence_that_cites_or_tells_how_the_work_was_done_is_withheld(said: 
     [
         "Research on adults shows sleep helps recall.",
         "B-tree indexes make database queries faster.",
+        "The query optimizer uses B-tree indexes.",
+        "The queries students write are often slow without an index.",
         "Search engines rank pages by the links that point to them.",
         "يتناول المقطع الثاني من القصيدة الحنين إلى الوطن.",
     ],
@@ -501,3 +518,8 @@ def test_a_run_begun_as_one_conversation_resumes_without_repeating_its_searches(
 
     assert read.searches == {"mitosis phases": None}
     assert (read.pending, read.tasks) == ([], [])
+
+
+def test_a_real_gap_ending_in_either_scripts_punctuation_is_still_the_gap() -> None:
+    read = findings.read_note("Missing: anything on adolescents؟ الملخص: يحسن النوم التذكر.", [])
+    assert (read.missing, read.summary) == ("anything on adolescents؟", "يحسن النوم التذكر.")
