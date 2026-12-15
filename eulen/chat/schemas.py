@@ -37,7 +37,12 @@ from pydantic import (
 )
 
 from eulen.chat import titles
-from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason, ReportKind
+from eulen.chat.agent_reads import (
+    CouncilStatus,
+    DeepResearchStatus,
+    DeepResearchStopReason,
+    ReportKind,
+)
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachments import IngestStatus
 from eulen.chat.models import (
@@ -419,12 +424,13 @@ class MessageResponse(BaseModel):
     report: ReportKind | None = None
     """What makes this message an exportable report, or null (§16.4).
 
-    `deep_research` on a Deep Research run's write-up, `task_result` on an agent task's result
-    posted to the thread — and on a departure snapshot's copy of either, which is the same
-    report. Null on every student message and on an ordinary answer, which stays in the
-    conversation. Set exactly where `POST /v1/exports` with `subject_kind: message` accepts the
-    message (DOCX or PDF), by the one rule both read (`chat.service.reports_among`), so a
-    client offers Export here and nowhere else without guessing."""
+    `deep_research` on a Deep Research run's write-up, `council` on a Council session's answer,
+    `task_result` on an agent task's result posted to the thread — and on a departure snapshot's
+    copy of any of them, which is the same report. Null on every student message and on an
+    ordinary answer, which stays in the conversation. Set exactly where `POST /v1/exports` with
+    `subject_kind: message` accepts the message (DOCX or PDF), by the one rule both read
+    (`chat.service.reports_among`), so a client offers Export here and nowhere else without
+    guessing."""
 
     research_run_id: uuid.UUID | None = None
     """The Deep Research run that wrote this report, for its student alone, or null (§12.3).
@@ -445,6 +451,20 @@ class MessageResponse(BaseModel):
     started the run — so a client can show the finished run, its question included, beside its
     report from the thread's read alone, before it reads `GET /v1/deep-research/{id}`. Null
     wherever `research_run_id` is null, a task's result included."""
+
+    council_session_id: uuid.UUID | None = None
+    """The Council session whose answer this is, for its student alone, or null (§13.2).
+
+    Set where `report` is `council` — on a departure snapshot's copy too — and the reader is the
+    student who asked: the one reader `GET /v1/council/sessions/{id}` and its `/trail` answer, so
+    a client can show a finished deliberation's trail, and each perspective behind it, beside its
+    answer. Null for every other reader of the same message and on every other message, by
+    `research_run_id`'s rule. The question is not a message of the thread: it is here."""
+
+    council_question: str | None = None
+    """The question the Council session was asked, for its student alone, or null (§13.2): the
+    session's `question` exactly as stored, set where `council_session_id` is set and null
+    wherever it is null."""
 
     created_at: datetime
 
@@ -681,6 +701,26 @@ class DeepResearchResponse(BaseModel):
     call."""
 
 
+# A Council session as a thread's read lists it while it works (`ThreadDetail.council_sessions`),
+# declared here rather than in `agent.schemas` for `DeepResearchResponse`'s reason.
+class CouncilSessionSummary(BaseModel):
+    """A Council session still working in a thread: whose it is and where it stands. Its
+    deliberation is `GET /v1/council/sessions/{id}`, its student's alone."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    thread_id: uuid.UUID
+    user_id: uuid.UUID
+    """The student who asked and is paying for it (§16.5): the one reader who may follow, read
+    or cancel it, so in a shared thread this is who a client offers Cancel to."""
+
+    status: CouncilStatus
+    created_at: datetime
+    cancel_requested: bool = False
+    """The student asked for this to stop and it has not finished stopping."""
+
+
 class ThreadDetail(BaseModel):
     """A thread and one root-to-leaf path through it (§7.1, §7.3).
 
@@ -703,6 +743,14 @@ class ThreadDetail(BaseModel):
     participant already sees their progress on the thread's activity stream, so a reload, a
     second tab or another member of a shared thread finds a working run without waiting for
     its next round. A run that ended is not here: its report is a message on the thread."""
+
+    council_sessions: tuple[CouncilSessionSummary, ...] = ()
+    """The thread's Council sessions that have not ended — `queued` or `running` — oldest first,
+    whoever asked them (§13.2), for `research_runs`' reason: a reload, a second tab or another
+    member of a shared thread finds a deliberation under way. Its question and trail are its
+    student's (`council_question`, `GET /v1/council/sessions/{id}/trail`); everyone sees it start
+    and end on the thread's activity stream (`council_progress`). A session that ended is not
+    here: its answer is a message on the thread."""
 
 
 class ThreadPatch(BaseModel):

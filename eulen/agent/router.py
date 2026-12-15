@@ -35,8 +35,18 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.schemas import PictureResponse
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import council, deep_research, presence, runs, study_groups, tasks, trail
+from eulen.agent import (
+    council,
+    council_trail,
+    deep_research,
+    presence,
+    runs,
+    study_groups,
+    tasks,
+    trail,
+)
 from eulen.agent import pictures as group_pictures
+from eulen.agent.council_trail import CouncilTrailResponse
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     CouncilSession,
@@ -60,7 +70,6 @@ from eulen.agent.schemas import (
     PREPARATION_LEAD_MINUTES,
     CouncilRequest,
     CouncilResponse,
-    CouncilSessionSummary,
     CouncilTakeResponse,
     DeepResearchRequest,
     DeepResearchResponse,
@@ -95,6 +104,7 @@ from eulen.agent.schemas import (
 from eulen.agent.trail import DeepResearchTrailResponse
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
+from eulen.chat.models import Message
 from eulen.chat.schemas import (
     MAX_PAGE_SIZE,
     THREAD_PAGE_SIZE,
@@ -109,6 +119,7 @@ from eulen.chat.streaming import (
     Event,
     EventKind,
     GenerationStream,
+    council_progress,
     done,
     ended_when_unreadable,
     error,
@@ -433,35 +444,40 @@ async def _abandon_deep_research(
 # ----------------------------------------------------------------------------- Council ---
 
 
-@router.post("/council/sessions", summary="Start a Council deliberation")
+@router.post("/threads/{thread_id}/council", summary="Ask Council in a thread")
 async def start_council(
     request: Request,
     principal: ConsumingPrincipalDep,
+    thread_id: uuid.UUID,
     body: CouncilRequest,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> CouncilResponse:
+    """Council as a mode of Chat (founder, 2026-12-15): the student asks in a thread, the
+    deliberation runs in the background, and its answer is delivered into that thread.
+
+    The thread rule is Deep Research's (`start_deep_research`): `chat_service.postable`, so a
+    session can be asked only in a thread the caller may post in — in a shared thread, its
+    creator and any `contributor` or owner of its group — and it is gated and reserved against
+    *their* entitlements and windows, and its answer authored by them (§16.5). A new chat is a
+    thread first (`POST /v1/threads`), exactly as Deep Research's is."""
     if not entitlements_for(principal.entitlements.subscription).council:
         raise errors.not_entitled()
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        if body.thread_id is not None:
-            # Ground a session in a conversation only where the caller may read it — the same
-            # participant check a thread read passes, never a second, weaker path to a thread
-            # (§32.21, §16.5). `readable` raises the typed refusal itself.
-            await chat_service.readable(
-                session,
-                body.thread_id,
-                principal.user_id,
-                entitled=principal.entitlements.capabilities.study_group_membership,
-            )
+        thread = await chat_service.postable(
+            session,
+            thread_id,
+            principal.user_id,
+            entitled=principal.entitlements.capabilities.study_group_membership,
+        )
         session_row = await council.start(
             session,
             user=principal.user,
             subscription=principal.entitlements.subscription,
+            thread_id=thread.id,
             question=body.question,
             credit_service=runtime.credits,
             client=runtime.client,
-            thread_id=body.thread_id,
             idempotency_key=idempotency_key,
             skills=skill_library.checked(body.skills),
         )
@@ -469,12 +485,33 @@ async def start_council(
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):
         await _abandon_council(runtime, session_id, principal.entitlements.subscription)
         raise errors.provider_unavailable()
-    return await _council_response(
+    described = await _council_response(
         runtime.database,
         session_id,
         principal.user_id,
         diagram_max_characters=runtime.settings.diagram_max_characters,
     )
+    await _announce_convening(runtime, described)
+    return described
+
+
+async def _announce_convening(runtime: AgentRuntime, convened: CouncilResponse) -> None:
+    """Tell everyone watching the thread that a deliberation is under way in it, for the reason
+    `_announce_working` tells them of a Deep Research run: only once it is dispatched, only while
+    it is working, after the commit, and never able to fail the request."""
+    if convened.status not in (CouncilStatus.QUEUED, CouncilStatus.RUNNING):
+        return
+    try:
+        await runtime.activity.publish(
+            str(convened.thread_id),
+            council_progress(session_id=str(convened.id), status=convened.status.value),
+        )
+    except Exception:
+        logger.warning(
+            "A Council session's start could not be announced; its row says it",
+            exc_info=True,
+            extra={"council_session_id": str(convened.id)},
+        )
 
 
 async def _abandon_council(
@@ -490,72 +527,13 @@ async def _abandon_council(
             await session.flush()
 
 
-@router.get("/council/sessions", summary="List Council sessions")
-async def list_council(
-    request: Request,
-    response: Response,
-    principal: PrincipalDep,
-    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
-    cursor: pagination.CursorParameter = None,
-) -> list[CouncilSessionSummary]:
-    """The caller's own deliberations, newest first, cursor-paginated (§13.2, §26.3).
-
-    The list a student opens a past session from. A session's id reaches them through the start
-    response or a `COUNCIL_READY` notification (`council.py`), and neither is a way to find one
-    again — so before this the only index of their own questions was their memory of them.
-
-    **Not gated on the Council entitlement.** §13.5 makes the *surface* Max-exclusive and §19.5
-    makes a downgraded student's access dormant rather than destructive — "nothing is lost" — and
-    `GET /v1/council/sessions/{id}` already lets them read a session they posed. A list that
-    answered `not entitled` to the student who asked the questions would be the one reading of
-    Council that hides their own record from them, so the entitlement decides nothing here.
-
-    **Empty is therefore an empty list, not a refusal.** §26.3's rule is that a client can tell
-    "no data", "not entitled" and "an error" apart; where the entitlement never decides whether
-    the caller may see their own rows, there is no second state to distinguish.
-
-    Ordered by `(created_at, id)` descending — the existing
-    `ix_council_sessions_user_id_created_at` index, with `id` breaking a tie the timestamp alone
-    cannot, because a cursor has to fall between two rows and never through one
-    (`services/pagination.py`). The next page, if there is one, is announced on the `Link` and
-    `X-Next-Cursor` headers.
-    """
-    position = pagination.parse(cursor)
-    runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        found = await session.execute(
-            select(CouncilSession)
-            .where(
-                CouncilSession.user_id == principal.user_id,
-                *pagination.after(CouncilSession.created_at, CouncilSession.id, position),
-            )
-            .order_by(CouncilSession.created_at.desc(), CouncilSession.id.desc())
-            # One row more than the page asks for: the row that is not returned is what tells
-            # the last page from one with more behind it.
-            .limit(limit + 1)
-        )
-        rows = list(found.scalars().all())
-        session.expunge_all()
-    page = pagination.paged(
-        rows, limit, lambda row: pagination.Cursor(at=row.created_at, id=row.id)
-    )
-    pagination.announce(request, response, page.next)
-    return [
-        CouncilSessionSummary(
-            id=row.id,
-            question=row.question,
-            status=row.status,
-            created_at=row.created_at,
-            finished_at=row.finished_at,
-        )
-        for row in page.items
-    ]
-
-
 @router.get("/council/sessions/{session_id}", summary="Read a Council session")
 async def get_council(
     request: Request, principal: PrincipalDep, session_id: uuid.UUID
 ) -> CouncilResponse:
+    """A session and every take and review in full, its student's alone (others are told
+    `not_found`) — what a client shows behind a trail step's "read this perspective", and where a
+    link to a session finds its thread (`thread_id`) and answer (`message_id`)."""
     runtime = runtime_of(request)
     return await _council_response(
         runtime.database,
@@ -563,6 +541,25 @@ async def get_council(
         principal.user_id,
         diagram_max_characters=runtime.settings.diagram_max_characters,
     )
+
+
+@router.get("/council/sessions/{session_id}/trail", summary="Read a Council session's trail")
+async def get_council_trail(
+    request: Request, principal: PrincipalDep, session_id: uuid.UUID
+) -> CouncilTrailResponse:
+    """What the deliberation has done so far, step by step, as its student is shown it while it
+    works (`eulen/agent/council_trail.py`) — for a page opened after it started, or reopened.
+
+    Read by the same rule as the session itself: its student alone. `last_seq` is where to pick
+    the live stream up from; `CouncilTrailResponse` says how to apply what follows. The whole
+    trail, in order: a session's panel bounds it (10 steps at the default), so it is never
+    paged."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = await session.get(CouncilSession, session_id)
+        if found is None or found.user_id != principal.user_id:
+            raise errors.not_found()
+        return await council_trail.snapshot(session, found)
 
 
 async def _council_response(
@@ -576,6 +573,10 @@ async def _council_response(
         found = await session.get(CouncilSession, session_id)
         if found is None or found.user_id != user_id:
             raise errors.not_found()
+        # Where the answer is, which is where the session was asked unless its student has since
+        # lost access to that thread — then it is their own copy (§16.5.1), as `describe_run`
+        # says of a Deep Research report.
+        delivered = await session.get(Message, found.message_id) if found.message_id else None
         # Ordered by stage then position, not by `created_at`: a stage's rows are written in
         # one transaction and share its `now()`, so `created_at` alone left the display order
         # to the database. `position` is each row's panelist within the stage, the order the
@@ -589,8 +590,11 @@ async def _council_response(
         )
         return CouncilResponse(
             id=found.id,
+            thread_id=delivered.thread_id if delivered is not None else found.thread_id,
+            user_id=found.user_id,
             question=found.question,
             status=found.status,
+            message_id=found.message_id,
             created_at=found.created_at,
             takes=[
                 CouncilTakeResponse(
@@ -617,7 +621,8 @@ async def cancel_council(
 ) -> CouncilResponse:
     """Cancel a deliberation, by the contract `cancel_deep_research` documents: the request is
     recorded under the row lock, the worker that holds the session stops before its next call
-    and settles what it did, and a session no worker holds is closed here."""
+    and settles what it did, and a session no worker holds is closed here — and announced, on
+    its stream and its thread's, as the worker would have."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         found = await session.get(CouncilSession, session_id, with_for_update=True)
@@ -626,10 +631,9 @@ async def cancel_council(
         closed = await council.request_cancel(
             runtime.credits, session, found, principal.entitlements.subscription
         )
+        thread_id = found.thread_id
     if closed:
-        await runtime.stream.publish(
-            str(session_id), stopped(message_id="", by=str(principal.user_id))
-        )
+        await council.announce(runtime, session_id, thread_id, principal.user_id, "cancelled")
     return await _council_response(
         runtime.database,
         session_id,
@@ -645,7 +649,12 @@ async def follow_council(
     session_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    """The deliberation's ending as it happens, resumable with `Last-Event-ID`."""
+    """The deliberation as it happens — its activity trail step by step (`council_trail`), then
+    the delivered answer as `delta`s and `done` with the answer's `message_id` — resumable with
+    `Last-Event-ID`. Only the student who asked; everyone who shares its thread sees it start and
+    end on `GET /v1/threads/{id}/activity` (`council_progress`). A page opening on a session that
+    has already started reads `GET /v1/council/sessions/{id}/trail` and follows this from its
+    beginning."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         found = await session.get(CouncilSession, session_id)
@@ -658,7 +667,9 @@ async def follow_council(
         if row is None:
             return None
         if row.status is CouncilStatus.COMPLETED:
-            return done(message_id=str(row.id))
+            # Only a session the previous release completed after migration 0088 ran has no
+            # message to name; it has ended all the same.
+            return done(message_id=str(row.message_id) if row.message_id is not None else "")
         if row.status is CouncilStatus.CANCELLED:
             return stopped(message_id="", by=str(row.user_id))
         if row.status is CouncilStatus.FAILED:
@@ -746,9 +757,8 @@ async def list_tasks(
     `status`, repeatable, keeps only tasks in those statuses — `status=active&status=paused` is
     what counts against the account's limit. Ordered by `(created_at, id)` descending over
     `ix_scheduled_tasks_user_id_created_at`, with the next page announced on the `Link` and
-    `X-Next-Cursor` headers exactly as the Council list announces it (`services/pagination.py`).
-    Not gated on the entitlement, for the reason the Council list is not: a downgraded student's
-    tasks are dormant, never hidden from them (§14.5, §19.5).
+    `X-Next-Cursor` headers (`services/pagination.py`). Not gated on the entitlement: a downgraded
+    student's tasks are dormant, never hidden from them (§14.5, §19.5).
     """
     position = pagination.parse(cursor)
     runtime = runtime_of(request)

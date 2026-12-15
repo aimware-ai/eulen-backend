@@ -1,0 +1,253 @@
+"""Council in Chat: a session's thread, its answer's message and its activity trail
+
+Revision ID: 0088
+Revises: 0087
+Created: 2026-12-15
+
+Council stops being a surface of its own and becomes a mode of Chat, as Deep Research is
+(founder, 2026-12-15): a session is asked in a thread, shows its work there as an activity trail,
+and delivers its answer into the thread as an assistant message (`eulen/agent/council.py`,
+`eulen/agent/council_trail.py`).
+
+- **`council_sessions.thread_id`** (not null, a foreign key to `threads`): where the session was
+  asked and its answer goes. **`council_sessions.message_id`** (nullable, no foreign key, for
+  `deep_research_runs.message_id`'s reason): the answer's message. **`council_sessions.trail_seq`**
+  (integer, not null, default 0): the last trail position handed out. Indexed by
+  `(thread_id, status)` — a thread's read and a departure's payers ask for its open sessions — and
+  by `message_id` — a thread's read asks which of its messages are answers.
+- **`council_trail_items`**: one row per step, `(session_id, seq)` unique; `kind` text, `data`
+  jsonb, `perspective` nullable; the foreign key to `council_sessions` cascades.
+
+**Every past deliberation is kept, in Chat.** A session posed before this revision had no
+thread. Each is given one of its own, owned by its student, titled with its question (one line,
+at most 80 characters, cut with an ellipsis), dated when it was posed and last active when it
+ended. A completed session's synthesis becomes that thread's one message — an assistant message
+authored by its student, carrying the skills the deliberation followed — and the session names it
+(`message_id`). Each session with stored takes or reviews gets the trail they describe, as the
+application writes it: `convened` (the perspectives by position, labelled as
+`council.PANELIST_LABELS` labels them — a session still deliberating is taken to have the default
+panel of four unless it stored more), a `take` per stored take and a `review` per stored review by
+position, with `conclusion` and `note` null (no sentence for the student was ever written), and
+`writing` where a synthesis exists. A `council_ready` notification of a session that now has an
+answer gains its `message_id`, so it leads to the thread (`GET /v1/notifications`' `thread_id`).
+
+**Idempotent.** The thread, message and trail rows have identifiers derived from the session's
+(`md5` of a fixed prefix and the session id), every insert skips a row that is already there, and
+the trail is reconstructed only for a session with none. Upgrading, downgrading and upgrading
+again links the same thread and message rather than making second ones.
+
+**Expand-only** (§30.4). `thread_id` stays nullable, so the previous application version — which
+knows nothing of it — still opens sessions after this has run, during the release step or after a
+rollback. The application gives such a session a thread of its own when it first starts it
+(`council._own_thread`), by the rule this revision applies; a later contract revision may make
+the column not null once no version that leaves it empty can run.
+
+**Renderable offline.** DDL and set-based `INSERT ... SELECT` and `UPDATE` statements; `alembic
+upgrade --sql` shows them.
+
+**Rollback.** The downgrade drops the trail table, the three columns and their indexes and
+constraint. The threads and messages written here stay: they are the students' conversations
+now, which they may have continued, and the previous release reads them as ordinary threads beside
+the deliberations it still lists. A notification's added `message_id` stays too; the previous
+release reads only `council_session_id`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+from sqlalchemy.dialects import postgresql
+
+revision: str = "0088"
+down_revision: str | None = "0087"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_THREAD = "md5('council-thread:' || {session}::text)::uuid"
+_MESSAGE = "md5('council-message:' || {session}::text)::uuid"
+_LABELS = "(ARRAY['precision', 'lateral', 'practical', 'skeptic'])"
+"""`council.PANELIST_LABELS`, which a position cycles through (`council._panelist_label`)."""
+
+_DEFAULT_PANEL = 4
+"""`council_panelist_count`'s default: the panel a session still deliberating is taken to have."""
+
+TITLE_CHARACTERS = 80
+"""`chat.schemas.ThreadTitle`'s bound, as `council._own_thread` keeps it."""
+
+
+def upgrade() -> None:
+    op.add_column(
+        "council_sessions", sa.Column("thread_id", postgresql.UUID(as_uuid=True), nullable=True)
+    )
+    op.add_column(
+        "council_sessions", sa.Column("message_id", postgresql.UUID(as_uuid=True), nullable=True)
+    )
+    op.add_column(
+        "council_sessions",
+        sa.Column("trail_seq", sa.Integer(), server_default=sa.text("0"), nullable=False),
+    )
+    op.create_table(
+        "council_trail_items",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("session_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("seq", sa.Integer(), nullable=False),
+        sa.Column("kind", sa.Text(), nullable=False),
+        sa.Column("perspective", sa.Integer(), nullable=True),
+        sa.Column("data", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.PrimaryKeyConstraint("id", name="pk_council_trail_items"),
+        sa.ForeignKeyConstraint(
+            ["session_id"],
+            ["council_sessions.id"],
+            name="fk_council_trail_items_session_id_council_sessions",
+            ondelete="CASCADE",
+        ),
+        sa.UniqueConstraint("session_id", "seq", name="uq_council_trail_items_session_id_seq"),
+    )
+
+    thread = _THREAD.format(session="session.id")
+    message = _MESSAGE.format(session="session.id")
+    # A thread of its own for every session that has none, titled with its question on one line.
+    op.execute(
+        f"""
+        INSERT INTO threads
+            (id, user_id, title, title_generated, created_at, last_activity_at)
+        SELECT {thread}, session.user_id,
+               CASE WHEN char_length(asked.line) > {TITLE_CHARACTERS}
+                    THEN left(asked.line, {TITLE_CHARACTERS - 1}) || '…'
+                    ELSE asked.line END,
+               true, session.created_at, coalesce(session.finished_at, session.created_at)
+        FROM council_sessions AS session
+        CROSS JOIN LATERAL (
+            SELECT nullif(btrim(regexp_replace(session.question, '\\s+', ' ', 'g')), '') AS line
+        ) AS asked
+        WHERE session.thread_id IS NULL
+        ON CONFLICT (id) DO NOTHING
+        """
+    )
+    op.execute(
+        f"UPDATE council_sessions AS session SET thread_id = {thread} WHERE thread_id IS NULL"
+    )
+    # A completed session's synthesis, as its thread's one message.
+    op.execute(
+        f"""
+        INSERT INTO messages
+            (id, thread_id, parent_message_id, role, author_user_id, content, branch_root_id,
+             sequence, skills, created_at)
+        SELECT {message}, session.thread_id, NULL, 'assistant', session.user_id, synthesis.content,
+               {message}, 0, coalesce(session.applied_skills, session.skills),
+               coalesce(session.finished_at, synthesis.created_at)
+        FROM council_sessions AS session
+        JOIN council_takes AS synthesis
+          ON synthesis.session_id = session.id AND synthesis.stage = 'synthesis'
+        WHERE session.status = 'completed' AND session.message_id IS NULL
+        ON CONFLICT (id) DO NOTHING
+        """
+    )
+    op.execute(
+        f"""
+        UPDATE council_sessions AS session SET message_id = {message}
+        WHERE session.message_id IS NULL
+          AND EXISTS (SELECT 1 FROM messages WHERE messages.id = {message})
+        """
+    )
+    # The trail the stored takes and reviews describe, for a session that has none.
+    op.execute(
+        f"""
+        INSERT INTO council_trail_items (id, session_id, seq, kind, perspective, data, created_at)
+        SELECT md5('council-trail:' || step.session_id::text || ':' || step.kind || ':'
+                   || coalesce(step.position::text, ''))::uuid,
+               step.session_id,
+               row_number() OVER (
+                   PARTITION BY step.session_id ORDER BY step.stage_order, step.position
+               ),
+               step.kind, step.position, step.data, step.at
+        FROM (
+            SELECT session.id AS session_id, 0 AS stage_order, NULL::integer AS position,
+                   'convened' AS kind,
+                   jsonb_build_object('perspectives', (
+                       SELECT jsonb_agg(
+                           jsonb_build_object(
+                               'id', panel.position::text,
+                               'label', {_LABELS}[panel.position % 4 + 1]
+                           ) ORDER BY panel.position
+                       )
+                       FROM generate_series(
+                           0,
+                           greatest(
+                               {_DEFAULT_PANEL - 1},
+                               (SELECT max(take.position) FROM council_takes AS take
+                                WHERE take.session_id = session.id AND take.stage <> 'synthesis')
+                           )
+                       ) AS panel(position)
+                   )) AS data,
+                   session.created_at AS at
+            FROM council_sessions AS session
+            WHERE EXISTS (SELECT 1 FROM council_takes AS take
+                          WHERE take.session_id = session.id AND take.stage <> 'synthesis')
+            UNION ALL
+            SELECT take.session_id,
+                   CASE take.stage WHEN 'take' THEN 1 WHEN 'review' THEN 2 ELSE 3 END,
+                   CASE WHEN take.stage = 'synthesis' THEN NULL ELSE take.position END,
+                   CASE take.stage WHEN 'take' THEN 'take' WHEN 'review' THEN 'review'
+                                   ELSE 'writing' END,
+                   CASE take.stage WHEN 'take' THEN jsonb_build_object('conclusion', NULL)
+                                   WHEN 'review' THEN jsonb_build_object('note', NULL)
+                                   ELSE '{{}}'::jsonb END,
+                   take.created_at
+            FROM council_takes AS take
+        ) AS step
+        WHERE NOT EXISTS (SELECT 1 FROM council_trail_items AS item
+                          WHERE item.session_id = step.session_id)
+        """
+    )
+    op.execute(
+        """
+        UPDATE council_sessions AS session
+        SET trail_seq = (SELECT max(item.seq) FROM council_trail_items AS item
+                         WHERE item.session_id = session.id)
+        WHERE session.trail_seq = 0
+          AND EXISTS (SELECT 1 FROM council_trail_items AS item
+                      WHERE item.session_id = session.id)
+        """
+    )
+    # A past "your session is ready" leads to the answer's thread.
+    op.execute(
+        """
+        UPDATE notifications AS notice
+        SET payload = notice.payload || jsonb_build_object('message_id', session.message_id::text)
+        FROM council_sessions AS session
+        WHERE notice.category = 'council_ready'
+          AND notice.payload ->> 'council_session_id' = session.id::text
+          AND session.message_id IS NOT NULL
+          AND NOT notice.payload ? 'message_id'
+        """
+    )
+
+    op.create_foreign_key(
+        "fk_council_sessions_thread_id_threads",
+        "council_sessions",
+        "threads",
+        ["thread_id"],
+        ["id"],
+    )
+    op.create_index(
+        "ix_council_sessions_thread_id_status", "council_sessions", ["thread_id", "status"]
+    )
+    op.create_index("ix_council_sessions_message_id", "council_sessions", ["message_id"])
+
+
+def downgrade() -> None:
+    op.drop_index("ix_council_sessions_message_id", table_name="council_sessions")
+    op.drop_index("ix_council_sessions_thread_id_status", table_name="council_sessions")
+    op.drop_constraint(
+        "fk_council_sessions_thread_id_threads", "council_sessions", type_="foreignkey"
+    )
+    op.drop_table("council_trail_items")
+    op.drop_column("council_sessions", "trail_seq")
+    op.drop_column("council_sessions", "message_id")
+    op.drop_column("council_sessions", "thread_id")

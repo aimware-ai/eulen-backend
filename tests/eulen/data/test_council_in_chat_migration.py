@@ -1,0 +1,277 @@
+"""Migration 0088 makes Council a mode of Chat without stranding a past deliberation.
+
+Every session posed before it gets a thread of its own, owned by its student and titled with its
+question; a completed one's synthesis becomes that thread's answer, named on the session; a session
+with stored takes or reviews gets the trail they describe, with no sentence invented for any step;
+and a past "your session is ready" leads to the answer. The rollback drops what 0088 added and
+keeps the threads and messages, which are the students' conversations now; upgrading again links
+the same rows rather than making second ones.
+
+Against a database of its own, staged at 0087, for the reason `test_migrations.py` gives: a
+downgrade drops what every other test depends on.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import Connection, text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from tests.eulen.data.test_migrations import (
+    _columns,
+    _old_schema_user,
+    _run,
+    _tables,
+    unmigrated_url,
+)
+
+__all__ = ["unmigrated_url"]  # the fixture this module requests
+
+POSED = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
+LABELS = ("precision", "lateral", "practical", "skeptic")
+LONG_QUESTION = "Why " + "does the expansion of the universe accelerate " * 4 + "?"
+NAMES = ("completed", "running", "queued", "failed")
+
+
+def _session(
+    connection: Connection,
+    user_id: uuid.UUID,
+    *,
+    question: str,
+    status: str,
+    takes: int = 0,
+    reviews: int = 0,
+    synthesis: str | None = None,
+) -> uuid.UUID:
+    identifier = uuid.uuid4()
+    connection.execute(
+        text(
+            "INSERT INTO council_sessions"
+            " (id, user_id, question, status, reasoning_effort, skills, applied_skills,"
+            "  created_at, finished_at)"
+            " VALUES (:id, :user_id, :question, :status, 'high', '{}', :applied, :posed, :ended)"
+        ),
+        {
+            "id": identifier,
+            "user_id": user_id,
+            "question": question,
+            "status": status,
+            "applied": ["apa"] if synthesis is not None else None,
+            "posed": POSED,
+            "ended": POSED + timedelta(minutes=3) if status != "running" else None,
+        },
+    )
+    rows = [("take", position) for position in range(takes)]
+    rows += [("review", position) for position in range(reviews)]
+    rows += [("synthesis", 0)] if synthesis is not None else []
+    for stage, position in rows:
+        connection.execute(
+            text(
+                "INSERT INTO council_takes (id, session_id, stage, position, agent_role, content)"
+                " VALUES (:id, :session_id, :stage, :position, :role, :content)"
+            ),
+            {
+                "id": uuid.uuid4(),
+                "session_id": identifier,
+                "stage": stage,
+                "position": position,
+                "role": LABELS[position] if stage != "synthesis" else None,
+                "content": synthesis if stage == "synthesis" else f"{stage} {position}",
+            },
+        )
+    return identifier
+
+
+def _stage(connection: Connection) -> dict[str, Any]:
+    """Four past deliberations of one student, and the notice the completed one raised, at 0087."""
+    user = _old_schema_user(connection)
+    sessions = {
+        "completed": _session(
+            connection,
+            user.id,
+            question="  Is dark matter\n a particle?  ",
+            status="completed",
+            takes=4,
+            reviews=4,
+            synthesis="Probably, though the evidence is indirect.",
+        ),
+        "running": _session(
+            connection, user.id, question="Is P equal to NP?", status="running", takes=2
+        ),
+        "queued": _session(connection, user.id, question=LONG_QUESTION, status="queued"),
+        "failed": _session(
+            connection, user.id, question="Why?", status="failed", takes=4, reviews=2
+        ),
+    }
+    connection.execute(
+        text(
+            "INSERT INTO notifications (id, user_id, category, payload)"
+            " VALUES (:id, :user_id, 'council_ready', CAST(:payload AS jsonb))"
+        ),
+        {
+            "id": uuid.uuid4(),
+            "user_id": user.id,
+            "payload": json.dumps({"council_session_id": str(sessions["completed"])}),
+        },
+    )
+    return {"user": user.id, **sessions}
+
+
+def _sessions(connection: Connection) -> dict[uuid.UUID, dict[str, Any]]:
+    rows = connection.execute(
+        text("SELECT id, thread_id, message_id, trail_seq FROM council_sessions")
+    ).mappings()
+    return {row["id"]: dict(row) for row in rows}
+
+
+def _threads(connection: Connection, user_id: uuid.UUID) -> dict[uuid.UUID, dict[str, Any]]:
+    rows = connection.execute(
+        text(
+            "SELECT id, title, title_generated, created_at, last_activity_at FROM threads"
+            " WHERE user_id = :user_id"
+        ),
+        {"user_id": user_id},
+    ).mappings()
+    return {row["id"]: dict(row) for row in rows}
+
+
+def _messages(connection: Connection) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        text(
+            "SELECT id, thread_id, parent_message_id, role::text AS role, author_user_id,"
+            " content, branch_root_id, sequence, skills FROM messages"
+        )
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
+def _trail(connection: Connection, session_id: uuid.UUID) -> list[tuple[int, str, Any, Any]]:
+    rows = connection.execute(
+        text(
+            "SELECT seq, kind, perspective, data FROM council_trail_items"
+            " WHERE session_id = :id ORDER BY seq"
+        ),
+        {"id": session_id},
+    )
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+
+def _panel(size: int) -> dict[str, Any]:
+    return {
+        "perspectives": [
+            {"id": str(position), "label": LABELS[position % 4]} for position in range(size)
+        ]
+    }
+
+
+async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives_a_rollback(
+    unmigrated_url: str,
+) -> None:
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0087")
+            staged = await connection.run_sync(_stage)
+
+            await connection.run_sync(_run, "0088")
+            sessions = await connection.run_sync(_sessions)
+            threads = await connection.run_sync(_threads, staged["user"])
+            messages = await connection.run_sync(_messages)
+            trails = {name: await connection.run_sync(_trail, staged[name]) for name in NAMES}
+            notice = (
+                await connection.execute(text("SELECT payload FROM notifications"))
+            ).scalar_one()
+
+            await connection.run_sync(_run, "0087", downgrade=True)
+            tables_after = await connection.run_sync(_tables)
+            columns_after = await connection.run_sync(_columns, "council_sessions")
+            threads_after = await connection.run_sync(_threads, staged["user"])
+            messages_after = await connection.run_sync(_messages)
+
+            await connection.run_sync(_run, "0088")
+            sessions_again = await connection.run_sync(_sessions)
+            threads_again = await connection.run_sync(_threads, staged["user"])
+            messages_again = await connection.run_sync(_messages)
+            trails_again = {name: await connection.run_sync(_trail, staged[name]) for name in NAMES}
+            notice_again = (
+                await connection.execute(text("SELECT payload FROM notifications"))
+            ).scalar_one()
+    finally:
+        await engine.dispose()
+
+    # A thread of its own for every session, its student's, titled with its question on one line.
+    assert len(threads) == 4
+    assert {sessions[staged[name]]["thread_id"] for name in NAMES} == set(threads)
+    completed_thread = threads[sessions[staged["completed"]]["thread_id"]]
+    assert completed_thread["title"] == "Is dark matter a particle?"
+    assert completed_thread["title_generated"] is True
+    assert completed_thread["created_at"] == POSED
+    assert completed_thread["last_activity_at"] == POSED + timedelta(minutes=3)
+    queued_title = threads[sessions[staged["queued"]]["thread_id"]]["title"]
+    assert len(queued_title) == 80 and queued_title.endswith("…")
+    assert queued_title[:-1] == " ".join(LONG_QUESTION.split())[:79]
+
+    # The completed session's synthesis is its thread's one message, an answer by its student.
+    [message] = messages
+    assert message["id"] == sessions[staged["completed"]]["message_id"]
+    assert message["thread_id"] == sessions[staged["completed"]]["thread_id"]
+    assert message["role"] == "assistant"
+    assert message["author_user_id"] == staged["user"]
+    assert message["content"] == "Probably, though the evidence is indirect."
+    assert message["parent_message_id"] is None
+    assert (message["branch_root_id"], message["sequence"]) == (message["id"], 0)
+    assert message["skills"] == ["apa"]
+    assert all(
+        sessions[staged[name]]["message_id"] is None for name in ("running", "queued", "failed")
+    )
+
+    # The trail its stored work describes, contiguous from 1, with no sentence invented.
+    completed = trails["completed"]
+    assert [seq for seq, *_ in completed] == list(range(1, 11))
+    assert [(kind, perspective) for _, kind, perspective, _ in completed] == (
+        [("convened", None)]
+        + [("take", position) for position in range(4)]
+        + [("review", position) for position in range(4)]
+        + [("writing", None)]
+    )
+    assert completed[0][3] == _panel(4)
+    assert all(data == {"conclusion": None} for _, kind, _, data in completed if kind == "take")
+    assert all(data == {"note": None} for _, kind, _, data in completed if kind == "review")
+    assert completed[-1][3] == {}
+    assert sessions[staged["completed"]]["trail_seq"] == 10
+    # Still deliberating: the default panel, and only the takes it has.
+    assert [(kind, perspective) for _, kind, perspective, _ in trails["running"]] == [
+        ("convened", None),
+        ("take", 0),
+        ("take", 1),
+    ]
+    assert trails["running"][0][3] == _panel(4)
+    assert sessions[staged["running"]]["trail_seq"] == 3
+    assert trails["queued"] == [] and sessions[staged["queued"]]["trail_seq"] == 0
+    assert [kind for _, kind, _, _ in trails["failed"]] == ["convened"] + ["take"] * 4 + [
+        "review"
+    ] * 2
+    assert sessions[staged["failed"]]["trail_seq"] == 7
+
+    # A past "your session is ready" leads to the answer.
+    assert notice == {
+        "council_session_id": str(staged["completed"]),
+        "message_id": str(message["id"]),
+    }
+
+    # The rollback drops what 0088 added and keeps the students' conversations.
+    assert "council_trail_items" not in tables_after
+    assert not {"thread_id", "message_id", "trail_seq"} & columns_after
+    assert threads_after == threads
+    assert messages_after == messages
+
+    # Upgrading again links the same rows: nothing made twice.
+    assert threads_again == threads
+    assert messages_again == messages
+    assert sessions_again == sessions
+    assert trails_again == trails
+    assert notice_again == notice

@@ -311,10 +311,10 @@ async def report(
 ) -> Report:
     """The text an exportable message or Council deliberation holds (§16.4).
 
-    **A message is exportable only when it is a report**: a Deep Research run's write-up, or
-    an agent task's result posted to a thread. An ordinary chat answer is §16.4's "— (in
-    conversation)" row, and is refused. **A deliberation is exported as its synthesis only**
-    (§16.4: "synthesis only, by default"), and only once one exists.
+    **A message is exportable only when it is a report**: a Deep Research run's write-up, a
+    Council session's answer, or an agent task's result posted to a thread. An ordinary chat
+    answer is §16.4's "— (in conversation)" row, and is refused. **A deliberation is exported
+    as its synthesis only** (§16.4: "synthesis only, by default"), and only once one exists.
 
     **Anyone who can read a report may export it** (§16.5.1). Exporting renders what the
     student can already read, so it follows reading exactly: a thread's creator, and in a
@@ -359,7 +359,9 @@ async def report(
     source = (await chat_service.reports_among(session, [message])).get(message.id)
     if source is None:
         raise NotExportableError("a chat answer stays in the conversation and is not exported")
-    title = source.title if source.kind is ReportKind.DEEP_RESEARCH else label(source.title)
+    # A question is the student's own words and titles its report as written; a task's raw
+    # instruction is shaped into a label.
+    title = source.title if source.kind is not ReportKind.TASK_RESULT else label(source.title)
     return Report(title=title, text=message.content, message_id=message.id)
 
 

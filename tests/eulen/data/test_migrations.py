@@ -490,6 +490,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "answer_feedback",
         # 0087 — §12.3: a Deep Research run's activity trail, one row per step.
         "deep_research_trail_items",
+        # 0088 — §13.2: a Council session's activity trail, one row per step.
+        "council_trail_items",
     }
 
 

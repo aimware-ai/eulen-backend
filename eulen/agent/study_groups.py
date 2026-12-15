@@ -70,6 +70,8 @@ from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent.models import (
+    CouncilSession,
+    CouncilStatus,
     DeepResearchRun,
     DeepResearchStatus,
     GroupRole,
@@ -727,16 +729,23 @@ async def _depart(
 ) -> None:
     """End `departing`'s access to `thread` without taking anything they are owed (§16.5.1).
 
-    A Deep Research run still in flight in the thread is taking part in it for whoever is
-    paying for it, so its payer keeps a copy even if they never wrote a word there — and
-    the report lands in that copy (`chat.service.deliver`).
+    A Deep Research run or a Council session still in flight in the thread is taking part in it
+    for whoever is paying for it, so its payer keeps a copy even if they never wrote a word
+    there — and the report or answer lands in that copy (`chat.service.deliver`).
     """
     if not departing:
         return
     paying = await session.execute(
-        select(DeepResearchRun.user_id).where(
+        select(DeepResearchRun.user_id)
+        .where(
             DeepResearchRun.thread_id == thread.id,
             DeepResearchRun.status.in_((DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING)),
+        )
+        .union(
+            select(CouncilSession.user_id).where(
+                CouncilSession.thread_id == thread.id,
+                CouncilSession.status.in_((CouncilStatus.QUEUED, CouncilStatus.RUNNING)),
+            )
         )
     )
     await conductor.depart(

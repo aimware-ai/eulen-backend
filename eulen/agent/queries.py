@@ -28,6 +28,7 @@ from eulen.agent.deep_research import skills_of
 from eulen.agent.models import (
     CouncilSession,
     CouncilStage,
+    CouncilStatus,
     CouncilTake,
     DeepResearchRun,
     DeepResearchStatus,
@@ -46,11 +47,12 @@ from eulen.chat.agent_reads import (
     TaskResult,
 )
 from eulen.chat.models import Message
-from eulen.chat.schemas import DeepResearchResponse
+from eulen.chat.schemas import CouncilSessionSummary, DeepResearchResponse
 
 __all__ = ["AgentQueries", "describe_run"]
 
 _WORKING = (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING)
+_DELIBERATING = (CouncilStatus.QUEUED, CouncilStatus.RUNNING)
 
 
 async def describe_run(session: AsyncSession, run: DeepResearchRun) -> DeepResearchResponse:
@@ -214,17 +216,19 @@ class AgentQueries(AgentReads):
     async def reports(
         self, session: AsyncSession, *, origins: Collection[uuid.UUID]
     ) -> dict[uuid.UUID, ReportSource]:
-        """Which of `origins` are reports (§16.4): two queries, however many are asked about.
+        """Which of `origins` are reports (§16.4): three queries, however many are asked about.
 
         The run is found by the message it wrote, not by the message being read or exported:
         §7.3's copy of a report must still recognise the report it copies — which is why the
         caller asks with `chat.service.origin`. A task's result is named by its run's
         `result_ref`, which holds the posted message's id as text. A Deep Research report is
-        recognised first, as the export always recognised it, and carries its run and that run's
-        student, so a thread's read can name the run, and its question, to the one reader who may
-        follow its trail (`MessageResponse.research_run_id`, `research_query`). Where two rows
-        name one message — which nothing writes — the oldest decides, so the answer never depends
-        on scan order. `ix_deep_research_runs_message_id` and `ix_task_runs_result_ref` answer both.
+        recognised first, as the export always recognised it, then a Council answer; each carries
+        its run or session and that one's student, so a thread's read can name it, and its
+        question, to the one reader who may follow its trail (`MessageResponse.research_run_id`,
+        `research_query`, `council_session_id`, `council_question`). Where two rows name one
+        message — which nothing writes — the oldest decides, so the answer never depends on scan
+        order. `ix_deep_research_runs_message_id`, `ix_council_sessions_message_id` and
+        `ix_task_runs_result_ref` answer them.
         """
         wanted = set(origins)
         if not wanted:
@@ -249,6 +253,27 @@ class AgentQueries(AgentReads):
                         question,
                         run_id=run_id,
                         run_user_id=run_user_id,
+                    ),
+                )
+        deliberated = await session.execute(
+            select(
+                CouncilSession.message_id,
+                CouncilSession.question,
+                CouncilSession.id,
+                CouncilSession.user_id,
+            )
+            .where(CouncilSession.message_id.in_(wanted - found.keys()))
+            .order_by(CouncilSession.created_at, CouncilSession.id)
+        )
+        for message_id, question, session_id, session_user_id in deliberated.all():
+            if message_id is not None:
+                found.setdefault(
+                    message_id,
+                    ReportSource(
+                        ReportKind.COUNCIL,
+                        question,
+                        run_id=session_id,
+                        run_user_id=session_user_id,
                     ),
                 )
         remaining = {str(origin): origin for origin in wanted - found.keys()}
@@ -282,3 +307,26 @@ class AgentQueries(AgentReads):
             .order_by(DeepResearchRun.created_at, DeepResearchRun.id)
         )
         return tuple([await describe_run(session, run) for run in rows.scalars().all()])
+
+    async def open_council_sessions(
+        self, session: AsyncSession, *, thread_id: uuid.UUID
+    ) -> tuple[CouncilSessionSummary, ...]:
+        """The thread's sessions still `queued` or `running`, oldest first (§13.2), by the thread
+        alone, for `open_research_runs`' reason. `ix_council_sessions_thread_id_status` answers
+        it."""
+        rows = await session.execute(
+            select(CouncilSession)
+            .where(CouncilSession.thread_id == thread_id, CouncilSession.status.in_(_DELIBERATING))
+            .order_by(CouncilSession.created_at, CouncilSession.id)
+        )
+        return tuple(
+            CouncilSessionSummary(
+                id=row.id,
+                thread_id=thread_id,
+                user_id=row.user_id,
+                status=row.status,
+                created_at=row.created_at,
+                cancel_requested=row.cancel_requested_at is not None,
+            )
+            for row in rows.scalars().all()
+        )

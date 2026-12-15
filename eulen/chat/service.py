@@ -775,7 +775,8 @@ async def reports_among(
     """Which of these messages are reports, by message id (§16.4).
 
     **The one rule for what a report is**: an answer — never a student's message — that a Deep
-    Research run wrote or an agent task's run posted, or a copy of one (`origin`). The export
+    Research run wrote, a Council session delivered or an agent task's run posted, or a copy of
+    one (`origin`). The export
     accepts exactly these (`workspace.exports.report`) and a thread's read marks exactly these
     (`MessageResponse.report`), so a client never offers an export the server would refuse. One
     batch through `agent_reads()` (B6) for the whole list, so a long thread is not a query per

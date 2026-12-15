@@ -588,29 +588,111 @@ async def test_a_deployment_with_no_broker_charges_nothing_either(
 
 # ------------------------------------------------------------------------- Council ---
 
+QUESTION = "Is P equal to NP?"
+
+
+async def _ask(
+    api: httpx2.AsyncClient, thread_id: uuid.UUID, question: str = QUESTION, token: str = TOKEN
+) -> httpx2.Response:
+    return await api.post(
+        f"/v1/threads/{thread_id}/council", json={"question": question}, headers=bearer(token)
+    )
+
 
 async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
-    created = await api.post(
-        "/v1/council/sessions", json={"question": "Is P equal to NP?"}, headers=bearer(TOKEN)
-    )
+    """A session asked in a new chat — a thread first, as the composer opens one."""
+    created = await _ask(api, await open_thread(api, TOKEN))
     assert created.status_code == status.HTTP_200_OK, created.text
     return uuid.UUID(created.json()["id"])
 
 
-async def _cancel_and_release(api: httpx2.AsyncClient, session_id: uuid.UUID) -> None:
-    """Cancel a session no worker holds, which returns its whole opening hold (§29.2).
+async def test_a_council_session_is_asked_in_a_thread_reserved_and_dispatched(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    user_id = await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
 
-    A council opening reserves the worst case at the output cap, so the number of sessions
-    that can be open at once is a question about the 5-hour window — and one a test about
-    something else should not be the thing to discover. The row stays, cancelled, so
-    anything reading the session's own history is unchanged.
-    """
-    cancelled = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(TOKEN))
-    assert cancelled.status_code == status.HTTP_200_OK, cancelled.text
-    assert cancelled.json()["status"] == CouncilStatus.CANCELLED.value
+    response = await _ask(api, thread_id)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    body = response.json()
+    assert body["status"] == CouncilStatus.QUEUED.value
+    assert body["thread_id"] == str(thread_id)
+    assert body["user_id"] == str(user_id)
+    assert body["message_id"] is None
+    assert body["takes"] == []
+    assert queue.jobs == [(RUN_COUNCIL, (body["id"],))]
+    assert queue.queues == [JobQueue.LONG_RUNNING_AGENT.value]
+
+    read = await api.get(f"/v1/council/sessions/{body['id']}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK
+    assert read.json() == body
+    # No message is posted for the question: the thread holds nothing until the answer lands,
+    # and a reload finds the deliberation under way in the thread's read.
+    thread = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    assert thread["messages"] == []
+    [working] = thread["council_sessions"]
+    assert working == {
+        "id": body["id"],
+        "thread_id": str(thread_id),
+        "user_id": str(user_id),
+        "status": CouncilStatus.QUEUED.value,
+        "created_at": body["created_at"],
+        "cancel_requested": False,
+    }
 
 
-async def test_a_council_session_is_reserved_and_dispatched(
+async def test_a_council_sessions_start_is_announced_on_its_threads_activity(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Everyone watching a shared thread learns that a deliberation is under way in it."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+
+    session_id = (await _ask(api, thread_id)).json()["id"]
+
+    assert agent.hub is not None
+    events = agent.hub.follow(streaming.ThreadActivity.key(str(thread_id)), after=None)
+    try:
+        async with asyncio.timeout(10):
+            async for event in events:
+                if event is not None and event.kind is streaming.EventKind.COUNCIL_PROGRESS:
+                    break
+    finally:
+        await events.aclose()
+    assert event is not None
+    assert event.data == {"session_id": session_id, "status": CouncilStatus.QUEUED.value}
+
+
+async def test_council_cannot_be_asked_in_another_students_thread(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """Deep Research's thread rule (§32.21): the caller must be able to post in the thread the
+    answer will be delivered to, and a thread they cannot reach is `not_found`."""
+    await signed_in(api, identity, OTHER)
+    theirs = await open_thread(api, OTHER)
+    await _escape(api, identity, subscribe)
+
+    response = await _ask(api, theirs)
+    nowhere = await _ask(api, uuid.uuid4())
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert nowhere.status_code == status.HTTP_404_NOT_FOUND
+    assert queue.jobs == []
+
+
+async def test_a_retried_council_request_is_the_same_session(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -618,25 +700,40 @@ async def test_a_council_session_is_reserved_and_dispatched(
     queue: RecordingQueue,
 ) -> None:
     await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    headers = {**bearer(TOKEN), "Idempotency-Key": "convene-once"}
 
-    response = await api.post(
-        "/v1/council/sessions", json={"question": "Is P equal to NP?"}, headers=bearer(TOKEN)
+    first = await api.post(
+        f"/v1/threads/{thread_id}/council", json={"question": QUESTION}, headers=headers
+    )
+    again = await api.post(
+        f"/v1/threads/{thread_id}/council", json={"question": QUESTION}, headers=headers
     )
 
-    assert response.status_code == status.HTTP_200_OK, response.text
-    body = response.json()
-    assert body["status"] == CouncilStatus.QUEUED.value
-    assert body["takes"] == []
-    assert queue.jobs == [(RUN_COUNCIL, (body["id"],))]
-    assert queue.queues == [JobQueue.LONG_RUNNING_AGENT.value]
+    assert first.status_code == again.status_code == status.HTTP_200_OK, again.text
+    assert first.json()["id"] == again.json()["id"]
+    async with agent.database.session() as session:
+        assert len((await session.execute(select(CouncilSession))).scalars().all()) == 1
 
-    read = await api.get(f"/v1/council/sessions/{body['id']}", headers=bearer(TOKEN))
-    assert read.status_code == status.HTTP_200_OK
-    assert read.json()["question"] == "Is P equal to NP?"
-    # When it was posed, as the list carries it, so a session read alone can be placed.
+
+async def test_council_is_no_longer_asked_or_listed_outside_a_thread(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """Council is a mode of Chat (founder, 2026-12-15): the top-level start and list are gone."""
+    await _escape(api, identity, subscribe)
+
+    started = await api.post(
+        "/v1/council/sessions", json={"question": QUESTION}, headers=bearer(TOKEN)
+    )
     listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
-    [summary] = listed.json()
-    assert body["created_at"] == read.json()["created_at"] == summary["created_at"]
+
+    assert started.status_code == status.HTTP_404_NOT_FOUND
+    assert listed.status_code == status.HTTP_404_NOT_FOUND
+    assert queue.jobs == []
 
 
 async def test_a_council_session_runs_at_the_dial_the_student_set_for_council(
@@ -674,10 +771,9 @@ async def test_council_is_max_only(
     """A product gate, not a cost one (`entitlements.py`), and refused before reserving."""
     user_id = await signed_in(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
+    thread_id = await open_thread(api, TOKEN)
 
-    response = await api.post(
-        "/v1/council/sessions", json={"question": "Why?"}, headers=bearer(TOKEN)
-    )
+    response = await _ask(api, thread_id, "Why?")
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert queue.jobs == []
@@ -689,122 +785,63 @@ async def test_another_students_council_session_is_not_found(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
+    """`404` to read, read the trail of, cancel or follow, never `403`, which would confirm the
+    session exists (§21.2)."""
     await _escape(api, identity, subscribe)
-    created = await api.post(
-        "/v1/council/sessions", json={"question": "Why?"}, headers=bearer(TOKEN)
-    )
-    await signed_in(api, identity, OTHER)
+    session_id = await _council(api)
+    other_id = await signed_in(api, identity, OTHER)
+    await subscribe(other_id, Tier.MAX)
 
-    theirs = await api.get(f"/v1/council/sessions/{created.json()['id']}", headers=bearer(OTHER))
+    read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(OTHER))
+    trail = await api.get(f"/v1/council/sessions/{session_id}/trail", headers=bearer(OTHER))
+    cancel = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(OTHER))
+    follow = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(OTHER))
+    no_trail = await api.get(f"/v1/council/sessions/{uuid.uuid4()}/trail", headers=bearer(TOKEN))
 
-    assert theirs.status_code == status.HTTP_404_NOT_FOUND
-
-
-async def _backdate(agent: AgentRuntime, session_id: uuid.UUID, *, days: int) -> None:
-    """Move a session's `created_at` into the past.
-
-    Two sessions this test asks for are created microseconds apart, and the list breaks a tie on
-    `id`, so an assertion about *which* of them comes first has to be about the ordering rather
-    than about how two consecutive requests happened to land.
-    """
+    for refused in (read, trail, cancel, follow, no_trail):
+        assert refused.status_code == status.HTTP_404_NOT_FOUND
     async with agent.database.session() as session:
         row = await session.get(CouncilSession, session_id)
-        assert row is not None
-        row.created_at = datetime.now(UTC) - timedelta(days=days)
+    assert row is not None and row.status is CouncilStatus.QUEUED
 
 
-async def test_a_students_council_sessions_are_listed_newest_first(
-    api: httpx2.AsyncClient,
-    identity: StubIdentityProvider,
-    subscribe: Subscribe,
-    agent: AgentRuntime,
-) -> None:
-    """The audit's finding: a session's id reached a student through the start response or a
-    `COUNCIL_READY` notification, and neither is a way to find it again."""
-    await _escape(api, identity, subscribe)
-    older = await _council(api)
-    await _backdate(agent, older, days=1)
-    await _cancel_and_release(api, older)
-    newest = await _council(api)
-
-    listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
-
-    assert listed.status_code == status.HTTP_200_OK, listed.text
-    assert [row["id"] for row in listed.json()] == [str(newest), str(older)]
-    # Metadata for opening one: the deliberation itself is the single-session read.
-    assert set(listed.json()[0]) == {"id", "question", "status", "created_at", "finished_at"}
-    assert listed.json()[0]["question"] == "Is P equal to NP?"
-    assert listed.json()[0]["status"] == CouncilStatus.QUEUED.value
-    assert listed.json()[0]["finished_at"] is None
-
-
-async def test_another_students_council_sessions_are_never_listed(
+async def test_a_council_session_not_yet_started_has_an_empty_trail_to_its_student(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
     await _escape(api, identity, subscribe)
-    await _council(api)
-    await _escape(api, identity, subscribe, token=OTHER)
+    session_id = await _council(api)
 
-    theirs = await api.get("/v1/council/sessions", headers=bearer(OTHER))
+    read = await api.get(f"/v1/council/sessions/{session_id}/trail", headers=bearer(TOKEN))
 
-    assert theirs.status_code == status.HTTP_200_OK
-    # Empty, not a refusal: the caller has asked nothing, and that is the honest answer to a
-    # caller whose own rows are the only ones this list can ever return.
-    assert theirs.json() == []
-
-
-async def test_a_council_session_list_pages_by_cursor(
-    api: httpx2.AsyncClient,
-    identity: StubIdentityProvider,
-    subscribe: Subscribe,
-    agent: AgentRuntime,
-) -> None:
-    """§26.3: cursor pagination, and a cursor this API never minted is refused rather than read
-    as "start from the beginning"."""
-    await _escape(api, identity, subscribe)
-    oldest = await _council(api)
-    await _backdate(agent, oldest, days=2)
-    await _cancel_and_release(api, oldest)
-    middle = await _council(api)
-    await _backdate(agent, middle, days=1)
-    await _cancel_and_release(api, middle)
-    newest = await _council(api)
-
-    first = await api.get("/v1/council/sessions?limit=2", headers=bearer(TOKEN))
-    assert [row["id"] for row in first.json()] == [str(newest), str(middle)]
-    cursor = first.headers["X-Next-Cursor"]
-    assert cursor in first.headers["Link"]
-
-    second = await api.get(f"/v1/council/sessions?limit=2&cursor={cursor}", headers=bearer(TOKEN))
-    assert [row["id"] for row in second.json()] == [str(oldest)]
-    assert "X-Next-Cursor" not in second.headers
-
-    forged = await api.get("/v1/council/sessions?cursor=not-a-cursor", headers=bearer(TOKEN))
-    assert forged.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert read.json() == {
+        "session_id": str(session_id),
+        "status": "queued",
+        "items": [],
+        "last_seq": 0,
+    }
 
 
-async def test_a_downgraded_students_council_history_stays_readable(
+async def test_a_downgraded_students_council_session_stays_readable(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
     """§19.5: Council access goes dormant on downgrade and nothing is deleted. The gate is on
-    *starting* a deliberation, never on reading back one the student already asked for — the
-    reading `GET /v1/council/sessions/{id}` has always had, and this list is the index of it."""
+    *asking*, never on reading back a deliberation the student already asked for."""
     user_id = await _escape(api, identity, subscribe)
     session_id = await _council(api)
     await subscribe(user_id, Tier.PLUS, reason=TransitionReason.DOWNGRADE)
 
-    listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
     read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))
+    trail = await api.get(f"/v1/council/sessions/{session_id}/trail", headers=bearer(TOKEN))
 
-    assert listed.status_code == status.HTTP_200_OK, listed.text
-    assert [row["id"] for row in listed.json()] == [str(session_id)]
     assert read.status_code == status.HTTP_200_OK, read.text
+    assert trail.status_code == status.HTTP_200_OK, trail.text
 
 
 async def test_a_council_session_no_worker_receives_charges_nothing(
@@ -816,11 +853,10 @@ async def test_a_council_session_no_worker_receives_charges_nothing(
 ) -> None:
     runtime = install(api_app, provider, queue=unreachable_broker())
     await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
     before = await _remaining(api)
 
-    response = await api.post(
-        "/v1/council/sessions", json={"question": "Why?"}, headers=bearer(TOKEN)
-    )
+    response = await _ask(api, thread_id, "Why?")
 
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert await _remaining(api) == before
@@ -967,6 +1003,21 @@ async def test_cancelling_a_council_session_no_worker_holds_closes_it_and_return
     assert await _remaining(api) == before
     followed = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(TOKEN))
     assert [frame[0] for frame in _frames(followed.text)] == [streaming.EventKind.STOPPED.value]
+    # And everyone watching its thread learns it ended, as from the worker.
+    assert row.thread_id is not None
+    assert agent.hub is not None
+    seen = agent.hub.follow(streaming.ThreadActivity.key(str(row.thread_id)), after=None)
+    progress: list[dict[str, object]] = []
+    try:
+        async with asyncio.timeout(10):
+            async for event in seen:
+                if event is not None and event.kind is streaming.EventKind.COUNCIL_PROGRESS:
+                    progress.append(dict(event.data))
+                    if event.data["status"] == CouncilStatus.CANCELLED.value:
+                        break
+    finally:
+        await seen.aclose()
+    assert progress[-1] == {"session_id": str(session_id), "status": "cancelled"}
 
 
 async def test_cancelling_a_council_session_a_worker_holds_records_the_request(
@@ -993,23 +1044,6 @@ async def test_cancelling_a_council_session_a_worker_holds_records_the_request(
     assert row is not None and row.cancel_requested_at is not None
     assert row.reservation_id is not None
     assert (await _ledger(agent, row.reservation_id)).status is LedgerStatus.RESERVED
-
-
-async def test_another_students_council_session_cannot_be_cancelled_or_followed(
-    api: httpx2.AsyncClient,
-    identity: StubIdentityProvider,
-    subscribe: Subscribe,
-    agent: AgentRuntime,
-) -> None:
-    await _escape(api, identity, subscribe)
-    session_id = await _council(api)
-    await signed_in(api, identity, OTHER)
-
-    cancel = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(OTHER))
-    follow = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(OTHER))
-
-    assert cancel.status_code == status.HTTP_404_NOT_FOUND
-    assert follow.status_code == status.HTTP_404_NOT_FOUND
 
 
 async def test_a_follower_of_a_working_run_with_no_buffer_is_kept_alive_until_it_ends(
@@ -1060,14 +1094,18 @@ async def test_a_council_session_whose_buffer_expired_is_still_told_how_it_ended
 ) -> None:
     await _escape(api, identity, subscribe)
     session_id = await _council(api)
+    answer = uuid.uuid4()
     async with agent.database.session() as session:
         row = await session.get(CouncilSession, session_id)
         assert row is not None
         row.status = ended
+        if ended is CouncilStatus.COMPLETED:
+            row.message_id = answer
 
     response = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(TOKEN))
 
     frames = _frames(response.text)
     assert [frame[0] for frame in frames] == [kind.value]
     if kind is streaming.EventKind.DONE:
-        assert frames[0][2]["message_id"] == str(session_id)
+        # The answer's message, never the session: `done` names what the thread now holds.
+        assert frames[0][2]["message_id"] == str(answer)

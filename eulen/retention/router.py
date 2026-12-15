@@ -314,12 +314,14 @@ class NotificationResponse(BaseModel):
     thread_id: uuid.UUID | None
     """Where opening this notification leads: the thread its result was posted in, or null.
 
-    Set only for an `agent_task_result` whose `result_ref` is a message the caller may open
-    right now (`chat.service.openable_threads`): still shown, in a thread they may still read
-    — an archived thread included, since it stays readable by id. Null for every other
-    category, for a run that posted nothing, and for a result the student has since deleted.
-    Resolved when read rather than stored, so it follows deletion, restoring and access as
-    they change."""
+    Set for an `agent_task_result` whose `result_ref` is a message, and for a `council_ready`
+    whose `message_id` is the answer delivered into the thread the question was asked in
+    (founder, 2026-12-15) — where that message is one the caller may open right now
+    (`chat.service.openable_threads`): still shown, in a thread they may still read — an
+    archived thread included, since it stays readable by id. Null for every other category,
+    for a run that posted nothing, and for a result the student has since deleted. Resolved
+    when read rather than stored, so it follows deletion, restoring and access as they
+    change."""
 
 
 class UnreadCountResponse(BaseModel):
@@ -352,14 +354,18 @@ class MarkReadThrough(BaseModel):
 
 
 def _result_message(row: Notification) -> uuid.UUID | None:
-    """The message an `agent_task_result` names as its result, if it names one.
+    """The message a notification names as its result, if it names one: an
+    `agent_task_result`'s `result_ref`, or a `council_ready`'s `message_id`.
 
-    The payload carries the run's `result_ref`, read by the rule the Dashboard's monitoring
-    cards read it by (`dashboard.result_message`): only an id can name a message, so a run that
-    posted nothing, or recorded its result as text, is no pointer rather than an error."""
-    if row.category is not NotificationCategory.AGENT_TASK_RESULT:
-        return None
-    return dashboards.result_message(row.payload.get("result_ref"))
+    Read by the rule the Dashboard's monitoring cards read a `result_ref` by
+    (`dashboard.result_message`): only an id can name a message, so a run that posted nothing,
+    recorded its result as text, or — a session that finished before its answer was a message —
+    names none, is no pointer rather than an error."""
+    if row.category is NotificationCategory.AGENT_TASK_RESULT:
+        return dashboards.result_message(row.payload.get("result_ref"))
+    if row.category is NotificationCategory.COUNCIL_READY:
+        return dashboards.result_message(row.payload.get("message_id"))
+    return None
 
 
 async def _notifications(

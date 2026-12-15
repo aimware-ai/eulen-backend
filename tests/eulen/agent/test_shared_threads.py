@@ -1965,3 +1965,114 @@ async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
     assert kept["content"] == "A report for the member."
     assert kept["research_run_id"] == run_id
     assert kept["research_query"] == question
+
+
+async def test_a_members_council_answer_names_its_session_to_them_alone_and_on_their_copy(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    researching: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """Council in a shared thread (founder, 2026-12-15), by the Deep Research report's rule: the
+    answer is delivered into the thread for everyone who reads it, and names its session and
+    question to its student alone — the trail and the perspectives behind it are theirs (§13.2).
+    No message is posted for the question. The copy their departure leaves them still names
+    both."""
+    runtime = install_chat(api_app, provider_for())
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
+    panel = researching.settings.council_panelist_count
+    provider.say("council_take", *(answer(f"take {index}") for index in range(panel)))
+    provider.say("council_review", answer("a review"))
+    provider.say("council_synthesis", answer("An answer for the member."))
+    question = "Is dark matter a particle?"
+    started = await api.post(
+        f"/v1/threads/{thread_id}/council", json={"question": question}, headers=bearer(MEMBER)
+    )
+    assert started.status_code == status.HTTP_200_OK, started.text
+    session_id = started.json()["id"]
+    working = (await _read(api, thread_id, OWNER)).json()["council_sessions"]
+    assert [(entry["id"], entry["user_id"]) for entry in working] == [
+        (session_id, str(circle.member_id))
+    ]
+    outcome = await agent_jobs.run_council({agent_jobs.CONTEXT_AGENT: researching}, session_id)
+    assert outcome == "completed"
+
+    for token, expected, asked in (
+        (MEMBER, session_id, question),
+        (OWNER, None, None),
+        (READER, None, None),
+    ):
+        read = (await _read(api, thread_id, token)).json()
+        assert read["council_sessions"] == [], token
+        *conversation, answered = read["messages"]
+        assert len(conversation) == 2, token  # the owner's turn and its answer, nothing else
+        assert answered["content"] == "An answer for the member.", token
+        assert answered["role"] == "assistant", token
+        assert answered["author_user_id"] == str(circle.member_id), token
+        assert answered["report"] == "council", token
+        assert answered["council_session_id"] == expected, token
+        assert answered["council_question"] == asked, token
+        assert answered["research_run_id"] is None, token
+        assert [message["council_session_id"] for message in conversation] == [None] * 2, token
+    trail = await api.get(f"/v1/council/sessions/{session_id}/trail", headers=bearer(MEMBER))
+    assert trail.status_code == status.HTTP_200_OK, trail.text
+    assert trail.json()["status"] == "completed"
+    theirs = await api.get(f"/v1/council/sessions/{session_id}/trail", headers=bearer(OWNER))
+    assert theirs.status_code == status.HTTP_404_NOT_FOUND
+
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    assert removed.status_code == status.HTTP_204_NO_CONTENT, removed.text
+    [copy] = await _copies(runtime, thread_id, circle.member_id)
+    kept = (await _messages(api, str(copy.id), MEMBER))[-1]
+    assert kept["content"] == "An answer for the member."
+    assert kept["council_session_id"] == session_id
+    assert kept["council_question"] == question
+
+
+async def test_a_member_who_leaves_while_council_deliberates_gets_the_answer_in_their_copy(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    researching: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§16.5.1 for Council: a deliberation in flight is taking part in the thread for whoever is
+    paying for it, so its student keeps a copy on leaving — and the answer lands there, never in
+    front of the group they left."""
+    runtime = install_chat(api_app, provider_for())
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
+    panel = researching.settings.council_panelist_count
+    provider.say("council_take", *(answer(f"take {index}") for index in range(panel)))
+    provider.say("council_review", answer("a review"))
+    provider.say("council_synthesis", answer("An answer for the member."))
+    started = await api.post(
+        f"/v1/threads/{thread_id}/council",
+        json={"question": "Is dark matter a particle?"},
+        headers=bearer(MEMBER),
+    )
+    session_id = started.json()["id"]
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    assert removed.status_code == status.HTTP_204_NO_CONTENT, removed.text
+
+    outcome = await agent_jobs.run_council({agent_jobs.CONTEXT_AGENT: researching}, session_id)
+
+    assert outcome == "completed"
+    [copy] = await _copies(runtime, thread_id, circle.member_id)
+    assert (await _messages(api, str(copy.id), MEMBER))[-1]["content"] == (
+        "An answer for the member."
+    )
+    shared = (await _read(api, thread_id, OWNER)).json()["messages"]
+    assert all(message["content"] != "An answer for the member." for message in shared)
+    read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(MEMBER))
+    assert read.json()["thread_id"] == str(copy.id)

@@ -1078,9 +1078,9 @@ class ExportSubjectKind(StrEnum):
     """Flashcards or a quiz — CSV question/answer pairs (§16.3, §16.4)."""
 
     MESSAGE = "message"
-    """One assistant message — a Deep Research report or an agent task's result posted
-    to a thread — DOCX/PDF (§16.4). Not a chat answer in the ordinary sense, which is
-    never exported (§16.4's table marks it "— (in-conversation)")."""
+    """One assistant message — a Deep Research report, a Council session's answer or an agent
+    task's result posted to a thread — DOCX/PDF (§16.4). Not a chat answer in the ordinary
+    sense, which is never exported (§16.4's table marks it "— (in-conversation)")."""
 
     COUNCIL_SESSION = "council_session"
     """A Council deliberation's synthesis — DOCX/PDF, synthesis only by default

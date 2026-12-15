@@ -233,20 +233,34 @@ class EventKind(StrEnum):
     the trail's order, so a client that took a snapshot at a later position ignores it like any
     other step it already has. On the run's own stream only, like `RESEARCH_TRAIL`."""
 
-    COUNCIL_STAGE = "council_stage"
-    """One Council stage's calls have all finished (§13.2, Phase 10).
+    COUNCIL_TRAIL = "council_trail"
+    """One step of a Council session's activity trail (`eulen/agent/council_trail.py`): exactly
+    the item `GET /v1/council/sessions/{id}/trail` returns, `seq` and all.
 
-    Carries the session it belongs to and which stage — `take`, `review` or `synthesis`, the
-    same three words a take row's own `stage` returns — and nothing else. Published on the
-    per-user channel, which is where §7.5 places Council progress, so the page already
-    watching that student's notifications learns the deliberation has moved on without
-    polling it.
+    **Published on the session's own stream only**, as `RESEARCH_TRAIL` is on a run's: reading
+    and following a session are its student's alone, and the rest of a shared thread sees the
+    session on the thread's activity stream (`COUNCIL_PROGRESS`).
 
-    **A boundary, never a result.** What a stage produced stays where it is read from
-    (`GET /v1/council/sessions/{id}`): this says there is more to render, not what it says.
-    No model identity, no role prompt and no count of anything internal rides on it (§13.2,
-    §26.3).
-    """
+    **Student-facing by construction.** The perspectives convened, by their stable labels; each
+    perspective's take and its review of the others as they are kept, each with one plain
+    sentence where one could be shown; and when the answer began to be written — never a prompt,
+    a role instruction, a model's reasoning, a model or provider, or an internal identifier
+    (§26.3). A client must ignore a `kind` it does not know: the kinds may grow.
+
+    **Positions are contiguous**, and the rule a client follows is `RESEARCH_TRAIL`'s: apply only
+    the event at the position after the highest it holds, ignore any at or below it, and read the
+    trail again on a jump and once more when the session ends. A step is written in the
+    transaction that keeps the work it reports, so a resumed session never redoes a step and the
+    trail has nothing to reset."""
+
+    COUNCIL_PROGRESS = "council_progress"
+    """A Council session in a thread was started or ended (§13.2): on the thread's activity
+    stream, so every participant of a shared thread learns that a deliberation is under way and,
+    when it ends, that its answer is in the thread.
+
+    Carries `session_id`, `status` — `queued` or `running` when started, then `completed` (with
+    the answer's `message_id`), `cancelled` or `failed` — and nothing about the deliberation
+    itself, which stays its student's (`COUNCIL_TRAIL`)."""
 
     NOTIFICATION = "notification"
     """One of §17.4's notifications, on the per-user channel (Phase 12).
@@ -955,13 +969,19 @@ def research_trail_reset(*, seq: int, after_seq: int) -> Event:
     return Event(kind=EventKind.RESEARCH_TRAIL_RESET, data={"seq": seq, "after_seq": after_seq})
 
 
-def council_stage(*, session_id: str, stage: str) -> Event:
-    """One Council stage's calls have all finished (§13.2, Phase 10).
+def council_trail_event(item: Mapping[str, Any]) -> Event:
+    """One step of a session's activity trail, as its read returns it
+    (`EventKind.COUNCIL_TRAIL`)."""
+    return Event(kind=EventKind.COUNCIL_TRAIL, data=dict(item))
 
-    `session_id` is the session the stage belongs to, because the channel it travels on is the
-    student's rather than the session's: one student may have several deliberations running and
-    the event has to say which one moved. See `EventKind.COUNCIL_STAGE`."""
-    return Event(kind=EventKind.COUNCIL_STAGE, data={"session_id": session_id, "stage": stage})
+
+def council_progress(*, session_id: str, status: str, message_id: str | None = None) -> Event:
+    """A Council session started or ended, on its thread's activity stream
+    (`EventKind.COUNCIL_PROGRESS`)."""
+    data: dict[str, Any] = {"session_id": session_id, "status": status}
+    if message_id is not None:
+        data["message_id"] = message_id
+    return Event(kind=EventKind.COUNCIL_PROGRESS, data=data)
 
 
 def notification_event(*, notification_id: str, category: str, payload: Mapping[str, Any]) -> Event:

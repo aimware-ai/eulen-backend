@@ -1,6 +1,6 @@
 """A browser on another origin can follow every paged list to its end (§21.7, §26.3, BLK-8).
 
-The Library, Writer documents, card sets, Council sessions and standing tasks answer with a bare
+The Library, Writer documents, card sets and standing tasks answer with a bare
 array and put the next page only on `Link` and `X-Next-Cursor` (`services.pagination.announce`).
 A cross-origin response shows a script only the safelisted headers and the ones CORS exposes, so
 with those two unexposed a browser client saw every list end at its first page. These run the
@@ -21,8 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.agent.models import (
-    CouncilSession,
-    CouncilStatus,
     ScheduledTask,
     ScheduleKind,
     TaskKind,
@@ -93,18 +91,6 @@ async def _card_sets(session: AsyncSession, user_id: uuid.UUID) -> None:
         )
 
 
-async def _council_sessions(session: AsyncSession, user_id: uuid.UUID) -> None:
-    session.add_all(
-        CouncilSession(
-            user_id=user_id,
-            question=f"Question {index}",
-            status=CouncilStatus.COMPLETED,
-            reasoning_effort="high",
-        )
-        for index in range(2)
-    )
-
-
 async def _tasks(session: AsyncSession, user_id: uuid.UUID) -> None:
     session.add_all(
         ScheduledTask(
@@ -130,7 +116,6 @@ Seed = Callable[[AsyncSession, uuid.UUID], Coroutine[Any, Any, None]]
         ("/v1/library/items", _library),
         ("/v1/documents", _documents),
         ("/v1/card-sets", _card_sets),
-        ("/v1/council/sessions", _council_sessions),
         ("/v1/tasks", _tasks),
     ],
 )
