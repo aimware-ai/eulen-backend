@@ -104,7 +104,7 @@ def engine_over(monkeypatch: pytest.MonkeyPatch, handler: Handler) -> DeepSeekOc
     def client(**options: Any) -> httpx2.Client:
         return original(transport=httpx2.MockTransport(handler), **options)
 
-    monkeypatch.setattr(deepseek_ocr.httpx2, "Client", client)
+    monkeypatch.setattr(httpx2, "Client", client)
     monkeypatch.setattr(deepseek_ocr, "BACKOFF_SECONDS", 0.0)
     return DeepSeekOcrEngine(endpoint=ENDPOINT, api_key="chat")
 
