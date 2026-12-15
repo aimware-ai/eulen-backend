@@ -20,9 +20,11 @@ What is pinned, each as the student would notice it broken:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
@@ -32,18 +34,20 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.models import User
-from eulen.agent import deep_research, trail
+from eulen.agent import deep_research, runs, trail
 from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearchTrailItem
 from eulen.chat.models import Message
 from eulen.chat.streaming import Event, EventKind
 from eulen.data.engine import Database
+from eulen.inference.metered import HoldExhaustedError
 from eulen.knowledge import retrieval
 from eulen.services import skills as skill_library
 from tests.conftest import CATALOGUED_CHAT_MODEL
 from tests.eulen.agent.harness import (
     Call,
     Interrupt,
+    RecordingStream,
     Retrieval,
     Say,
     World,
@@ -79,7 +83,7 @@ FIELDS = {
     "plan": {"id", "seq", "round", "kind", "sub_question_id", "sub_questions"},
     "searching": {"id", "seq", "round", "kind", "sub_question_id", "query"},
     "source": {"id", "seq", "round", "kind", "sub_question_id", "title"},
-    "note": {"id", "seq", "round", "kind", "sub_question_id", "text", "state"},
+    "note": {"id", "seq", "round", "kind", "sub_question_id", "text", "state", "states"},
     "writing": {"id", "seq", "round", "kind", "sub_question_id"},
 }
 
@@ -158,18 +162,33 @@ def _trail_events(events: list[Event]) -> list[Event]:
     ]
 
 
-def _follow(held: list[dict[str, Any]], events: list[Event], *, after: int) -> list[dict[str, Any]]:
-    """What a client holds after applying `events` past position `after` to `held`, as the
-    contract says: an item is appended, a reset drops what it names."""
-    steps = list(held)
-    for event in _trail_events(events):
-        if int(event.data["seq"]) <= after:
-            continue
-        if event.kind is EventKind.RESEARCH_TRAIL_RESET:
-            steps = [step for step in steps if step["seq"] <= event.data["after_seq"]]
-        else:
-            steps.append(dict(event.data))
-    return steps
+class Client:
+    """A client following the trail exactly as the contract says (`DeepResearchTrailResponse`):
+    from a read's `items` and `last_seq`, apply the event at `high + 1`, ignore any at or below
+    `high`, and read the trail again on a jump."""
+
+    def __init__(self, items: list[dict[str, Any]], last_seq: int) -> None:
+        self.steps = list(items)
+        self.high = last_seq
+        self.rereads = 0
+
+    def follow(
+        self, events: list[Event], reread: trail.DeepResearchTrailResponse
+    ) -> list[dict[str, Any]]:
+        for event in _trail_events(events):
+            seq = int(event.data["seq"])
+            if seq <= self.high:
+                continue
+            if seq > self.high + 1:
+                self.rereads += 1
+                self.steps, self.high = _items(reread), reread.last_seq
+                continue
+            if event.kind is EventKind.RESEARCH_TRAIL_RESET:
+                self.steps = [step for step in self.steps if step["seq"] <= event.data["after_seq"]]
+            else:
+                self.steps.append(dict(event.data))
+            self.high = seq
+        return self.steps
 
 
 def _script_two_tasks(world: World) -> None:
@@ -234,6 +253,8 @@ async def test_a_run_shows_its_plan_searches_sources_notes_and_writing_in_order(
     [unsupported] = [s for s in by_question["2"] if s["kind"] == "note"]
     assert (supported["text"], supported["state"]) == (SUMMARY, "supported")
     assert (unsupported["text"], unsupported["state"]) == (None, "open")
+    # Every note says where every listed sub-question stands once the round is counted.
+    assert supported["states"] == unsupported["states"] == {"1": "supported", "2": "open"}
 
 
 async def test_no_step_carries_anything_internal(world: World) -> None:
@@ -354,9 +375,10 @@ async def test_a_resumed_run_shows_the_round_it_redoes_once(world: World) -> Non
     assert reset.data == {"seq": 4, "after_seq": 1}
     # A client following from the start, one that read before the stop, and one that read
     # during the redone round all end with the stored trail: no gap, nothing twice, no phantom.
-    assert _follow([], events, after=0) == stored
-    for snapshot in (before_restart, *snapshots):
-        assert _follow(_items(snapshot), events, after=snapshot.last_seq) == stored
+    for start in (None, before_restart, *snapshots):
+        client = Client(_items(start), start.last_seq) if start else Client([], 0)
+        assert client.follow(events, final) == stored
+        assert client.rereads == 0
 
 
 async def test_a_run_resumed_with_nothing_past_its_checkpoint_publishes_no_reset(
@@ -467,3 +489,206 @@ async def test_a_step_that_cannot_be_written_does_not_stop_the_research(
     assert "plan" not in {step["kind"] for step in stored}
     assert [step["seq"] for step in stored] == list(range(1, len(stored) + 1))
     assert stored[-1]["kind"] == "writing"
+
+
+# --------------------------------------------------------- what a note may claim ---
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        # One finding kept, one dropped by the quotation check: the sentence was written over both.
+        '- Mitosis divides a nucleus: "mitosis separates chromosomes into nuclei"\n'
+        '- Nuclei form from the spindle: "the spindle builds every nucleus"\n'
+        f"Missing: nothing\nSummary: {SUMMARY}",
+        # A kept finding states a figure its source does not.
+        '- Mitosis makes 4 nuclei: "mitosis separates chromosomes into nuclei"\n'
+        f"Missing: nothing\nSummary: {SUMMARY}",
+        # The sentence speaks of how the work was done.
+        f"{FOUND_NOTE.rsplit(chr(10), 1)[0]}\nSummary: The search found that mitosis separates.",
+    ],
+)
+async def test_a_notes_sentence_is_withheld_where_the_check_took_anything_from_it(
+    world: World, note: str
+) -> None:
+    world.client.say("plan", Say(ONE_TASK_PLAN))
+    world.client.research(SEPARATES, Call(("mitosis",)), Say(note))
+    world.client.say("deep_research_synthesis", Say(REPORT))
+    _index(world).table = {"mitosis": [passage("m1", document=BOOK)]}
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    [shown] = [s for s in _items(await _snapshot(world, run_id)) if s["kind"] == "note"]
+    assert (shown["text"], shown["state"]) == (None, "supported")
+
+
+async def test_a_whole_question_tasks_note_moves_every_sub_question(world: World) -> None:
+    """A plan that set no tasks leaves the first round to the question as a whole: its note
+    serves no sub-question, and its `states` says where each listed one now stands."""
+    world.client.say("plan", Say(json.dumps({"angles": ["what mitosis separates", "nuclei"]})))
+    world.client.say("deep_research_round", Call(("mitosis",)), Say(FOUND_NOTE))
+    world.client.say("deep_research_synthesis", Say(REPORT))
+    _index(world).table = {"mitosis": [passage("m1", document=BOOK)]}
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    [note] = [s for s in _items(await _snapshot(world, run_id)) if s["kind"] == "note"]
+    assert note["sub_question_id"] is None and note["state"] is None
+    assert note["text"] == SUMMARY
+    assert note["states"] == {"1": "open", "2": "open"}
+
+
+async def test_a_round_no_task_could_be_held_for_still_ends_each_tasks_part_in_a_note(
+    world: World,
+) -> None:
+    async def exhausted() -> None:
+        raise HoldExhaustedError("the hold cannot cover another call")
+
+    world.client.say("plan", Say(PLAN))
+    world.client.research(SEPARATES, Call(("mitosis",)), Say(FOUND_NOTE, before=exhausted))
+    world.client.research(FORMS, Call(("nuclei",)), Say(FOUND_NOTE, before=exhausted))
+    world.client.say("deep_research_synthesis", Say(REPORT))
+    _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    stored = _items(await _snapshot(world, run_id))
+    notes = {s["sub_question_id"]: s for s in stored if s["kind"] == "note"}
+    assert set(notes) == {"1", "2"}
+    assert all((note["text"], note["state"]) == (None, "open") for note in notes.values())
+    assert stored[-1]["kind"] == "writing"
+    assert [step["seq"] for step in stored] == list(range(1, len(stored) + 1))
+
+
+# ------------------------------------------------------------- one writer, in order ---
+
+
+async def _writer(world: World) -> tuple[uuid.UUID, deep_research._Execution]:
+    """A claimed run's executor, before it has done anything."""
+    world.client.say("plan", Say(ONE_TASK_PLAN))
+    run_id = await _start(world)
+    claimed = await deep_research._claim(run_id, _collaborators(world))
+    assert isinstance(claimed, deep_research._Claimed)
+    return run_id, deep_research._Execution(_collaborators(world), claimed)
+
+
+async def test_an_executor_that_lost_its_run_writes_no_step(world: World) -> None:
+    """Another executor takes the run: this one's next step is refused before anything is
+    written or published, and the run is left exactly as its new executor holds it."""
+    run_id, execution = await _writer(world)
+    await execution.trail.writing(0)
+    async with world.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.lease_token = uuid.uuid4()
+        run.lease_expires_at = datetime.now(UTC) + timedelta(seconds=60)
+
+    with pytest.raises(runs.LeaseLostError):
+        await execution.trail.searching(1, 1, ["mitosis"])
+
+    snapshot = await _snapshot(world, run_id)
+    assert [step.kind for step in snapshot.items] == ["writing"]
+    assert snapshot.last_seq == 1
+    assert [e.data["kind"] for e in _trail_events(_stream(world, run_id))] == ["writing"]
+
+
+async def test_steps_written_at_once_reach_the_stream_in_the_order_of_their_positions(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tasks write at once, and the stream is slow for every other position: without one lock
+    from the write to the publish, a later position would overtake an earlier one."""
+    run_id, execution = await _writer(world)
+    real = RecordingStream.publish_many
+
+    async def uneven(self: RecordingStream, key: str, events: list[Event]) -> list[Event]:
+        if any(int(event.data["seq"]) % 2 for event in events):
+            await asyncio.sleep(0.05)
+        return await real(self, key, events)
+
+    monkeypatch.setattr(RecordingStream, "publish_many", uneven)
+
+    await asyncio.gather(
+        *(execution.trail.searching(1, 1 + n % 2, [f"query {n}"]) for n in range(8))
+    )
+
+    published = [int(e.data["seq"]) for e in _trail_events(_stream(world, run_id))]
+    assert published == list(range(1, 9))
+    assert [step["seq"] for step in _items(await _snapshot(world, run_id))] == published
+
+
+async def _interrupted(world: World) -> uuid.UUID:
+    """A run whose worker stopped inside round one, after its search and source were shown."""
+    world.client.say("plan", Say(ONE_TASK_PLAN))
+    world.client.research(
+        SEPARATES, Call(("mitosis",)), Interrupt(), Call(("mitosis",)), Say(FOUND_NOTE)
+    )
+    world.client.say("deep_research_synthesis", Say(REPORT))
+    _index(world).table = {"mitosis": [passage("m1", document=BOOK)]}
+    run_id = await _start(world)
+    with pytest.raises(asyncio.CancelledError):
+        await deep_research.execute(run_id, _collaborators(world))
+    return run_id
+
+
+async def test_a_reset_the_stream_refused_is_offered_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = await _interrupted(world)
+    monkeypatch.setattr(trail, "PUBLISH_BACKOFF_SECONDS", 0)
+    real = RecordingStream.publish_many
+    refusals = {"left": trail.PUBLISH_ATTEMPTS - 1}
+
+    async def flaky(self: RecordingStream, key: str, events: list[Event]) -> list[Event]:
+        if refusals["left"] and events[0].kind is EventKind.RESEARCH_TRAIL_RESET:
+            refusals["left"] -= 1
+            raise ConnectionError("the stream is unavailable")
+        return await real(self, key, events)
+
+    monkeypatch.setattr(RecordingStream, "publish_many", flaky)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    events = _stream(world, run_id)
+    [reset] = [e for e in events if e.kind is EventKind.RESEARCH_TRAIL_RESET]
+    assert reset.data == {"seq": 4, "after_seq": 1}
+    final = await _snapshot(world, run_id)
+    client = Client([], 0)
+    assert client.follow(events, final) == _items(final) and client.rereads == 0
+
+
+async def test_a_claim_that_stopped_before_publishing_its_reset_is_healed_by_the_next(
+    world: World,
+) -> None:
+    """The resuming claim commits its reset and its worker dies before publishing it. The next
+    claim issues a later reset of its own; a live client that never saw the first sees a jump,
+    reads the trail again, and holds exactly what is stored."""
+    run_id = await _interrupted(world)
+    collaborators = _collaborators(world)
+    claimed = await deep_research._claim(run_id, collaborators)
+    assert isinstance(claimed, deep_research._Claimed)
+    assert claimed.trail_reset is not None and claimed.trail_reset.data["seq"] == 4
+    async with world.database.session() as session:  # the worker dies holding the lease
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    events = _stream(world, run_id)
+    resets = [e.data for e in events if e.kind is EventKind.RESEARCH_TRAIL_RESET]
+    assert resets == [{"seq": 5, "after_seq": 1}]
+    final = await _snapshot(world, run_id)
+    stored = _items(final)
+    assert [step["seq"] for step in stored] == [1, 6, 7, 8, 9]
+    # A live client held the first attempt's steps (1 to 3) and never saw reset 4: reset 5 is a
+    # jump, so it reads the trail again...
+    client = Client([], 0)
+    assert client.follow(events, final) == stored
+    assert client.rereads == 1
+    # ...while one that read the trail after the dead claim (`last_seq` 4) applies reset 5.
+    after_claim = Client([stored[0]], 4)
+    assert after_claim.follow(events, final) == stored
+    assert after_claim.rereads == 0

@@ -115,7 +115,8 @@ class EventKind(StrEnum):
     A Deep Research report arrives the same way on its run's stream, and later still: after the
     citation check and after the transaction that delivered it, immediately before the run's
     `done`, so no fragment is ever of a report a Cancel then withheld. Joined, the fragments are
-    exactly the delivered message's `content`.
+    exactly the delivered message's `content` — but the stream is a courtesy: on `done`, the
+    message it names is the report, and the fragments before it may be missing or partial.
     """
 
     REASONING = "reasoning"
@@ -219,7 +220,12 @@ class EventKind(StrEnum):
     for, the titles of the sources it read, a sentence the run wrote for the student as each part
     of the work ended, and when it began writing — never a prompt, a model's reasoning, a model or
     provider, a tool's name, a budget, a score or an internal identifier (§26.3). A client must
-    ignore a `kind` it does not know: the kinds may grow."""
+    ignore a `kind` it does not know: the kinds may grow.
+
+    **Positions are contiguous across steps and resets.** A client applies only the event at the
+    position after the highest it holds, ignores any at or below it — a late copy from an executor
+    that has since lost the run is one — and reads the trail again on a jump, which is a step the
+    stream never carried (`trail.DeepResearchTrailResponse`)."""
 
     RESEARCH_TRAIL_RESET = "research_trail_reset"
     """A resumed Deep Research run is redoing work it had not finished (`eulen/agent/trail.py`):

@@ -144,6 +144,46 @@ def test_an_arabic_sentence_keeps_its_punctuation() -> None:
     assert findings.read_note(f"Summary: {sentence}", [ARABIC]).summary == sentence
 
 
+@pytest.mark.parametrize(
+    ("note", "missing", "summary"),
+    [
+        ("Missing: nothing. Summary: Sleep helps recall.", "", "Sleep helps recall."),
+        (
+            "Missing: anything on adolescents **Summary:** Sleep helps recall.",
+            "anything on adolescents",
+            "Sleep helps recall.",
+        ),
+        ("Missing: nothing\nSummary:\nSleep helps recall.", "", "Sleep helps recall."),
+        ("الملخص: يحسن النوم التذكر.", "", "يحسن النوم التذكر."),
+        ("Missing: nothing\nملخص: يحسن النوم التذكر.", "", "يحسن النوم التذكر."),
+    ],
+)
+def test_a_sentence_is_read_wherever_the_note_put_it_and_never_becomes_the_gap(
+    note: str, missing: str, summary: str
+) -> None:
+    read = findings.read_note(note, [SLEEP])
+    assert (read.missing, read.summary) == (missing, summary)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Two sources agree that sleep helps recall [3].",
+        "The search found two studies on sleep.",
+        "Both passages say sleep helps recall.",
+        "No query returned anything on naps.",
+        "لم تُظهر عمليات البحث شيئاً عن القيلولة.",
+    ],
+)
+def test_a_sentence_that_cites_or_tells_how_the_work_was_done_is_withheld(said: str) -> None:
+    assert findings.read_note(f"Summary: {said}", [SLEEP]).summary == ""
+
+
+def test_research_is_not_a_search() -> None:
+    said = "Research on adults shows sleep helps recall."
+    assert findings.read_note(f"Summary: {said}", [SLEEP]).summary == said
+
+
 def test_a_sentence_too_long_to_be_one_is_dropped_rather_than_cut() -> None:
     long = "Sleep helps. " * (findings.MAX_SUMMARY_CHARACTERS // 10)
     assert findings.read_note(f"Summary: {long}", [SLEEP]).summary == ""

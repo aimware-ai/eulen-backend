@@ -157,9 +157,20 @@ _QUOTED: Final = re.compile(
 )
 _BULLET: Final = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 _MISSING: Final = re.compile(r"^\W*missing\W*?:\W*(.*)$", re.IGNORECASE)
-_SUMMARY: Final = re.compile(r"^\W*summary\W*?:[\s*_]*(.*?)[\s*_]*$", re.IGNORECASE)
+_SUMMARY_LABEL: Final = r"(?:summary|الملخص|ملخص)"
+_SUMMARY: Final = re.compile(rf"^\W*{_SUMMARY_LABEL}\W*?:[\s*_]*(.*?)[\s*_]*$", re.IGNORECASE)
 """The note's last line, its sentence for the student; markdown emphasis around it is not part of
-it."""
+it. The label is asked for in English, and accepted in Arabic as well."""
+_SUMMARY_WITHIN: Final = re.compile(rf"[\s*_]*{_SUMMARY_LABEL}\s*:", re.IGNORECASE)
+"""A summary run onto the end of the `Missing:` line rather than given a line of its own."""
+_INTERNAL: Final = re.compile(
+    r"\[\s*\d|\b(?:search(?:es|ed|ing)?|quer(?:y|ies)|tools?|index(?:es|ed)?|passages?"
+    r"|databases?|snippets?)\b|محرك البحث|أداة البحث|عمليات البحث|الفهرس|المقطع",
+    re.IGNORECASE,
+)
+"""What a sentence for the student must not contain: a citation marker, or a word that describes
+how the work was done rather than what it found (§26.3). A cheap guard, not a classifier: it
+withholds a sentence that may be fine rather than show one that is not."""
 _NOTHING_MISSING: Final = frozenset({"", "nothing", "none", "n/a"})
 _MARKER: Final = re.compile(r"\s*\[\s*\d[^\]\n]*\]")
 """A bracketed number. Passages are numbered afresh in every search result, so a number a task
@@ -212,17 +223,31 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
     missing = ""
     summary = ""
     dropped = 0
+    awaiting = False
     for raw in note.splitlines():
-        line = _MARKER.sub("", _BULLET.sub("", raw)).strip()
-        if not line:
+        if not raw.strip():
             continue
-        summarised = _SUMMARY.match(line)
+        if awaiting:
+            # `Summary:` alone on its line, and the sentence on the next.
+            summary = _summary(_BULLET.sub("", raw))
+            awaiting = False
+            continue
+        unmarked = _BULLET.sub("", raw).strip()
+        line = _MARKER.sub("", unmarked).strip()
+        summarised = _SUMMARY.match(unmarked)
         if summarised is not None:
             summary = _summary(summarised.group(1))
+            awaiting = not summarised.group(1).strip()
             continue
         said = _MISSING.match(line)
         if said is not None:
             text = said.group(1).strip()
+            within = _SUMMARY_WITHIN.search(text)
+            if within is not None:
+                text = text[: within.start()].strip()
+                said_within = _SUMMARY_WITHIN.search(unmarked)
+                assert said_within is not None  # the same label, before markers were taken out
+                summary = _summary(unmarked[said_within.end() :])
             if text.rstrip(".").casefold() not in _NOTHING_MISSING:
                 missing = text[:MAX_LINE_CHARACTERS]
             continue
@@ -255,9 +280,12 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
 
 def _summary(said: str) -> str:
     """The note's sentence for the student, as they are shown it: on one line, or nothing where it
-    is too long to be the one sentence it was asked for."""
-    sentence = " ".join(said.split())
-    return sentence if len(sentence) <= MAX_SUMMARY_CHARACTERS else ""
+    is too long to be the one sentence it was asked for, or where it cites a passage or speaks of
+    how the work was done (`_INTERNAL`)."""
+    sentence = " ".join(said.strip().strip("*_").split())
+    if len(sentence) > MAX_SUMMARY_CHARACTERS or _INTERNAL.search(sentence):
+        return ""
+    return sentence
 
 
 def _source_of(quote: str, shown: Sequence[Passage]) -> Passage | None:

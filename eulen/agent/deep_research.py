@@ -24,8 +24,8 @@ conversation, so what a round re-reads does not grow with everything earlier rou
 The record is kept near `RECORD_CHARACTERS`. The plan's skill choice adds 274 tokens to the
 planning call (measured with `inference/tokens.py`, 2026-11-12), and each skill the run follows
 adds its body — 468 to 550 tokens — to the synthesis and its corrective regeneration only. The
-note's `Summary:` line, the activity trail's sentence for the student, adds 55 tokens to
-`NOTE_INSTRUCTION` (159 to 214), so to every call of a task's loop, where they sit in the cached
+note's `Summary:` line, the activity trail's sentence for the student, adds 65 tokens to
+`NOTE_INSTRUCTION` (159 to 224), so to every call of a task's loop, where they sit in the cached
 prefix after the first; and one line of output per task, 19 tokens for a typical English sentence
 and 40 for its Arabic counterpart (measured with `inference/tokens.py`, 2026-12-15). No other
 call reads it.
@@ -160,9 +160,11 @@ from eulen.agent import context as agent_context
 from eulen.agent import research_tools, runs, trail
 from eulen.agent.checkpoint import RoundRecord, RunCheckpoint, UnsupportedCheckpointError
 from eulen.agent.findings import (
+    FIGURES_NOT_FOUND,
     TASKS_PER_ROUND,
     AngleState,
     Finding,
+    Note,
     ResearchTask,
     TaskRecord,
     accept_tasks,
@@ -318,16 +320,16 @@ NOTE_INSTRUCTION: Final = (
     "When you have what you need, or searching stops producing anything new, stop and write a "
     "note — not the final answer. Give each finding its own line starting with a dash: the claim, "
     "and after it the exact words that support it, copied from a passage, in quotation marks. A "
-    "finding without such a quotation is discarded. End with a line starting with Missing: that "
-    "says what you could not establish, or Missing: nothing. Then a last line starting with "
-    "Summary: one short sentence for the student, in the language of their question, on what this "
-    "part of the research established, or that it found nothing usable. Say only what your quoted "
-    "findings show, and say nothing about how you searched."
+    "finding without such a quotation is discarded. After the findings, write a line starting "
+    "with Missing: that says what you could not establish, or Missing: nothing. The note's last "
+    "line, on its own, starts with Summary: and is one short sentence for the student, in the "
+    "language of their question, on what this part of the research established, or that it found "
+    "nothing usable. Say only what your quoted findings show, and nothing about how you worked."
 )
 """How a task works and what it hands back, in both kinds of task. `findings.read_note` reads
 the note, so the two change together. The `Summary:` line is the one thing a task writes for the
-student rather than for the research: it is shown on the run's activity trail (`trail.py`) when
-the task kept a finding, and passed to no other call."""
+student rather than for the research: it is shown on the run's activity trail (`trail.py`) only
+where the quotation check took nothing from the note (`_sentence`), and passed to no other call."""
 
 BATCH_INSTRUCTION_TEMPLATE: Final = (
     "Continue researching the student's question using the search tool. "
@@ -452,6 +454,23 @@ def task_brief(task: ResearchTask, angles: Sequence[str]) -> str:
         if value.strip():
             lines.append(f"{label}: {value.strip()}")
     return "\n".join(lines) + f"\n\n{NOTE_INSTRUCTION}"
+
+
+_FIGURES_MARK: Final = FIGURES_NOT_FOUND.split("{", 1)[0]
+
+
+def _sentence(note: Note) -> str | None:
+    """The note's sentence for the student, where the run can stand behind it — or `None`.
+
+    The sentence is written with the note, before the quotation check reads the note, so it is
+    shown only where that check took nothing away: at least one finding kept, no line dropped,
+    and no kept finding stating a figure its source does not. A sentence over less than that
+    could claim what the check discarded."""
+    if not note.summary or not note.findings or note.dropped:
+        return None
+    if any(_FIGURES_MARK in finding.text for finding in note.findings):
+        return None
+    return note.summary
 
 
 def _state_of(state: AngleState) -> SubQuestionState:
@@ -840,8 +859,8 @@ class _Claimed:
     trail_reset: Event | None
     """The reset to publish before resuming, where the claim dropped steps (`trail.rewind`)."""
 
-    trail_documents: set[uuid.UUID]
-    """The documents the run's trail has already named (`trail.documents_read`)."""
+    trail_known: trail.Known
+    """What the run's trail has already named (`trail.known`)."""
 
 
 async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed | Outcome:
@@ -945,7 +964,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 checkpoint=checkpoint,
                 carried=await collaborators.credits.student_spend(session, reservation.id),
                 trail_reset=reset,
-                trail_documents=await trail.documents_read(session, run.id),
+                trail_known=await trail.known(session, run.id),
             )
 
     assert ended is not None
@@ -1184,7 +1203,7 @@ class _Execution:
             run_id=claimed.run_id,
             lock=self._lock,
             checkpoint=self.checkpoint,
-            documents=claimed.trail_documents,
+            known=claimed.trail_known,
         )
 
     # ------------------------------------------------------------------------ running ---
@@ -1193,7 +1212,7 @@ class _Execution:
         try:
             async with self.guard:
                 if self.claimed.trail_reset is not None:
-                    await self.trail.publish(self.claimed.trail_reset)
+                    await self.trail.publish([self.claimed.trail_reset])
                 # No action may outlive its hold (`admitted_work_ceiling`): one still
                 # working when `release_stranded` reached it would have its credits
                 # returned under it. Running out is a provider failure like any other.
@@ -1583,6 +1602,12 @@ class _Execution:
         self.budget.absorb(shares)
         unheld = [failure for failure in failures if isinstance(failure, HoldExhaustedError)]
         if len(failures) == len(outcomes):
+            # Every task's part of the trail still ends in its note, before the round does.
+            await self._note(
+                number,
+                [TaskRecord(round=number, task=task, finished=False) for task in running],
+                [None] * len(running),
+            )
             raise (unheld or failures)[0]
 
         finished: list[TaskRecord] = []
@@ -1607,9 +1632,7 @@ class _Execution:
                     missing=note.missing,
                 )
             )
-            # Shown only over a finding a source supports: a sentence over nothing kept would
-            # claim what the check discarded.
-            summaries.append((note.summary or None) if note.findings else None)
+            summaries.append(_sentence(note))
         self.budget.calls_remaining = max(0, self.budget.calls_remaining - calls)
         checkpoint.tasks.extend(finished)
         checkpoint.pending = checkpoint.pending[len(running) :]
@@ -1631,17 +1654,18 @@ class _Execution:
     async def _note(
         self, number: int, finished: Sequence[TaskRecord], summaries: Sequence[str | None]
     ) -> None:
-        """Close each task's part of the trail with its note: its sentence for the student, and
-        where its sub-question stands now that the round's findings are counted."""
-        standing = {state.number: state for state in self._standing()}
-        for record, summary in zip(finished, summaries, strict=True):
-            state = standing.get(record.task.angle)
-            await self.trail.note(
-                number,
-                record.task.angle,
-                summary,
-                None if state is None else _state_of(state),
-            )
+        """Close each task's part of the trail with its note: its sentence for the student, where
+        its sub-question stands now that the round's findings are counted, and where every other
+        listed one does — a task on the question as a whole can move any of them."""
+        states = {state.number: _state_of(state) for state in self._standing()}
+        await self.trail.notes(
+            number,
+            [
+                (record.task.angle, summary, states.get(record.task.angle))
+                for record, summary in zip(finished, summaries, strict=True)
+            ],
+            states,
+        )
 
     async def _run_task(
         self,
