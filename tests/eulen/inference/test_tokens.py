@@ -467,3 +467,28 @@ def test_a_lone_surrogate_is_counted_rather_than_raised() -> None:
     assert count_text("\U0001f600") == count_text(
         "😀".encode("utf-16", "surrogatepass").decode("utf-16")
     )
+
+
+FRAMING_PROBE: Final = REPOSITORY_ROOT / "eval/reservations/probe/49605541177/report.json"
+"""The follow-up check: every reasoning level, tools offered, and a tool call with its result."""
+
+
+@pytest.mark.parametrize("level", ["none", "low", "high", "max"])
+def test_every_reasoning_level_adds_the_measured_thinking_framing(level: str) -> None:
+    framing = json.loads(FRAMING_PROBE.read_text("utf-8"))["tokenizer"]["framing"]
+    expected = tokens.REQUEST_FRAMING_TOKENS + tokens.ROLE_FRAMING_TOKENS["user"]
+    assert framing[f"user|{level}"] == [expected + tokens.THINKING_FRAMING_TOKENS[level]]
+
+
+def test_tools_and_a_tool_round_are_counted_as_the_route_billed_them() -> None:
+    """The counter reproduces the probe's tool layouts: a declaration offered, and a call with
+    its result, at no reasoning; at high it may run two tokens high, never low."""
+    from tools.deepseek_probe import FRAMING_TOOL
+
+    report = json.loads(FRAMING_PROBE.read_text("utf-8"))["tokenizer"]
+    rows = {(row["layout"], row["level"]): row for row in report["rows"] if "billed" in row}
+    question = _wire(Message.user("Mitosis vs meiosis?"))
+    offered = rows[("user+tools", "none")]
+    assert count_prompt(question, (FRAMING_TOOL,), effort="none") == offered["billed"]
+    thinking = rows[("user+tools", "high")]
+    assert 0 <= count_prompt(question, (FRAMING_TOOL,), effort="high") - thinking["billed"] <= 2

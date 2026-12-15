@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import base64
 import io
+import uuid
 
 import pytest
 from PIL import Image
 
+from eulen.chat import attachment_context
 from eulen.chat.attachment_context import VISION_PIXELS, vision_image
+from eulen.chat.attachments import IngestStatus
 from eulen.knowledge.ingestion.render import PageRenderError
 
 _ORIENTATION = 0x0112
@@ -51,3 +54,43 @@ def test_a_phone_capture_is_turned_upright_and_loses_its_metadata() -> None:
 def test_bytes_that_are_not_an_image_are_refused() -> None:
     with pytest.raises(PageRenderError):
         vision_image(b"not an image")
+
+
+class _Storage:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.reads = 0
+
+    async def get(self, key: str) -> bytes:
+        self.reads += 1
+        return self.data
+
+
+def _row(digest: str) -> attachment_context._Row:
+    return attachment_context._Row(
+        message_id=uuid.uuid4(),
+        attachment_id=uuid.uuid4(),
+        filename="board.png",
+        status=IngestStatus.READY,
+        mime="image/png",
+        storage_key=f"att/{digest}",
+        sha256=digest,
+    )
+
+
+async def test_an_image_is_read_and_decoded_once_per_process() -> None:
+    storage = _Storage(_png(64, 48))
+    row = _row(uuid.uuid4().hex)
+
+    first = await attachment_context._image(storage, row)  # type: ignore[arg-type]
+    again = await attachment_context._image(storage, row)  # type: ignore[arg-type]
+
+    assert first is not None
+    assert first == again
+    assert storage.reads == 1
+
+
+async def test_an_image_that_cannot_be_decoded_goes_as_its_text_alone() -> None:
+    storage = _Storage(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+
+    assert await attachment_context._image(storage, _row(uuid.uuid4().hex)) is None  # type: ignore[arg-type]

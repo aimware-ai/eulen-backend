@@ -98,7 +98,7 @@ class TestVendorTaxonomy:
         vendors to anybody summing spend per provider.
         """
         shared = {vendor.value for vendor in Vendor} & set(POLICIES)
-        assert shared == {"firecrawl", "openalex", "brave", "tavily"}
+        assert shared == {"firecrawl", "openalex", "deepseek", "brave", "tavily"}
         for name in shared:
             assert billed_as(name) is Vendor(name)
 

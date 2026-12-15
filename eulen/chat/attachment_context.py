@@ -57,6 +57,7 @@ import io
 import logging
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -92,6 +93,18 @@ bandwidth the model never sees."""
 VISION_JPEG_QUALITY: Final = 90
 """High enough that handwriting and small print survive the re-encode."""
 
+MAXIMUM_IMAGES_PER_REQUEST: Final = MAXIMUM_ATTACHMENTS_PER_MESSAGE
+"""The most images one request carries as pixels, newest first: as many as one message may
+attach. An older image beyond it still goes as its text. Bounds what a turn reads from storage
+and decodes, and what it sends, however many images a long thread has collected."""
+
+RENDERED_IMAGES_CACHED: Final = 32
+"""How many rendered images a process keeps, by content digest, so a thread about an image does
+not read and decode it again on every turn. At most a few hundred kilobytes each."""
+
+_rendered: OrderedDict[str, str] = OrderedDict()
+"""Rendered images by the upload's SHA-256, least recently used first."""
+
 
 @dataclass(frozen=True, slots=True)
 class _Row:
@@ -101,6 +114,7 @@ class _Row:
     status: IngestStatus
     mime: str
     storage_key: str
+    sha256: str
 
     @property
     def is_image(self) -> bool:
@@ -257,6 +271,7 @@ async def wire_attachments(
             Attachment.ingest_status,
             Attachment.mime,
             Attachment.storage_key,
+            Attachment.sha256,
         )
         .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
         .where(MessageAttachment.message_id.in_(message_ids))
@@ -309,7 +324,14 @@ async def wire_attachments(
 
     images: dict[uuid.UUID, str] = {}
     if storage is not None:
-        for row in {row.attachment_id: row for row in rows}.values():
+        newest = sorted(
+            {row.attachment_id: row for row in rows}.values(),
+            key=lambda row: order[row.message_id],
+            reverse=True,
+        )
+        for row in newest:
+            if len(images) >= MAXIMUM_IMAGES_PER_REQUEST:
+                break
             if row.is_image and row.attachment_id in included:
                 image = await _image(storage, row)
                 if image is not None:
@@ -324,16 +346,27 @@ async def wire_attachments(
 
 
 async def _image(storage: ObjectStorage, row: _Row) -> str | None:
-    """`row`'s image as `vision_image` renders it, or `None` where it cannot be had."""
+    """`row`'s image as `vision_image` renders it, or `None` where it cannot be had.
+
+    Rendered once per process for each upload (`_rendered`): an upload is immutable and
+    content-addressed, so its digest names its rendering."""
+    cached = _rendered.get(row.sha256)
+    if cached is not None:
+        _rendered.move_to_end(row.sha256)
+        return cached
     try:
         data = await storage.get(row.storage_key)
-        return await asyncio.to_thread(vision_image, data)
-    except (BotoCoreError, ClientError, PageRenderError) as error:
+        image = await asyncio.to_thread(vision_image, data)
+    except (BotoCoreError, ClientError, PageRenderError, OSError, ValueError) as error:
         logger.warning(
             "An image attachment goes to the model as its text alone",
             extra={"attachment_id": str(row.attachment_id), "reason": type(error).__name__},
         )
         return None
+    _rendered[row.sha256] = image
+    while len(_rendered) > RENDERED_IMAGES_CACHED:
+        _rendered.popitem(last=False)
+    return image
 
 
 def _wire(

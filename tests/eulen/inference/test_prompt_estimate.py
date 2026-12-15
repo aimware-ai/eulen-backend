@@ -31,6 +31,7 @@ from eulen.inference.metered import _estimated_input_tokens
 from eulen.inference.tokens import (
     REQUEST_FRAMING_TOKENS,
     THINKING_FRAMING_TOKENS,
+    TOOLS_FRAMING_TOKENS,
     count_messages,
     count_tools,
 )
@@ -90,5 +91,7 @@ def test_the_prompt_estimate_counts_the_tools_the_request_sends(
     )
 
     framing = REQUEST_FRAMING_TOKENS + THINKING_FRAMING_TOKENS[request.effort]
-    assert estimate - messages_only - framing == count_tools(request.tool_payloads())
+    assert estimate - messages_only - framing == TOOLS_FRAMING_TOKENS + count_tools(
+        request.tool_payloads()
+    )
     assert estimate > messages_only

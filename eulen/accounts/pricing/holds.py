@@ -129,7 +129,7 @@ TURN_AUXILIARY_CALLS: Final = 3
 otherwise: the router before it, the memory judge and the title after it (§11.3, §9.5).
 Compaction runs at the student's level and is bounded with the answer."""
 
-TURN_SKILL_TOKENS: Final = 550
+TURN_SKILL_TOKENS: Final = 543
 """The most skill text one chat answer can read on top of what the student wrote (§15.6): the
 longest instruction of every category, as `services.skills.WORST_CASE_TOKENS` counts it.
 
@@ -144,7 +144,7 @@ Research's, a task run's, a draft's and a card set's do. A turn held at its hard
 no addition: its answer is already held at the whole context budget, which a turn with its
 skills must fit (`chat.turn.TurnRunner.ensure_fits`)."""
 
-TURN_SKILL_CHOICE_TOKENS: Final = 296
+TURN_SKILL_CHOICE_TOKENS: Final = 293
 """The most the skill choice adds to a chat turn's router call (§15.6): the lead, the menu and
 the selection rule — 274 tokens — and up to 22 more where the rule names the skill the previous
 answer followed (`knowledge.routing.instruction`).

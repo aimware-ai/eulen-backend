@@ -13,7 +13,9 @@ layout Eulen sends, in English and Arabic, the route's `prompt_tokens` was the t
 of the text plus a fixed framing per message and per request
 (`eval/reservations/probe/49597848634/report.json`, `tokenizer`). **[DECIDED — founder,
 2026-12-15]**, replacing a stand-in encoding that under-counted Arabic by a median of 5.2%.
-The framing constants below are that measurement.
+The framing constants below are that measurement and its follow-up over every reasoning level
+and tool layout (`eval/reservations/probe/49605541177/report.json`), which the counter
+reproduces exactly or, for a thinking-mode history, one token high.
 
 **The estimate is still reconciled against the provider's returned `usage` block on every
 generation** (§8.7): what is exact for text is approximate for tool declarations and tool
@@ -103,7 +105,17 @@ marker and thinking marker the answer is generated after (measured, 2026-12-15).
 
 THINKING_FRAMING_TOKENS: Final[Mapping[str, int]] = {"none": 0, "low": 26, "high": 26, "max": 26}
 """What a reasoning level adds to the request's framing: the thinking instruction the route
-places before the answer (measured, 2026-12-15)."""
+places before the answer (measured, 2026-12-15, the same at every level)."""
+
+TOOLS_FRAMING_TOKENS: Final = 240
+"""What offering any tools adds beyond the declarations' own text: the tool-use instructions
+the route renders once per request (measured, 2026-12-15: one declaration billed 272 tokens,
+of which its JSON counts 32)."""
+
+TOOL_CALL_FRAMING_TOKENS: Final = 25
+"""What one tool call and the result answering it add beyond their text: the call and output
+markers the route renders around them (measured, 2026-12-15). Charged per call, on the
+assistant message that makes it."""
 
 RECONCILIATION_TOLERANCE: Final = 0.10
 """How far the estimate may sit from the provider's own count before it is a defect.
@@ -179,6 +191,9 @@ def count_message(message: dict[str, Any]) -> int:
         else max(ROLE_FRAMING_TOKENS.values())
     )
     continued = message.get("prefix") is True
+    calls = message.get("tool_calls")
+    if isinstance(calls, list):
+        total += TOOL_CALL_FRAMING_TOKENS * len(calls)
     for key, value in message.items():
         if key in FRAMING_KEYS or (key in UNCOUNTED_KEYS and not continued):
             continue
@@ -222,7 +237,8 @@ def count_prompt(
     an estimate never runs low for want of a measurement."""
     largest = max(THINKING_FRAMING_TOKENS.values())
     thinking = largest if effort is None else THINKING_FRAMING_TOKENS.get(effort, largest)
-    return REQUEST_FRAMING_TOKENS + thinking + count_messages(messages) + count_tools(tools)
+    offered = TOOLS_FRAMING_TOKENS + count_tools(tools) if tools else 0
+    return REQUEST_FRAMING_TOKENS + thinking + count_messages(messages) + offered
 
 
 def count_tools(tools: Sequence[Mapping[str, Any]]) -> int:
