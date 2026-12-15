@@ -59,14 +59,16 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 CASES_FILE: Final = "cases.json"
 
@@ -549,5 +551,27 @@ def main(argv: list[str] | None = None) -> int:
     return EXIT_OK
 
 
+def finish(code: int) -> NoReturn:
+    """End the process once the set is written, whatever threads the download left behind.
+
+    The streaming stack under `load_dataset` leaves non-daemon threads running after its
+    iterators are abandoned part-read — its decode pool, and on Linux others besides — and the
+    interpreter waits for every one at exit. The set was written and the process then never
+    exited, twice, until CI's two-hour limit (runs 49599281093 and 49633500407). Everything this
+    tool produces is on disk by the time `main` returns, so the process ends there, after
+    flushing, and names any threads it left so a later run can see what they were.
+    """
+    lingering = sorted(
+        thread.name
+        for thread in threading.enumerate()
+        if thread is not threading.main_thread() and not thread.daemon
+    )
+    if lingering:
+        sys.stderr.write(f"ending with {len(lingering)} library thread(s) left: {lingering}\n")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    finish(main())
