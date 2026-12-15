@@ -221,10 +221,10 @@ class AgentQueries(AgentReads):
         caller asks with `chat.service.origin`. A task's result is named by its run's
         `result_ref`, which holds the posted message's id as text. A Deep Research report is
         recognised first, as the export always recognised it, and carries its run and that run's
-        student, so a thread's read can name the run to the one reader who may follow its trail
-        (`MessageResponse.research_run_id`). Where two rows name one message —
-        which nothing writes — the oldest decides, so the answer never depends on scan order.
-        `ix_deep_research_runs_message_id` and `ix_task_runs_result_ref` answer both.
+        student, so a thread's read can name the run, and its question, to the one reader who may
+        follow its trail (`MessageResponse.research_run_id`, `research_query`). Where two rows
+        name one message — which nothing writes — the oldest decides, so the answer never depends
+        on scan order. `ix_deep_research_runs_message_id` and `ix_task_runs_result_ref` answer both.
         """
         wanted = set(origins)
         if not wanted:

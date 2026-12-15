@@ -332,7 +332,7 @@ async def test_a_thread_read_marks_exactly_the_messages_the_export_accepts(
     """A Deep Research write-up, a task's posted result and a snapshot copy of a report are
     reports; a student's message and an ordinary answer are not — and the export agrees with
     each, by the one rule both read. The Deep Research report, and its copy, also name their run
-    to its student; nothing else names one."""
+    and its question to its student; nothing else names either."""
     runtime = install(api_app, answering())
     thread_id = await _thread(api)
     await _conversation(api, thread_id, "Q1", "Q2", "Q3")
@@ -387,7 +387,7 @@ async def test_a_thread_read_marks_exactly_the_messages_the_export_accepts(
     marked = {message["id"]: message["report"] for message in read}
     [copied] = await _messages(api, snapshot_id)
 
-    # The run is named on its report, and on the copy of it, to its student who reads them.
+    # The run and its question are named on its report, and on the copy of it, to its student.
     assert {message["id"]: message["research_run_id"] for message in read} == {
         q1["id"]: None,
         research["id"]: run_id,
@@ -396,7 +396,16 @@ async def test_a_thread_read_marks_exactly_the_messages_the_export_accepts(
         q3["id"]: None,
         ordinary["id"]: None,
     }
+    assert {message["id"]: message["research_query"] for message in read} == {
+        q1["id"]: None,
+        research["id"]: "How does mitosis work?",
+        q2["id"]: None,
+        task_result["id"]: None,
+        q3["id"]: None,
+        ordinary["id"]: None,
+    }
     assert copied["research_run_id"] == run_id
+    assert copied["research_query"] == "How does mitosis work?"
 
     assert marked == {
         q1["id"]: None,

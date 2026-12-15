@@ -140,7 +140,7 @@ class ReportSource:
 
     `title` is raw: the Deep Research question, or the task's instruction as the student wrote
     it. The export shapes it (`services.labels.label` for a task); the thread read uses `kind`,
-    and `run_id` where its reader is `run_user_id`."""
+    and `run_id` and a Deep Research report's `title` where its reader is `run_user_id`."""
 
     kind: ReportKind
     title: str

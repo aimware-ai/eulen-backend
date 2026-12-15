@@ -436,6 +436,16 @@ class MessageResponse(BaseModel):
     every other reader of the same message (a shared thread's other participants read the report,
     not the run), on every other message, and on a task's result."""
 
+    research_query: str | None = None
+    """The question of the Deep Research run that wrote this report, for its student alone, or
+    null (§12.3).
+
+    The run's `query` exactly as stored, under `research_run_id`'s rule: set where that is set —
+    a `deep_research` report, or a departure snapshot's copy of one, read by the student who
+    started the run — so a client can show the finished run, its question included, beside its
+    report from the thread's read alone, before it reads `GET /v1/deep-research/{id}`. Null
+    wherever `research_run_id` is null, a task's result included."""
+
     created_at: datetime
 
 

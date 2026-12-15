@@ -1914,8 +1914,8 @@ async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
     provider: Provider,
 ) -> None:
     """A finished run leaves `research_runs`, so its report is what leads its student back to
-    its trail: the report names the run to them, and to nobody else — the trail is theirs alone
-    (§12.3). The copy their departure leaves them still names it."""
+    its trail: the report names the run and its question to them, and to nobody else — the trail
+    is theirs alone (§12.3). The copy their departure leaves them still names both."""
     runtime = install_chat(api_app, provider_for())
     circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
     await _book(researching)
@@ -1928,23 +1928,30 @@ async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
         answer("Enough gathered."),
     )
     provider.say("deep_research_synthesis", answer("A report for the member."))
+    question = "How does mitosis separate chromosomes?"
     started = await api.post(
         f"/v1/threads/{thread_id}/deep-research",
-        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        json={"query": question, "confirmed": True},
         headers=bearer(MEMBER),
     )
     run_id = started.json()["id"]
     outcome = await agent_jobs.run_deep_research({agent_jobs.CONTEXT_AGENT: researching}, run_id)
     assert outcome == "completed"
 
-    for token, expected in ((MEMBER, run_id), (OWNER, None), (READER, None)):
+    for token, expected, asked in (
+        (MEMBER, run_id, question),
+        (OWNER, None, None),
+        (READER, None, None),
+    ):
         read = (await _read(api, thread_id, token)).json()
         assert read["research_runs"] == [], token
         *conversation, report = read["messages"]
         assert report["content"] == "A report for the member.", token
         assert report["report"] == "deep_research", token
         assert report["research_run_id"] == expected, token
+        assert report["research_query"] == asked, token
         assert [message["research_run_id"] for message in conversation] == [None] * 2, token
+        assert [message["research_query"] for message in conversation] == [None] * 2, token
     trail = await api.get(f"/v1/deep-research/{run_id}/trail", headers=bearer(MEMBER))
     assert trail.status_code == status.HTTP_200_OK, trail.text
     assert trail.json()["status"] == DeepResearchStatus.COMPLETED.value
@@ -1957,3 +1964,4 @@ async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
     kept = (await _messages(api, str(copy.id), MEMBER))[-1]
     assert kept["content"] == "A report for the member."
     assert kept["research_run_id"] == run_id
+    assert kept["research_query"] == question
