@@ -85,9 +85,8 @@ _LATIN_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
 )
 """The Unicode blocks counted as Latin script — the letters an English label rests on.
 
-**Narrower than `inference.tokens.LATIN_BLOCKS` on purpose.** That table also holds Latin
-Extended-C and -D, because pricing a letter at the measured Latin end is the cheaper error
-there; here a letter outside the table only lowers the Latin share, and a sample that falls
+**Latin Extended-C and -D are left out on purpose.** A letter outside the table only lowers
+the Latin share, and a sample that falls
 below `LATIN_MAJORITY` keeps its declared label rather than being relabelled — the
 abstention this resolver already makes for any script it cannot judge. Those blocks hold
 phonetic, Africanist and medievalist letters rather than the scholarly English this label

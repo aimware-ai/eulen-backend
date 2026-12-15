@@ -12,6 +12,7 @@ thread for every later turn.
 
 from __future__ import annotations
 
+import io
 import json
 import uuid
 from dataclasses import replace
@@ -66,6 +67,7 @@ async def _file(
     text: str | None = LECTURE,
     filename: str = "lecture.pdf",
     chunks: tuple[tuple[str, int], ...] | None = None,
+    mime: str = "application/pdf",
 ) -> uuid.UUID:
     """An attachment as ingestion leaves it: the row, and — where it is ready — the document
     and chunks the job wrote under the attachment's own id (§10.6). `chunks` replaces the one
@@ -79,7 +81,7 @@ async def _file(
                 owner_user_id=owner,
                 filename=filename,
                 storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
-                mime="application/pdf",
+                mime=mime,
                 bytes=len(text or ""),
                 sha256=digest,
                 ingest_status=status_,
@@ -110,6 +112,26 @@ async def _file(
                     )
                 )
     return identifier
+
+
+class _Storage:
+    """An object store holding one image, recording what was read from it."""
+
+    def __init__(self, image: bytes) -> None:
+        self.image = image
+        self.reads: list[str] = []
+
+    async def get(self, key: str) -> bytes:
+        self.reads.append(key)
+        return self.image
+
+
+def _png() -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), "white").save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _escaped(text: str) -> str:
@@ -372,3 +394,50 @@ async def test_a_turn_does_not_wait_for_a_file_that_becomes_ready_in_time(
 
     assert response.status_code == status.HTTP_200_OK, response.text
     assert "ATTACHED-LECTURE-MARKER" in recorder.streamed()[0]
+
+
+async def test_an_image_reaches_the_model_as_its_text_and_its_pixels(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Founder decision 2026-12-15: an image is sent as its pixels beside the text OCR read."""
+    recorder = _Recorder()
+    storage = _Storage(_png())
+    runtime = install(api_app, recorder, storage=storage)  # type: ignore[arg-type]
+    attachment = await _file(
+        runtime.database,
+        uuid.UUID(student),
+        IngestStatus.READY,
+        filename="board.png",
+        mime="image/png",
+    )
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Explain the board", attachment)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert storage.reads
+    streamed = [body for body in recorder.bodies if body.get("stream")]
+    assert len(streamed) == 1
+    question = streamed[0]["messages"][-1]
+    parts = question["content"]
+    assert isinstance(parts, list)
+    assert "ATTACHED-LECTURE-MARKER" in parts[0]["text"]
+    assert {"type": "text", "text": "[image: board.png]"} in parts
+    assert parts[-1]["type"] == "image_url"
+    assert parts[-1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+async def test_a_pdf_is_never_read_from_storage_for_the_model(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    recorder = _Recorder()
+    storage = _Storage(_png())
+    runtime = install(api_app, recorder, storage=storage)  # type: ignore[arg-type]
+    attachment = await _file(runtime.database, uuid.UUID(student), IngestStatus.READY)
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Summarise the attached lecture", attachment)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert storage.reads == []
+    assert isinstance(recorder.bodies[-1]["messages"][-1]["content"], str)

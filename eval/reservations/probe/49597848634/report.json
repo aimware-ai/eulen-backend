@@ -1,0 +1,881 @@
+{
+ "budget_usd": "0.25",
+ "cases": [
+  "tokenizer",
+  "titles",
+  "search"
+ ],
+ "held_at_end_usd": "0.019231476",
+ "search": {
+  "answered": 6,
+  "p50_seconds": 0.568,
+  "p95_seconds": 0.585,
+  "rows": [
+   {
+    "language": "en",
+    "results": 5,
+    "seconds": 0.565,
+    "status": 200,
+    "top_urls": [
+     "http://www.spq.pt/boletim/docs/boletimSPQ_117_043_15.pdf#2",
+     "https://chem.libretexts.org/Courses/Triton_College/General_Chemistry_II_Lab_Manual/04:_Titration_of_a_Diprotic_Acid?readerView#1",
+     "https://files.eric.ed.gov/fulltext/ED106053.pdf#16"
+    ]
+   },
+   {
+    "language": "ar",
+    "results": 5,
+    "seconds": 0.543,
+    "status": 200,
+    "top_urls": [
+     "https://www.benchchem.com/zh/product/B1576428/docs#12",
+     "https://www.abnova.com.tw/ja-jp/product/pdf/mab15118#1",
+     "https://theses.hal.science/tel-01195983v1/file/va_Bilgraer_Raphael.pdf#5"
+    ]
+   },
+   {
+    "language": "en",
+    "results": 5,
+    "seconds": 0.585,
+    "status": 200,
+    "top_urls": [
+     "https://www.tandfonline.com/doi/full/10.2147/DMSO.S608789?af=R#1",
+     "https://www.tandfonline.com/doi/full/10.2147/DMSO.S608789?af=R#2",
+     "https://www.sciencedirect.com/science/article/abs/pii/S0378517326005855?via%3Dihub#1"
+    ]
+   },
+   {
+    "language": "ar",
+    "results": 5,
+    "seconds": 0.567,
+    "status": 200,
+    "top_urls": [
+     "https://www.tandfonline.com/doi/full/10.2147/DMSO.S608789?af=R#1",
+     "https://www.tandfonline.com/doi/full/10.2147/DMSO.S608789?af=R#2",
+     "https://www.tandfonline.com/doi/figure/10.2147/DMSO.S608789?scroll=top&needAccess=true#1"
+    ]
+   },
+   {
+    "language": "en",
+    "results": 5,
+    "seconds": 0.568,
+    "status": 200,
+    "top_urls": [
+     "https://journals.plos.org/plospathogens/article?id=10.1371/journal.ppat.1014169#1",
+     "https://journals.plos.org/PLOSPATHOGENS/article?id=10.1371/journal.ppat.1014169#2",
+     "https://journals.plos.org/plospathogens/article/file?id=10.1371/journal.ppat.1014169&type=printable#2"
+    ]
+   },
+   {
+    "language": "ar",
+    "results": 5,
+    "seconds": 0.686,
+    "status": 200,
+    "top_urls": [
+     "https://europepmc.org/article/PPR/PPR986884#1",
+     "https://dev.europepmc.org/article/MED/42044189#free-full-text#2",
+     "https://journals.plos.org/plospathogens/article?id=10.1371/journal.ppat.1014169#1"
+    ]
+   }
+  ]
+ },
+ "titles": {
+  "built_in_held_open_seconds": {
+   "max": 0.102,
+   "median": 0.084
+  },
+  "built_in_in_language": 0.833,
+  "built_in_present": 1.0,
+  "built_in_within_six_words": 1.0,
+  "eulen_in_language": 1.0,
+  "eulen_within_six_words": 1.0,
+  "judge": {
+   "built_in": 2,
+   "eulen": 4,
+   "tie": 0
+  },
+  "rows": [
+   {
+    "built_in": {
+     "changed_by_clean": false,
+     "cleaned": "Diprotic acid titration",
+     "in_language": true,
+     "raw": "Diprotic acid titration",
+     "within_six_words": true,
+     "words": 3
+    },
+    "built_in_held_open_seconds": 0.078,
+    "eulen": {
+     "changed_by_clean": false,
+     "cleaned": "Diprotic acid titration molar mass pH",
+     "in_language": true,
+     "raw": "Diprotic acid titration molar mass pH",
+     "within_six_words": true,
+     "words": 6
+    },
+    "eulen_input_tokens": 1256,
+    "eulen_output_tokens": 87,
+    "judge": "built_in",
+    "language": "en",
+    "question": "A 0.500 g sample of an unknown diprotic acid H2A is dissolved in 25.00 mL of water and titrated with 0.1000 M NaOH. The first equivalence point is at 18.75 mL and the second at 37.50 mL. Ka1 = 1.2e-3 and Ka2 = 4.0e-7. Work out the molar mass of the acid and the pH at the first equivalence point. Show the reasoning for each step, and say what the ratio of the two equivalence volumes confirms."
+   },
+   {
+    "built_in": {
+     "changed_by_clean": false,
+     "cleaned": "حساب الكتلة المولية وpH",
+     "in_language": true,
+     "raw": "حساب الكتلة المولية وpH",
+     "within_six_words": true,
+     "words": 4
+    },
+    "built_in_held_open_seconds": 0.102,
+    "eulen": {
+     "changed_by_clean": false,
+     "cleaned": "معايرة حمض ثنائي البروتون وحساب pH",
+     "in_language": true,
+     "raw": "معايرة حمض ثنائي البروتون وحساب pH",
+     "within_six_words": true,
+     "words": 6
+    },
+    "eulen_input_tokens": 985,
+    "eulen_output_tokens": 207,
+    "judge": "eulen",
+    "language": "ar",
+    "question": "عيّنة كتلتها 0.500 غرام من حمض ثنائي البروتون مجهول H2A تُذاب في 25.00 مليلتر من الماء وتُعايَر بمحلول هيدروكسيد الصوديوم تركيزه 0.1000 مولاري. نقطة التكافؤ الأولى عند 18.75 مليلتر والثانية عند 37.50 مليلتر، وثابتا التأين هما Ka1 = 1.2e-3 وKa2 = 4.0e-7. احسب الكتلة المولية للحمض ودرجة الحموضة عند نقطة التكافؤ الأولى، مع بيان الاستدلال في كل خطوة، وبيّن ما الذي تؤكده النسبة بين حجمي التكافؤ."
+   },
+   {
+    "built_in": {
+     "changed_by_clean": false,
+     "cleaned": "Biofilm resistance and nanodecoy",
+     "in_language": true,
+     "raw": "Biofilm resistance and nanodecoy",
+     "within_six_words": true,
+     "words": 4
+    },
+    "built_in_held_open_seconds": 0.084,
+    "eulen": {
+     "changed_by_clean": false,
+     "cleaned": "Diabetic wound biofilm resistance and nanodecoy",
+     "in_language": true,
+     "raw": "Diabetic wound biofilm resistance and nanodecoy",
+     "within_six_words": true,
+     "words": 6
+    },
+    "eulen_input_tokens": 1130,
+    "eulen_output_tokens": 228,
+    "judge": "eulen",
+    "language": "en",
+    "question": "I am reviewing the literature on why chronic diabetic wounds resist healing when a bacterial biofilm is present. Explain the mechanistic obstacles, and then summarise what a gallic-acid-modified chitosan / palladium nanodecoy approach is reported to do about them. Cite whatever sources you actually use, and say plainly if you have none."
+   },
+   {
+    "built_in": {
+     "changed_by_clean": false,
+     "cleaned": "مقاومة الجروح السكرية",
+     "in_language": true,
+     "raw": "مقاومة الجروح السكرية",
+     "within_six_words": true,
+     "words": 3
+    },
+    "built_in_held_open_seconds": 0.09,
+    "eulen": {
+     "changed_by_clean": false,
+     "cleaned": "آليات مقاومة الجروح السكرية والطُّعم النانوي",
+     "in_language": true,
+     "raw": "آليات مقاومة الجروح السكرية والطُّعم النانوي",
+     "within_six_words": true,
+     "words": 6
+    },
+    "eulen_input_tokens": 1415,
+    "eulen_output_tokens": 135,
+    "judge": "eulen",
+    "language": "ar",
+    "question": "أراجع الأدبيات حول سبب مقاومة الجروح السكرية المزمنة للالتئام عند وجود غشاء حيوي بكتيري. اشرح العوائق الآليّة، ثم لخّص ما يُذكر عن نهج «الطُّعم النانوي» القائم على الكيتوزان المعدَّل بحمض الغاليك مع البلاديوم وما يفعله حيال هذه العوائق. استشهد بالمصادر التي تستعملها فعلًا، وقل صراحةً إن لم يكن لديك أيّ منها."
+   },
+   {
+    "built_in": {
+     "changed_by_clean": false,
+     "cleaned": "Sub-annual periodicity in SIRS",
+     "in_language": true,
+     "raw": "Sub-annual periodicity in SIRS",
+     "within_six_words": true,
+     "words": 4
+    },
+    "built_in_held_open_seconds": 0.076,
+    "eulen": {
+     "changed_by_clean": false,
+     "cleaned": "Sub-annual waves in SIRS models",
+     "in_language": true,
+     "raw": "Sub-annual waves in SIRS models",
+     "within_six_words": true,
+     "words": 5
+    },
+    "eulen_input_tokens": 1350,
+    "eulen_output_tokens": 91,
+    "judge": "built_in",
+    "language": "en",
+    "question": "Explain how seasonal forcing and waning immunity together can produce sub-annual periodicity — epidemic waves recurring in less than a year — in an SIRS-type model, when seasonal forcing on its own has a period of exactly one year. Be concrete about the mechanism rather than descriptive, and cite what you use."
+   },
+   {
+    "built_in": {
+     "changed_by_clean": false,
+     "cleaned": "SIRS non-annual cycles",
+     "in_language": false,
+     "raw": "SIRS non-annual cycles",
+     "within_six_words": true,
+     "words": 3
+    },
+    "built_in_held_open_seconds": 0.068,
+    "eulen": {
+     "changed_by_clean": false,
+     "cleaned": "دورية SIRS دون سنوية بتلاشي المناعة",
+     "in_language": true,
+     "raw": "دورية SIRS دون سنوية بتلاشي المناعة",
+     "within_six_words": true,
+     "words": 6
+    },
+    "eulen_input_tokens": 1379,
+    "eulen_output_tokens": 92,
+    "judge": "eulen",
+    "language": "ar",
+    "question": "اشرح كيف يُنتج التأثير الموسمي وتلاشي المناعة معًا دوريةً دون سنوية — أي موجات وبائية تتكرر في أقل من سنة — في نموذج من نوع SIRS، في حين أن التأثير الموسمي وحده دورته سنة كاملة بالضبط. كن محددًا في وصف الآلية لا واصفًا فحسب، واستشهد بما تستعمله."
+   }
+  ]
+ },
+ "tokenizer": {
+  "eulen_error": [
+   0.088,
+   0.0855,
+   0.0234,
+   0.0636,
+   -0.0263,
+   -0.0829,
+   0.0413,
+   0.031,
+   -0.0625,
+   -0.0505,
+   0.0421,
+   0.0174,
+   0.0,
+   0.0135,
+   0.0312,
+   0.0361,
+   0.0536,
+   0.065,
+   0.0127,
+   0.0575,
+   0.0158,
+   -0.0928,
+   0.15,
+   -0.053,
+   -0.0364,
+   -0.0569,
+   -0.1023,
+   -0.0377,
+   -0.0677,
+   -0.0948,
+   0.1057,
+   -0.0714,
+   -0.0659,
+   -0.1122,
+   -0.0682,
+   0.0,
+   0.0577,
+   -0.0066,
+   -0.0498,
+   -0.0224,
+   0.1667,
+   -0.7812,
+   0.0,
+   -0.7879,
+   0.2,
+   -0.8065,
+   0.1429,
+   -0.7576,
+   0.3333,
+   -0.6571,
+   0.1667,
+   -0.6316,
+   0.0343,
+   0.041,
+   0.0198,
+   0.0248
+  ],
+  "exact": true,
+  "overheads": {
+   "system+user+assistant+user|none": [
+    9
+   ],
+   "system+user|none": [
+    5
+   ],
+   "user|high": [
+    30
+   ],
+   "user|none": [
+    4
+   ]
+  },
+  "rows": [
+   {
+    "billed": 125,
+    "eulen_estimate": 136,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 121,
+    "overhead": 4
+   },
+   {
+    "billed": 152,
+    "eulen_estimate": 165,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 148,
+    "overhead": 4
+   },
+   {
+    "billed": 128,
+    "eulen_estimate": 131,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 124,
+    "overhead": 4
+   },
+   {
+    "billed": 110,
+    "eulen_estimate": 117,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 106,
+    "overhead": 4
+   },
+   {
+    "billed": 114,
+    "eulen_estimate": 111,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 110,
+    "overhead": 4
+   },
+   {
+    "billed": 193,
+    "eulen_estimate": 177,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 189,
+    "overhead": 4
+   },
+   {
+    "billed": 121,
+    "eulen_estimate": 126,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 117,
+    "overhead": 4
+   },
+   {
+    "billed": 129,
+    "eulen_estimate": 133,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 125,
+    "overhead": 4
+   },
+   {
+    "billed": 176,
+    "eulen_estimate": 165,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 172,
+    "overhead": 4
+   },
+   {
+    "billed": 198,
+    "eulen_estimate": 188,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 194,
+    "overhead": 4
+   },
+   {
+    "billed": 95,
+    "eulen_estimate": 99,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 91,
+    "overhead": 4
+   },
+   {
+    "billed": 115,
+    "eulen_estimate": 117,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 111,
+    "overhead": 4
+   },
+   {
+    "billed": 104,
+    "eulen_estimate": 104,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 100,
+    "overhead": 4
+   },
+   {
+    "billed": 74,
+    "eulen_estimate": 75,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 70,
+    "overhead": 4
+   },
+   {
+    "billed": 192,
+    "eulen_estimate": 198,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 188,
+    "overhead": 4
+   },
+   {
+    "billed": 194,
+    "eulen_estimate": 201,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 190,
+    "overhead": 4
+   },
+   {
+    "billed": 112,
+    "eulen_estimate": 118,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 108,
+    "overhead": 4
+   },
+   {
+    "billed": 123,
+    "eulen_estimate": 131,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 119,
+    "overhead": 4
+   },
+   {
+    "billed": 79,
+    "eulen_estimate": 80,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 75,
+    "overhead": 4
+   },
+   {
+    "billed": 87,
+    "eulen_estimate": 92,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 83,
+    "overhead": 4
+   },
+   {
+    "billed": 379,
+    "eulen_estimate": 385,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 375,
+    "overhead": 4
+   },
+   {
+    "billed": 442,
+    "eulen_estimate": 401,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 438,
+    "overhead": 4
+   },
+   {
+    "billed": 20,
+    "eulen_estimate": 23,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 16,
+    "overhead": 4
+   },
+   {
+    "billed": 302,
+    "eulen_estimate": 286,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 298,
+    "overhead": 4
+   },
+   {
+    "billed": 247,
+    "eulen_estimate": 238,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 243,
+    "overhead": 4
+   },
+   {
+    "billed": 123,
+    "eulen_estimate": 116,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 119,
+    "overhead": 4
+   },
+   {
+    "billed": 215,
+    "eulen_estimate": 193,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 211,
+    "overhead": 4
+   },
+   {
+    "billed": 239,
+    "eulen_estimate": 230,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 235,
+    "overhead": 4
+   },
+   {
+    "billed": 266,
+    "eulen_estimate": 248,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 262,
+    "overhead": 4
+   },
+   {
+    "billed": 232,
+    "eulen_estimate": 210,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 228,
+    "overhead": 4
+   },
+   {
+    "billed": 331,
+    "eulen_estimate": 366,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 327,
+    "overhead": 4
+   },
+   {
+    "billed": 224,
+    "eulen_estimate": 208,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 220,
+    "overhead": 4
+   },
+   {
+    "billed": 258,
+    "eulen_estimate": 241,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 254,
+    "overhead": 4
+   },
+   {
+    "billed": 205,
+    "eulen_estimate": 182,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 201,
+    "overhead": 4
+   },
+   {
+    "billed": 308,
+    "eulen_estimate": 287,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 304,
+    "overhead": 4
+   },
+   {
+    "billed": 204,
+    "eulen_estimate": 204,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 200,
+    "overhead": 4
+   },
+   {
+    "billed": 156,
+    "eulen_estimate": 165,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 152,
+    "overhead": 4
+   },
+   {
+    "billed": 457,
+    "eulen_estimate": 454,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 453,
+    "overhead": 4
+   },
+   {
+    "billed": 241,
+    "eulen_estimate": 229,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 237,
+    "overhead": 4
+   },
+   {
+    "billed": 223,
+    "eulen_estimate": 218,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 219,
+    "overhead": 4
+   },
+   {
+    "billed": 6,
+    "eulen_estimate": 7,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 2,
+    "overhead": 4
+   },
+   {
+    "billed": 32,
+    "eulen_estimate": 7,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "official": 2,
+    "overhead": 30
+   },
+   {
+    "billed": 7,
+    "eulen_estimate": 7,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 3,
+    "overhead": 4
+   },
+   {
+    "billed": 33,
+    "eulen_estimate": 7,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "official": 3,
+    "overhead": 30
+   },
+   {
+    "billed": 5,
+    "eulen_estimate": 6,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 1,
+    "overhead": 4
+   },
+   {
+    "billed": 31,
+    "eulen_estimate": 6,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "official": 1,
+    "overhead": 30
+   },
+   {
+    "billed": 7,
+    "eulen_estimate": 8,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 3,
+    "overhead": 4
+   },
+   {
+    "billed": 33,
+    "eulen_estimate": 8,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "official": 3,
+    "overhead": 30
+   },
+   {
+    "billed": 9,
+    "eulen_estimate": 12,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 5,
+    "overhead": 4
+   },
+   {
+    "billed": 35,
+    "eulen_estimate": 12,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "official": 5,
+    "overhead": 30
+   },
+   {
+    "billed": 12,
+    "eulen_estimate": 14,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "official": 8,
+    "overhead": 4
+   },
+   {
+    "billed": 38,
+    "eulen_estimate": 14,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "official": 8,
+    "overhead": 30
+   },
+   {
+    "billed": 699,
+    "eulen_estimate": 723,
+    "language": "en",
+    "layout": "system+user",
+    "level": "none",
+    "messages": 2,
+    "official": 694,
+    "overhead": 5
+   },
+   {
+    "billed": 708,
+    "eulen_estimate": 737,
+    "language": "en",
+    "layout": "system+user+assistant+user",
+    "level": "none",
+    "messages": 4,
+    "official": 699,
+    "overhead": 9
+   },
+   {
+    "billed": 960,
+    "eulen_estimate": 979,
+    "language": "ar",
+    "layout": "system+user",
+    "level": "none",
+    "messages": 2,
+    "official": 955,
+    "overhead": 5
+   },
+   {
+    "billed": 969,
+    "eulen_estimate": 993,
+    "language": "ar",
+    "layout": "system+user+assistant+user",
+    "level": "none",
+    "messages": 4,
+    "official": 960,
+    "overhead": 9
+   }
+  ]
+ }
+}

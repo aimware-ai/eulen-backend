@@ -89,7 +89,7 @@ from eulen.inference.client import (
 )
 from eulen.inference.reasoning import ReasoningLevels
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
-from eulen.inference.tokens import count_messages, count_text, count_tools
+from eulen.inference.tokens import count_prompt, count_text
 from eulen.inference.wire import serialise
 
 logger = logging.getLogger(__name__)
@@ -241,9 +241,11 @@ def _prompt_tokens(request: InferenceRequest, *, attachment_byte_budget: int) ->
     One function rather than the same expression at the hold and at the abandon path, so what
     a call is held for and what it is recorded as cannot disagree about the prompt's size.
     """
-    return count_messages(
-        serialise(request.messages, attachment_byte_budget=attachment_byte_budget)
-    ) + count_tools(request.tool_payloads())
+    return count_prompt(
+        serialise(request.messages, attachment_byte_budget=attachment_byte_budget),
+        request.tool_payloads(),
+        effort=request.effort,
+    )
 
 
 def _estimated_input_tokens(request: InferenceRequest, metering: CreditService) -> int:

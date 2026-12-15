@@ -111,7 +111,7 @@ from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tokens import count_messages, count_text
+from eulen.inference.tokens import count_prompt, count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
 from eulen.knowledge import citations as citation_rules
@@ -1790,13 +1790,14 @@ async def _run_deadline_prep(
             collaborators.client,
             purpose=Purpose.AGENT_TASK,
             input_tokens=input_bound(
-                count_messages(
+                count_prompt(
                     serialise(
                         (region_a(language), WireMessage.user(held_prompt)),
                         attachment_byte_budget=(
                             collaborators.settings.inference_attachment_byte_budget
                         ),
-                    )
+                    ),
+                    effort=None,
                 )
             )
             + passages.token_ceiling(

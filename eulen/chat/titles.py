@@ -3,17 +3,20 @@
 ## Model Experience
 
 **Model-visible text:** `TITLE_INSTRUCTION`, appended as one trailing user message after
-the turn it titles.
+region A and the turn it titles.
 
 **Token effect:** about 45 tokens of instruction and a handful of output, once per thread
 rather than once per turn. It is charged exactly to the triggering turn, through that
 turn's retention (§18.6).
 
-**KV cache effect:** the instruction is appended after the history (§9.4, §32.32), but
-the call does not replay region A or the answer's own request, so it begins with nothing an
-earlier call persisted and is read almost wholly uncached on the served route: 1,152 of
-242,000 input tokens hit over 149 measured title calls (`eval/launch/deepseek_api_contract.json`,
-`context_caching`).
+**KV cache effect:** positive. The call opens with region A and the history, the prefix the
+turn's own router call sent and the provider persisted, and the instruction is appended after
+them (§9.4, §32.32). Without region A it began with nothing any earlier call had persisted, and
+was read almost wholly uncached (`eval/launch/deepseek_api_contract.json`, `context_caching`).
+
+**Eulen's own call, not the provider's built-in title.** Compared on the same first turns, a
+blind judge preferred these titles four to two, and the built-in one was in the student's
+language five times in six (`eval/reservations/probe/49597848634/report.json`, `titles`).
 
 ---
 
@@ -75,7 +78,8 @@ one-line request, and each would be stored verbatim into a column the client ren
 
 
 def request_messages(history: Sequence[Message]) -> tuple[Message, ...]:
-    """The titling call: the unchanged replay, plus one trailing instruction (§32.32)."""
+    """The titling call: the unchanged replay — region A and the history — plus one trailing
+    instruction (§32.32)."""
     return (*history, Message.user(TITLE_INSTRUCTION))
 
 

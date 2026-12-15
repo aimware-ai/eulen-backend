@@ -63,7 +63,7 @@ from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpos
 from eulen.accounts.metering import FailureCause
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.reasoning import NONE, ReasoningLevels
-from eulen.inference.tokens import count_messages
+from eulen.inference.tokens import count_prompt
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, serialise
 
@@ -288,7 +288,11 @@ def _count_prompt(body: Mapping[str, Any]) -> int:
     what is measured is what the provider received rather than what Eulen meant to send.
     """
     messages = body.get("messages")
-    return count_messages(messages) if isinstance(messages, list) else 0
+    if not isinstance(messages, list):
+        return 0
+    tools = body.get("tools")
+    effort = body.get("extra_body", {}).get("reasoning_effort", "")
+    return count_prompt(messages, tools if isinstance(tools, list) else (), effort=str(effort))
 
 
 def _prompt_tokens(error: Exception, body: Mapping[str, Any]) -> int | None:
@@ -902,6 +906,12 @@ def _unusable(
     return None
 
 
+BETA_PATH: Final = "/beta/"
+"""Where the route serves Prefix Completion: a request whose last message is an assistant prefix
+is sent to the route's origin under this path
+(api-docs.deepseek.com/guides/chat_prefix_completion.md)."""
+
+
 PROVIDER_USER_ID_DOMAIN: Final = b"eulen/inference/user_id/v1:"
 """Separates this hash from any other Eulen might take of a user id."""
 
@@ -1348,6 +1358,7 @@ class InferenceClient:
         by it: §8.4's budget is Eulen's own and far below it.
         """
         self._client: AsyncOpenAI | None = None
+        self._beta: AsyncOpenAI | None = None
         if base_url is not None and model is not None:
             self._client = AsyncOpenAI(
                 base_url=base_url,
@@ -1373,6 +1384,17 @@ class InferenceClient:
         if self._client is None:
             raise InferenceNotConfiguredError
         return self._client
+
+    def sdk_for(self, request: InferenceRequest) -> AsyncOpenAI:
+        """The SDK client `request` is sent through: the route's beta path for a request that
+        continues an answer from its prefix (`wire.Message.continuation`), which the provider
+        serves only there (`BETA_PATH`), and the configured route for every other."""
+        sdk = self.sdk
+        if not (request.messages and request.messages[-1].prefix):
+            return sdk
+        if self._beta is None:
+            self._beta = sdk.with_options(base_url=str(sdk.base_url.copy_with(path=BETA_PATH)))
+        return self._beta
 
     @property
     def levels(self) -> ReasoningLevels:
@@ -1508,7 +1530,7 @@ class InferenceClient:
         try:
             async with asyncio.timeout(self._timeout):
                 response: ChatCompletion = await self.attempts(
-                    lambda: self.sdk.chat.completions.create(
+                    lambda: self.sdk_for(request).chat.completions.create(
                         stream=False, timeout=self.transport_timeout, **body
                     )
                 )
@@ -1599,7 +1621,7 @@ class InferenceClient:
             try:
                 async with asyncio.timeout_at(deadline):
                     opened: AsyncStream[ChatCompletionChunk] = await self.attempts(
-                        lambda: self.sdk.chat.completions.create(
+                        lambda: self.sdk_for(request).chat.completions.create(
                             stream=True, stream_options={"include_usage": True}, **body
                         )
                     )

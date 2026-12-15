@@ -181,7 +181,7 @@ UNBOUNDED = 1 << 40
 GENERATED_SETTINGS = settings(max_examples=200, deadline=None, derandomize=True)
 """How the generated half is run, and why each setting is the one it is.
 
-`deadline=None`, because one case costs a `tiktoken` count over generated text and that
+`deadline=None`, because one case costs a token count over generated text and that
 count is the work the test is for rather than a hang to interrupt. `derandomize=True`,
 because a gate that draws a different set of cases on every run measures a different thing
 on every run: the seed hypothesis derives from the test's own name is fixed, so a failure

@@ -9,11 +9,11 @@ uv run --frozen python -m tools.reservation_probe run --out eval/reservations/pr
 case uses that tool's `Probe`, so every chat request is held at its worst case before it leaves and
 journalled with what came back.
 
-- `tokenizer`: is DeepSeek's published tokenizer
-  (`eulen/inference/assets/deepseek_v4_tokenizer.zip`) what the route bills? Each text is sent
-  alone at `max_tokens` 1; the route's `prompt_tokens` minus the tokenizer's count of the text is
-  the template's overhead, and the tokenizer matches the bill exactly when that overhead is one
-  constant across every text, both languages and every layout.
+- `tokenizer`: does Eulen's counter (DeepSeek's published tokenizer, `eulen.inference.tokens`)
+  count exactly what the route bills? Requests of every layout Eulen sends — one message, a
+  system prompt, a multi-turn history, tools offered, a tool call and its result — are sent at
+  `max_tokens` 1 and at each reasoning level, and the route's `prompt_tokens` is compared with
+  `tokens.count_prompt`.
 - `titles`: DeepSeek's built-in conversation title (`title: {"enabled": true}`) against Eulen's
   own title call (`eulen/chat/titles.py`), on the same first turns: what each wrote, whether it is
   in the student's language and inside six words, how long the built-in one held the stream open
@@ -28,26 +28,19 @@ import json
 import random
 import time
 import unicodedata
-import zipfile
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
-from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from eulen.accounts.models import Language
 from eulen.chat import titles
 from eulen.inference.prompt import region_a
-from eulen.inference.tokens import count_messages
-from eulen.inference.wire import Message
+from eulen.inference.tokens import count_prompt, count_text
+from eulen.inference.wire import Message, ToolCall
 
 if TYPE_CHECKING:
-    from tokenizers import Tokenizer
-
     from tools.reservation_probe import Probe
-
-TOKENIZER_ARCHIVE: Final = Path("eulen/inference/assets/deepseek_v4_tokenizer.zip")
-TOKENIZER_MEMBER: Final = "deepseek_v4_tokenizer/tokenizer.json"
 
 TOKENIZER_TEXTS_PER_LANGUAGE: Final = 20
 TITLE_SCENARIOS: Final = 8
@@ -66,19 +59,6 @@ JUDGE_PROMPT: Final = (
 )
 
 
-@cache
-def official_tokenizer() -> Tokenizer:
-    """DeepSeek's published tokenizer, read from the archive as DeepSeek ships it."""
-    from tokenizers import Tokenizer
-
-    with zipfile.ZipFile(TOKENIZER_ARCHIVE) as archive:
-        return Tokenizer.from_str(archive.read(TOKENIZER_MEMBER).decode("utf-8"))
-
-
-def official_count(text: str) -> int:
-    return len(official_tokenizer().encode(text, add_special_tokens=False).ids)
-
-
 def _texts(corpus: Path, language: str, limit: int) -> list[str]:
     found: list[str] = []
     for line in corpus.read_text(encoding="utf-8").splitlines():
@@ -92,28 +72,48 @@ def _texts(corpus: Path, language: str, limit: int) -> list[str]:
     return found
 
 
+FRAMING_TOOL: Final = {
+    "type": "function",
+    "function": {
+        "name": "search",
+        "description": "Search the student's library for passages about a topic.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "What to look for."}},
+            "required": ["query"],
+        },
+    },
+}
+"""A tool declaration shaped like production's, for measuring what offering one costs."""
+
+
 async def tokenizer(probe: Probe, corpus: Path) -> dict[str, Any]:
-    """Whether the published tokenizer counts exactly what the route bills, layout by layout."""
+    """Whether Eulen's counter (DeepSeek's published tokenizer, `eulen.inference.tokens`) counts
+    exactly what the route bills, and what the route adds around the text.
+
+    Every request is sent at `max_tokens` 1, and the route's `prompt_tokens` is compared with
+    `tokens.count_prompt`: the counter is exact when they agree on every row. `framing` is what the
+    route billed beyond the text of each message, by layout and reasoning level, which is what
+    the counter's framing constants are read from."""
     from tools.reservation_probe import wire_body
 
     rows: list[dict[str, Any]] = []
     english = _texts(corpus, "en", TOKENIZER_TEXTS_PER_LANGUAGE)
     arabic = _texts(corpus, "ar", TOKENIZER_TEXTS_PER_LANGUAGE)
     short = ["Hello!", "مرحبا", "x", "3.14", "Mitosis vs meiosis?", "ما الفرق بين الانقسامين؟"]
-    layouts: list[tuple[str, str, list[Message], list[str]]] = []
+    call = ToolCall(id="call_0", name="search", arguments='{"query": "mitosis"}')
+    layouts: list[tuple[str, str, list[Message], tuple[dict[str, Any], ...], tuple[str, ...]]] = []
     for language, texts in (("en", english), ("ar", arabic), ("short", short)):
         for text in texts:
-            layouts.append(("user", language, [Message.user(text)], [text]))
+            levels: tuple[str, ...] = (
+                ("none", "low", "high", "max") if language == "short" else ("none",)
+            )
+            layouts.append(("user", language, [Message.user(text)], (), levels))
     for language in (Language.EN, Language.AR):
         system = region_a(language)
         question = english[0] if language is Language.EN else arabic[0]
         layouts.append(
-            (
-                "system+user",
-                language.value,
-                [system, Message.user(question)],
-                [system.content, question],
-            )
+            ("system+user", language.value, [system, Message.user(question)], (), ("none",))
         )
         layouts.append(
             (
@@ -125,12 +125,31 @@ async def tokenizer(probe: Probe, corpus: Path) -> dict[str, Any]:
                     Message.assistant(short[0]),
                     Message.user(short[1]),
                 ],
-                [system.content, question, short[0], short[1]],
+                (),
+                ("none", "high"),
             )
         )
-    for layout, language, messages, parts in layouts:
-        for level in ("none", "high") if layout == "user" and language == "short" else ("none",):
+    layouts.append(
+        ("user+tools", "short", [Message.user(short[4])], (FRAMING_TOOL,), ("none", "high"))
+    )
+    layouts.append(
+        (
+            "user+tools+call+result",
+            "short",
+            [
+                Message.user(short[4]),
+                Message.assistant("", tool_calls=(call,)),
+                Message.tool_result(tool_call_id=call.id, content=english[1]),
+            ],
+            (FRAMING_TOOL,),
+            ("none", "high"),
+        )
+    )
+    for layout, language, messages, tools, levels in layouts:
+        for level in levels:
             body = wire_body(messages, level=level, max_tokens=1)
+            if tools:
+                body["tools"] = list(tools)
             seen = await probe.complete("tokenizer", body)
             if seen.usage is None:
                 rows.append(
@@ -138,7 +157,7 @@ async def tokenizer(probe: Probe, corpus: Path) -> dict[str, Any]:
                 )
                 continue
             billed = int(seen.usage["prompt_tokens"])
-            counted = sum(official_count(part) for part in parts)
+            written = sum(count_text(message["content"]) for message in body["messages"])
             rows.append(
                 {
                     "layout": layout,
@@ -146,23 +165,22 @@ async def tokenizer(probe: Probe, corpus: Path) -> dict[str, Any]:
                     "level": level,
                     "messages": len(messages),
                     "billed": billed,
-                    "official": counted,
-                    "overhead": billed - counted,
-                    "eulen_estimate": count_messages(body["messages"]),
+                    "text": written,
+                    "framing": billed - written,
+                    "counted": count_prompt(body["messages"], tools, effort=level),
                 }
             )
     measured = [row for row in rows if "billed" in row]
-    by_layout: dict[str, list[int]] = {}
+    framing: dict[str, list[int]] = {}
     for row in measured:
-        by_layout.setdefault(f"{row['layout']}|{row['level']}", []).append(int(row["overhead"]))
+        framing.setdefault(f"{row['layout']}|{row['level']}", []).append(int(row["framing"]))
     return {
         "rows": rows,
-        "overheads": {key: sorted(set(values)) for key, values in by_layout.items()},
-        "exact": bool(measured) and all(len(set(values)) == 1 for values in by_layout.values()),
-        "eulen_error": [
-            round((int(row["eulen_estimate"]) - int(row["billed"])) / int(row["billed"]), 4)
-            for row in measured
-        ],
+        "framing": {key: sorted(set(values)) for key, values in framing.items()},
+        "exact": bool(measured) and all(row["counted"] == row["billed"] for row in measured),
+        "counted_minus_billed": sorted(
+            {int(row["counted"]) - int(row["billed"]) for row in measured}
+        ),
     }
 
 
@@ -248,7 +266,11 @@ async def title_comparison(
         own = await probe.complete(
             "titles",
             wire_body(
-                list(titles.request_messages((Message.user(question), Message.assistant(answer)))),
+                list(
+                    titles.request_messages(
+                        (region_a(language), Message.user(question), Message.assistant(answer))
+                    )
+                ),
                 level="low",
                 max_tokens=TITLE_TOKENS * 16,
             ),
@@ -367,4 +389,4 @@ async def search(probe: Probe, scenarios: Sequence[tuple[str, Language]]) -> dic
     }
 
 
-__all__ = ["official_count", "official_tokenizer", "search", "title_comparison", "tokenizer"]
+__all__ = ["search", "title_comparison", "tokenizer"]

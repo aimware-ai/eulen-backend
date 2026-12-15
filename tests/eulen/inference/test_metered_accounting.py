@@ -45,7 +45,12 @@ from eulen.inference.client import (
 )
 from eulen.inference.metered import Turn
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tokens import count_messages, count_tools
+from eulen.inference.tokens import (
+    REQUEST_FRAMING_TOKENS,
+    THINKING_FRAMING_TOKENS,
+    count_messages,
+    count_tools,
+)
 from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
 from eulen.inference.wire import Message, serialise
 from tests.eulen.inference.conftest import (
@@ -254,6 +259,7 @@ async def test_an_abandoned_call_offering_tools_is_estimated_with_them() -> None
     messages_only = count_messages(serialise(request.messages, attachment_byte_budget=budget))
     assert request.tool_payloads(), "the request must actually offer a tool"
     # At the bound, because nobody saw how the call ended: tools included, at the tolerance.
-    estimate = messages_only + count_tools(request.tool_payloads())
+    framing = REQUEST_FRAMING_TOKENS + THINKING_FRAMING_TOKENS[request.effort]
+    estimate = messages_only + count_tools(request.tool_payloads()) + framing
     assert recorded.call.input_tokens == input_bound(estimate)
     assert estimate > messages_only

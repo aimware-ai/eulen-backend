@@ -170,7 +170,7 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Inference provider / model | **DeepSeek** serving **`deepseek-flash`** (chat); every other model through the **model gateway** (OpenRouter) | [DECIDED — founder, 2026-11-07, §32.103] |
 | Inference client | **`openai`** SDK against DeepSeek and the gateway, under a thin Eulen-owned serialization layer | [EVIDENCE + ARCHITECTURE — §32.9] |
 | Context ceiling | **256K tokens**, one shared budget | [DECIDED — §4.2.3] |
-| Structured LLM output | **`instructor`** + **`json-repair`**, Pydantic-validated | [ARCHITECTURE — §32.10] |
+| Structured LLM output | JSON-object mode with the schema inlined, **`json-repair`**, Pydantic-validated | [ARCHITECTURE — §32.10] |
 | Research-paper retrieval | **OpenAlex, DOAJ, Crossref, PubMed/PMC, arXiv, Springer** — free/open-access only; Elicit removed as a candidate 2026-09-18 (§10.8) | [DECIDED — §4.4.1, §4.4.2] |
 | Web scraping | **Firecrawl**, hosted API only, never self-hosted | [DECIDED — §4.10.1; licence constraint §28] |
 | Web search | **Brave** primary, **Tavily** secondary, behind one internal interface | [ARCHITECTURE — §32.11, decided 2026-09-17] |
@@ -540,7 +540,7 @@ The aggregate cap is dropped because **credit metering already bounds it.** Atta
 
 ### 7.7 Attachment ingestion
 
-Attachments become **model-consumable extracted content** before entering context; raw bytes are never fed to the model. **[DECIDED — §4.7.6]**
+Attachments become **model-consumable extracted content** before entering context, and **an image also reaches the model as its pixels.** **[DECIDED — founder, 2026-12-15]** The extracted text stays the one extraction retrieval ranks and §10.12 verifies a quotation against; the pixels carry what text cannot — a diagram, a graph, a worked solution's layout. An image is decoded exactly as OCR decoded it (orientation applied, EXIF, GPS and device metadata dropped), bounded to the 1300×1300 pixels the model reads, re-encoded as JPEG and sent as an `image_url` part after a line naming the file (`chat/attachment_context.vision_image`, `inference/wire.py`). It is charged 4,096 bytes of the attachment byte budget (§9.3) and estimated at the provider's 1,024-token bound per image, so the turn's hold covers it. Other file types stay text: the provider's own file parsing would be a second extraction that retrieval, citations and the quote check never see.
 
 | Type | Route |
 |---|---|
@@ -857,9 +857,7 @@ Enforcement is structural, not documentary: the tool-selection function's signat
 
 At least four subsystems need reliable structured output from a model that cannot be fine-tuned: the grounding-need router (§10.2), the Deep Research escalation threshold (§12.2), the memory ADD/UPDATE/DELETE/NOOP judge (§11.3), and Council's cross-review pass (§13.3).
 
-**Stack: `instructor` + `json-repair`, validating into Pydantic models.** A verified failure mode must be handled and must be reproduced before the stack is trusted: **some LiteLLM/OpenAI-compatible routes, DeepSeek included, reject `response_format={"type":"json_schema"}` outright at request time.** The documented working fallback is a single retry in JSON-object mode with the schema inlined into the instructions, then local Pydantic validation. **`instructor`'s own mode selection must be verified against the real served endpoint before being relied on** rather than assumed to handle this silently. **[EVIDENCE + ARCHITECTURE — synthesis §2.14; §32.10]**
-
-**Measured, 2026-08-25, on the previous provider: that route did *not* reject `json_schema`.** **Measured on DeepSeek: it does, on every call** — a `400` at request time, nothing generated and nothing billed (`eval/reservations/AUDIT.md` R18; CI run 42514923903), and DeepSeek documents only `text` and `json_object` (`eval/launch/deepseek_api_contract.json`). So on the served route the JSON-object call is the ordinary path, not the insurance. Once a process has seen the refusal followed by an accepted JSON-object call, it stops asking for `json_schema` (`StructuredOutput._json_schema_refused`), which removes a round trip that cannot succeed from every router and memory-judge call; a refusal the JSON-object call also gets teaches nothing, so a route that does accept `json_schema` keeps using it. **[MEASURED + ARCHITECTURE — 2026-12-15]**
+**Stack: JSON-object mode with the schema inlined, then `json-repair` and Pydantic validation** (`inference/structured.py`). **[DECIDED — founder, 2026-12-15]** The served route documents `response_format` as `text` or `json_object` only and refuses `json_schema` with a `400` on every call (`eval/reservations/AUDIT.md` R18; `eval/launch/deepseek_api_contract.json`), so no `json_schema` request is ever made: every structured call asks for a JSON object, carries the response model's schema in one trailing user message, and is validated locally. One retry follows an answer that did not validate; an answer cut off at its output bound is not retried. **[MEASURED + ARCHITECTURE — §32.10]**
 
 `outlines` and `guidance` are ruled out by architecture, not preference: both require logit access a managed provider does not expose. **[EVIDENCE — synthesis §4.1]**
 
@@ -1727,6 +1725,8 @@ Plus **hidden, non-model-facing budgets** on web-search result count, query coun
 
 **The semantics are per run unless stated.** The tool-call ceiling, the query budget and the result budget are per *run*, carried across rounds in the checkpoint; the result and query budgets are *paced* (each round may use its share of what remains of the rounds left, so the first round cannot spend the run's whole allowance); the output-character budget is per *round*. The calls of one model turn run together and are admitted call by call against the ceilings, merged round-robin across the turn's queries so no query's results are crowded out by an earlier one, and every result that is dropped, refused or already known is answered to the model in words (a notice), never silently truncated — evidence the model was not shown is never counted as seen. A repeated query is remembered across rounds (the repeat guard spans the run). **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.49]**
 
+**A final answer cut off at the output bound is carried on, not thrown away.** **[DECIDED — founder, 2026-12-15]** When the loop's answer stops at the output bound, the same request is sent again with the answer so far as an assistant prefix (the provider's Prefix Completion, served under `/beta/`), up to two times (`toolloop.CONTINUATIONS`). Each continuation is one more held step, and it reads the whole cut-off request from cache because it replays that request unchanged with the same tools. An answer still cut off after both, or a continuation that asks for a tool instead of writing, fails the step exactly as before (`answer_of`, founder, 2026-10-17). The chat turn does not continue: its output bound is the student's reasoning dial (§18.5), and a truncated chat answer stays `truncated`.
+
 ### 14.5 Tier gate and downgrade
 
 Max only. On downgrade or payment failure, scheduled tasks go **dormant, not deleted**, and resume exactly where they were on re-upgrade (§19.5). A dormant task's `next_run_at` is preserved; the dispatcher skips tasks whose owner lacks the entitlement, re-evaluated at dispatch time rather than cached. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.8]**
@@ -2264,7 +2264,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 |---|---|---|
 | Failed or errored generations | §20.5 releases the reservation; the provider may still have billed partial tokens | **Yes** — `failed_action`, inside the absorbed budget and the worst-case bound (§18.1) |
 | Citation-enforcement corrective regeneration | §10.12's single retry after a verification failure — Eulen's own error, not the student's request | **Yes** — `citation_regeneration`, inside the absorbed budget |
-| Structured-output fallback retries | §9.6's JSON-mode retry when a route rejects `json_schema` | **Yes** — `structured_retry`, inside the absorbed budget |
+| Structured-output retries | §9.6's one retry after an answer that did not validate | **Yes** — `structured_retry`, inside the absorbed budget |
 | Cancelled-run remainder | §12.3 settles against work performed; the unsettled portion is absorbed | **Yes** — `failed_action` |
 | Provider retry after a transient failure | §20.5's circuit-breaker path | **Yes** — `failed_action` |
 | A monitoring check that could not read its target | §14.3 — a blocked, removed, restyled or unreachable page the vendor still billed for; the student received no answer | **Yes** — `failed_action`, inside the absorbed budget: a check is not run at all once the budget cannot cover one more |
@@ -2609,7 +2609,7 @@ Two measured places where they differ, and what each one does about it:
 | Measured difference | What it is | What follows |
 |---|---|---|
 | Arabic costs **1.10×–1.43×** English per turn at the same setting, across seven reasoning levels (`eval/thinking/`, 766 settled turns; per-level mean catalogued cost, recomputed 2026-10-23 — the 1.04×–1.37× this cell first carried reproduced against no run) | more tokens for the same meaning under the served model's vocabulary | **The rate is language-blind; the charge is exact.** Until 2026-09-27 the charge per turn was language-blind too — a weight — and the margin on the peg-era `CREDIT_COST_USD` was sized against an all-Arabic population. The fixed-dollar credit charges every turn its exact catalogued cost (§18.3, founder, 2026-09-27), so an Arabic turn that tokenizes to more tokens is charged for them. **Resolved by founder decision, 2026-09-27: Arabic is charged exactly as implemented — its real catalogued cost at the one language-blind rate, with no subsidy, allowance or special pricing rule.** This supersedes the 2026-09-22 "same charge" reading (§32.75) |
-| `tiktoken` under-counts Arabic input by ~9% against the route's own tokenizer, and by ~1% for Latin script | the estimator is a stand-in for a vocabulary Eulen does not have, and the error is script-dependent | **The estimate is corrected per script** (§8.7). Before the correction, §8.4 truncated region B against an estimate that was within tolerance on 93.5% of English turns and **43.0%** of Arabic ones — so Arabic turns were packing more context than the system believed. A single language-blind constant could not fix that for both |
+| Arabic and English tokenize differently under the served model's vocabulary | the budget must count each in the route's own units | **Counted with the route's own tokenizer** (§8.7; founder, 2026-12-15): DeepSeek's published tokenizer, which a live billing check showed to be exact for both languages (`eval/reservations/probe/49597848634/report.json`), so neither language's context is packed against an estimate |
 
 The distinction is the same one §22.1 already draws for quality: *equal outcomes, measured separately.* An implementation that assumed the languages were identical underneath produced a worse Arabic experience, not an equal one. **[EVIDENCE — measured 2026-09-20 and 2026-09-22; `eval/thinking/REPORT.md` §6, `eval/economics/calibration.json`]**
 
@@ -2885,7 +2885,7 @@ Organized by function. Version pinning is by lockfile (`uv.lock`), committed and
 `arq`
 
 **Inference & LLM programming**
-`openai` (DeepSeek and gateway endpoints) · `instructor` · `json-repair` · `tiktoken`-class tokenizer for budgeting
+`openai` (DeepSeek and gateway endpoints) · `json-repair` · `tokenizers`, over DeepSeek's published tokenizer, for budgeting
 *(`dspy` is a **development-only** dependency — offline prompt compilation, never on the request path, §9.7)*
 
 **Retrieval & extraction**
@@ -3079,7 +3079,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 14 | Prefix-cache discipline | Auxiliary calls append, never prepend; Council roles as trailing messages | ARCHITECTURE §32.32 |
 | 15 | Compaction | Merge, never copy-forward | ARCHITECTURE §32.31 |
 | 16 | Reasoning temperature | The served model's own levels, each sent under its own name with no aliasing — today `none`/`low`/`high`/`max`, default `high`, `low` for internal calls; per-user default, structurally decoupled from tools; Idle gets every level but the most intensive. Earlier: a Low/Medium/High dial mapped one step above its namesakes (`medium`/`high`/`max`, `none` never sent; 2026-08-25), superseded 2026-11-07 (§9.5, §32.103); its default `MEDIUM` → wire `high` was confirmed on 504 measured turns, and no rung separated on quality (2026-09-20) | DECIDED §4.2.4, founder 2026-08-25, 2026-09-20 and 2026-11-07 / ARCHITECTURE §32.33, §32.34, §32.103 / EVIDENCE `eval/thinking/` |
-| 17 | Structured output | `instructor` + `json-repair`, with the DeepSeek `json_schema`-rejection fallback verified before reliance | ARCHITECTURE §32.10 |
+| 17 | Structured output | JSON-object mode with the schema inlined, `json-repair`, Pydantic validation; no `json_schema` request (the route refuses it) | ARCHITECTURE §32.10, founder 2026-12-15 |
 | 18 | Prompt optimization | `dspy` offline only, frozen artifact, never on the request path | ARCHITECTURE §32.35 |
 | 19 | Model-visible content | Mandatory `Model Experience` block, lint-enforced | ARCHITECTURE §32.36 |
 | 20 | Routing layer | One structured call per turn carrying both grounding and deep-research thresholds | DECIDED §4.4.2 / DERIVED |
@@ -3235,11 +3235,10 @@ Each record states the decision, the constraint that determines it, the alternat
 **Ruled out.** `litellm` as the *only* layer — provider abstraction is useful, but the wire-contract details must not be silently lost inside an abstraction; if `litellm` is added later for fallback routing, this serialization layer stays underneath it.
 **Governs.** §3, §9.2, §9.3.
 
-### 32.10 Structured output — `instructor` + `json-repair`, with a verified fallback
-**Decision.** Adopt the pair; reproduce the documented `json_schema`-rejection failure against the real served route before relying on default mode selection.
-**Outcome, 2026-08-25.** Reproduced as required, and **the failure does not occur on this route** — native `json_schema` is accepted. The fallback is retained as insurance and is exercised against recorded fixtures; `instructor`'s mode selection is therefore relied on knowingly rather than by assumption, which is what this record asked for. Eulen owns the retry rather than using the library's, because `instructor`'s JSON mode rewrites the **system** message and §32.32 forbids exactly that.
-**Constraint.** Four core subsystems depend on reliable structured output from a model that cannot be fine-tuned. A verified failure exists where some OpenAI-compatible routes reject `response_format={"type":"json_schema"}` outright at request time, and the working fallback is a JSON-object-mode retry with the schema inlined, then local validation.
-**Ruled out.** A hand-rolled implementation (`instructor` already implements mode selection and validation-retry); `outlines`/`guidance` (require logit access a managed provider does not expose).
+### 32.10 Structured output — JSON-object mode, the schema inlined, validated locally
+**Decision. [DECIDED — founder, 2026-12-15]** Every structured call asks for a JSON object, carries the response model's JSON Schema in one trailing user message, repairs the reply with `json-repair` and validates it with Pydantic; one retry follows an answer that did not validate (`inference/structured.py`).
+**Constraint.** Four core subsystems depend on reliable structured output from a model that cannot be fine-tuned. The served route documents only `text` and `json_object` and refuses `json_schema` with `400` on every call (`eval/reservations/AUDIT.md` R18), so a `json_schema` request is a round trip that cannot succeed.
+**Ruled out.** `json_schema` requests (refused by the route); a structured-output library (its mode selection would only ever choose JSON-object mode here, and its JSON mode rewrites the system message, which §32.32 forbids); `outlines`/`guidance` (require logit access a managed provider does not expose).
 **Governs.** §3, §9.6.
 
 ### 32.11 Web-search provider — the chat provider's Search API, then Brave, then Tavily, one interface

@@ -232,6 +232,7 @@ def build_chat_runtime(
             diagram_max_characters=settings.diagram_max_characters,
             attachment_byte_budget=settings.inference_attachment_byte_budget,
             summaries=summaries,
+            storage=storage,
         ),
         metered=inference.metered,
         stream=stream,

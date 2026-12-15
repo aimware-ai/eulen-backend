@@ -1189,9 +1189,13 @@ scored with one.
 """
 
 
-_IMPORT_DATA: Final = "eulen/inference/tokenizer_cache"
-"""The one data directory `surface_at_revision` materialises: the tokenizer's rank file, which a
-revision's own import reads (`eulen.inference.tokens.ENCODING_CACHE`)."""
+_IMPORT_DATA: Final = (
+    "eulen/inference/tokenizer_cache",
+    "eulen/inference/assets/deepseek_v4_tokenizer.zip",
+)
+"""The data `surface_at_revision` materialises: the tokenizer a revision's own import reads —
+DeepSeek's published tokenizer (`eulen.inference.tokens.TOKENIZER_ARCHIVE`) from 2026-12-15, and
+the rank file of the stand-in encoding revisions before it counted with."""
 
 
 def surface_at_revision(path: str, commit: str) -> str | None:
@@ -1207,12 +1211,12 @@ def surface_at_revision(path: str, commit: str) -> str | None:
     `commit` must name a commit reachable from HEAD, so an entry can only ever point at a
     revision this history was measured at.
 
-    Only the revision's Python sources are materialised, and the tokenizer's rank file where the
-    revision ships one (`_IMPORT_DATA`). A surface is computed by importing modules and running
+    Only the revision's Python sources are materialised, and its tokenizer where the revision
+    ships one (`_IMPORT_DATA`). A surface is computed by importing modules and running
     extractors whose fixtures are literals in this file, so no corpus, asset or cached model
     belongs to the computation — and this repository carries hundreds of megabytes of them. The
-    rank file is the exception because importing a recent tree needs it: `eulen.services.skills`
-    counts its skills' tokens at import, and without the file every revision since could not be
+    tokenizer is the exception because importing a recent tree needs it: `eulen.services.skills`
+    counts its skills' tokens at import, and without it every revision since could not be
     scored at all. A revision that reads any other data file while scoring fails here rather
     than quietly being scored from a partial tree.
     """
@@ -1250,7 +1254,7 @@ def surface_at_revision(path: str, commit: str) -> str | None:
         )
 
     # Named only where the revision has it: `git archive` refuses a path that matches nothing.
-    data = [_IMPORT_DATA] if git("ls-tree", resolved, "--", _IMPORT_DATA).strip() else []
+    data = [item for item in _IMPORT_DATA if git("ls-tree", resolved, "--", item).strip()]
     blob = git("archive", resolved, "--", "*.py", *data)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1259,7 +1263,13 @@ def surface_at_revision(path: str, commit: str) -> str | None:
                 member
                 for member in archive.getmembers()
                 if member.isfile()
-                and (member.name.endswith(".py") or member.name.startswith(f"{_IMPORT_DATA}/"))
+                and (
+                    member.name.endswith(".py")
+                    or any(
+                        member.name == item or member.name.startswith(f"{item}/")
+                        for item in _IMPORT_DATA
+                    )
+                )
             )
             archive.extractall(root, filter="data", members=sources)
         result = subprocess.run(

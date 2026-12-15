@@ -28,7 +28,12 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import _estimated_input_tokens
-from eulen.inference.tokens import count_messages, count_tools
+from eulen.inference.tokens import (
+    REQUEST_FRAMING_TOKENS,
+    THINKING_FRAMING_TOKENS,
+    count_messages,
+    count_tools,
+)
 from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
 from eulen.inference.wire import Message, serialise
 
@@ -84,5 +89,6 @@ def test_the_prompt_estimate_counts_the_tools_the_request_sends(
         )
     )
 
-    assert estimate - messages_only == count_tools(request.tool_payloads())
+    framing = REQUEST_FRAMING_TOKENS + THINKING_FRAMING_TOKENS[request.effort]
+    assert estimate - messages_only - framing == count_tools(request.tool_payloads())
     assert estimate > messages_only

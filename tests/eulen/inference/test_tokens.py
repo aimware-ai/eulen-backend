@@ -1,10 +1,9 @@
-"""§8.7's token accounting, and the reconciliation that makes an estimate safe to use.
+"""§8.7's token accounting, and the reconciliation that keeps it honest.
 
-The served model publishes no tokenizer, so the budget runs on an approximation (§27's
-`tiktoken`-class). §8.7 is what makes that acceptable rather than hopeful: the estimate is
-**reconciled against the provider's returned `usage` on every generation**, and a
-persistent divergence beyond a small tolerance raises an operational alert — because a
-drifting estimator silently corrupts both the context budget and the credit model.
+Text is counted with the served model's published tokenizer, which a live check showed to be
+exactly what the route bills; the framing around messages is the measured constant. The
+estimate is still **reconciled against the provider's returned `usage` on every generation**,
+because tool declarations and tool calls are rendered in a way the route does not publish.
 """
 
 from __future__ import annotations
@@ -12,25 +11,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
-import shutil
-from collections.abc import Iterator
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
-import tiktoken
-import tiktoken.load
-import tiktoken.registry
 
 from eulen.inference import tokens
 from eulen.inference.tokens import (
-    MESSAGE_OVERHEAD_TOKENS,
     RECONCILIATION_TOLERANCE,
-    EncodingCacheError,
+    TokenizerError,
     count_message,
     count_messages,
+    count_prompt,
     count_text,
     count_tools,
     reconcile,
@@ -57,11 +51,11 @@ def test_arabic_is_counted_rather_than_dropped() -> None:
     assert count_text("ما هو الانقسام المتساوي؟") > 0
 
 
-def test_a_message_costs_more_than_its_text_alone() -> None:
+def test_a_message_costs_its_text_and_its_roles_framing() -> None:
     """Every chat message carries framing the provider counts and a naive sum does not."""
     text = "what is mitosis?"
 
-    assert count_message(_wire(Message.user(text))[0]) >= count_text(text) + MESSAGE_OVERHEAD_TOKENS
+    assert count_message(_wire(Message.user(text))[0]) == count_text(text) + 1
 
 
 def test_a_reasoning_trace_is_not_counted_because_the_route_discards_it() -> None:
@@ -220,339 +214,93 @@ def test_a_missing_actual_count_is_not_a_divergence() -> None:
     assert reconcile(estimated=100, actual=0).divergence == 0.0
 
 
-# --------------------------------------------------------- the script correction ---
+# --------------------------------------------- the served model's own tokenizer (§8.7) ---
+
+PROBE: Final = REPOSITORY_ROOT / "eval/reservations/probe/49597848634/report.json"
+"""The live billing check: every layout's `prompt_tokens`, and the published tokenizer's count
+of the same text."""
 
 
-def test_arabic_is_counted_higher_than_the_same_passage_in_latin_script() -> None:
-    """§8.7's correction, and the reason it exists.
-
-    `o200k_base` is a stand-in for a vocabulary Eulen does not have, and it under-counts
-    Arabic by about 9% against the route's own tokenizer. §8.4 truncates region B against
-    this estimate, so the under-count packed more context than it believed into every
-    Arabic turn — a failure that fell on one language only.
-    """
-    latin = tokens.count_text("Photosynthesis converts light into chemical energy.")
-    arabic = tokens.count_text("التمثيل الضوئي يحول الطاقة الضوئية إلى طاقة كيميائية.")
-
-    assert tokens._script_share("التمثيل الضوئي") == 1.0
-    assert tokens._script_share("Photosynthesis") == 0.0
-    # Not a claim about these two strings' relative length — a claim about the multiplier
-    # each is scaled by, which is what the measurement established.
-    assert latin > 0 and arabic > 0
+def test_text_is_counted_exactly_as_the_published_tokenizer_counts_it() -> None:
+    """The probe recorded the published tokenizer's count of every text it sent; the counter
+    reproduces each one, in English and in Arabic."""
+    rows = json.loads(PROBE.read_text("utf-8"))["tokenizer"]["rows"]
+    sent = [row for row in rows if row["language"] == "short" and row["level"] == "none"]
+    short = ["Hello!", "مرحبا", "x", "3.14", "Mitosis vs meiosis?", "ما الفرق بين الانقسامين؟"]
+    assert [count_text(text) for text in short] == [row["official"] for row in sent]
+    assert [count_text(text) + 4 for text in short] == [row["billed"] for row in sent]
 
 
-def test_the_correction_is_linear_in_the_arabic_share_of_the_letters() -> None:
-    """The five measured mixes fit a line with residuals no larger than 0.008, so the
-    multiplier is interpolated rather than switched at a threshold — a turn is a mixture of
-    an English system prompt and Arabic passages, and a step function would misprice every
-    real one."""
-    assert tokens._script_share("abcd") == 0.0
-    assert tokens._script_share("ابجد") == 1.0
-    assert tokens._script_share("ab" + "اب") == 0.5
-    # Digits, spaces and punctuation tokenize about the same either way, so they are not
-    # letters for this purpose and must not dilute the share.
-    assert tokens._script_share("اب 123 !!") == 1.0
-    assert tokens._script_share("") == 0.0
-
-
-def test_a_script_the_line_was_not_measured_on_is_priced_at_its_arabic_end() -> None:
-    """The measured mixes were Arabic and Latin; the line says nothing about Greek,
-    Cyrillic, Hebrew or CJK.
-
-    Counting only Arabic priced every one of those at the *cheapest* end of the table, on
-    the strength of a measurement that never covered them — and `o200k_base` charges a CJK
-    character several times what the route's tokenizer does, so the assumption was wrong in
-    the direction that overruns a window. An unmeasured letter is therefore priced at the
-    Arabic endpoint, which is the largest correction this line can justify: a bound, not a
-    measurement, and `reconcile` is what would show a script needing a line of its own.
-    """
-    greek = "Η φωτοσύνθεση μετατρέπει τη φωτεινή ενέργεια σε χημική ενέργεια."  # noqa: RUF001 - Greek is the case
-    russian = "Фотосинтез преобразует световую энергию в химическую энергию."
-    chinese = "光合作用将光能转化为叶绿体中的化学能。"
-    hebrew = "הפוטוסינתזה ממירה אנרגיית אור לאנרגיה כימית."
-
-    for unmeasured in (greek, russian, chinese, hebrew):
-        assert tokens._script_share(unmeasured) == 1.0
-        raw = len(tokens._encoding().encode(unmeasured))
-        assert tokens.count_text(unmeasured) == round(
-            raw * (tokens.SCRIPT_RATIO_BASE + tokens.SCRIPT_RATIO_ARABIC)
-        )
-        # And it is strictly above the Latin end, which is where it used to sit.
-        assert tokens.count_text(unmeasured) > raw * tokens.SCRIPT_RATIO_BASE
-
-    # A Latin accent is not a script change: `é` and `ñ` were measured with the rest of the
-    # Latin end of the line.
-    assert tokens._script_share("Photosynthèse élémentaire") == 0.0
-
-
-def test_a_letter_outside_both_tables_is_priced_at_the_arabic_end() -> None:
-    """Only `LATIN_BLOCKS` decides a price, so a block `ARABIC_BLOCKS` omits costs nothing.
-
-    Arabic Extended-B is not listed and is still priced as Arabic; a PDF ligature and a
-    fullwidth letter are Latin script that was never measured, and take the conservative end.
-    Latin Extended-C and -D were added to the Latin end and are priced there.
-    """
-    arabic_extended_b = "".join(chr(point) for point in range(0x0870, 0x0888))
-    assert tokens._script_share(arabic_extended_b) == 1.0
-    assert tokens._script_share("ﬁﬂ") == 1.0
-    assert tokens._script_share("Ｆｕｌｌｗｉｄｔｈ") == 1.0  # noqa: RUF001 - fullwidth is the case
-    assert tokens._script_share("ⱥⱡꜧꞃ") == 0.0
-
-
-def test_vocalised_arabic_is_not_discounted() -> None:
-    """Vocalisation is charged, not forgiven, and the direction is the safe one.
-
-    The measured samples were unvocalised, and `tiktoken` charges each diacritic: the same
-    sentence costs several times more tokens vocalised than not. The estimator therefore
-    errs high on vocalised text — the direction §8.7 wants, because an under-estimate
-    overruns a real window. A future "fix" that subtracted a diacritic discount would be
-    inventing a measurement nobody made, so this pins the direction rather than the size.
-    """
-    plain = "التمثيل الضوئي يحول الطاقة الضوئية إلى طاقة كيميائية."
-    vocalised = "اَلتَّمْثِيلُ الضَّوْئِيُّ يُحَوِّلُ الطَّاقَةَ الضَّوْئِيَّةَ إِلَى طَاقَةٍ كِيمِيَائِيَّةٍ."
-
-    assert len(tokens._encoding().encode(vocalised)) > len(tokens._encoding().encode(plain))
-    assert tokens.count_text(vocalised) >= len(tokens._encoding().encode(vocalised))
-
-
-def test_the_shipped_constants_are_the_line_through_the_measured_points() -> None:
-    """The constants are an artifact, not prose: refit the five points and check them.
-
-    Before this test the calibration existed only in a docstring, so nothing connected the
-    numbers in `tokens.py` to the measurement that was supposed to justify them — a
-    transcription slip, or a later edit tuning the line by feel, would have gone unnoticed.
-
-    **Exact, not approximate.** The module's docstring says "the fit rounded to four
-    decimals", and a test with a thousandth's tolerance accepted a shipped pair that sat
-    +2.65e-4 / -2.96e-4 off the fit while claiming to *be* it — a difference that is small
-    in use and fatal to the claim. Equality after `round(..., 4)` is the claim.
-    """
-    record = json.loads((REPOSITORY_ROOT / "eval/thinking/script_ratio.json").read_text("utf-8"))
-    points = [(point["arabic_share"], point["ratio"]) for point in record["points"]]
-
-    assert record["encoding"] == tokens.ENCODING
-    assert len(points) == 5
-
-    count = len(points)
-    mean_x = sum(x for x, _ in points) / count
-    mean_y = sum(y for _, y in points) / count
-    slope = sum((x - mean_x) * (y - mean_y) for x, y in points) / sum(
-        (x - mean_x) ** 2 for x, _ in points
+@pytest.mark.parametrize(
+    ("layout", "level", "billed_framing"),
+    [
+        ("user", "none", 4),
+        ("system+user", "none", 5),
+        ("system+user+assistant+user", "none", 9),
+        ("user", "high", 30),
+    ],
+)
+def test_the_framing_constants_reproduce_what_the_route_billed(
+    layout: str, level: str, billed_framing: int
+) -> None:
+    """`billed - text` per layout, as the probe measured it, is the counter's framing."""
+    measured = json.loads(PROBE.read_text("utf-8"))["tokenizer"]["overheads"]
+    assert measured[f"{layout}|{level}"] == [billed_framing]
+    roles = {
+        "user": ("user",),
+        "system+user": ("system", "user"),
+        "system+user+assistant+user": ("system", "user", "assistant", "user"),
+    }[layout]
+    framing = (
+        tokens.REQUEST_FRAMING_TOKENS
+        + tokens.THINKING_FRAMING_TOKENS[level]
+        + sum(tokens.ROLE_FRAMING_TOKENS[role] for role in roles)
     )
-    intercept = mean_y - slope * mean_x
-    residual = max(abs(y - (intercept + slope * x)) for x, y in points)
-
-    assert record["fit"]["intercept"] == pytest.approx(intercept, abs=1e-6)
-    assert record["fit"]["slope"] == pytest.approx(slope, abs=1e-6)
-    assert record["fit"]["max_abs_residual"] == pytest.approx(residual, abs=1e-6)
-    assert round(intercept, 4) == tokens.SCRIPT_RATIO_BASE
-    assert round(slope, 4) == tokens.SCRIPT_RATIO_ARABIC
-    assert residual <= 0.008
-    assert record["shipped"] == {
-        "SCRIPT_RATIO_BASE": tokens.SCRIPT_RATIO_BASE,
-        "SCRIPT_RATIO_ARABIC": tokens.SCRIPT_RATIO_ARABIC,
-    }
+    assert framing == billed_framing
 
 
-def test_the_recorded_cross_validation_is_recomputable_from_the_committed_runs() -> None:
-    """The artifact's production figures are derived, not transcribed.
-
-    §8.7's reconciliation compares the estimate against the provider's own count on every
-    turn, so the runs already hold the measurement. This recomputes it the way the artifact
-    says it was computed — settled rows, `estimated_input_tokens` against
-    `generation_input_tokens + generation_cached_input_tokens`, ±10% — and fails if the
-    record and the evidence disagree. A regenerated run therefore has to re-record its
-    figures instead of leaving a stale paragraph that reads like a measurement.
-    """
-    record = json.loads((REPOSITORY_ROOT / "eval/thinking/script_ratio.json").read_text("utf-8"))
-    cross = record["cross_validation"]
-
-    def rate(runs: tuple[str, ...], language: str | None = None) -> float:
-        within = 0
-        counted = 0
-        for run in runs:
-            path = REPOSITORY_ROOT / "eval/thinking/runs" / f"{run}.jsonl"
-            for line in path.read_text("utf-8").splitlines():
-                row = json.loads(line)
-                if row["ledger_status"] != "settled":
-                    continue
-                if language is not None and row["language"] != language:
-                    continue
-                actual = row["generation_input_tokens"] + row["generation_cached_input_tokens"]
-                if actual <= 0:
-                    continue
-                counted += 1
-                if abs(row["estimated_input_tokens"] - actual) <= RECONCILIATION_TOLERANCE * actual:
-                    within += 1
-        return within / counted
-
-    assert cross["tolerance"] == RECONCILIATION_TOLERANCE
-    for group in (cross["uncorrected"], cross["corrected"]):
-        recorded = group["within_tolerance"]
-        assert rate(tuple(group["runs"])) == pytest.approx(recorded["pooled"], abs=1e-4)
-        assert rate(tuple(group["runs"]), "en") == pytest.approx(recorded["en"], abs=1e-4)
-        assert rate(tuple(group["runs"]), "ar") == pytest.approx(recorded["ar"], abs=1e-4)
+def test_a_whole_prompt_is_its_text_plus_its_framing() -> None:
+    payload = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hello!"}]
+    text = count_text("Be brief.") + count_text("Hello!")
+    assert count_prompt(payload, effort="none") == text + 5
+    assert count_prompt(payload, effort="high") == text + 5 + 26
 
 
-def test_an_empty_string_costs_nothing_even_with_the_correction() -> None:
-    """The multiplier scales a count; it must never manufacture one."""
-    assert tokens.count_text("") == 0
+def test_a_level_not_yet_known_is_counted_at_the_largest_framing() -> None:
+    payload = [{"role": "user", "content": "Hello!"}]
+    largest = max(tokens.THINKING_FRAMING_TOKENS.values())
+    assert count_prompt(payload, effort=None) == count_prompt(payload, effort="none") + largest
 
 
-# ------------------------------------------------- the encoding ships with us (F5) ---
-
-ENCODING_URL = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
-ENCODING_SHA256 = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-"""`tiktoken`'s own pin for `o200k_base` (`tiktoken_ext/openai_public.py`).
-
-Deliberately repeated here rather than imported: a test that read the expected digest from
-the module it is checking would pass on a wrong constant."""
+def test_the_packaged_tokenizer_is_the_published_file() -> None:
+    with zipfile.ZipFile(tokens.TOKENIZER_ARCHIVE) as archive:
+        payload = archive.read(tokens.TOKENIZER_MEMBER)
+    assert hashlib.sha256(payload).hexdigest() == tokens.TOKENIZER_SHA256
 
 
-def _unreachable(blobpath: str) -> bytes:
-    raise AssertionError(f"tried to download {blobpath}")
-
-
-@pytest.fixture(autouse=True)
-def _reload_the_encoding_for_each_test() -> Iterator[None]:
-    """Every test starts with no encoder built, so a cache directory it sets is the one read.
-
-    `tiktoken` caches an encoding by *name*, not by directory, so a process that loaded the
-    packaged file earlier would serve a later test from that object and never look at the
-    directory the test set up."""
-    tokens._encoding.cache_clear()
-    yield
-    tokens._encoding.cache_clear()
-
-
-def test_the_encoding_ships_under_the_name_tiktokens_cache_looks_for() -> None:
-    """The runtime path and the packaged file are derived from the same two constants, and
-    the file at that path is `tiktoken`'s own pinned artifact."""
-    shipped = tokens.ENCODING_CACHE / hashlib.sha1(ENCODING_URL.encode()).hexdigest()
-
-    assert tokens.ENCODING_URL == ENCODING_URL
-    assert tokens.ENCODING_SHA256 == ENCODING_SHA256
-    assert hashlib.sha1(tokens.ENCODING_URL.encode()).hexdigest() == tokens.ENCODING_CACHE_KEY
-    assert hashlib.sha256(shipped.read_bytes()).hexdigest() == ENCODING_SHA256
-
-
-def test_tokens_are_counted_with_no_network_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fresh process used to fetch the encoding from a public blob store on its first
-    count; with egress closed, its first turn failed (REPORT §6, F5)."""
-    monkeypatch.delenv(tokens.ENCODING_CACHE_VARIABLE, raising=False)
-    monkeypatch.setattr(tiktoken.load, "read_file", _unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-
-    assert tokens.count_text("Mitosis is how one cell becomes two.") > 0
-
-
-def test_a_cache_missing_the_rank_file_is_named_rather_than_downloaded(
+def test_a_substituted_tokenizer_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`tiktoken` reads a missing entry as a cache miss and fetches. That is the F5 failure
-    with egress closed and a silent dependency with it open, so the absence is raised by
-    name before the library can decide to repair it."""
-    monkeypatch.setenv(tokens.ENCODING_CACHE_VARIABLE, str(tmp_path / "absent"))
-    monkeypatch.setattr(tiktoken.load, "read_file", _unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-
-    with pytest.raises(EncodingCacheError, match="not in the cache"):
-        tokens._encoding()
-
-
-def test_a_cache_holding_a_substituted_file_is_refused_and_left_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A damaged file is a deployment defect, not a cache miss: `tiktoken` would replace it
-    with whatever the blob store serves, which is a supply of its own the backend must not
-    accept. The file is checked, refused, and not overwritten."""
-    directory = tmp_path / "cache"
-    directory.mkdir()
-    shipped = directory / tokens.ENCODING_CACHE_KEY
-    shipped.write_bytes(b"a rank table that is not the pinned one")
-
-    monkeypatch.setenv(tokens.ENCODING_CACHE_VARIABLE, str(directory))
-    monkeypatch.setattr(tiktoken.load, "read_file", _unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-
-    with pytest.raises(EncodingCacheError, match="SHA-256"):
-        tokens._encoding()
-    assert shipped.read_bytes() == b"a rank table that is not the pinned one"
+    forged = tmp_path / "tokenizer.zip"
+    with zipfile.ZipFile(forged, "w") as archive:
+        archive.writestr(tokens.TOKENIZER_MEMBER, "{}")
+    monkeypatch.setattr(tokens, "TOKENIZER_ARCHIVE", forged)
+    tokens._tokenizer.cache_clear()
+    try:
+        with pytest.raises(TokenizerError):
+            count_text("anything")
+    finally:
+        tokens._tokenizer.cache_clear()
 
 
-def test_a_loader_failure_names_the_directory_it_read_from(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The packaged cache turns a *missing* file into this module's named failure; a loader
-    failure — a rank table it cannot read, a library that changed its format — has to
-    arrive the same way, as one named deployment defect rather than an exception from
-    whichever count happened to ask first."""
-    directory = str(tokens.ENCODING_CACHE)
-
-    monkeypatch.delenv(tokens.ENCODING_CACHE_VARIABLE, raising=False)
-
-    def explode(name: str) -> tiktoken.Encoding:
-        raise ValueError("the rank table is not readable")
-
-    monkeypatch.setattr(tiktoken, "get_encoding", explode)
-
-    with pytest.raises(EncodingCacheError) as raised:
-        tokens._encoding()
-
-    assert "could not be loaded" in str(raised.value)
-    # `!r`, so the directory arrives in the form the failure renders on Windows too.
-    assert repr(directory) in str(raised.value)
-
-
-def test_an_operators_own_cache_directory_is_honoured(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`TIKTOKEN_CACHE_DIR` is `tiktoken`'s variable and an operator may set it; the only
-    condition is that the directory holds the same verified file."""
-    directory = tmp_path / "operator-cache"
-    directory.mkdir()
-    shutil.copyfile(
-        tokens.ENCODING_CACHE / tokens.ENCODING_CACHE_KEY,
-        directory / tokens.ENCODING_CACHE_KEY,
-    )
-
-    monkeypatch.setenv(tokens.ENCODING_CACHE_VARIABLE, str(directory))
-    monkeypatch.setattr(tiktoken.load, "read_file", _unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-
-    assert tokens.count_text("Mitosis is how one cell becomes two.") > 0
-    assert os.environ[tokens.ENCODING_CACHE_VARIABLE] == str(directory)
-
-
-def test_a_blank_cache_variable_falls_back_to_the_packaged_directory(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A deployed `TIKTOKEN_CACHE_DIR=` is read by `tiktoken` as *no cache at all*, and that
-    branch returns before its own integrity check — so an empty value would turn every
-    replica into a downloader. Blank is treated as unset, and said out loud."""
-    monkeypatch.setenv(tokens.ENCODING_CACHE_VARIABLE, "")
-    monkeypatch.setattr(tiktoken.load, "read_file", _unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-
-    with caplog.at_level(logging.WARNING):
-        assert tokens.count_text("Mitosis is how one cell becomes two.") > 0
-
-    assert os.environ[tokens.ENCODING_CACHE_VARIABLE] == str(tokens.ENCODING_CACHE)
-    assert "blank" in caplog.text
-
-
-def test_a_cache_variable_with_surrounding_space_names_what_it_wraps(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`" /data/cache "` names no directory either, so the value is stripped before it is
-    used and written back stripped — one spelling of one directory, not two."""
-    crowded = f"  {tokens.ENCODING_CACHE}\t"
-    monkeypatch.setenv(tokens.ENCODING_CACHE_VARIABLE, crowded)
-    monkeypatch.setattr(tiktoken.load, "read_file", _unreachable)
-    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
-
-    assert tokens.count_text("Mitosis is how one cell becomes two.") > 0
-    assert os.environ[tokens.ENCODING_CACHE_VARIABLE] == str(tokens.ENCODING_CACHE)
+def test_a_missing_tokenizer_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tokens, "TOKENIZER_ARCHIVE", tmp_path / "absent.zip")
+    tokens._tokenizer.cache_clear()
+    try:
+        with pytest.raises(TokenizerError):
+            count_text("anything")
+    finally:
+        tokens._tokenizer.cache_clear()
 
 
 # ---------------------------------------------------- persistent divergence (F1) ---
@@ -712,3 +460,10 @@ def test_a_sample_with_nothing_to_compare_against_is_not_recorded(
         reconcile(estimated=2000, actual=1000)
 
     assert caplog.text.count("persistently") == 1
+
+
+def test_a_lone_surrogate_is_counted_rather_than_raised() -> None:
+    assert count_text("a\ud800b") == count_text("a�b")
+    assert count_text("\U0001f600") == count_text(
+        "😀".encode("utf-16", "surrogatepass").decode("utf-16")
+    )

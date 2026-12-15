@@ -64,7 +64,7 @@ from eulen.agent.council import (
 )
 from eulen.chat.runtime import pooled_vector
 from eulen.inference.prompt import region_a
-from eulen.inference.tokens import count_messages, count_text
+from eulen.inference.tokens import count_messages, count_prompt, count_text
 from eulen.inference.wire import Message, serialise
 from tools import deepseek_probe
 from tools import spend as development_spend
@@ -256,7 +256,9 @@ class Probe:
     def _hold(self, body: Mapping[str, Any]) -> Decimal:
         worst = worst_case_usd(
             self.price,
-            estimated_input=count_messages(body["messages"]),
+            estimated_input=count_prompt(
+                body["messages"], body.get("tools", ()), effort=body.get("reasoning_effort")
+            ),
             max_tokens=int(body["max_tokens"]),
         )
         self.spend.hold(worst)
@@ -558,7 +560,9 @@ async def contract(probe: Probe, corpus: Path) -> dict[str, Any]:
             body = wire_body([_user(content)], level="none", max_tokens=1)
             seen = await probe.complete("input_estimator", body)
             if seen.usage is not None:
-                estimate = count_messages(body["messages"])
+                estimate = count_prompt(
+                    body["messages"], body.get("tools", ()), effort=body.get("reasoning_effort")
+                )
                 estimates.append(
                     {
                         "language": language or "mixed",

@@ -755,8 +755,8 @@ def _manifest(
         "service_tier": settings.inference_service_tier,
         "base_url_host": urlsplit(settings.inference_base_url or "").netloc,
         "tokenizer": {
-            "encoding": "o200k_base",
-            "note": "eulen/inference/tokens.py count_text, script-corrected",
+            "encoding": "deepseek_v4_tokenizer",
+            "note": "eulen/inference/tokens.py count_text, the served model's own tokenizer",
         },
         "generation": {
             "max_tokens": payload["max_tokens"],

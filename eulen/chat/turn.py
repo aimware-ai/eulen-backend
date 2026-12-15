@@ -89,6 +89,7 @@ from eulen.chat.models import Message as MessageRow
 from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
@@ -509,6 +510,7 @@ class TurnRunner:
         diagram_max_characters: int = 20_000,
         attachment_byte_budget: int = 262_144,
         summaries: compaction.SummaryCache | None = None,
+        storage: ObjectStorage | None = None,
     ) -> None:
         self._database = database
         self._metered = metered
@@ -526,6 +528,9 @@ class TurnRunner:
         (§9.3). Read here as well as at the wire so that only the files that will fit are ever
         read out of the database."""
         """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
+        self._storage = storage
+        """Where uploads are kept, so an image attachment reaches the model as its pixels too
+        (`attachment_context.wire_attachments`); `None` sends every attachment as text alone."""
         self._summaries = summaries
         """§8.6's summary cache, or `None` where the caller runs turns without one.
 
@@ -822,6 +827,7 @@ class TurnRunner:
                 session,
                 [row.id for row in history if row.role is MessageRole.USER] + [written.id],
                 byte_budget=self._attachment_byte_budget,
+                storage=self._storage,
             )
         depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
         answered = [row for row in history if row.role is MessageRole.ASSISTANT]

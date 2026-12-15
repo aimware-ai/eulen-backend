@@ -15,6 +15,7 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -59,7 +60,7 @@ from eulen.inference.client import (
     translate,
 )
 from eulen.inference.runtime import build_gateway_client
-from eulen.inference.wire import Attachment, Message, ToolCall
+from eulen.inference.wire import Attachment, Message, ToolCall, WireContractError, WireRole
 from tests.eulen.inference.conftest import (
     API_KEY,
     ATTACHMENT_BYTE_BUDGET,
@@ -1536,3 +1537,35 @@ async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> 
 
     assert sent[0]["provider"] == {"data_collection": "deny"}
     assert sent[0]["dimensions"] == 2
+
+
+# ----------------------------------------------- Prefix Completion goes to the beta path ---
+
+
+async def test_a_continuation_is_sent_to_the_beta_path_with_its_prefix() -> None:
+    async def answer(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=completion_payload())
+
+    client, seen = _counted(answer, timeout=5.0, retries=0)
+    continued = replace(
+        chat(),
+        messages=(*chat().messages, Message.continuation("Half an ", reasoning_content="r")),
+    )
+
+    await client.complete(chat())
+    await client.complete(continued)
+
+    assert "/beta/" not in seen[0].url.path
+    assert seen[1].url.path.endswith("/beta/chat/completions")
+    last = json.loads(seen[1].content)["messages"][-1]
+    assert last == {
+        "role": "assistant",
+        "content": "Half an ",
+        "reasoning_content": "r",
+        "prefix": True,
+    }
+
+
+def test_only_an_assistant_answer_can_be_a_prefix() -> None:
+    with pytest.raises(WireContractError):
+        Message(role=WireRole.USER, content="x", prefix=True)
