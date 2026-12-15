@@ -159,7 +159,8 @@
   },
   "measured": [
     "eval/reservations/probe/49597848634/report.json — tokenizer billing check, built-in titles against Eulen's, Search API",
-    "eval/reservations/probe/49605541177/report.json — framing at every reasoning level, with tools offered, and with a tool call and its result"
+    "eval/reservations/probe/49605541177/report.json — framing at every reasoning level, with tools offered, and with a tool call and its result",
+    "eval/ocr/bakeoff/49639561188/report.json — DeepSeek's OCR API on the OCR acceptance set"
   ],
   "features": {
     "chat_prefix_completion": "Used: an agent's final answer cut off at the output bound is continued from its prefix on the /beta/ path, up to twice (agent/toolloop.py). A chat answer is not: its bound is the student's reasoning dial.",
@@ -172,7 +173,7 @@
     "model_content_safety": "Not used. Its compliance note asks public services to meet obligations such as large-model registration, which Eulen cannot take on.",
     "user_metadata_marker": "Not used. Region B already gives the model the turn's instant (§32.93); a latest_reminder message would add model-visible content and change the cache layout for nothing Eulen lacks.",
     "conversation_title": "Not used. Compared on the same first turns (probe 49597848634, titles), a blind judge preferred Eulen's titles 4 to 2, and the built-in title was in the student's language on 5 of 6; Eulen's title call is kept.",
-    "ocr_api": "Evaluated against Azure on the OCR acceptance corpus (eval/ocr/); see ocr.",
+    "ocr_api": "Evaluated, not adopted. On the 120-case acceptance set (eval/ocr/bakeoff/49639561188/report.json, the set Azure was scored on) its Arabic text fidelity is 0.704 typeset and 0.520 handwritten against Azure's 0.929 and 0.848, so it fails the handwriting bar; it is cheaper ($0.027 for 120 pages) and faster (3.2 s a page). Registered as an engine, uncleared for handwriting; Azure stays the OCR engine.",
     "responses_and_anthropic_apis": "Alternative protocols for the same model. Eulen's client is the Chat Completions layer over `openai` (§9.2); no capability Eulen uses needs either. Not integrated.",
     "fim_completion": "Non-thinking code completion; no Eulen surface completes code in place. Not integrated.",
     "tts_asr": "Speech APIs. Transcription is OpenRouter's Whisper (§9.1)."
