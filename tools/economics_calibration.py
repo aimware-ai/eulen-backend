@@ -54,6 +54,7 @@ import importlib
 import io
 import json
 import random
+import re
 import subprocess
 import sys
 import tarfile
@@ -1307,6 +1308,75 @@ MEASUREMENT_WINDOWS: Final[dict[str, float]] = {
 """Windows no measurement can reach. The accounts a measurement runs under are on Max."""
 
 
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """What a resumed measurement keeps from the run it resumes: every unit that completed,
+    its turns, and every call those turns made."""
+
+    run: str | None
+    units: frozenset[str]
+    turns: tuple[dict[str, Any], ...]
+    calls: tuple[dict[str, Any], ...]
+
+
+_UNIT_KEY: Final = re.compile(r"[^ :]+")
+"""A failure's unit: the `SCENARIO|LANGUAGE|LEVEL` it opens with (`_run_unit`, `measure`)."""
+
+
+def resumable(
+    previous: Path,
+    *,
+    inputs: Mapping[str, Any],
+    split: str,
+    seed: int,
+    dials: tuple[str, ...],
+    languages: tuple[str, ...],
+) -> Kept | str:
+    """The completed work of the measurement in `previous`, or why none of it can be kept.
+
+    **A resumed run measures only what is missing** — the units that failed or never ran —
+    and keeps every unit that completed (the project's resumable-work rule). Kept work is
+    valid only where it measured the same thing: the same serving configuration and modules
+    (`_inputs`), and the same split, seed, levels and languages. A cost stream that lost or
+    refused rows cannot say which turns it shortened, so it keeps nothing. A unit with any
+    failure keeps nothing, turns or calls, because a failed unit's surviving turns are not a
+    random sample of it.
+    """
+    document = _measurement(previous)
+    if document is None:
+        return f"{previous} holds no measure.json to resume from"
+    if document.get("inputs") != inputs:
+        return "the previous measurement ran under different inputs, so none of it is this one"
+    for name, value in (
+        ("split", split),
+        ("seed", seed),
+        ("dials", list(dials)),
+        ("languages", list(languages)),
+    ):
+        if document.get(name) != value:
+            return f"the previous measurement's {name} differs ({document.get(name)!r})"
+    failures = [str(failure) for failure in document.get("failures") or ()]
+    if document.get("calls_refused") or any(
+        failure.startswith("incomplete cost stream") for failure in failures
+    ):
+        return "the previous cost stream lost rows, so no turn of it is known complete"
+    failed = {match.group(0) for f in failures if (match := _UNIT_KEY.match(f)) is not None}
+    turns = [row for row in _lines(previous / "turns.jsonl") if row["unit"] not in failed]
+    reservations = {row["reservation_id"] for row in turns}
+    calls = [
+        call
+        for call in _lines(previous / "calls.jsonl")
+        if call.get("reservation_id") in reservations
+    ]
+    run = document.get("run")
+    return Kept(
+        run=None if run is None else str(run),
+        units=frozenset(row["unit"] for row in turns),
+        turns=tuple(turns),
+        calls=tuple(calls),
+    )
+
+
 async def measure(
     *,
     dials: tuple[str, ...],
@@ -1319,6 +1389,7 @@ async def measure(
     run: str | None = None,
     directory: Path = DIRECTORY,
     unit_filter: tuple[str, ...] = (),
+    resume: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run the corpus and keep every model call §25.2's stream carries.
 
@@ -1353,6 +1424,21 @@ async def measure(
     random.Random(seed).shuffle(units)
     if limit is not None:
         units = units[:limit]
+
+    kept: Kept | None = None
+    if resume is not None:
+        found = resumable(
+            resume,
+            inputs=_inputs(base.model_copy(update=dict(MEASUREMENT_WINDOWS))),
+            split=split,
+            seed=seed,
+            dials=dials,
+            languages=languages,
+        )
+        if isinstance(found, str):
+            return EXIT_UNRUNNABLE, {"error": f"cannot resume from {resume}: {found}"}
+        kept = found
+        units = [unit for unit in units if unit.key not in kept.units]
 
     revision = _revision()
     by_id = {s["id"]: s for s in scenarios}
@@ -1496,6 +1582,10 @@ async def measure(
             f"{lost} failed to append"
         )
 
+    if kept is not None:
+        index = [*kept.turns, *index]
+        rows = [*kept.calls, *rows]
+
     calls = directory / "calls.jsonl"
     with calls.open("w", encoding="utf-8") as handle:
         for row in rows:
@@ -1525,6 +1615,8 @@ async def measure(
         "inputs": _inputs(settings),
         "failures": failures,
     }
+    if kept is not None:
+        payload["resumed"] = {"from_run": kept.run, "units_kept": len(kept.units)}
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
 
 
@@ -1868,6 +1960,13 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
     run.add_argument("--unit", action="append", help="SCENARIO|LANGUAGE|LEVEL. Repeatable.")
     run.add_argument("--limit", type=int, default=None)
+    run.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        help="A previous measurement's directory: keep every unit it completed and measure only "
+        "the rest. Refused where it ran under different inputs or lost cost rows.",
+    )
     run.add_argument("--out", type=Path, default=None)
     run.add_argument(
         "--run",
@@ -1928,6 +2027,7 @@ def main(argv: list[str] | None = None) -> int:
                 run=arguments.run,
                 directory=arguments.directory,
                 unit_filter=tuple(arguments.unit or ()),
+                resume=arguments.resume,
             )
         )
         text = json.dumps(payload, indent=2, ensure_ascii=False)

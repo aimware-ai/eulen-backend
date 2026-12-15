@@ -246,3 +246,13 @@ A working agent does not leave dead or unused code in its wake. This applies to 
 That covers unused imports, variables, functions, classes, and modules; unreachable branches; commented-out blocks; superseded or orphaned files; and anything else nothing references or executes. If you discover it, it is yours to remove, and the removal is verified by running the code (§8.6) — never by reasoning that it should be safe.
 
 This is §8.8's standard applied specifically to code: "pre-existing" is not a resolution, and "it's harmless" is not a resolution either. Where removal is genuinely unsafe, or its blast radius exceeds what the current task can carry, escalate per §8.8 rather than leaving the code where it was found.
+
+### 8.10 Resumable work: completed results are kept, never redone
+
+**Binding, repository-wide (founder, 2026-12-15).** Long or paid work — test suites, evaluations, calibrations, probes, bake-offs, ingestion and backfills — is built and run so that an interruption costs only what was not finished.
+
+- **Keep every valid result.** When a run fails part-way, what completed successfully is preserved and reused. It is not measured, scored, judged or recomputed again.
+- **Fix, then resume.** Find why the failed cases failed, fix the cause, and run only the failed and never-run cases, from the last successful checkpoint.
+- **A full rerun needs a genuine technical reason, stated before it starts.** Valid reasons: the inputs the results were produced under changed (code, configuration, model, data), so the kept results no longer describe the thing being measured; or the run's own bookkeeping was lost or corrupted, so which results are complete cannot be told. "It is simpler", "the tool has no resume", or a failure confined to some cases are not reasons.
+- **A harness without resume gains it before it is rerun.** If a paid or long-running tool cannot resume, adding checkpointing (keep completed units, validate that their inputs still match, run only the rest) is part of the rerun, not a later improvement. `tools/economics_calibration.py measure --resume` (CI input `calibrate_resume`) is the reference implementation.
+- **Report what was kept and what was redone**, with the reason for anything redone.

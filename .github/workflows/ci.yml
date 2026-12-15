@@ -130,6 +130,13 @@ on:
         required: false
         default: ""
         type: string
+      calibrate_resume:
+        description: >-
+          A previous calibrate run's id. Its evidence (calibration-evidence/<id>) is kept for every
+          unit it completed and only the rest is measured, under the same inputs.
+        required: false
+        default: ""
+        type: string
       calibrate_ceilings:
         description: >-
           The run's spend stop, as JSON of account to catalogued dollars. Required: a run with
@@ -1470,6 +1477,20 @@ jobs:
             python -m tools.reservation_probe balance \
               --record eval/economics/holds_deepseek/balances.jsonl --label before
 
+      # Completed work is kept, never measured again (the resumable-work rule): the earlier run's
+      # evidence is read from its own branch, outside the tree the measurement writes into.
+      - name: Evidence to resume from
+        if: ${{ inputs.calibrate_resume != '' }}
+        env:
+          RESUME: ${{ inputs.calibrate_resume }}
+        run: |
+          case "$RESUME" in *[!0-9]*) echo "::error::calibrate_resume must be a run id"; exit 1;; esac
+          git fetch --depth 1 origin "calibration-evidence/$RESUME"
+          mkdir -p "$RUNNER_TEMP/resume"
+          for name in measure.json turns.jsonl calls.jsonl; do
+            git show "FETCH_HEAD:eval/economics/holds_deepseek/$name" > "$RUNNER_TEMP/resume/$name"
+          done
+
       # The web-search key is deliberately not passed: a run is approved for the chat provider
       # and the gateway, and with no key the web rung reports itself absent and spends nothing.
       - name: Measure
@@ -1480,12 +1501,14 @@ jobs:
           SCENARIOS: ${{ inputs.calibrate_scenarios }}
           UNITS: ${{ inputs.calibrate_units }}
           LANGUAGE: ${{ inputs.calibrate_language }}
+          RESUME: ${{ inputs.calibrate_resume }}
         run: |
           test -n "$SPEND_CEILINGS_USD"
           selected=()
           for scenario in $SCENARIOS; do selected+=(--scenario "$scenario"); done
           for unit in $UNITS; do selected+=(--unit "$unit"); done
           if [ -n "$LANGUAGE" ]; then selected+=(--language "$LANGUAGE"); fi
+          if [ -n "$RESUME" ]; then selected+=(--resume "$RUNNER_TEMP/resume"); fi
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.economics_calibration measure --split all --concurrency 10 \
               --run "$GITHUB_RUN_ID" --directory eval/economics/holds_deepseek "${selected[@]}"

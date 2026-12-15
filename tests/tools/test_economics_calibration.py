@@ -1152,3 +1152,79 @@ def test_a_unit_that_raises_or_fails_a_turn_is_listed_and_the_run_is_incomplete(
     [raised, refused] = payload["failures"]
     assert raised.endswith("RuntimeError('the unit fell over')")
     assert " turn 1: " in refused
+
+
+# ------------------------------------------- resuming keeps completed work (resumable rule) ---
+
+_RESUME_INPUTS = {"configuration": {"model": "m"}, "modules": [{"path": "a.py", "sha256": "1"}]}
+
+
+def _previous(directory: Path, *, failures: list[str], **overrides: Any) -> Path:
+    document = {
+        "split": "all",
+        "seed": 7,
+        "dials": ["none", "high"],
+        "languages": ["en", "ar"],
+        "inputs": _RESUME_INPUTS,
+        "run": "123",
+        "calls_refused": 0,
+        "failures": failures,
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "service_tier": "standard",
+        **overrides,
+    }
+    (directory / "measure.json").write_text(json.dumps(document), encoding="utf-8")
+    turns = [
+        {"reservation_id": "r1", "unit": "done|en|none", "turn": 1},
+        {"reservation_id": "r2", "unit": "done|en|none", "turn": 2},
+        {"reservation_id": "r3", "unit": "broken|ar|high", "turn": 1},
+    ]
+    calls = [
+        {"reservation_id": "r1", "input_tokens": 1},
+        {"reservation_id": "r2", "input_tokens": 2},
+        {"reservation_id": "r3", "input_tokens": 3},
+        {"reservation_id": None, "input_tokens": 4},
+    ]
+    for name, rows in (("turns.jsonl", turns), ("calls.jsonl", calls)):
+        (directory / name).write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+    return directory
+
+
+def _resume(directory: Path) -> calibration.Kept | str:
+    return calibration.resumable(
+        directory,
+        inputs=_RESUME_INPUTS,
+        split="all",
+        seed=7,
+        dials=("none", "high"),
+        languages=("en", "ar"),
+    )
+
+
+def test_a_resume_keeps_every_completed_unit_and_drops_the_failed_one(tmp_path: Path) -> None:
+    kept = _resume(_previous(tmp_path, failures=["broken|ar|high turn 2: the turn failed"]))
+
+    assert isinstance(kept, calibration.Kept)
+    assert kept.units == frozenset({"done|en|none"})
+    assert [row["reservation_id"] for row in kept.turns] == ["r1", "r2"]
+    assert [call["reservation_id"] for call in kept.calls] == ["r1", "r2"]
+    assert kept.run == "123"
+
+
+def test_a_resume_is_refused_where_the_inputs_differ(tmp_path: Path) -> None:
+    previous = _previous(tmp_path, failures=[], inputs={"configuration": {}, "modules": []})
+    assert isinstance(_resume(previous), str)
+
+
+def test_a_resume_is_refused_where_the_level_set_differs(tmp_path: Path) -> None:
+    assert isinstance(_resume(_previous(tmp_path, failures=[], dials=["none"])), str)
+
+
+def test_a_resume_keeps_nothing_from_a_stream_that_lost_rows(tmp_path: Path) -> None:
+    previous = _previous(
+        tmp_path, failures=["incomplete cost stream: 0 row(s) refused by the collector, 2 failed"]
+    )
+    assert isinstance(_resume(previous), str)
