@@ -13,16 +13,17 @@ and delivers its answer into the thread as an assistant message (`eulen/agent/co
   asked and its answer goes. **`council_sessions.message_id`** (nullable, no foreign key, for
   `deep_research_runs.message_id`'s reason): the answer's message. **`council_sessions.trail_seq`**
   (integer, not null, default 0): the last trail position handed out. Indexed by
-  `(thread_id, status)` — a thread's read and a departure's payers ask for its open sessions — and
-  by `message_id` — a thread's read asks which of its messages are answers.
+  `(thread_id, status)` -- a thread's read and a departure's payers ask for its open sessions -- and
+  by `message_id` -- a thread's read asks which of its messages are answers -- and, partially, by
+  the completed sessions with no message, which the recovery sweep looks for each minute.
 - **`council_trail_items`**: one row per step, `(session_id, seq)` unique; `kind` text, `data`
   jsonb, `perspective` nullable; the foreign key to `council_sessions` cascades.
 
 **Every past answer is kept, in Chat** (founder, 2026-12-15). A session posed before this
 revision had no thread. Each **completed** one is given one of its own, owned by its student,
 titled with its question (one line, at most 80 characters, cut with an ellipsis), dated when it
-was posed and last active when it ended; its synthesis becomes that thread's one message — an
-assistant message authored by its student, carrying the skills the deliberation followed — and
+was posed and last active when it ended; its synthesis becomes that thread's one message -- an
+assistant message authored by its student, carrying the skills the deliberation followed -- and
 the session names it (`message_id`). It gets the trail its stored calls describe, as the
 application writes it: `convened` (the panel its stored calls name, labelled as
 `council.PANELIST_LABELS` labels them), a `take` per stored take and a `review` per stored review
@@ -42,13 +43,14 @@ again links the same thread and message to every session this revision found, ra
 second ones. A session the new release ran between a downgrade and the upgrade after it is not one
 of those: its link to the thread it was asked in is what the downgrade dropped, so the upgrade
 after it gives it a thread of its own as it does any session without one, and a completed one's
-answer is then in both threads. A rollback is a development operation here (OPERATIONS.md §8).
+answer is then in both threads. A rollback is a development operation here (OPERATIONS.md
+section 8).
 
-**Expand-only** (§30.4). `thread_id` stays nullable, so the previous application version — which
-knows nothing of it — still opens sessions after this has run, during the release step or after a
-rollback. The application gives such a session a thread of its own when it first starts it
-(`council._own_thread`), by the rule this revision applies; a later contract revision may make
-the column not null once no version that leaves it empty can run.
+**Expand-only** (section 30.4). `thread_id` stays nullable, so the previous application version
+-- which knows nothing of it -- still opens sessions after this has run, during the release step
+or after a rollback. The application gives such a session a thread of its own when it first
+starts it (`council._own_thread`), by the rule this revision applies; a later contract revision
+may make the column not null once no version that leaves it empty can run.
 
 **Renderable offline.** DDL and set-based `INSERT ... SELECT` and `UPDATE` statements; `alembic
 upgrade --sql` shows them.
@@ -79,12 +81,12 @@ _LABELS = "(ARRAY['precision', 'lateral', 'practical', 'skeptic'])"
 """`council.PANELIST_LABELS`, which a position cycles through (`council._panelist_label`)."""
 
 _INVISIBLE = (
-    r"[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f­᠎​"
-    r"‪-‮⁠-⁤⁦-⁯﻿￹-￻]"
+    r"[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u180e\u200b"
+    r"\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]"
 )
 """What `chat.titles.safe` removes from a title before whitespace is collapsed, as an ASCII
 Postgres regular expression: the C0 and C1 controls but the whitespace ones, and the format
-characters a question can carry — the soft hyphen, zero-width padding, the bidirectional
+characters a question can carry -- the soft hyphen, zero-width padding, the bidirectional
 embeddings, overrides and isolates, the invisible operators and the byte-order mark. Like `safe`,
 it keeps the orthographic marks Arabic needs (`knowledge.external.sanitize.
 ORTHOGRAPHIC_CHARACTERS`: U+200C, U+200D, U+200E, U+200F, U+061C)."""
@@ -265,9 +267,16 @@ def upgrade() -> None:
         "ix_council_sessions_thread_id_status", "council_sessions", ["thread_id", "status"]
     )
     op.create_index("ix_council_sessions_message_id", "council_sessions", ["message_id"])
+    op.create_index(
+        "ix_council_sessions_undelivered",
+        "council_sessions",
+        ["id"],
+        postgresql_where=sa.text("status = 'completed' AND message_id IS NULL"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_council_sessions_undelivered", table_name="council_sessions")
     op.drop_index("ix_council_sessions_message_id", table_name="council_sessions")
     op.drop_index("ix_council_sessions_thread_id_status", table_name="council_sessions")
     op.drop_constraint(

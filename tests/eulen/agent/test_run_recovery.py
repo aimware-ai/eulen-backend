@@ -524,3 +524,38 @@ async def test_an_answer_the_previous_release_completed_reaches_chat_exactly_onc
     assert announced == [
         {"session_id": str(session_id), "status": "completed", "message_id": str(answer.id)}
     ]
+
+
+async def test_an_answer_that_cannot_be_delivered_never_stops_the_others_or_the_sweep(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One session whose delivery fails is logged and left for the next sweep: the next session
+    is still delivered, and the sweep still schedules its successor and recovers its runs."""
+    from eulen.agent.jobs import CONTEXT_AGENT
+    from eulen.chat import service as chat_service
+
+    first = await _completed_by_the_previous_release(world, asked_in=world.thread_id)
+    second = await _completed_by_the_previous_release(world, asked_in=world.thread_id)
+    deliver = chat_service.deliver
+    refused: list[uuid.UUID] = []
+
+    async def failing_for_the_first(session: Any, thread_id: uuid.UUID, **kwargs: Any) -> Any:
+        if not refused:
+            refused.append(thread_id)
+            raise ConnectionError("the database went away mid-delivery")
+        return await deliver(session, thread_id, **kwargs)
+
+    monkeypatch.setattr(chat_service, "deliver", failing_for_the_first)
+
+    assert await recovery.sweep_agent_runs({CONTEXT_AGENT: _runtime(world, None)}) == "no_queue"
+
+    async with world.database.session() as session:
+        rows = [await session.get(CouncilSession, found) for found in (first, second)]
+    delivered = [row.message_id is not None for row in rows if row is not None]
+    assert sorted(delivered) == [False, True]
+    assert len(await _sweeps(world)) == 1
+    # The one left behind is delivered by the next sweep.
+    await recovery.sweep_agent_runs({CONTEXT_AGENT: _runtime(world, None)})
+    async with world.database.session() as session:
+        rows = [await session.get(CouncilSession, found) for found in (first, second)]
+    assert all(row is not None and row.message_id is not None for row in rows)

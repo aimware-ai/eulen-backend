@@ -137,10 +137,9 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
         await DueWorkRepository(session).ensure_scheduled(
             SWEEP_AGENT_RUNS, now + SWEEP_INTERVAL, reference=SWEEP_AGENT_RUNS
         )
-    # Needs no queue: the work was done, only its delivery is owed.
-    await council.deliver_undelivered(runtime.database, runtime)
     if runtime.queue is None or runtime.queue_of is None:
         logger.warning("No job queue is reachable; orphaned agent runs cannot be dispatched")
+        await _deliver_undelivered(runtime)
         return "no_queue"
     count = await recover(
         runtime.database,
@@ -150,7 +149,17 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
         redispatch_after=timedelta(seconds=runtime.settings.agent_run_redispatch_seconds),
         now=now,
     )
+    await _deliver_undelivered(runtime)
     return f"redispatched={count}"
+
+
+async def _deliver_undelivered(runtime: AgentRuntime) -> None:
+    """Deliver the Council answers the previous release completed (`council.deliver_undelivered`)
+    — after the runs are recovered and needing no queue, and never able to fail the sweep."""
+    try:
+        await council.deliver_undelivered(runtime.database, runtime)
+    except Exception:
+        logger.warning("Undelivered Council answers could not be looked for", exc_info=True)
 
 
 async def ensure_agent_schedules(database: Database, now: datetime) -> None:

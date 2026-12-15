@@ -258,65 +258,90 @@ def split_conclusion(text: str) -> tuple[str, str]:
     return (body or " ".join(sentence.split())), sentence
 
 
-_DIACRITICS: Final = re.compile("[ً-ْٰـ]")
+_DIACRITICS: Final = re.compile("[\u064b-\u0652\u0670\u0640]")
 """Arabic short vowels, the dagger alif and the tatweel, which a phrase may or may not carry."""
 
 _UNSHOWABLE: Final = re.compile(
-    # A marker or a label: a passage number, code, a take named by number, a nested label.
+    # A marker or a label: a passage number, code, a take or an answer named by number, a nested
+    # label.
     r"\[\s*\d|`|\btakes?\s*#?\s*\d|\btake\s+(?:one|two|three|four|five)\b|\bsummary\s*:"
-    # Speaking as, or of, a model or an assistant.
+    r"|\b(?:answer|response|perspective)\s*#?\s*\d"
+    # Speaking as, or of, a model, an assistant, a system or its instructions.
     r"|\bas\s+an?\s+(?:AI|artificial\s+intelligence|(?:large\s+)?language\s+model|assistant"
     r"|chatbot)\b"
     r"|\b(?:large\s+)?language\s+models?\b|\bLLMs?\b|\bchatbots?\b"
     r"|\b(?:GPT|ChatGPT|OpenAI|Anthropic|Claude|Gemini|DeepSeek|Llama|Mistral|Qwen)\b"
-    r"|\b(?:the|my|this|your|system)\s+prompts?\b"
-    # The deliberation's own machinery: its panel, the other takes, the speaker's own part in it.
-    r"|\bpanelists?\b|\b(?:the|this|our)\s+panel\b"
-    r"|\b(?:other|another|each|every|all|these|those|the)\s+(?:agents?|thinkers?|takes?"
-    r"|reviewers?|participants?)\b"
-    r"|\b(?:other|another)\s+(?:answers?|responses?|views?|perspectives?)\b"
-    r"|\b(?:first|second|third|fourth|last|both|all)\s+(?:takes?|answers?|responses?)\b"
-    r"|\b(?:answer|response|perspective)\s*#?\s*\d"
+    r"|\b(?:the|my|this|your|system)\s+prompts?\b|\bsystem\s+message\b"
     r"|\bmy\s+(?:role|instructions?|posture|framing|take|answer|review|response|critique)\b"
-    r"|\b(?:I|we)\s+(?:was|were|am|are|have\s+been)\s+(?:asked|told|instructed|given)\b"
+    # Speaking as a panelist, or of the panel and its takes: Council's own vocabulary, never the
+    # subject's.
+    r"|\bpanelists?\b|\b(?:the|this|our)\s+panel\b"
+    r"|\b(?:other|another|each|every|all|these|those|the)\s+(?:agents?|takes?|reviewers?)\b"
+    r"|\b(?:first|second|third|fourth|last|both)\s+takes?\b"
+    r"|\bindependent\s+thinkers?\b|\bwhat\s+(?:the\s+)?others\s+(?:will|would|might)\s+say\b"
+    r"|\b(?:as|speaking\s+as)\s+the\s+(?:precise|precision|lateral|practical|skeptic|sceptic"
+    r"|skeptical|sceptical)\b"
+    r"|\b(?:I|we)\s+(?:was|were|am|are|have\s+been)\s+(?:asked|told|instructed|given|tasked)\b"
+    r"|\bbeing\s+(?:asked|told|instructed|tasked)\s+to\b"
     r"|\b(?:this|my)\s+(?:review|critique)\b|\bthe\s+deliberation\b"
-    # Any other way of referring to the deliberation rather than the subject: its thinkers, the
-    # others, the answers and responses as a group, being asked or instructed, reviewing.
-    r"|\b(?:independent|several|other|many|most|some|all|both|few|two|three|four)\s+"
-    r"thinkers?\b"
-    r"|\bthe\s+others\b|\bwhat\s+(?:the\s+)?others\b"
-    r"|\b(?:several|most|some|many|all|both|each|every|few|two|three|four|other|another|these"
-    r"|those|of\s+the)\s+(?:answers?|takes?|responses?|views?|thinkers?|perspectives?|reviews?)\b"
-    r"|\bthe\s+(?:answers|takes|responses|reviews|perspectives)\b"
-    r"|\b(?:being|was|were|been|am|are|is)\s+(?:asked|told|instructed|tasked)\b"
-    r"|\breview(?:ing|ed)?\s+(?:the|these|those|other|each)\b"
     # The same in Arabic, read without diacritics.
-    r"|مفكر|بقية\s+(?:الآراء|الإجابات|الأجوبة|الردود)"
-    r"|مراجعة\s+(?:الإجابات|الآراء|الأجوبة|الردود)"
-    r"|(?:معظم|بعض|كل|جميع|أغلب|بقية)\s+(?:الإجابات|الآراء|الأجوبة|الردود|المشاركين)"
     r"|نموذج\s*(?:ال)?لغوي|النموذج\s+اللغوي|نماذج\s+(?:ال)?لغوية|بصفتي|كوني\s+(?:ذكاء|نموذج|مساعد)"
     r"|أنا\s+(?:مجرد\s+)?(?:ذكاء|نموذج|مساعد)|طلب\s+مني|موجه\s+النظام"
+    r"|كمفكر|مفكرين?\s+مستقل"
     r"|(?:الآراء|الإجابات|الأجوبة|الردود|المداخلات|المشاركات|وجهات\s+النظر|الإسهامات)\s+الأخرى"
-    r"|المشاركين|المشاركون|مراجعتي|إجابتي"
+    r"|بقية\s+المشاركين|المشاركين\s+الآخرين|المشاركون\s+الآخرون|مراجعتي|إجابتي"
     r"|(?:الإجابة|الرأي|الطرح|المداخلة)\s*(?:رقم\s*)?[0-9٠-٩]",
     re.IGNORECASE,
 )
-"""What a sentence shown to the student must not contain: a marker, or the take speaking of
-itself, of the other takes, of a model or of its instructions rather than of the question
-(§26.3). It looks for the take speaking about the deliberation, not for the words, so a sentence
-about language models or panels as its subject may be withheld too: a cheap guard, not a
-classifier, it withholds a sentence that may be fine rather than show one that is not."""
+"""What a sentence shown to the student must not contain: a marker, a model or a system speaking,
+or the take speaking as a panelist or of the panel's own working (§26.3). Narrow by decision
+(re-review of #198, 2026-12-15): the trail openly shows perspectives and reviews, so a sentence
+that mentions answers, views, thinkers or reviews as its subject is shown; what is withheld is
+what only Council's own machinery would say."""
+
+ECHO_WORDS: Final = 4
+"""How many consecutive words a sentence may share with an instruction before it is taken to be
+repeating it (`echoes`)."""
+
+_WORD: Final = re.compile(r"\w+")
 
 
-def shown_sentence(said: str, *, language: str) -> str | None:
+def _words(text: str) -> list[str]:
+    plain = _DIACRITICS.sub("", unicodedata.normalize("NFC", text)).casefold()
+    return _WORD.findall(plain)
+
+
+def echoes(*instructions: str) -> frozenset[tuple[str, ...]]:
+    """Every run of `ECHO_WORDS` consecutive words in `instructions`, casefolded and without
+    punctuation: what `shown_sentence` withholds a sentence for repeating."""
+    runs: set[tuple[str, ...]] = set()
+    for instruction in instructions:
+        words = _words(instruction)
+        runs.update(
+            tuple(words[start : start + ECHO_WORDS]) for start in range(len(words) - ECHO_WORDS + 1)
+        )
+    return frozenset(runs)
+
+
+def shown_sentence(
+    said: str, *, language: str, instructions: frozenset[tuple[str, ...]] = frozenset()
+) -> str | None:
     """`said` as the student is shown it, on one line — or `None` where it cannot be: empty,
-    longer than one sentence (`findings.MAX_SUMMARY_CHARACTERS`), carrying a marker or speaking
-    about the deliberation (`_UNSHOWABLE`), or not in `language`, the question's."""
+    longer than one sentence (`findings.MAX_SUMMARY_CHARACTERS`), carrying a marker or speaking as
+    a model, a system or a panelist (`_UNSHOWABLE`), repeating `ECHO_WORDS` words in a row of an
+    instruction it was given (`instructions`, built by `echoes`), or not in `language`, the
+    question's."""
     sentence = " ".join(said.strip().strip("*_").split())
     if not sentence or len(sentence) > MAX_SUMMARY_CHARACTERS:
         return None
     plain = _DIACRITICS.sub("", unicodedata.normalize("NFC", sentence))
     if _UNSHOWABLE.search(plain):
+        return None
+    words = _words(sentence)
+    if any(
+        tuple(words[start : start + ECHO_WORDS]) in instructions
+        for start in range(len(words) - ECHO_WORDS + 1)
+    ):
         return None
     if query_language(sentence, fallback=language) != language:
         return None
@@ -333,6 +358,7 @@ __all__ = [
     "TrailStep",
     "WritingStep",
     "describe",
+    "echoes",
     "shown_sentence",
     "snapshot",
     "split_conclusion",

@@ -18,11 +18,16 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+from alembic import command
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from config import get_settings
+from tests.conftest import REPOSITORY_ROOT
 from tests.eulen.data.test_migrations import (
     _columns,
+    _config,
     _old_schema_user,
     _run,
     _tables,
@@ -297,3 +302,24 @@ async def test_every_past_deliberation_lands_in_a_thread_of_its_own_and_survives
     assert sessions_again == sessions
     assert trails_again == trails
     assert notice_again == notice
+
+
+def test_the_migration_and_its_offline_sql_are_ascii(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No invisible or bidirectional character hides in what an operator reviews: the source and
+    the SQL `alembic upgrade 0087:0088 --sql` renders are plain ASCII, so a console in any code
+    page shows exactly what runs (the characters a title must lose are written as escapes)."""
+    source = REPOSITORY_ROOT / "eulen/data/migrations/versions/0088_council_in_chat.py"
+    assert source.read_text(encoding="utf-8").isascii()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://eulen:secret@unreachable.invalid/eulen")
+    get_settings.cache_clear()
+    try:
+        command.upgrade(_config(), "0087:0088", sql=True)
+    finally:
+        get_settings.cache_clear()
+
+    emitted = capsys.readouterr().out
+    assert "council_trail_items" in emitted
+    assert "ix_council_sessions_undelivered" in emitted
+    assert emitted.isascii()

@@ -38,7 +38,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerLine
-from eulen.accounts.models import User
+from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import jobs as agent_jobs
@@ -1923,10 +1923,10 @@ async def _export_title(runtime: AgentRuntime, reader: uuid.UUID, message_id: st
 async def _neutral_title(api: httpx2.AsyncClient, thread_id: str, token: str) -> str:
     """What a participant who is not the work's student sees the work under: the thread's own
     title, or the export's neutral fallback where the thread has none."""
-    from eulen.workspace import exports
+    from eulen.accounts.copy import EXPORT_NEUTRAL_TITLE
 
     title = (await _read(api, thread_id, token)).json()["thread"]["title"]
-    return title if title is not None else exports.DOWNLOAD_FALLBACK
+    return title if title is not None else EXPORT_NEUTRAL_TITLE.resolve(Language.EN)
 
 
 async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
@@ -2061,6 +2061,15 @@ async def test_a_members_council_answer_names_its_session_to_them_alone_and_on_t
         title = await _export_title(researching, other[0], answer_id)
         assert question not in title
         assert title == await _neutral_title(api, thread_id, other[1])
+    # Where the thread has no title, the neutral one is in the exporter's own language (§22.1).
+    async with researching.database.session() as session:
+        shared = await session.get(Thread, uuid.UUID(thread_id))
+        reader = await session.get(User, circle.reader_id)
+        assert shared is not None and reader is not None
+        shared.title = None
+        reader.preferred_language = Language.AR
+    assert await _export_title(researching, circle.owner_id, answer_id) == "Eulen export"
+    assert await _export_title(researching, circle.reader_id, answer_id) == "تصدير من Eulen"
 
     removed = await api.delete(
         f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)

@@ -214,6 +214,25 @@ instruction to the model in front of the student — exactly the implementation 
 the answer. The label names the posture for a reader; the prompt stays in the request."""
 
 
+INSTRUCTION_ECHOES: Final = council_trail.echoes(
+    *PANELIST_ROLES,
+    REVIEW_INSTRUCTION_TEMPLATE.format(others=""),
+    SYNTHESIS_INSTRUCTION.format(deliberation=""),
+    CONCLUSION_INSTRUCTION,
+    REVIEW_NOTE_INSTRUCTION,
+)
+"""Every run of words a take or review was instructed with: a sentence for the student that
+repeats one is the instruction speaking, and is withheld (`shown_sentence`). Eulen's Council
+instructions are English only, so there is no Arabic counterpart to add."""
+
+
+def shown_sentence(said: str, *, language: str) -> str | None:
+    """A take's or review's closing sentence as the student is shown it, or `None`
+    (`council_trail.shown_sentence`, with this module's own instructions as what it may not
+    repeat)."""
+    return council_trail.shown_sentence(said, language=language, instructions=INSTRUCTION_ECHOES)
+
+
 def _panelist_role(index: int) -> str:
     return PANELIST_ROLES[index % len(PANELIST_ROLES)]
 
@@ -813,7 +832,7 @@ class _Execution:
                     .returning(CouncilTake.id)
                 )
                 if kept is not None and stage is not CouncilStage.SYNTHESIS:
-                    sentence = council_trail.shown_sentence(said, language=self.question_language)
+                    sentence = shown_sentence(said, language=self.question_language)
                     kind, field = (
                         (CouncilTrailKind.TAKE, "conclusion")
                         if stage is CouncilStage.TAKE
@@ -1136,6 +1155,52 @@ class _Execution:
             )
 
 
+async def _deliver_one(database: Database, channels: Channels, session_id: uuid.UUID) -> bool:
+    """`deliver_undelivered`'s work on one session; whether it delivered."""
+    async with database.session() as session:
+        row = await session.get(CouncilSession, session_id, with_for_update=True)
+        if row is None or row.status is not CouncilStatus.COMPLETED or row.message_id:
+            return False
+        answer = await session.scalar(
+            select(CouncilTake.content).where(
+                CouncilTake.session_id == session_id,
+                CouncilTake.stage == CouncilStage.SYNTHESIS,
+            )
+        )
+        if answer is None:
+            return False
+        asked_in = row.thread_id or await _own_thread(session, row)
+        message = await chat_service.deliver(
+            session,
+            asked_in,
+            author=row.user_id,
+            content=answer,
+            title=row.question,
+            skills=skill_library.identifiers(
+                skill_library.recall(
+                    row.applied_skills if row.applied_skills is not None else row.skills
+                )
+            ),
+        )
+        row.message_id = message.id
+        notices = await session.execute(
+            select(Notification).where(
+                Notification.user_id == row.user_id,
+                Notification.category == NotificationCategory.COUNCIL_READY,
+                Notification.payload["council_session_id"].astext == str(session_id),
+            )
+        )
+        for notice in notices.scalars().all():
+            notice.payload = {**notice.payload, "message_id": str(message.id)}
+        user_id, message_id = row.user_id, message.id
+    logger.warning(
+        "A Council answer the previous release completed was delivered into its thread",
+        extra={"council_session_id": str(session_id)},
+    )
+    await announce(channels, session_id, asked_in, user_id, "completed", message_id=message_id)
+    return True
+
+
 async def deliver_undelivered(database: Database, channels: Channels) -> int:
     """Deliver into Chat each answer the previous release completed without delivering, once,
     and return how many were (migration 0088 is expand-only, §30.4).
@@ -1163,44 +1228,18 @@ async def deliver_undelivered(database: Database, channels: Channels) -> int:
         waiting = list(found.scalars().all())
     delivered = 0
     for session_id in waiting:
-        async with database.session() as session:
-            row = await session.get(CouncilSession, session_id, with_for_update=True)
-            if row is None or row.status is not CouncilStatus.COMPLETED or row.message_id:
-                continue
-            answer = await session.scalar(
-                select(CouncilTake.content).where(
-                    CouncilTake.session_id == session_id,
-                    CouncilTake.stage == CouncilStage.SYNTHESIS,
-                )
+        try:
+            done_here = await _deliver_one(database, channels, session_id)
+        except Exception:
+            # One answer that cannot be delivered now is left for the next sweep, never in the
+            # way of the others.
+            logger.warning(
+                "A completed Council answer could not be delivered; the next sweep tries again",
+                exc_info=True,
+                extra={"council_session_id": str(session_id)},
             )
-            if answer is None:
-                continue
-            asked_in = row.thread_id or await _own_thread(session, row)
-            message = await chat_service.deliver(
-                session,
-                asked_in,
-                author=row.user_id,
-                content=answer,
-                title=row.question,
-                skills=row.applied_skills if row.applied_skills is not None else row.skills,
-            )
-            row.message_id = message.id
-            notices = await session.execute(
-                select(Notification).where(
-                    Notification.user_id == row.user_id,
-                    Notification.category == NotificationCategory.COUNCIL_READY,
-                    Notification.payload["council_session_id"].astext == str(session_id),
-                )
-            )
-            for notice in notices.scalars().all():
-                notice.payload = {**notice.payload, "message_id": str(message.id)}
-            user_id, message_id = row.user_id, message.id
-        delivered += 1
-        logger.warning(
-            "A Council answer the previous release completed was delivered into its thread",
-            extra={"council_session_id": str(session_id)},
-        )
-        await announce(channels, session_id, asked_in, user_id, "completed", message_id=message_id)
+            continue
+        delivered += done_here
     return delivered
 
 
@@ -1221,6 +1260,7 @@ async def execute(
 
 __all__ = [
     "CONCLUSION_INSTRUCTION",
+    "INSTRUCTION_ECHOES",
     "PANELIST_LABELS",
     "PANELIST_ROLES",
     "REVIEW_INSTRUCTION_TEMPLATE",
@@ -1234,6 +1274,7 @@ __all__ = [
     "opening_hold",
     "request_cancel",
     "review_message",
+    "shown_sentence",
     "start",
     "take_message",
 ]

@@ -26,7 +26,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.accounts.copy import EXPORT_NEUTRAL_TITLE
 from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.models import DEFAULT_LANGUAGE, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import ReportKind, agent_reads
@@ -326,7 +328,8 @@ async def report(
 
     **A question is its student's alone.** A Deep Research or Council report is titled with its
     question only in its own student's export; any other reader's is titled with the thread's
-    title, or `DOWNLOAD_FALLBACK`, as the thread's read names the question to its student alone.
+    title, or a neutral one in their language (`accounts.copy.EXPORT_NEUTRAL_TITLE`), as the
+    thread's read names the question to its student alone.
 
     What makes a message a report is `chat.service.reports_among`'s rule — the same one a
     thread's read marks messages with (`MessageResponse.report`), so a client offers Export
@@ -375,7 +378,13 @@ async def report(
         # Anyone else who may read the report sees the work under the thread's title, never
         # the hidden question, and so does their export.
         thread = await session.get(Thread, message.thread_id)
-        title = thread.title if thread is not None and thread.title else DOWNLOAD_FALLBACK
+        if thread is not None and thread.title:
+            title = thread.title
+        else:
+            exporter = await session.get(User, owner_id)
+            title = EXPORT_NEUTRAL_TITLE.resolve(
+                exporter.preferred_language if exporter is not None else DEFAULT_LANGUAGE
+            )
     return Report(title=title, text=message.content, message_id=message.id)
 
 

@@ -254,6 +254,14 @@ class CouncilSession(Base, UserScopedMixin):
         Index("ix_council_sessions_thread_id_status", "thread_id", "status"),
         # The answer a message is: a thread's read asks for every message on its path.
         Index("ix_council_sessions_message_id", "message_id"),
+        # A completed session whose answer is not yet in Chat: what the recovery sweep looks for
+        # each minute (`council.deliver_undelivered`). Partial, because nearly every completed
+        # session has its message.
+        Index(
+            "ix_council_sessions_undelivered",
+            "id",
+            postgresql_where=text("status = 'completed' AND message_id IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

@@ -524,10 +524,26 @@ def test_a_takes_closing_line_is_read_off_its_end_and_nowhere_else(
         ("الأدلة على أنها جسيم قوية لكنها غير مباشرة.", "ar"),
         ("Models of galaxy rotation favour unseen mass.", "en"),
         ("Solar panels lose little output to dark matter.", "en"),
+        # Subject matter that names answers, views, thinkers or reviews (the re-review of #198):
+        # precision on the subject wins, so each is shown.
+        ("The answers to these questions remain open in physics.", "en"),
+        ("Two perspectives dominate the debate on free will.", "en"),
+        ("Most thinkers of the Enlightenment rejected divine right.", "en"),
+        ("Reviewing the evidence, the drug's benefit is modest.", "en"),
+        ("The responses of the immune system differ by age.", "en"),
+        ("Both answers to the trolley problem have defenders.", "en"),
+        ("Each review of the literature finds a small effect.", "en"),
+        ("Students are asked to cite primary sources.", "en"),
+        ("Several views of consciousness remain compatible with the data.", "en"),
+        ("The question is asked in every introductory ethics course.", "en"),
+        ("Everyone else missed the lensing evidence.", "en"),
+        ("المفكر ابن خلدون درس العمران.", "ar"),
+        ("بعض الآراء الفلسفية ترى أن الحرية وهم.", "ar"),
+        ("كل الإجابات الممكنة للمعادلة حقيقية.", "ar"),
     ],
 )
 def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, language: str) -> None:
-    assert council_trail.shown_sentence(said, language=language) == said
+    assert council.shown_sentence(said, language=language) == said
 
 
 @pytest.mark.parametrize(
@@ -540,40 +556,36 @@ def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, langu
         # A marker or a label.
         ("Dark matter is a particle [1].", "en"),
         ("Take 2 is right that it is a particle.", "en"),
+        ("Answer 3 is right: it is a particle.", "en"),
         ("Use `WIMP` as the answer.", "en"),
         ("Summary: it is a particle.", "en"),
-        # Speaking as, or of, a model.
+        # Speaking as, or of, a model, a system or its instructions.
         ("As an AI, I think it is a particle.", "en"),
         ("As a language model I lean towards a particle.", "en"),
+        ("GPT would call it a particle.", "en"),
         ("The system prompt asks for a particle.", "en"),
-        # Speaking of the deliberation rather than the question.
+        ("My instructions say to doubt it, and it is a particle.", "en"),
+        # Speaking as a panelist, or of the panel.
         ("The other takes overlook lensing evidence.", "en"),
-        ("Unlike the other answers, I find it a particle.", "en"),
         ("Each panelist agrees it is a particle.", "en"),
         ("My role was to doubt it, and it is a particle.", "en"),
+        ("Speaking as the skeptic, I still find it a particle.", "en"),
+        ("As the practical one, I would test it with a detector.", "en"),
         ("I was asked to be precise: it is a particle.", "en"),
+        ("Being asked to stress-test, I find it holds.", "en"),
         ("This review finds the particle view strongest.", "en"),
         ("The deliberation settled on a particle.", "en"),
-        ("Both answers agree it is a particle.", "en"),
-        ("Answer 3 is right: it is a particle.", "en"),
-        ("GPT would call it a particle.", "en"),
-        # Referring to the deliberation, however it is put (the independent review of #198).
         ("As one of several independent thinkers, I find it is a particle.", "en"),
         ("Without knowing what the others will say, I conclude it is a particle.", "en"),
-        ("Several thinkers agree it is a particle.", "en"),
-        ("Most responses agree it is a particle.", "en"),
-        ("Two of the answers overlook lensing.", "en"),
-        ("Overall, the responses converge on a particle explanation.", "en"),
-        ("Being asked to stress-test, I find it holds.", "en"),
-        ("Having reviewed the other views, it is a particle.", "en"),
-        ("كمفكر مستقل، أرى أنها جسيم.", "ar"),
-        ("بقية الآراء تتفق على أنها جسيم.", "ar"),
-        ("بعد مراجعة الإجابات، يبدو أنها جسيم.", "ar"),
-        ("معظم الإجابات تتفق على أنها جسيم.", "ar"),
+        # Repeating its own instructions, word for word.
+        ("I would rather be narrowly right than broadly plausible: it is a particle.", "en"),
+        ("Where would it break, what would a skeptic say? It holds.", "en"),
         # The same in Arabic.
         ("بصفتي نموذجًا لغويًا أرى أنها جسيم.", "ar"),
+        ("كمفكر مستقل، أرى أنها جسيم.", "ar"),
         ("الإجابات الأخرى تغفل أدلة عدسة الجاذبية.", "ar"),
         ("الآراء الأخرى أضعف من هذا الرأي.", "ar"),
+        ("بقية المشاركين يرون أنها جسيم.", "ar"),
         ("طُلب مني أن أكون دقيقًا: إنها جسيم.", "ar"),
         ("الإجابة 2 محقة في أنها جسيم.", "ar"),
         ("مراجعتي تجد أن الجسيم أرجح.", "ar"),
@@ -584,7 +596,7 @@ def test_a_sentence_about_the_question_in_its_language_is_shown(said: str, langu
     ],
 )
 def test_a_sentence_that_is_not_the_students_is_withheld(said: str, language: str) -> None:
-    assert council_trail.shown_sentence(said, language=language) is None
+    assert council.shown_sentence(said, language=language) is None
 
 
 async def test_a_withheld_sentence_leaves_its_step_with_none(world: World) -> None:
@@ -593,7 +605,7 @@ async def test_a_withheld_sentence_leaves_its_step_with_none(world: World) -> No
     count = world.settings.council_panelist_count
     world.client.say(
         TAKE,
-        Say("Take.\nSummary: Unlike the other answers, it is a particle."),
+        Say("Take.\nSummary: Unlike the other takes, it is a particle."),
         Say("Take.\nSummary: المادة المظلمة جسيم على الأرجح."),
         *(Say(_take(i)) for i in range(2, count)),
     )
