@@ -1903,3 +1903,57 @@ async def test_a_departed_members_deep_research_lands_in_their_copy(
         headers=bearer(MEMBER),
     )
     assert exported.status_code == status.HTTP_202_ACCEPTED, exported.text
+
+
+async def test_a_members_report_names_its_run_to_them_alone_and_on_their_copy(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    researching: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A finished run leaves `research_runs`, so its report is what leads its student back to
+    its trail: the report names the run to them, and to nobody else — the trail is theirs alone
+    (§12.3). The copy their departure leaves them still names it."""
+    runtime = install_chat(api_app, provider_for())
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.MAX)
+    await _book(researching)
+    thread_id = await _shared_thread(api, circle)
+    assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
+    provider.say("deep_research_plan", answer(json.dumps({"angles": ["mitosis"]})))
+    provider.say(
+        "deep_research_round",
+        tool_call("mitosis chromosomes nucleus separation"),
+        answer("Enough gathered."),
+    )
+    provider.say("deep_research_synthesis", answer("A report for the member."))
+    started = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(MEMBER),
+    )
+    run_id = started.json()["id"]
+    outcome = await agent_jobs.run_deep_research({agent_jobs.CONTEXT_AGENT: researching}, run_id)
+    assert outcome == "completed"
+
+    for token, expected in ((MEMBER, run_id), (OWNER, None), (READER, None)):
+        read = (await _read(api, thread_id, token)).json()
+        assert read["research_runs"] == [], token
+        *conversation, report = read["messages"]
+        assert report["content"] == "A report for the member.", token
+        assert report["report"] == "deep_research", token
+        assert report["research_run_id"] == expected, token
+        assert [message["research_run_id"] for message in conversation] == [None] * 2, token
+    trail = await api.get(f"/v1/deep-research/{run_id}/trail", headers=bearer(MEMBER))
+    assert trail.status_code == status.HTTP_200_OK, trail.text
+    assert trail.json()["status"] == DeepResearchStatus.COMPLETED.value
+
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    assert removed.status_code == status.HTTP_204_NO_CONTENT, removed.text
+    [copy] = await _copies(runtime, thread_id, circle.member_id)
+    kept = (await _messages(api, str(copy.id), MEMBER))[-1]
+    assert kept["content"] == "A report for the member."
+    assert kept["research_run_id"] == run_id

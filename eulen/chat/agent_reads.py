@@ -139,11 +139,16 @@ class ReportSource:
     """Why a message is a report, and what it answered (§16.4).
 
     `title` is raw: the Deep Research question, or the task's instruction as the student wrote
-    it. The export shapes it (`services.labels.label` for a task); the thread read uses only
-    `kind`."""
+    it. The export shapes it (`services.labels.label` for a task); the thread read uses `kind`,
+    and `run_id` where its reader is `run_user_id`."""
 
     kind: ReportKind
     title: str
+    run_id: uuid.UUID | None = None
+    """The Deep Research run that wrote the report; `None` on a task's result."""
+
+    run_user_id: uuid.UUID | None = None
+    """That run's student — the one reader its trail is shown to (§12.3); `None` with `run_id`."""
 
 
 class AgentReads(Protocol):
@@ -212,11 +217,11 @@ class AgentReads(Protocol):
 
         `origins` are message ids as `chat.service.origin` gives them — a copy's original — so
         a copied report is recognised as the report it copies. A message a Deep Research run
-        wrote is a `deep_research` report titled with the run's question; one a task's run
-        posted (`task_runs.result_ref`) is a `task_result` titled with the task's raw
-        instruction. A message both name is the Deep Research report. A message neither names is
-        absent. A bounded number of queries however many ids are asked about, because a
-        thread's read asks about every message on its path."""
+        wrote is a `deep_research` report titled with the run's question, naming the run and its
+        student; one a task's run posted (`task_runs.result_ref`) is a `task_result` titled with
+        the task's raw instruction. A message both name is the Deep Research report. A message
+        neither names is absent. A bounded number of queries however many ids are asked about,
+        because a thread's read asks about every message on its path."""
 
     async def open_research_runs(
         self, session: AsyncSession, *, thread_id: uuid.UUID

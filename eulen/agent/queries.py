@@ -220,7 +220,9 @@ class AgentQueries(AgentReads):
         §7.3's copy of a report must still recognise the report it copies — which is why the
         caller asks with `chat.service.origin`. A task's result is named by its run's
         `result_ref`, which holds the posted message's id as text. A Deep Research report is
-        recognised first, as the export always recognised it. Where two rows name one message —
+        recognised first, as the export always recognised it, and carries its run and that run's
+        student, so a thread's read can name the run to the one reader who may follow its trail
+        (`MessageResponse.research_run_id`). Where two rows name one message —
         which nothing writes — the oldest decides, so the answer never depends on scan order.
         `ix_deep_research_runs_message_id` and `ix_task_runs_result_ref` answer both.
         """
@@ -229,13 +231,26 @@ class AgentQueries(AgentReads):
             return {}
         found: dict[uuid.UUID, ReportSource] = {}
         research = await session.execute(
-            select(DeepResearchRun.message_id, DeepResearchRun.query)
+            select(
+                DeepResearchRun.message_id,
+                DeepResearchRun.query,
+                DeepResearchRun.id,
+                DeepResearchRun.user_id,
+            )
             .where(DeepResearchRun.message_id.in_(wanted))
             .order_by(DeepResearchRun.created_at, DeepResearchRun.id)
         )
-        for message_id, question in research.all():
+        for message_id, question, run_id, run_user_id in research.all():
             if message_id is not None:
-                found.setdefault(message_id, ReportSource(ReportKind.DEEP_RESEARCH, question))
+                found.setdefault(
+                    message_id,
+                    ReportSource(
+                        ReportKind.DEEP_RESEARCH,
+                        question,
+                        run_id=run_id,
+                        run_user_id=run_user_id,
+                    ),
+                )
         remaining = {str(origin): origin for origin in wanted - found.keys()}
         if not remaining:
             return found

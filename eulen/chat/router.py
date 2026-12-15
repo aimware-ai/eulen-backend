@@ -117,6 +117,7 @@ def _message(
     attachments: Sequence[Attachment] = (),
     stopped_by: uuid.UUID | None = None,
     report: ReportKind | None = None,
+    research_run_id: uuid.UUID | None = None,
     memories: Mapping[uuid.UUID, str] | None = None,
     rated: AnswerFeedback | None = None,
     diagram_max_characters: int,
@@ -150,6 +151,7 @@ def _message(
         follow_ups=tuple(message.follow_ups) if answer else (),
         feedback=_feedback(rated) if answer and rated is not None else None,
         report=report,
+        research_run_id=research_run_id,
         memories=_memories(message, author, viewer, memories),
         created_at=message.created_at,
     )
@@ -366,7 +368,8 @@ async def read_thread(
     Any participant may read: the creator, and — in a shared thread — every member of its
     study group at any of §16.5's three roles, while their plan still admits them. Each of them
     also gets the thread's Deep Research runs that are still working, whoever started them
-    (`ThreadDetail.research_runs`).
+    (`ThreadDetail.research_runs`). A Deep Research report names the run that wrote it to that
+    run's student alone (`MessageResponse.research_run_id`), as its trail is theirs alone.
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -384,9 +387,13 @@ async def read_thread(
         carried = await service.attachments_on(
             session, list({service.origin(message) for message in path})
         )
-        reports = {
-            message_id: source.kind
-            for message_id, source in (await service.reports_among(session, path)).items()
+        sources = await service.reports_among(session, path)
+        reports = {message_id: source.kind for message_id, source in sources.items()}
+        # A report's run, named only to its student: the trail is theirs alone (§12.3).
+        research_runs_of = {
+            message_id: source.run_id
+            for message_id, source in sources.items()
+            if source.run_user_id == principal.user_id
         }
         memories = await memory_service.referenced(
             session,
@@ -415,6 +422,7 @@ async def read_thread(
                 attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
                 report=reports.get(message.id),
+                research_run_id=research_runs_of.get(message.id),
                 memories=memories,
                 rated=rated.get(message.id),
                 diagram_max_characters=runtime.settings.diagram_max_characters,
