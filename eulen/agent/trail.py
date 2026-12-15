@@ -27,14 +27,19 @@ sees the run's progress on the thread's activity stream and its report in the th
 
 ## Order, grouping and bounds
 
-`seq` gives every step a position, one higher than the last, in the order the steps are published
-— a run has one executor at a time, and each step is written and published under one lock — so
-a client can merge a snapshot with the stream by position alone. Tasks run at once, so their steps
+`seq` gives every step a position, one higher than the last — resets included, so positions are
+contiguous — in the order an executor publishes them: each batch of steps is written and
+published under one lock. A run has one executor at a time, but one that has been replaced may
+still publish a step it wrote before it lost the run; that copy's position is lower than anything
+its successor publishes, so a client that applies only the next position, ignores lower ones and
+re-reads the trail on a jump (`DeepResearchTrailResponse`) holds exactly the stored trail. Tasks
+run at once, so their steps
 interleave in time; each carries `sub_question_id`, the sub-question it served, for a client to
 group by. A run's trail is bounded by its own allowances: one plan step a round at most
 (`deep_research_batch_ceiling` rounds), one search step per search (`deep_research_query_budget`),
 one source step per document read (at most `deep_research_search_result_budget`, which counts
-passages), one note per task (at most `findings.TASKS_PER_ROUND` a round) and one writing step —
+passages), one note per task that ran (at most `findings.TASKS_PER_ROUND` a round) and one
+writing step —
 `4 * ceiling + queries + results + 1` in all, 63 at the defaults. Work a resumed run redoes
 replaces its steps rather than adding to them (below), so the read returns the trail whole.
 
@@ -44,12 +49,21 @@ A round is only checkpointed when it ends, so a run resumed after a crash or a l
 the round it was in. Its steps would otherwise appear twice, so the checkpoint records the last
 position its state covers (`RunCheckpoint.trail_seq`), and the resuming claim deletes every step
 after it in the claim's own transaction and publishes `EventKind.RESEARCH_TRAIL_RESET`, which
-tells a live client to drop the same steps. Positions are never reused (`DeepResearchRun.
-trail_seq`), so the reset, the steps it drops and the steps that replace them stay in one order.
+tells a live client to drop the same steps, offered to the stream a few times before it is given
+up on. Positions are never reused (`DeepResearchRun.trail_seq`), so the reset, the steps it drops
+and the steps that replace them stay in one order; a reset that was never published shows a
+client a jump in positions, and the trail it then reads is already rewound.
+
+**`sub_question_id` is null** for a plan, the writing step, and any task that took the question as
+a whole: every task of a run whose plan could not be made, and, in a planned run, a round with
+nothing left to plan (`deep_research._set_tasks`). Such a task's findings can change where every
+sub-question stands, so every note carries `states`, where each listed sub-question stands once
+its round is counted.
 
 **A step that cannot be written is not the run's failure.** The trail is the student's view of the
-work, not the work: a write that fails is logged and the research goes on, exactly as a progress
-event that cannot be published is. A lost lease is the exception — it is the run's to stop on.
+work, not the work: a write that fails is logged, gives out no position, and the research goes
+on, exactly as a progress event that cannot be published is. A lost lease is the exception — it
+is the run's to stop on, and nothing is written after it.
 """
 
 from __future__ import annotations
@@ -62,7 +76,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,8 +135,8 @@ class _Step(BaseModel):
 
     id: uuid.UUID
     seq: int
-    """The step's position in the run's trail: unique, and one higher than any step or reset
-    before it (gaps are positions a resumed run dropped)."""
+    """The step's position in the run's trail: one higher than the step or reset before it. Gaps
+    in a read's `items` are positions a resumed run dropped, and the reset that dropped them."""
 
     round: int
     """The research round the step belongs to, from 1. A plan's is the round it plans; the
@@ -155,11 +169,20 @@ class NoteStep(_Step):
     kind: Literal["note"] = "note"
     text: str | None
     """One sentence for the student, in the language of their question, on what this part of the
-    work established — or null where the task kept no finding a source supports (or could not
-    finish), so a claim nothing supports is never shown; `state` says what the client should."""
+    work established — or null wherever it could claim more than the run checked: the task kept no
+    finding, a line of its note failed the quotation check, a kept finding states a figure its
+    source does not, the sentence reads as an account of how the work was done, or the task could
+    not finish. The client then says, in its own words, what `state` says."""
 
     state: SubQuestionState | None
-    """Where the sub-question stands now, or null for a task that took the question as a whole."""
+    """Where this step's sub-question stands now, or null for a task that took the question as a
+    whole."""
+
+    states: dict[str, SubQuestionState]
+    """Where every sub-question the trail has listed stands once this note's round is counted,
+    by `sub_question_id`. A task on the question as a whole can move any of them, and nothing
+    else would say so; a client sets every row it holds from this map. Empty when the trail has
+    listed none (a run whose plan could not be made)."""
 
 
 class WritingStep(_Step):
@@ -175,10 +198,18 @@ _ITEM: Final[TypeAdapter[TrailItem]] = TypeAdapter(TrailItem)
 class DeepResearchTrailResponse(BaseModel):
     """`GET /v1/deep-research/{id}/trail`: the run's trail so far, in order, and where it stands.
 
-    To follow it live from here, read `GET /v1/deep-research/{id}/stream` from its beginning
-    (without `Last-Event-ID`) and ignore every `research_trail` and `research_trail_reset` event
-    whose `seq` is at most `last_seq`: those are in `items`, or were dropped before it was read.
-    Everything after it arrives in order, with no gap and nothing twice."""
+    **Following it live from here.** Read `GET /v1/deep-research/{id}/stream` from its beginning
+    (without `Last-Event-ID`) and keep `high`, starting at `last_seq`. For every `research_trail`
+    and `research_trail_reset` event: ignore it if its `seq` is at most `high` (it is in `items`,
+    was dropped before this read, or is a late copy from an executor that has since been
+    replaced); apply it and set `high` to its `seq` if its `seq` is `high + 1`; and if its `seq`
+    is greater than `high + 1`, a step was never published — read this again and carry on from
+    its `last_seq`. Positions are contiguous across steps and resets, so that rule leaves the
+    client holding exactly the stored trail.
+
+    **The report.** Its `delta`s arrive after it is delivered and before `done`, but a stream is
+    a courtesy: on `done`, the message `done` names is the report, and the deltas before it may
+    be missing or partial."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -190,22 +221,44 @@ class DeepResearchTrailResponse(BaseModel):
 
 
 _KINDS: Final = frozenset(kind.value for kind in TrailKind)
+_STATES: Final = frozenset(state.value for state in SubQuestionState)
 
 
 def describe(row: DeepResearchTrailItem) -> TrailItem | None:
-    """A stored step as a client is given it, or `None` for a kind this release does not know."""
+    """A stored step as a client is given it, or `None` for a kind this release does not know.
+
+    A state this release does not know — written by a later one it was rolled back from — is
+    read as unknown (`null`, or left out of `states`) rather than failing the read."""
     if row.kind not in _KINDS:
         return None
-    return _ITEM.validate_python(
-        {
-            **row.data,
-            "id": row.id,
-            "seq": row.seq,
-            "round": row.round,
-            "kind": row.kind,
-            "sub_question_id": _sub_question_id(row.sub_question),
-        }
-    )
+    data = dict(row.data)
+    if row.kind == TrailKind.NOTE:
+        if data.get("state") not in _STATES:
+            data["state"] = None
+        states = data.get("states")
+        data["states"] = (
+            {key: value for key, value in states.items() if value in _STATES}
+            if isinstance(states, dict)
+            else {}
+        )
+    try:
+        return _ITEM.validate_python(
+            {
+                **data,
+                "id": row.id,
+                "seq": row.seq,
+                "round": row.round,
+                "kind": row.kind,
+                "sub_question_id": _sub_question_id(row.sub_question),
+            }
+        )
+    except ValidationError:
+        logger.warning(
+            "A stored step of a run's trail cannot be read; it is left out",
+            exc_info=True,
+            extra={"deep_research_run_id": str(row.run_id), "trail_seq": row.seq},
+        )
+        return None
 
 
 def _sub_question_id(number: int | None) -> str | None:
@@ -238,7 +291,10 @@ async def rewind(session: AsyncSession, run: DeepResearchRun, covered: int) -> E
     return the reset that tells a live client to drop them too — or `None` where there are none.
 
     In the resuming claim's transaction, under its row lock (`deep_research._claim`): the work
-    those steps described is about to be redone, and would otherwise be shown twice."""
+    those steps described is about to be redone, and would otherwise be shown twice. A claim that
+    committed its reset and then stopped before publishing it leaves the run's position past
+    `covered`, so the next claim issues a reset of its own — a later one, which a client applies
+    instead."""
     if run.trail_seq <= covered:
         return None
     await session.execute(
@@ -250,24 +306,61 @@ async def rewind(session: AsyncSession, run: DeepResearchRun, covered: int) -> E
     return research_trail_reset(seq=run.trail_seq, after_seq=covered)
 
 
-async def documents_read(session: AsyncSession, run_id: uuid.UUID) -> set[uuid.UUID]:
-    """The documents the run's trail has already named, so a resumed run names none again."""
+@dataclass(frozen=True, slots=True)
+class Known:
+    """What a resumed run's trail has already named: the documents of its sources, so none is
+    named twice, and the sub-questions its plans listed, which a note's `states` covers."""
+
+    documents: set[uuid.UUID]
+    sub_questions: set[int]
+
+
+async def known(session: AsyncSession, run_id: uuid.UUID) -> Known:
     rows = await session.execute(
-        select(DeepResearchTrailItem.document_id).where(
+        select(
+            DeepResearchTrailItem.kind,
+            DeepResearchTrailItem.document_id,
+            DeepResearchTrailItem.data,
+        ).where(
             DeepResearchTrailItem.run_id == run_id,
-            DeepResearchTrailItem.document_id.is_not(None),
+            DeepResearchTrailItem.kind.in_((TrailKind.SOURCE.value, TrailKind.PLAN.value)),
         )
     )
-    return {document for document in rows.scalars().all() if document is not None}
+    documents: set[uuid.UUID] = set()
+    sub_questions: set[int] = set()
+    for kind, document_id, data in rows.tuples().all():
+        if kind == TrailKind.SOURCE.value and document_id is not None:
+            documents.add(document_id)
+        elif kind == TrailKind.PLAN.value:
+            listed_ones = data.get("sub_questions")
+            for listed in listed_ones if isinstance(listed_ones, list) else []:
+                if isinstance(listed, dict) and str(listed.get("id", "")).isdigit():
+                    sub_questions.add(int(listed["id"]))
+    return Known(documents=documents, sub_questions=sub_questions)
 
 
 Lock = Callable[[AsyncSession], Awaitable[DeepResearchRun]]
 """The run, row-locked and proved still this executor's (`deep_research._Execution._lock`)."""
 
+PUBLISH_ATTEMPTS: Final = 3
+"""How often a trail event is offered to the stream before it is given up on and logged. A
+client that misses one sees the next position jump and reads the trail again."""
+
+PUBLISH_BACKOFF_SECONDS: Final = 0.2
+
+
+@dataclass(frozen=True, slots=True)
+class _Pending:
+    kind: TrailKind
+    round_number: int
+    sub_question: int | None
+    data: dict[str, Any]
+    document_id: uuid.UUID | None = None
+
 
 class TrailWriter:
-    """One executor's writer of its run's trail: each step a short transaction fenced by the
-    lease, then published, one at a time so positions and the stream agree."""
+    """One executor's writer of its run's trail: each batch of steps one short transaction fenced
+    by the lease, then published, one batch at a time so positions and the stream agree."""
 
     def __init__(
         self,
@@ -277,121 +370,170 @@ class TrailWriter:
         run_id: uuid.UUID,
         lock: Lock,
         checkpoint: RunCheckpoint,
-        documents: set[uuid.UUID],
+        known: Known,
     ) -> None:
         self._database = database
         self._stream = stream
         self._run_id = run_id
         self._lock = lock
         self._checkpoint = checkpoint
-        self._documents = documents
+        self._documents = known.documents
+        self._listed = known.sub_questions
         self._order = asyncio.Lock()
 
-    async def publish(self, event: Event) -> None:
-        """Publish an event the trail's order depends on — a reset — after the commit that
-        decided it. A courtesy like every stream event: the rows already say the same."""
-        try:
-            await self._stream.publish(str(self._run_id), event)
-        except Exception:
-            logger.warning(
-                "A run's trail could not be published; its rows say it",
-                exc_info=True,
-                extra={"deep_research_run_id": str(self._run_id)},
-            )
+    async def publish(self, events: Sequence[Event]) -> None:
+        """Offer `events` to the stream, in order, up to `PUBLISH_ATTEMPTS` times. A courtesy like
+        every stream event: the rows already say the same, and a client that misses one notices
+        the gap in positions and reads them (`DeepResearchTrailResponse`)."""
+        for attempt in range(1, PUBLISH_ATTEMPTS + 1):
+            try:
+                await self._stream.publish_many(str(self._run_id), list(events))
+                return
+            except Exception:
+                if attempt == PUBLISH_ATTEMPTS:
+                    logger.warning(
+                        "A run's trail could not be published; its rows say it",
+                        exc_info=True,
+                        extra={"deep_research_run_id": str(self._run_id)},
+                    )
+                    return
+                await asyncio.sleep(PUBLISH_BACKOFF_SECONDS * attempt)
 
     async def plan(self, round_number: int, sub_questions: Sequence[tuple[int, str]]) -> None:
         if not sub_questions:
             return
         await self._add(
-            TrailKind.PLAN,
-            round_number,
-            None,
-            {
-                "sub_questions": [
-                    {"id": _sub_question_id(number), "text": text} for number, text in sub_questions
-                ]
-            },
+            [
+                _Pending(
+                    TrailKind.PLAN,
+                    round_number,
+                    None,
+                    {
+                        "sub_questions": [
+                            {"id": _sub_question_id(number), "text": text}
+                            for number, text in sub_questions
+                        ]
+                    },
+                )
+            ]
         )
+        self._listed.update(number for number, _ in sub_questions)
 
-    async def searching(self, round_number: int, sub_question: int, query: str) -> None:
+    async def searching(self, round_number: int, sub_question: int, queries: Sequence[str]) -> None:
         await self._add(
-            TrailKind.SEARCHING, round_number, sub_question, {"query": " ".join(query.split())}
+            [
+                _Pending(
+                    TrailKind.SEARCHING, round_number, sub_question, {"query": " ".join(q.split())}
+                )
+                for q in queries
+            ]
         )
 
     async def sources(
         self, round_number: int, sub_question: int, passages: Sequence[Passage]
     ) -> None:
-        for passage in passages:
-            await self._add(
-                TrailKind.SOURCE,
-                round_number,
-                sub_question,
-                {"title": passage.document_title},
-                document_id=passage.document_id,
-            )
+        await self._add(
+            [
+                _Pending(
+                    TrailKind.SOURCE,
+                    round_number,
+                    sub_question,
+                    {"title": passage.document_title},
+                    document_id=passage.document_id,
+                )
+                for passage in passages
+            ]
+        )
 
-    async def note(
+    async def notes(
         self,
         round_number: int,
-        sub_question: int,
-        text: str | None,
-        state: SubQuestionState | None,
+        notes: Sequence[tuple[int, str | None, SubQuestionState | None]],
+        states: dict[int, SubQuestionState],
     ) -> None:
+        """One note per task of a round — its sub-question, its sentence and its state — each
+        carrying where every listed sub-question stands now."""
+        listed = {
+            _sub_question_id(number): state.value
+            for number, state in sorted(states.items())
+            if number in self._listed
+        }
         await self._add(
-            TrailKind.NOTE,
-            round_number,
-            sub_question,
-            {"text": text, "state": state.value if state is not None else None},
+            [
+                _Pending(
+                    TrailKind.NOTE,
+                    round_number,
+                    sub_question,
+                    {
+                        "text": text,
+                        "state": state.value if state is not None else None,
+                        "states": listed,
+                    },
+                )
+                for sub_question, text, state in notes
+            ]
         )
 
     async def writing(self, round_number: int) -> None:
-        await self._add(TrailKind.WRITING, round_number, None, {})
+        await self._add([_Pending(TrailKind.WRITING, round_number, None, {})])
 
     def for_task(self, round_number: int, sub_question: int) -> TaskTrail:
         return TaskTrail(self, round_number, sub_question)
 
-    async def _add(
-        self,
-        kind: TrailKind,
-        round_number: int,
-        sub_question: int | None,
-        data: dict[str, Any],
-        *,
-        document_id: uuid.UUID | None = None,
-    ) -> None:
+    async def _add(self, steps: Sequence[_Pending]) -> None:
+        """Write `steps` in one transaction under the run's row lock, then publish them together.
+
+        Under one lock from the write to the publish, so this executor's steps reach the stream
+        in the order of their positions however many tasks write at once. A lost lease is raised
+        before anything is written; any other failure writes nothing, gives out no position, and
+        is logged rather than ending the research."""
         async with self._order:
-            if document_id is not None and document_id in self._documents:
+            pending: list[_Pending] = []
+            documents: set[uuid.UUID] = set()
+            for step in steps:
+                if step.document_id is not None:
+                    if step.document_id in self._documents or step.document_id in documents:
+                        continue
+                    documents.add(step.document_id)
+                pending.append(step)
+            if not pending:
                 return
             try:
                 async with self._database.session() as session:
                     run = await self._lock(session)
-                    run.trail_seq += 1
-                    row = DeepResearchTrailItem(
-                        run_id=self._run_id,
-                        seq=run.trail_seq,
-                        round=round_number,
-                        kind=kind.value,
-                        sub_question=sub_question or None,
-                        document_id=document_id,
-                        data=data,
-                    )
-                    session.add(row)
+                    rows: list[DeepResearchTrailItem] = []
+                    for step in pending:
+                        run.trail_seq += 1
+                        rows.append(
+                            DeepResearchTrailItem(
+                                run_id=self._run_id,
+                                seq=run.trail_seq,
+                                round=step.round_number,
+                                kind=step.kind.value,
+                                sub_question=step.sub_question or None,
+                                document_id=step.document_id,
+                                data=step.data,
+                            )
+                        )
+                    session.add_all(rows)
                     await session.flush()
-                    item = describe(row)
+                    items = [describe(row) for row in rows]
             except runs.LeaseLostError:
                 raise
             except Exception:
                 logger.warning(
-                    "A step of a run's trail could not be written; the run goes on",
+                    "Steps of a run's trail could not be written; the run goes on",
                     exc_info=True,
-                    extra={"deep_research_run_id": str(self._run_id), "trail_kind": kind.value},
+                    extra={
+                        "deep_research_run_id": str(self._run_id),
+                        "trail_kind": pending[0].kind.value,
+                    },
                 )
                 return
-            assert item is not None
-            self._checkpoint.trail_seq = item.seq
-            if document_id is not None:
-                self._documents.add(document_id)
-            await self.publish(research_trail(item.model_dump(mode="json")))
+            written = [item for item in items if item is not None]
+            self._checkpoint.trail_seq = rows[-1].seq
+            self._documents.update(documents)
+            await self.publish([research_trail(item.model_dump(mode="json")) for item in written])
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,15 +546,17 @@ class TaskTrail:
     round_number: int
     sub_question: int
 
-    async def searching(self, query: str) -> None:
-        await self.writer.searching(self.round_number, self.sub_question, query)
+    async def searching(self, queries: Sequence[str]) -> None:
+        await self.writer.searching(self.round_number, self.sub_question, queries)
 
     async def read(self, passages: Sequence[Passage]) -> None:
         await self.writer.sources(self.round_number, self.sub_question, passages)
 
 
 __all__ = [
+    "PUBLISH_ATTEMPTS",
     "DeepResearchTrailResponse",
+    "Known",
     "NoteStep",
     "PlanStep",
     "SearchingStep",
@@ -425,7 +569,7 @@ __all__ = [
     "TrailWriter",
     "WritingStep",
     "describe",
-    "documents_read",
+    "known",
     "rewind",
     "snapshot",
 ]

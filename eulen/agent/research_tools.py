@@ -386,7 +386,7 @@ class SearchObserver(Protocol):
     run's activity trail (`trail.TaskTrail`). Told only of searches actually made and of
     passages actually shown, the same passages the run's bibliography keeps."""
 
-    async def searching(self, query: str) -> None: ...
+    async def searching(self, queries: Sequence[str]) -> None: ...
 
     async def read(self, passages: Sequence[Passage]) -> None: ...
 
@@ -531,8 +531,7 @@ async def run_searches(
 
     try:
         if observer is not None:
-            for _, query in admitted:
-                await observer.searching(query)
+            await observer.searching([query for _, query in admitted])
         outcomes = await asyncio.gather(
             *(_search_one(query, knowledge=knowledge, context=context) for _, query in admitted),
             return_exceptions=True,
