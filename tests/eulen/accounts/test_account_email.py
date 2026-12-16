@@ -460,5 +460,5 @@ def test_the_icon_is_the_recorded_96_pixel_png() -> None:
     assert APP_ICON.data[:8] == b"\x89PNG\r\n\x1a\n"
     width, height = struct.unpack(">II", APP_ICON.data[16:24])
     assert (width, height) == (96, 96)
-    assert "`dbb6aa8`" in record and "eulen-app-icon.svg" in record
+    assert "`3a8a831`" in record and "eulen-app-icon.svg" in record
     assert APP_ICON.content_type == "image/png"
