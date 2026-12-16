@@ -39,6 +39,16 @@ def test_the_option_is_a_dispatch_input_that_is_off_by_default() -> None:
     assert "inputs" not in triggers["push"] and "inputs" not in (triggers["pull_request"] or {})
 
 
+def test_a_dispatch_declares_no_more_inputs_than_github_accepts() -> None:
+    """GitHub refuses every dispatch of a workflow declaring more than 25 inputs (HTTP 422,
+    "you may only define up to 25 `inputs`"), and says so only when one is dispatched: a push
+    still runs, so two branches each adding an input merge into a workflow nobody can dispatch.
+    That happened on 2026-12-16, when main held 24 and `answer_generation` brought two."""
+    triggers = _workflow().get("on") or _workflow()[True]
+
+    assert len(triggers["workflow_dispatch"]["inputs"]) <= 25
+
+
 def test_only_a_manual_dispatch_that_asks_skips_the_image_build() -> None:
     condition = _steps()["Diagram browser"]["if"]
 

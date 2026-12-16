@@ -157,31 +157,17 @@ on:
         options: [none, tune, followup, tune-extraction, holdout, confirm, d11, report]
       answer_generation:
         description: >-
-          Regenerate eval/gold/v2/answers.jsonl on the committed serving configuration (§32.45's
-          generation pass): record the gold corpus's vectors for the configured embedder where
-          none are recorded, answer every pair through the shipping turn path, then judge the
-          new answers — Tier 2 and the evidence judgments in English, and the Arabic validation
-          samples for both judges' second raters. Spends provider credit, so it is never implied
-          by a push.
+          §32.45's generation pass, on the committed serving configuration. `full` records the
+          gold corpus's vectors for the configured embedder where none are recorded, regenerates
+          eval/gold/v2/answers.jsonl through the shipping turn path, then judges the new answers:
+          Tier 2 and the evidence judgments in English, and the Arabic validation samples for
+          both judges' second raters. `judge_only` judges the committed answers again, for a run
+          whose judging failed after its answers were committed. Spends provider credit, so it
+          is never implied by a push.
         required: false
-        default: false
-        type: boolean
-      answer_generation_mode:
-        description: >-
-          `full` records vectors where none are recorded and regenerates the answers before
-          judging them; `judge_only` judges the committed answers again, for a run whose
-          judging failed after its answers were committed.
-        required: false
-        default: full
+        default: none
         type: choice
-        options: [full, judge_only]
-      answer_generation_budget_usd:
-        description: >-
-          The approved cap on the corpus-embedding step of `answer_generation`, in US dollars
-          (`tools.relevance_floor_eval record --budget-usd`).
-        required: false
-        default: "1.00"
-        type: string
+        options: [none, full, judge_only]
       judge_validation:
         description: >-
           Re-validate the Arabic Tier-2 judge on the committed configuration (§32.45): score
@@ -265,8 +251,11 @@ on:
         required: false
         default: "3"
         type: string
-      stop_embedding_budget_usd:
-        description: Separate approved embedding cap when running adjudicate-embed.
+      embedding_budget_usd:
+        description: >-
+          The approved cap on corpus embedding, in US dollars, for whichever dispatch embeds:
+          `stop_evaluation`'s adjudicate-embed, and `answer_generation`'s vectors step where the
+          configured embedder has none recorded (`tools.relevance_floor_eval record --budget-usd`).
         required: false
         default: "0.25"
         type: string
@@ -423,7 +412,7 @@ jobs:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: >-
             ${{ inputs.stop_evaluation == 'adjudicate-embed' &&
-                inputs.stop_embedding_budget_usd || inputs.stop_budget_usd }}
+                inputs.embedding_budget_usd || inputs.stop_budget_usd }}
         run: |
           set -a
           source eval/economics/calibration.env
@@ -1861,7 +1850,7 @@ jobs:
   # written whatever the judgments found.
   answer-generation:
     name: Answer generation
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.answer_generation }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.answer_generation != 'none' }}
     needs: type-check
     runs-on: ubuntu-24.04
     environment: ci
@@ -1918,7 +1907,7 @@ jobs:
       # left in place would be read as this generation's (`judge_validation.rated_sample`
       # re-draws the old rater's sample), so it must be archived beside its own generation first.
       - name: Refuse to regenerate over another generation's ratings
-        if: ${{ inputs.answer_generation_mode == 'full' }}
+        if: ${{ inputs.answer_generation == 'full' }}
         run: |
           for rated in eval/gold/v2/validation/evaluator_scores.json eval/gold/v2/validation/claims/rater_verdicts.json; do
             if [ -f "$rated" ]; then
@@ -1928,11 +1917,11 @@ jobs:
           done
 
       - name: Record the corpus vectors for the configured embedder
-        if: ${{ inputs.answer_generation_mode == 'full' }}
+        if: ${{ inputs.answer_generation == 'full' }}
         shell: bash
         env:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
-          BUDGET_USD: ${{ inputs.answer_generation_budget_usd }}
+          BUDGET_USD: ${{ inputs.embedding_budget_usd }}
         run: |
           mkdir -p "$REPORTS"
           vectors=eval/gold/v2/evidence/vectors-qwen--qwen3-embedding-4b.jsonl.gz
@@ -1949,7 +1938,7 @@ jobs:
       # old answers, the second appends to them, so no merge step can drop or reorder a row.
       - name: Answer every gold pair
         id: generate
-        if: ${{ inputs.answer_generation_mode == 'full' }}
+        if: ${{ inputs.answer_generation == 'full' }}
         # bash, so `pipefail` keeps the tool's exit status through `tee`.
         shell: bash
         env:
@@ -1964,7 +1953,7 @@ jobs:
 
       - name: Tier 2 in English
         shell: bash
-        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation_mode == 'judge_only') }}
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1974,7 +1963,7 @@ jobs:
 
       - name: Evidence judgments in English
         shell: bash
-        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation_mode == 'judge_only') }}
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
         run: |
@@ -1985,7 +1974,7 @@ jobs:
       # Tier-2 sheet goes to its blind evaluators, and the evidence judges' sheet to a person.
       - name: Arabic validation samples
         shell: bash
-        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation_mode == 'judge_only') }}
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
