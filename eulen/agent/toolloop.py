@@ -14,7 +14,9 @@ one ceiling's worth of calls, never an unbounded conversation.
 
 **KV cache effect:** every round appends the assistant's tool-call message and each
 result as trailing `tool` messages (§9.4's append-never-prepend rule, applied one layer
-in); nothing here rewrites or reorders a message already sent.
+in); nothing here rewrites or reorders a message already sent. A continued answer
+(`CONTINUATIONS`) replays the request that was cut off, with the same tools, and appends the
+answer so far, so it reads the whole of that request from cache.
 
 ---
 
@@ -81,11 +83,11 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from eulen.accounts.ledger import Purpose
-from eulen.inference.client import Completion, InferenceRequest, answer_of
+from eulen.inference.client import Completion, InferenceRequest, answer_of, answered, truncated
 from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.tools import ToolDefinition, ToolRegistry
@@ -291,6 +293,7 @@ async def run_tool_loop(
         completion = await turn.complete(request)
 
         if not completion.message.tool_calls:
+            completion = await _continued(turn, request, completion, should_stop=should_stop)
             # The loop's own answer, and the only place a completion *is* one: an empty or
             # output-bound-truncated final would otherwise be returned as the run's result
             # (`answer_of` refuses both, as `WireContractViolationError`, so a caller's
@@ -328,6 +331,53 @@ async def run_tool_loop(
             result = WireMessage.tool_result(tool_call_id=call.id, content=answer or "")
             transcript.append(result)
             appended.append(result)
+
+
+CONTINUATIONS: Final = 2
+"""How many times a final answer cut off at the output bound is carried on (Prefix Completion).
+
+The answer is a deliverable nobody has read yet, so a cut-off one fails the step
+(`answer_of`, founder, 2026-10-17). Carrying it on from where it stopped turns most of those
+into a whole answer for one more call each, held like every other step of the run
+(`Turn.enable_steps`), rather than throwing the paid-for text away. Two, because an answer that
+needs more than three output bounds is not one a single step should be writing; past that it
+fails as before."""
+
+
+async def _continued(
+    turn: MeteredTurn,
+    request: InferenceRequest,
+    completion: Completion,
+    *,
+    should_stop: Callable[[], Awaitable[bool]] | None,
+) -> Completion:
+    """`completion`, carried on from where the output bound cut it off, up to `CONTINUATIONS`
+    times. Returned unchanged where it finished, carries no answer text, or a continuation
+    asked for a tool rather than writing (which is not an answer either)."""
+    for _ in range(CONTINUATIONS):
+        if not truncated(completion.finish_reason) or not answered(completion.message):
+            return completion
+        if should_stop is not None and await should_stop():
+            raise StopRequestedError
+        written = completion.message
+        more = await turn.complete(
+            replace(
+                request,
+                messages=(
+                    *request.messages,
+                    WireMessage.continuation(
+                        written.content, reasoning_content=written.reasoning_content
+                    ),
+                ),
+            )
+        )
+        if more.message.tool_calls:
+            return completion
+        completion = replace(
+            more,
+            message=replace(written, content=written.content + more.message.content),
+        )
+    return completion
 
 
 @dataclass(frozen=True, slots=True)

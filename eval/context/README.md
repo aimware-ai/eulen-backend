@@ -15,8 +15,8 @@ producing the recorded numbers (latency aside).
 ## How
 
 **The conversation.** One per language: the first recorded question-and-answer pairs of
-`eval/gold/v2`, in order, as if one student had asked them all. 82 messages each, 15,048 tokens in
-English and 25,095 in Arabic, 41 unrelated subjects. The answers are the product's own.
+`eval/gold/v2`, in order, as if one student had asked them all. 82 messages each, 14,684 tokens in
+English and 26,239 in Arabic, 41 unrelated subjects. The answers are the product's own.
 
 **The probes.** `probes-v1.jsonl`, 24 per language. Each is a short follow-up about one earlier
 answer, with the exact words from that answer it needs. Half (`tune`) were used to choose the
@@ -33,8 +33,8 @@ conversation's share of the prompt, averaged over the probes.
 | English, held out | 1 | 12 | 12 |
 | Arabic, tune | 0 | 11 | 12 |
 | Arabic, held out | 1 | 11 | 12 |
-| Tokens, English | 1,036 | 1,407 to 1,410 | 15,048 |
-| Tokens, Arabic | 1,266 | 1,661 to 1,816 | 25,095 |
+| Tokens, English | 1,042 | 1,403 to 1,407 | 14,684 |
+| Tokens, Arabic | 1,300 | 1,713 to 1,874 | 26,239 |
 
 The first column leaves out the summary, which takes a model call to write. It is a floor for what
 a turn had before, not a measurement of it.

@@ -1,4 +1,4 @@
-"""§10.9's web-search rung: the toggle, the quota, and one protocol over two providers.
+"""§10.9's web-search rung: the toggle, the quota, and one protocol over three providers.
 
 Three things this rung must get right, and each fails differently:
 
@@ -14,25 +14,35 @@ Three things this rung must get right, and each fails differently:
 
 from __future__ import annotations
 
+import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
 import httpx2
 import pytest
 
+from config import Environment, load_settings
 from config.base import WebSearchProvider
+from eulen.accounts.credits import VendorUse
+from eulen.accounts.ledger import Reservation
 from eulen.knowledge.external.fetch import FetchPolicy
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.websearch import (
     BraveSearch,
+    DeepSeekSearch,
+    SearchMeter,
     SearchResult,
     TavilySearch,
     WebSearch,
     WebSearchError,
     WebSearchSource,
-    build_provider,
+    bounded_query,
+    build_providers,
 )
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
 
@@ -63,54 +73,133 @@ def request(**overrides: object) -> SourceRequest:
 # ----------------------------------------------------------------- one protocol ---
 
 
-def test_both_providers_satisfy_the_one_interface() -> None:
-    """§32.11 puts both behind one `WebSearch` protocol so the choice is a configuration
-    value — which is what lets §33.1 item 7's bilingual evaluation compare them at all."""
+def test_every_provider_satisfies_the_one_interface() -> None:
+    """§32.11 puts every provider behind one `WebSearch` protocol, so discovery asks each the
+    same way whichever answers."""
+    transport = client(lambda r: httpx2.Response(200))
+    deepseek: WebSearch = DeepSeekSearch(
+        "k", endpoint="https://api.deepseek.com/v1/tools/search", client=transport, policy=POLICY
+    )
+    brave: WebSearch = BraveSearch("k", client=transport, policy=POLICY)
     tavily: WebSearch = TavilySearch("k", policy=POLICY)
-    brave: WebSearch = BraveSearch(
-        "k", client=client(lambda r: httpx2.Response(200)), policy=POLICY
+
+    assert [provider.name for provider in (deepseek, brave, tavily)] == [
+        WebSearchProvider.DEEPSEEK.value,
+        WebSearchProvider.BRAVE.value,
+        WebSearchProvider.TAVILY.value,
+    ]
+    assert deepseek.available() and brave.available() and tavily.available()
+    # The chat provider bills only a search that returned results; the fallbacks bill every one.
+    assert not deepseek.bills_unanswered
+    assert brave.bills_unanswered and tavily.bills_unanswered
+
+
+def _settings(**update: object):  # type: ignore[no-untyped-def]
+    base = load_settings(Environment.TEST).model_copy(
+        update={
+            "inference_provider": "deepseek",
+            "inference_base_url": None,
+            "inference_api_key": None,
+            "web_search_api_key": None,
+            "web_search_fallback_api_key": None,
+        }
+    )
+    return base.model_copy(update=update)
+
+
+def test_discovery_asks_the_chat_provider_then_brave_then_tavily() -> None:
+    """The decided order (§32.11, founder 2026-12-15), each provider where it is configured."""
+    settings = _settings(
+        inference_base_url="https://api.deepseek.com",
+        inference_api_key="chat",
+        web_search_api_key="brave",
+        web_search_fallback_api_key="tavily",
     )
 
-    assert tavily.name == WebSearchProvider.TAVILY.value
-    assert brave.name == WebSearchProvider.BRAVE.value
-    assert tavily.available() and brave.available()
+    built = build_providers(settings, client=client(lambda r: httpx2.Response(200)), policy=POLICY)
+
+    assert [provider.name for provider in built] == ["deepseek", "brave", "tavily"]
 
 
-def test_brave_is_the_default_provider() -> None:
-    """§32.11, as amended by §33.1 item 7's measurement on 2026-09-17.
-
-    Tavily held this slot on §32.11's original English-shaped evidence. The bilingual run
-    moved it: Arabic `rung_yield` saturated and did not separate the two, and the third
-    pre-registered tie-break did — Arabic discovery p95 of 728 ms against 4,531 ms, on a rung
-    that is last in a shared 8-second descent and still owes three fetches.
-    """
-    built = build_provider(
-        None, api_key="k", client=client(lambda r: httpx2.Response(200)), policy=POLICY
+def test_a_chat_route_elsewhere_drops_only_the_chat_providers_search() -> None:
+    settings = _settings(
+        inference_provider="openrouter",
+        inference_base_url="https://openrouter.ai/api/v1",
+        inference_api_key="chat",
+        web_search_api_key="brave",
     )
 
-    assert built.name == WebSearchProvider.BRAVE.value
+    assert settings.web_search_providers == (WebSearchProvider.BRAVE,)
 
 
-def test_selecting_tavily_returns_tavily() -> None:
-    """The secondary is one configuration value away, which is §32.11's whole design."""
-    built = build_provider(
-        WebSearchProvider.TAVILY,
-        api_key="k",
-        client=client(lambda r: httpx2.Response(200)),
+def test_an_unconfigured_deployment_has_no_provider() -> None:
+    assert _settings().web_search_providers == ()
+
+
+async def test_the_chat_providers_search_is_reached_at_the_chat_routes_origin() -> None:
+    """A base URL with a path still reaches `/v1/tools/search` on the same host, so a
+    deployment that moves the chat route moves its search with it."""
+    seen: list[httpx2.Request] = []
+
+    def handler(sent: httpx2.Request) -> httpx2.Response:
+        seen.append(sent)
+        return httpx2.Response(200, json={"results": []})
+
+    settings = _settings(inference_base_url="https://api.deepseek.com/v1", inference_api_key="chat")
+    (provider,) = build_providers(settings, client=client(handler), policy=POLICY)
+    await provider.search("photosynthesis", language="en", limit=8, timeout=5.0)
+
+    assert str(seen[0].url) == "https://api.deepseek.com/v1/tools/search"
+
+
+async def test_the_chat_providers_search_sends_a_bounded_query_and_nothing_of_the_student() -> None:
+    """A query inside the documented 128 characters, a count inside 1-50, the chat credential —
+    and no language filter and no `localization`, which takes the student's address."""
+    import json
+
+    seen: list[httpx2.Request] = []
+
+    def handler(sent: httpx2.Request) -> httpx2.Response:
+        seen.append(sent)
+        return httpx2.Response(
+            200,
+            json={
+                "results": [
+                    {"url": "https://example.org/a", "title": "A", "snippet": "s", "content": "x"},
+                    {"title": "no url"},
+                ]
+            },
+        )
+
+    provider = DeepSeekSearch(
+        "chat",
+        endpoint="https://api.deepseek.com/v1/tools/search",
+        client=client(handler),
+        policy=POLICY,
+    )
+    query = " ".join(["photosynthesis"] * 40)
+    results = await provider.search(query, language="ar", limit=80, timeout=5.0)
+
+    body = json.loads(seen[0].content)
+    assert set(body) == {"query", "count"}
+    assert 0 < len(body["query"]) <= 128 and query.startswith(body["query"])
+    assert body["count"] == 50
+    assert seen[0].headers["Authorization"] == "Bearer chat"
+    assert results == (SearchResult(url="https://example.org/a", title="A", snippet="s"),)
+
+
+async def test_the_chat_providers_refusal_is_a_web_search_error() -> None:
+    provider = DeepSeekSearch(
+        "chat",
+        endpoint="https://api.deepseek.com/v1/tools/search",
+        client=client(lambda r: httpx2.Response(429, json={"error": {"message": "busy"}})),
         policy=POLICY,
     )
 
-    assert built.name == WebSearchProvider.TAVILY.value
+    with pytest.raises(WebSearchError) as raised:
+        await provider.search("photosynthesis", language="en", limit=8, timeout=5.0)
 
-
-def test_an_unconfigured_provider_is_a_real_object_that_says_no() -> None:
-    """A `None` the caller has to branch on is how a stage gets skipped somewhere and not
-    somewhere else — the same shape `rerank.build` avoids."""
-    built = build_provider(
-        None, api_key=None, client=client(lambda r: httpx2.Response(200)), policy=POLICY
-    )
-
-    assert not built.available()
+    assert raised.value.status == 429
 
 
 async def test_brave_maps_its_results(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,9 +350,10 @@ async def test_a_long_turn_reaches_brave_inside_its_documented_query_bound(query
 
 
 def test_a_query_inside_the_bound_is_sent_whole() -> None:
-    from eulen.knowledge.external.websearch import brave_query
-
-    assert brave_query("  how does   photosynthesis work ") == "how does photosynthesis work"
+    assert (
+        bounded_query("  how does   photosynthesis work ", characters=400, words=50)
+        == "how does photosynthesis work"
+    )
 
 
 async def test_omitting_search_lang_was_never_neutral_for_brave() -> None:
@@ -380,10 +470,16 @@ class StubSearch:
     is_available: bool = True
     calls: list[str] = field(default_factory=list)
     languages: list[str] = field(default_factory=list)
+    vendor: str = "stub"
+    raises: BaseException | None = None
 
     @property
     def name(self) -> str:
-        return "stub"
+        return self.vendor
+
+    @property
+    def bills_unanswered(self) -> bool:
+        return self.vendor != "deepseek"
 
     def available(self) -> bool:
         return self.is_available
@@ -393,6 +489,8 @@ class StubSearch:
     ) -> tuple[SearchResult, ...]:
         self.calls.append(query)
         self.languages.append(language)
+        if self.raises is not None:
+            raise self.raises
         return self.results
 
     async def aclose(self) -> None:
@@ -410,7 +508,7 @@ async def test_the_rung_hands_the_provider_the_turns_language() -> None:
     """
     provider = StubSearch()
     source = WebSearchSource(
-        provider=provider,
+        providers=(provider,),
         ladder=None,  # type: ignore[arg-type]
         cache=None,  # type: ignore[arg-type]
         database=None,  # type: ignore[arg-type]
@@ -426,8 +524,186 @@ async def test_the_rung_hands_the_provider_the_turns_language() -> None:
     from tests.eulen.knowledge.external.test_vendor_attribution import _meter
 
     arabic = request(language="ar")
-    assert await source._consult(arabic, _meter(arabic)) == ()
+    assert await source._discover(provider, arabic, _meter(arabic), time.monotonic() + 30) == ()
     assert provider.languages == ["ar"]
+
+
+# ----------------------------------------------------------------- the provider chain ---
+
+
+class _Chained(WebSearchSource):
+    """A rung whose database-backed steps record what they were given instead.
+
+    The consent read, the reservation, a fallback's top-up and the settlement each need
+    Postgres; what this file asserts is the order discovery asks in and what it charges.
+    """
+
+    reserved: list[str]
+    held: list[str]
+    settled: list[tuple[list[str], bool]]
+    consulted: tuple[SearchResult, ...] | None
+
+    async def _permitted(self, request: SourceRequest) -> NotCheckedReason | None:
+        return None
+
+    async def _reserve(self, request: SourceRequest, provider: WebSearch) -> Reservation | None:
+        self.reserved.append(provider.name)
+        return cast("Reservation", object())
+
+    async def _held(self, meter: SearchMeter, provider: WebSearch) -> bool:
+        self.held.append(provider.name)
+        return True
+
+    async def _settle(
+        self,
+        request: SourceRequest,
+        reservation: Reservation,
+        uses: Sequence[VendorUse],
+        *,
+        performed: bool,
+    ) -> None:
+        self.settled.append(([use.vendor.value for use in uses], performed))
+
+    async def _consult(
+        self,
+        request: SourceRequest,
+        meter: SearchMeter,
+        results: tuple[SearchResult, ...],
+        *,
+        deadline: float,
+    ) -> tuple[Passage, ...]:
+        self.consulted = results
+        return ()
+
+
+def _chain(*providers: StubSearch, pacer: ProviderPacer | None = None) -> _Chained:
+    from eulen.knowledge.external.pacing import POLICIES, ProviderPolicy
+
+    policies = dict(POLICIES) | {
+        provider.vendor: ProviderPolicy(vendor=provider.vendor, rate_per_second=10.0, burst=10)
+        for provider in providers
+        if provider.vendor not in POLICIES
+    }
+    source = _Chained(
+        providers=providers,
+        ladder=None,  # type: ignore[arg-type]
+        cache=None,  # type: ignore[arg-type]
+        database=None,  # type: ignore[arg-type]
+        reranker=None,  # type: ignore[arg-type]
+        metering=RecordingCredits().as_service(),
+        pacer=pacer if pacer is not None else unpaced(policies=policies),
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    source.reserved, source.held, source.settled, source.consulted = [], [], [], None
+    return source
+
+
+HIT = (SearchResult(url="https://example.org/a", title="A", snippet=""),)
+
+
+async def test_the_first_provider_that_answers_ends_discovery() -> None:
+    first = StubSearch(vendor="deepseek", results=HIT)
+    second = StubSearch(vendor="brave", results=HIT)
+    source = _chain(first, second)
+
+    await source.search(request())
+
+    assert first.calls and not second.calls
+    assert source.reserved == ["deepseek"] and source.held == []
+    assert source.settled == [(["deepseek"], True)]
+
+
+async def test_a_failing_provider_hands_the_search_to_the_next_and_both_are_accounted() -> None:
+    """A server error at the first provider is no answer, so the next is asked, held for
+    first. The failed call is recorded only where its vendor may have billed it."""
+    first = StubSearch(vendor="brave", raises=WebSearchError("brave", "HTTP 503", status=503))
+    second = StubSearch(vendor="tavily", results=HIT)
+    source = _chain(first, second)
+
+    outcome = await source.search(request())
+
+    assert first.calls and second.calls
+    assert source.reserved == ["brave"] and source.held == ["tavily"]
+    assert source.settled == [(["brave", "tavily"], True)]
+    assert source.consulted == HIT
+    assert outcome.state is CapabilityState.EMPTY  # the stubbed consult read nothing
+
+
+async def test_an_empty_answer_hands_the_search_to_the_next_provider() -> None:
+    """The chat provider's empty search costs nothing and is not the web's last word."""
+    first = StubSearch(vendor="deepseek")
+    second = StubSearch(vendor="brave", results=HIT)
+    source = _chain(first, second)
+
+    await source.search(request())
+
+    assert first.calls and second.calls
+    assert source.settled == [(["brave"], True)]
+    assert source.consulted == HIT
+
+
+async def test_every_provider_empty_is_an_empty_rung() -> None:
+    source = _chain(StubSearch(vendor="deepseek"), StubSearch(vendor="brave"))
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert source.settled == [(["brave"], True)]
+
+
+async def test_every_provider_failing_is_an_error_and_nothing_is_charged() -> None:
+    source = _chain(
+        StubSearch(vendor="deepseek", raises=WebSearchError("deepseek", "HTTP 500", status=500)),
+        StubSearch(vendor="brave", raises=ConnectionError("refused")),
+    )
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.ERROR
+    assert source.settled == [([], False)]
+
+
+async def test_a_provider_paced_out_is_skipped_before_anything_is_held_for_it() -> None:
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+
+    from eulen.knowledge.external.pacing import PacingDecision
+
+    class RefusesDeepSeek:
+        def reserve(
+            self, vendor: str, *, timeout_seconds: float, background: bool = False
+        ) -> object:
+            @asynccontextmanager
+            async def decided() -> AsyncIterator[PacingDecision]:
+                yield PacingDecision(allowed=vendor != "deepseek")
+
+            return decided()
+
+    first = StubSearch(vendor="deepseek", results=HIT)
+    second = StubSearch(vendor="brave", results=HIT)
+    source = _chain(first, second, pacer=cast("ProviderPacer", RefusesDeepSeek()))
+
+    await source.search(request())
+
+    assert not first.calls and second.calls
+    assert source.reserved == ["brave"] and source.held == []
+
+
+async def test_every_provider_paced_out_is_rate_limited_and_nothing_is_held() -> None:
+    from tests.eulen.knowledge.external.test_papers import _AlwaysRefusesPacer
+
+    source = _chain(
+        StubSearch(vendor="deepseek"),
+        StubSearch(vendor="brave"),
+        pacer=cast("ProviderPacer", _AlwaysRefusesPacer()),
+    )
+
+    outcome = await source.search(request())
+
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.RATE_LIMITED
+    assert source.reserved == [] and source.settled == []
 
 
 def test_the_rung_reports_its_own_kind_and_disclosure() -> None:

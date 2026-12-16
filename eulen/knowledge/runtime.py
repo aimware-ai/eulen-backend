@@ -425,16 +425,16 @@ def build_knowledge_runtime(
     preprints = PreprintResolver(crossref=crossref, datacite=DataCiteProvider(client), pacer=pacer)
     academic = build_academic_providers(settings, client)
     openalex = next(provider for provider in academic if isinstance(provider, OpenAlexProvider))
-    search = websearch.build_provider(
-        settings.web_search_provider,
-        api_key=settings.web_search_api_key,
-        client=client,
-        policy=policy,
-    )
+    searches = websearch.build_providers(settings, client=client, policy=policy)
     # §32.73: a vendor with no row in the policy table would be unpaced, which is the defect
     # that table exists to close. A provider added to this function without one therefore
     # fails at construction rather than being discovered by the vendor it overloaded.
-    for vendor in (*[provider.name for provider in academic], search.name, FIRECRAWL, DATACITE):
+    for vendor in (
+        *[provider.name for provider in academic],
+        *[search.name for search in searches],
+        FIRECRAWL,
+        DATACITE,
+    ):
         pacer.policy(vendor)
     # §33.1 item 5's ranking signal, over the model gateway's credential, resolved per
     # request like every other provider call. Built unconditionally, exactly as `reranker` is: an
@@ -560,7 +560,7 @@ def build_knowledge_runtime(
         )
     )
     web = websearch.WebSearchSource(
-        provider=search,
+        providers=searches,
         ladder=ladder,
         cache=WebCache(ttl=timedelta(hours=settings.web_cache_ttl_hours)),
         database=database,

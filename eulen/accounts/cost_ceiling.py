@@ -1,8 +1,9 @@
 """The strict per-student cost ceiling, and Idle's dollar cap (§32.107, §32.110).
 
 **The rule.** Over any 31 days, everything one paying student causes to be spent costs at most
-`cost_ceiling_fraction` (49%) of the revenue their plan earns, at the plan's lowest monthly
-revenue: the annual price over twelve. Founder decision, 2026-11-08.
+their plan's ceiling — 62% for Plus and Pro, 49% for Max (`ceiling_fraction`) — of the revenue
+their plan earns, at the plan's lowest monthly revenue: the annual price over twelve. Founder
+decisions, 2026-11-08 and 2026-12-15.
 
 **Two mechanisms, and only one of them is the guarantee.**
 
@@ -27,7 +28,7 @@ from the student's credits.
 subscriber shares — book-library OCR, corpus embeddings, general evaluation — benefit no
 individual student. A purchased overage credit is paid for by the student who spends it.
 
-**Idle earns nothing, so 49% of it would be nothing.** It has one free session instead, once
+**Idle earns nothing, so a share of it would be nothing.** It has one free session instead, once
 per account: one chat turn, with the files it reads, then the paywall (founder, 2026-11-11). The
 same gate holds the session to a dollar cap, what `idle_lifetime_input_tokens` and
 `idle_lifetime_output_tokens` cost together at the catalogued chat price ($0.75), and every cost
@@ -46,7 +47,7 @@ from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import Pool
 from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
 from eulen.accounts.pricing.catalog import ModelPrice
-from eulen.accounts.pricing.units import CREDIT_USD
+from eulen.accounts.pricing.units import CREDIT_USD, MICRO_CREDIT
 from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
 
 CEILING_PERIOD: Final = timedelta(days=31)
@@ -89,7 +90,13 @@ class CeilingBreakdown:
 
     @property
     def usage_cap_credits(self) -> Decimal:
-        return self.usage_cap_usd / CREDIT_USD
+        """The cap in credits, down to the micro-credit a ledger amount carries.
+
+        Down, because a revenue share need not end within `MICRO_CREDIT` (62% of Plus's
+        annual month does not): an unrounded cap would sit between two storable amounts, and
+        a balance stored at the cap would read as past it.
+        """
+        return (self.usage_cap_usd / CREDIT_USD).quantize(MICRO_CREDIT, rounding=ROUND_FLOOR)
 
 
 def recap_bound_usd(settings: AppSettings, chat_price: ModelPrice) -> Decimal:
@@ -100,6 +107,20 @@ def recap_bound_usd(settings: AppSettings, chat_price: ModelPrice) -> Decimal:
         max_output_tokens=output_cap(settings, settings.inference_internal_reasoning_level),
     )
     return one * RECAPS_IN_PERIOD
+
+
+def ceiling_fraction(settings: AppSettings, tier: Tier) -> Decimal:
+    """The share of `tier`'s lowest monthly revenue one student may cost over 31 days: 62% for
+    Plus and Pro, 49% for Max (founder, 2026-12-15). Each paid plan has its own setting, so raising
+    one plan's ceiling moves nothing for another."""
+    fractions = {
+        Tier.PLUS: settings.cost_ceiling_fraction_plus,
+        Tier.PRO: settings.cost_ceiling_fraction_pro,
+        Tier.MAX: settings.cost_ceiling_fraction_max,
+    }
+    if tier not in fractions:
+        raise ValueError(f"{tier.value} earns no revenue, so it has no cost ceiling (§32.110).")
+    return Decimal(str(fractions[tier]))
 
 
 def _breakdown(
@@ -115,7 +136,7 @@ def _breakdown(
         tier=tier,
         interval=interval,
         monthly_revenue_usd=revenue,
-        ceiling_usd=revenue * Decimal(str(settings.cost_ceiling_fraction)),
+        ceiling_usd=revenue * ceiling_fraction(settings, tier),
         payment_processing_usd=fee / months,
         shared_cost_contribution_usd=revenue
         * Decimal(str(settings.shared_cost_contribution_fraction)),
@@ -165,7 +186,7 @@ def maximum_seat_discount(settings: AppSettings, tier: Tier, chat_price: ModelPr
     card fee. Solves `ceiling(r) - contribution(r) - recap >= allowance` for the revenue `r`.
     """
     full = plan_price_usd(settings, tier, BillingInterval.YEAR) / Decimal(12)
-    kept = Decimal(str(settings.cost_ceiling_fraction)) - Decimal(
+    kept = ceiling_fraction(settings, tier) - Decimal(
         str(settings.shared_cost_contribution_fraction)
     )
     needed = allowance_usd(settings, tier) + recap_bound_usd(settings, chat_price)
@@ -198,6 +219,7 @@ __all__ = [
     "absorbed_budget_credits",
     "allowance_usd",
     "ceiling_breakdown",
+    "ceiling_fraction",
     "maximum_seat_discount",
     "recap_bound_usd",
     "require_within_ceiling",

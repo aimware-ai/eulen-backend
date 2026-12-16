@@ -129,7 +129,7 @@ from eulen.inference.metered import predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tokens import count_messages
+from eulen.inference.tokens import count_prompt
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
 from eulen.knowledge.text import query_language
@@ -253,11 +253,12 @@ def _panelist_label(index: int) -> str:
 
 def _estimate(messages: tuple[WireMessage, ...], metering: CreditService) -> int:
     return input_bound(
-        count_messages(
+        count_prompt(
             serialise(
                 messages,
                 attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
-            )
+            ),
+            effort=None,
         )
     )
 

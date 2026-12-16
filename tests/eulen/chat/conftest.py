@@ -36,6 +36,7 @@ from eulen.chat.compaction import SummaryCache
 from eulen.chat.conductor import RUN_TURN
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
 from eulen.chat.turn import TurnRunner
+from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
@@ -311,7 +312,11 @@ def summaries_of(runtime: ChatRuntime) -> SummaryCache:
 
 
 def install(
-    app: FastAPI, handler: Transport, *, output_caps: Mapping[str, int] = OUTPUT_CAPS
+    app: FastAPI,
+    handler: Transport,
+    *,
+    output_caps: Mapping[str, int] = OUTPUT_CAPS,
+    storage: ObjectStorage | None = None,
 ) -> ChatRuntime:
     """Point the running application's provider at `handler`.
 
@@ -319,7 +324,8 @@ def install(
     turn runner — from the runtime the lifespan actually assembled, so every other
     collaborator is the one the application is using. `output_caps` is the client's
     `max_tokens` per wire effort: the product's, unless a test runs a harness that sends
-    efforts of its own (`tools.thinking_effort.arm_caps`).
+    efforts of its own (`tools.thinking_effort.arm_caps`). `storage` is where the runner reads
+    an image attachment's pixels; without one every attachment goes as its text.
     """
     runtime = getattr(app.state, STATE_ATTRIBUTE)
     assert isinstance(runtime, ChatRuntime)
@@ -355,6 +361,7 @@ def install(
             memory_lexing=memory_lexing(runtime.settings),
             summaries=summaries_of(runtime),
             embed=None,
+            storage=storage,
         ),
         # Turns run in-process; a turn's post-turn jobs are recorded and exercised
         # directly in `test_jobs`-shaped tests.

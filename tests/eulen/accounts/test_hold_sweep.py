@@ -69,7 +69,7 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
         turn = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
         assert turn.reservation is not None
         await metering.settle(
-            session, subscription, reservation=turn.reservation, at=now, retain=True
+            session, subscription, reservation=turn.reservation, at=now, retain_level="high"
         )
         stranded = await metering.reserve(
             subscription,

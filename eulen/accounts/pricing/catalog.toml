@@ -88,6 +88,20 @@ usd_per_1000 = "2.5"
 source = "firecrawl.dev/pricing and docs.firecrawl.dev/billing: the Standard plan's extra credits, 2,000 per 5 USD; the account's plan is Standard (founder, 2026-10-06), so a credit is priced at the plan's own extra-credit rate rather than at Hobby's, the highest of any self-serve plan"
 evidence = "eval/launch/price_catalog_evidence.json"
 
+[[vendor]]
+vendor = "deepseek"
+effective_from = "2026-12-15T00:00:00Z"
+usd_per_1000 = "0.75"
+source = "api-docs.deepseek.com/guides/search.md, Billing: $0.75 per 1,000 Search API requests that return results; an empty result or a failed request is not billed"
+evidence = "eval/launch/deepseek_api_contract.json"
+
+[[vendor]]
+vendor = "deepseek_ocr"
+effective_from = "2026-12-15T00:00:00Z"
+usd_per_1000 = "0.225"
+source = "api-docs.deepseek.com/guides/ocr.md, Billing: $0.225 per 1,000 pages recognised successfully; a failed or timed-out recognition is not billed"
+evidence = "eval/launch/deepseek_api_contract.json"
+
 # ------------------------------------------------------------------ the chat model ---
 # DeepSeek bills by time of day (off-peak half of peak). Catalogued at peak for every hour,
 # founder decision 2026-11-07: one rate per key, and never below what a call can cost.

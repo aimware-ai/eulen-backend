@@ -603,13 +603,13 @@
       "standing_limit": 6,
       "standing_recall_of_the_slot": 0.7279,
       "tokens_per_fact": {
-        "mean": 13.65,
-        "p95": 20,
+        "mean": 14.44,
+        "p95": 22,
         "per_language_mean": {
-          "en": 12.0,
-          "ar": 15.3
+          "en": 12.22,
+          "ar": 16.66
         },
-        "region_b_at_most_mean": 354.8
+        "region_b_at_most_mean": 375.4
       }
     },
     "ceiling": {

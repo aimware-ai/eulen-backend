@@ -13,10 +13,13 @@ import re
 
 import pytest
 
+from eulen.inference.tokens import count_messages
 from eulen.inference.wire import (
     ATTACHMENT_OMITTED,
     ATTACHMENT_PENDING,
     ATTACHMENT_UNREADABLE,
+    IMAGE_PAYLOAD_BYTES,
+    IMAGE_TOKENS,
     Attachment,
     AttachmentState,
     Message,
@@ -25,6 +28,7 @@ from eulen.inference.wire import (
 )
 
 BUDGET = 1_000
+LARGE = 8_000_000
 
 _DELIMITERS = re.compile(r"(?<!\\)\[(end of )?attachment:", re.IGNORECASE)
 """A delimiter as the model would read one: an unescaped bracket and the keyword."""
@@ -112,3 +116,55 @@ def test_ordinary_text_is_untouched() -> None:
     body = "Mitosis has four phases [see Fig. 2] and an attachment: of sorts."
 
     assert body in _content(Attachment(id="a", label="notes.pdf", text=body))
+
+
+_IMAGE = "data:image/jpeg;base64,/9j/AAAA"
+
+
+def test_an_image_is_sent_as_its_text_and_then_its_pixels_after_a_line_naming_it() -> None:
+    photo = Attachment(id="a", label="board.jpg", text="F = ma", image=_IMAGE)
+    payload = serialise(
+        (Message.user("explain this", (photo,)),), attachment_byte_budget=BUDGET * 8
+    )
+    parts = payload[0]["content"]
+    assert isinstance(parts, list)
+    assert parts[0]["type"] == "text"
+    assert "explain this" in parts[0]["text"] and "F = ma" in parts[0]["text"]
+    assert parts[1] == {"type": "text", "text": "[image: board.jpg]"}
+    assert parts[2] == {"type": "image_url", "image_url": {"url": _IMAGE}}
+
+
+def test_an_image_with_no_readable_text_is_still_carried() -> None:
+    photo = Attachment(id="a", label="diagram.png", image=_IMAGE)
+    payload = serialise(
+        (Message.user("what is this?", (photo,)),), attachment_byte_budget=BUDGET * 8
+    )
+    parts = payload[0]["content"]
+    assert isinstance(parts, list)
+    assert parts[-1]["image_url"]["url"] == _IMAGE
+
+
+def test_an_image_is_charged_against_the_budget_and_displaced_with_its_text() -> None:
+    photo = Attachment(id="a", label="board.jpg", text="x", image=_IMAGE)
+    assert photo.payload_bytes == IMAGE_PAYLOAD_BYTES + 1
+    payload = serialise((Message.user("hi", (photo,)),), attachment_byte_budget=IMAGE_PAYLOAD_BYTES)
+    content = payload[0]["content"]
+    assert isinstance(content, str)
+    assert ATTACHMENT_OMITTED.format(label="board.jpg") in content
+
+
+def test_an_image_carried_again_later_is_sent_once_where_it_is_newest() -> None:
+    photo = Attachment(id="a", label="board.jpg", text="x", image=_IMAGE)
+    payload = serialise(
+        (Message.user("first", (photo,)), Message.user("again", (photo,))),
+        attachment_byte_budget=LARGE,
+    )
+    assert isinstance(payload[0]["content"], str)
+    assert isinstance(payload[1]["content"], list)
+
+
+def test_an_image_part_is_estimated_at_the_providers_bound() -> None:
+    photo = Attachment(id="a", label="b.jpg", image="data:image/jpeg;base64," + "A" * 400_000)
+    payload = serialise((Message.user("", (photo,)),), attachment_byte_budget=LARGE)
+    estimate = count_messages(payload)
+    assert IMAGE_TOKENS <= estimate < IMAGE_TOKENS + 40

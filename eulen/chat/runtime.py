@@ -186,6 +186,13 @@ def runtime_of(request: Request) -> ChatRuntime:
     return runtime
 
 
+def vision_storage(storage: ObjectStorage) -> ObjectStorage | None:
+    """Where a turn reads an image attachment's pixels from, or `None` where no bucket is
+    configured: an image then reaches the model as its text alone, rather than its turn failing
+    on a store that cannot be asked (`ObjectStorageNotConfiguredError`)."""
+    return storage if storage.is_configured() else None
+
+
 def build_chat_runtime(
     settings: AppSettings,
     database: Database,
@@ -232,6 +239,7 @@ def build_chat_runtime(
             diagram_max_characters=settings.diagram_max_characters,
             attachment_byte_budget=settings.inference_attachment_byte_budget,
             summaries=summaries,
+            storage=vision_storage(storage),
         ),
         metered=inference.metered,
         stream=stream,

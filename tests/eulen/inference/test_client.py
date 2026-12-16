@@ -12,7 +12,10 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import re
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -20,7 +23,9 @@ import openai
 import pytest
 
 from config import Environment, load_settings
+from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import FailureCause
 from eulen.inference.client import (
     PURPOSE_HEADER,
     TRUNCATION_REASON,
@@ -34,6 +39,7 @@ from eulen.inference.client import (
     InferenceClient,
     InferenceNotConfiguredError,
     InferenceRequest,
+    InterruptedResponseError,
     ModelNotServedError,
     ProviderBusyError,
     ProviderConnectionLostError,
@@ -49,10 +55,12 @@ from eulen.inference.client import (
     WireContractViolationError,
     answer_of,
     failure_facts,
+    failure_of,
+    provider_user_id,
     translate,
 )
 from eulen.inference.runtime import build_gateway_client
-from eulen.inference.wire import Attachment, Message, ToolCall
+from eulen.inference.wire import Attachment, Message, ToolCall, WireContractError, WireRole
 from tests.eulen.inference.conftest import (
     API_KEY,
     ATTACHMENT_BYTE_BUDGET,
@@ -154,6 +162,71 @@ async def test_a_stream_of_whitespace_alone_is_refused_before_its_usage() -> Non
             seen.append(event)
 
     assert not any(isinstance(event, UsageReported) for event in seen)
+
+
+@pytest.mark.parametrize("finish_reason", ["insufficient_system_resource", "aborted"])
+async def test_a_completion_the_provider_interrupted_is_its_failure_not_an_answer(
+    finish_reason: str,
+) -> None:
+    """The route documents both reasons as the provider stopping the generation itself. The
+    text that came is not the whole answer, so it is refused as the provider's failure — with
+    the usage it billed, filed exactly as an empty response's is — and reported as a server
+    failure rather than as an empty reply."""
+    client = build_client(
+        lambda _: httpx.Response(
+            200, json=completion_payload(content="The first half of", finish_reason=finish_reason)
+        )
+    )
+
+    with pytest.raises(InterruptedResponseError) as raised:
+        await client.complete(chat())
+
+    assert isinstance(raised.value, EmptyResponseError)
+    assert raised.value.finish_reason == finish_reason
+    assert raised.value.usage.output_tokens == usage_payload()["completion_tokens"]
+    assert failure_of(raised.value) == (ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.SERVER)
+
+
+async def test_a_stream_the_provider_interrupted_is_refused_before_its_usage() -> None:
+    """Deltas are out before the finish reason arrives; `UsageReported` is not, so the metered
+    layer files the call once, from the error."""
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "The first half of"}),
+                chunk_payload(delta={}, finish_reason="aborted"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+    seen: list[object] = []
+
+    with pytest.raises(InterruptedResponseError):
+        async for event in client.stream(chat()):
+            seen.append(event)
+
+    assert seen == [ContentDelta(text="The first half of")]
+
+
+async def test_an_answer_the_content_filter_withheld_is_an_empty_response() -> None:
+    """`content_filter` means the provider took the answer back, whatever had streamed: the
+    call answered nothing, so it is the empty response it is — billed, and not an outage."""
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "Text the review then withdrew"}),
+                chunk_payload(delta={}, finish_reason="content_filter"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+
+    with pytest.raises(EmptyResponseError) as raised:
+        _ = [event async for event in client.stream(chat())]
+
+    assert not isinstance(raised.value, InterruptedResponseError)
+    assert raised.value.finish_reason == "content_filter"
+    assert failure_of(raised.value) == (ErrorCode.EMPTY_RESPONSE, FailureCause.EMPTY_RESPONSE)
 
 
 # --------------------------------------------------------------- reasoning_content ---
@@ -639,6 +712,34 @@ async def test_cached_input_is_reported_apart_from_the_uncached_remainder() -> N
     assert completion.usage.output_tokens == 50
 
 
+async def test_the_cache_hit_count_is_read_from_the_field_the_route_requires() -> None:
+    """The served route declares `prompt_cache_hit_tokens` required and the OpenAI-shaped
+    `prompt_tokens_details` optional. A response carrying only the first must still split the
+    cached tokens out, or they would be billed at the uncached rate."""
+    payload = completion_payload(prompt_tokens=1000, completion_tokens=50)
+    del payload["usage"]["prompt_tokens_details"]
+    payload["usage"] |= {"prompt_cache_hit_tokens": 640, "prompt_cache_miss_tokens": 360}
+    client = build_client(lambda _: httpx.Response(200, json=payload))
+
+    completion = await client.complete(chat())
+
+    assert completion.usage.input_tokens == 360
+    assert completion.usage.cached_input_tokens == 640
+
+
+async def test_the_required_cache_hit_field_wins_where_both_are_sent() -> None:
+    """Where both are sent they are documented equal; where they ever differ, the required field
+    is the one the route stands behind."""
+    payload = completion_payload(prompt_tokens=1000, cached_tokens=100, completion_tokens=50)
+    payload["usage"] |= {"prompt_cache_hit_tokens": 512, "prompt_cache_miss_tokens": 488}
+    client = build_client(lambda _: httpx.Response(200, json=payload))
+
+    completion = await client.complete(chat())
+
+    assert completion.usage.cached_input_tokens == 512
+    assert completion.usage.input_tokens == 488
+
+
 # ------------------------------------------------------------- purpose and the wire ---
 
 
@@ -666,6 +767,27 @@ async def test_the_reasoning_effort_reaches_the_wire_in_the_providers_vocabulary
     await client.complete(chat(effort="max"))
 
     assert recorder.body()["reasoning_effort"] == "max"
+
+
+async def test_a_students_call_carries_their_pseudonym_and_no_one_elses_call_does() -> None:
+    """The route isolates content safety, KV cache and scheduling per `user_id`
+    (`eval/launch/deepseek_api_contract.json`). A student's call carries a stable pseudonym
+    that holds nothing of the account; a call made for no one carries no `user_id` at all."""
+    recorder = Recorder()
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+    )
+    student = uuid.UUID("0b6a0f3e-8a1f-4e8e-9d55-0c1f7d4c2a11")
+
+    await client.complete(dataclasses.replace(chat(), end_user=provider_user_id(student)))
+    await client.complete(chat())
+
+    sent = recorder.body(0)["user_id"]
+    assert sent == provider_user_id(student) == provider_user_id(uuid.UUID(str(student)))
+    assert re.fullmatch(r"[0-9a-f]{64}", sent)
+    assert str(student) not in sent and student.hex not in sent
+    assert provider_user_id(uuid.uuid4()) != sent
+    assert "user_id" not in recorder.body(1)
 
 
 async def test_the_configured_model_is_what_goes_on_the_wire() -> None:
@@ -1347,9 +1469,27 @@ async def test_a_server_error_is_retried_and_then_reported() -> None:
     assert len(seen) == 3
 
 
+async def test_a_request_timeout_status_is_retried_and_then_reported_as_transient() -> None:
+    """A `408` is the provider giving up on receiving the request: nothing ran, so it is retried
+    like a transport failure, and once retries run out it is reported as one rather than as a
+    refusal that retrying could not fix."""
+
+    async def slow_upload(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(408, json={"error": {"message": "Request Timeout"}})
+
+    client, seen = _counted(slow_upload, timeout=5.0, retries=2)
+
+    with pytest.raises(ProviderError) as raised:
+        await client.complete(chat())
+
+    assert len(seen) == 3
+    assert not isinstance(raised.value, ProviderRejectedRequestError)
+    assert failure_of(raised.value) == (ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CONNECTION)
+
+
 def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:
     client = build_client()
-    assert client.transport_timeout > client.request_timeout
+    assert client.transport_timeout > client._timeout
 
 
 def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None:
@@ -1397,3 +1537,35 @@ async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> 
 
     assert sent[0]["provider"] == {"data_collection": "deny"}
     assert sent[0]["dimensions"] == 2
+
+
+# ----------------------------------------------- Prefix Completion goes to the beta path ---
+
+
+async def test_a_continuation_is_sent_to_the_beta_path_with_its_prefix() -> None:
+    async def answer(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=completion_payload())
+
+    client, seen = _counted(answer, timeout=5.0, retries=0)
+    continued = replace(
+        chat(),
+        messages=(*chat().messages, Message.continuation("Half an ", reasoning_content="r")),
+    )
+
+    await client.complete(chat())
+    await client.complete(continued)
+
+    assert "/beta/" not in seen[0].url.path
+    assert seen[1].url.path.endswith("/beta/chat/completions")
+    last = json.loads(seen[1].content)["messages"][-1]
+    assert last == {
+        "role": "assistant",
+        "content": "Half an ",
+        "reasoning_content": "r",
+        "prefix": True,
+    }
+
+
+def test_only_an_assistant_answer_can_be_a_prefix() -> None:
+    with pytest.raises(WireContractError):
+        Message(role=WireRole.USER, content="x", prefix=True)

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from config.base import AppSettings
+from eulen.inference import structured
 from eulen.knowledge import routing
 from eulen.services import skills
 from tests.tools.product_path import Provider, harness_settings, recorded_route
@@ -93,7 +94,11 @@ def test_the_call_carries_region_a_the_appended_instruction_and_the_router_purpo
         roles = [message["role"] for message in body["messages"]]
         assert roles[0] == "system"
         assert roles[-1] == "user"
-        trailing = body["messages"][-1]["content"]
+        # The instruction is the last message but one: JSON-object mode appends the schema.
+        trailing = body["messages"][-2]["content"]
+        assert body["messages"][-1]["content"].startswith(
+            structured.SCHEMA_INSTRUCTION.split("{schema}")[0]
+        )
         assert routing.ROUTING_INSTRUCTION in trailing
         assert routing.ESCALATION_CLAUSE in trailing
         # The skill choice rides last (§15.5), as on every turn the router classifies.

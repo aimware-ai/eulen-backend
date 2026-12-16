@@ -1155,7 +1155,7 @@ async def test_a_generated_set_follows_the_students_skill_and_records_it(
     assert generated.status_code == status.HTTP_201_CREATED, generated.text
     assert generated.json()["skills"] == ["apa"]
     [body] = answering.bodies("agent_task")
-    assert body["messages"][-1]["content"].startswith(skill_library.get("apa").body)
+    assert body["messages"][-2]["content"].startswith(skill_library.get("apa").body)
     assert answering.bodies("skill_selection") == []
 
 

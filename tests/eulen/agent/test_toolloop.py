@@ -10,6 +10,7 @@ import pytest
 
 from eulen.accounts.ledger import Purpose
 from eulen.agent.toolloop import (
+    CONTINUATIONS,
     REPEAT_TOOL_REMINDER,
     TOOL_CALL_CEILING_NOTICE,
     TOOL_FAILED_NOTICE,
@@ -19,7 +20,7 @@ from eulen.agent.toolloop import (
     canonicalise,
     run_tool_loop,
 )
-from eulen.inference.client import Completion, Usage
+from eulen.inference.client import Completion, TruncatedCompletionError, Usage
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, WireRole
 
@@ -413,3 +414,73 @@ async def test_a_duplicate_within_one_message_is_reminded_rather_than_run_twice(
     results = [m.content for m in result.messages if m.role == WireRole.TOOL]
     assert runs == 1
     assert results == ["the answer", REPEAT_TOOL_REMINDER]
+
+
+def _cut_off(content: str) -> Completion:
+    return Completion(
+        message=Message.assistant(content, reasoning_content="thought"),
+        usage=Usage(input_tokens=10, cached_input_tokens=0, output_tokens=5),
+        finish_reason="length",
+        provider_request_id=None,
+    )
+
+
+class _RecordingTurn(_ScriptedTurn):
+    def __init__(self, script: list[Completion]) -> None:
+        super().__init__(script)
+        self.requests: list[Any] = []
+
+    async def complete(self, request: object, **_: object) -> Completion:
+        self.requests.append(request)
+        return await super().complete(request)
+
+
+async def _final(turn: _ScriptedTurn) -> Completion:
+    tools = ToolRunSet((ToolExecution(definition=TOOL_DEFINITION, run=_never),))
+    result = await run_tool_loop(
+        turn,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort="high",
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+    )
+    return result.final
+
+
+async def _never(args: dict[str, Any]) -> str:
+    raise AssertionError("no tool runs here")
+
+
+async def test_an_answer_cut_off_at_the_bound_is_carried_on_from_its_prefix() -> None:
+    turn = _RecordingTurn([_cut_off("The first half, "), _completion(content="and the end.")])
+
+    final = await _final(turn)
+
+    assert final.message.content == "The first half, and the end."
+    assert final.finish_reason == "stop"
+    continued = turn.requests[1]
+    assert continued.messages[:-1] == turn.requests[0].messages
+    assert continued.tools == turn.requests[0].tools
+    prefix = continued.messages[-1]
+    assert prefix.prefix is True
+    assert prefix.content == "The first half, "
+    assert prefix.reasoning_content == "thought"
+
+
+async def test_an_answer_still_cut_off_after_every_continuation_fails_the_step() -> None:
+    turn = _RecordingTurn([_cut_off("a"), _cut_off("b"), _cut_off("c")])
+
+    with pytest.raises(TruncatedCompletionError):
+        await _final(turn)
+    assert len(turn.requests) == 1 + CONTINUATIONS
+
+
+async def test_a_continuation_that_asks_for_a_tool_is_not_taken_as_the_answer() -> None:
+    turn = _RecordingTurn(
+        [_cut_off("partial"), _completion(content="", tool_calls=(_call("search", "{}"),))]
+    )
+
+    with pytest.raises(TruncatedCompletionError):
+        await _final(turn)

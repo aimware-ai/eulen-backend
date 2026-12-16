@@ -7,7 +7,8 @@ exactly, or as Eulen's where there is none.
 
 The rules being pinned are the ones that decide whether the register is a measurement:
 
-* a request the vendor answered is an invoice line, **including one that answered nothing**;
+* a request the vendor answered is an invoice line, **including one that answered nothing**,
+  where the vendor bills that way — and only one that returned results where it does not;
 * a request the pacer refused never reached the vendor and is not one;
 * a provider that bills nothing writes no row, so the register stays a list of costs;
 * and a failed record never costs a student their rung.
@@ -15,6 +16,7 @@ The rules being pinned are the ones that decide whether the register is a measur
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 import pytest
@@ -38,10 +40,15 @@ class BillingSearch:
 
     results: tuple[SearchResult, ...] = ()
     languages: list[str] = field(default_factory=list)
+    vendor: str = "brave"
 
     @property
     def name(self) -> str:
-        return "brave"
+        return self.vendor
+
+    @property
+    def bills_unanswered(self) -> bool:
+        return self.vendor != "deepseek"
 
     def available(self) -> bool:
         return True
@@ -57,14 +64,14 @@ class BillingSearch:
 
 
 class TestTheWebSearchRung:
-    """Brave and Tavily are billed per request, whichever §32.11 selected."""
+    """Each discovery provider is recorded as its vendor bills it (§32.11, §32.110)."""
 
     @staticmethod
     def _source(provider: BillingSearch) -> WebSearchSource:
         from tests.eulen.knowledge.external.conftest import unpaced
 
         return WebSearchSource(
-            provider=provider,
+            providers=(provider,),
             ladder=None,  # type: ignore[arg-type]
             cache=None,  # type: ignore[arg-type]
             database=None,  # type: ignore[arg-type]
@@ -81,7 +88,8 @@ class TestTheWebSearchRung:
         from tests.eulen.knowledge.external.test_websearch import request
 
         meter = _meter(request(language="ar"))
-        await self._source(BillingSearch())._consult(meter.request, meter)
+        provider = BillingSearch()
+        await self._source(provider)._discover(provider, meter.request, meter, _deadline())
 
         (use,) = meter.uses
         assert use.vendor is Vendor.BRAVE
@@ -94,10 +102,65 @@ class TestTheWebSearchRung:
         from tests.eulen.knowledge.external.test_websearch import request
 
         meter = _meter(request(language="en"))
-        passages = await self._source(BillingSearch())._consult(meter.request, meter)
+        provider = BillingSearch()
+        results = await self._source(provider)._discover(
+            provider, meter.request, meter, _deadline()
+        )
 
-        assert passages == ()
+        assert results == ()
         assert len(meter.uses) == 1
+
+    async def test_a_provider_that_bills_only_results_records_nothing_for_an_empty_search(
+        self,
+    ) -> None:
+        """The chat provider's Search API bills a search that returned results and nothing for
+        an empty one, so an empty search is no invoice line — and recording one would charge a
+        student for a call that cost nothing."""
+        from tests.eulen.knowledge.external.test_websearch import request
+
+        meter = _meter(request(language="en"))
+        provider = BillingSearch(vendor="deepseek")
+        await self._source(provider)._discover(provider, meter.request, meter, _deadline())
+
+        assert meter.uses == []
+
+    async def test_a_provider_that_bills_only_results_records_one_that_returned_some(
+        self,
+    ) -> None:
+        from tests.eulen.knowledge.external.test_websearch import request
+
+        meter = _meter(request(language="en"))
+        provider = BillingSearch(
+            vendor="deepseek", results=(SearchResult(url="https://a.org/", title="A", snippet=""),)
+        )
+        await self._source(provider)._discover(provider, meter.request, meter, _deadline())
+
+        (use,) = meter.uses
+        assert use.vendor is Vendor.DEEPSEEK
+        assert use.units == 1
+        assert not use.estimated
+
+    async def test_a_failed_search_at_a_provider_that_bills_only_results_is_not_estimated(
+        self,
+    ) -> None:
+        """A server error at Brave may be on the invoice and is recorded as estimated; the same
+        error at a provider that bills only answered searches is not."""
+        from eulen.knowledge.external.websearch import WebSearchError
+        from tests.eulen.knowledge.external.test_websearch import request
+
+        class Failing(BillingSearch):
+            async def search(
+                self, query: str, *, language: str, limit: int, timeout: float
+            ) -> tuple[SearchResult, ...]:
+                raise WebSearchError(self.name, "HTTP 503", status=503)
+
+        for vendor, recorded in (("deepseek", 0), ("brave", 1)):
+            meter = _meter(request(language="en"))
+            provider = Failing(vendor=vendor)
+            with pytest.raises(WebSearchError):
+                await self._source(provider)._discover(provider, meter.request, meter, _deadline())
+            assert len(meter.uses) == recorded
+            assert all(use.estimated for use in meter.uses)
 
     async def test_a_refused_request_is_not_a_billed_use(self) -> None:
         """A call that raised never produced an invoice line, so nothing is charged for it."""
@@ -110,10 +173,16 @@ class TestTheWebSearchRung:
                 raise ConnectionError("the vendor refused the request")
 
         meter = _meter(request(language="en"))
+        provider = Refusing()
         with pytest.raises(ConnectionError):
-            await self._source(Refusing())._consult(meter.request, meter)
+            await self._source(provider)._discover(provider, meter.request, meter, _deadline())
 
         assert meter.uses == []
+
+
+def _deadline() -> float:
+    """A discovery deadline far enough out that no test here meets it."""
+    return time.monotonic() + 30.0
 
 
 def _meter(search: SourceRequest) -> SearchMeter:
@@ -228,6 +297,7 @@ class TestTheAcademicStack:
     ("name", "expected"),
     [
         ("openalex", Vendor.OPENALEX),
+        ("deepseek", Vendor.DEEPSEEK),
         ("firecrawl", Vendor.FIRECRAWL),
         ("brave", Vendor.BRAVE),
         ("tavily", Vendor.TAVILY),
@@ -244,7 +314,7 @@ def test_every_paced_provider_either_bills_or_is_free_and_the_stack_knows_which(
     """The table that decides whether a call becomes a row.
 
     Listed exhaustively rather than derived, because deriving it from `Vendor` would make
-    this test agree with the code by construction. Four of the nine paced providers cost
+    this test agree with the code by construction. Five of the ten paced providers cost
     money; the other five are public APIs Eulen is merely polite to, and filing spend for
     one of those would put money in the register that nobody was charged.
     """

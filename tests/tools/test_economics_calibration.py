@@ -131,7 +131,7 @@ def test_the_report_states_every_measured_levels_hold_at_todays_prices() -> None
         # charged the difference at settlement (§18.6), and the report counts them.
         assert float(figures["typical_credits"]) <= hold <= float(figures["max_credits"]) + 1
         assert figures["turns_over_hold"] <= 0.05 * figures["turns"] + 1
-    assert float(report["retention_credits"]) >= 1
+    assert all(float(figures["retention_credits"]) >= 1 for figures in report["dials"].values())
 
 
 def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
@@ -181,7 +181,11 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
         "medium": [[220, 64, 84]],
         "high": [[300, 0, 90]],
     }
-    assert record["post_turn"] == [[7, 0, 3], [20, 0, 4], [0, 0, 0]]
+    assert record["post_turn"] == {
+        "low": [[7, 0, 3]],
+        "medium": [[20, 0, 4]],
+        "high": [[0, 0, 0]],
+    }
     assert record["measured_on"] == "2026-09-26"
     assert record["inputs"] == inputs
     assert parse_calibration(record).key == key
@@ -233,7 +237,7 @@ def test_the_row_decides_what_post_turn_work_is_and_not_its_purpose(tmp_path: Pa
 
     # Keyed by the levels the evidence indexes, since it states none (no `measure.json`).
     assert record["turns"] == {"low": [[227, 0, 53], [700, 0, 80]]}
-    assert record["post_turn"] == [[127, 0, 3], [0, 0, 0]]
+    assert record["post_turn"] == {"low": [[127, 0, 3], [0, 0, 0]]}
 
 
 def test_blank_lines_in_the_evidence_change_nothing(tmp_path: Path) -> None:
@@ -433,7 +437,10 @@ def test_check_covers_every_record_not_only_the_default_one(
     assert calibration.main(["derive", "--check"]) == calibration.EXIT_OK
     assert _statuses(capsys) == {"model-a": "current", "model-b": "current"}
 
-    _edit(_record_path("model-b"), lambda document: document["post_turn"][0].__setitem__(0, 10**9))
+    _edit(
+        _record_path("model-b"),
+        lambda document: next(iter(document["post_turn"].values()))[0].__setitem__(0, 10**9),
+    )
 
     assert calibration.main(["derive", "--check"]) == calibration.EXIT_INCOMPLETE
     assert _statuses(capsys) == {"model-a": "current", "model-b": "stale"}
@@ -826,13 +833,17 @@ def test_the_declared_configuration_is_the_configuration_the_record_carries() ->
         "model_gateway_base_url",
         "model_gateway_provider",
         "embedding_model",
-        "web_search_provider",
     }
     # Both retrieval stages are served since their activation (§32.109), so the record carries them.
     assert {"visual_embedding_model", "retrieval_reranker_model"} <= set(declared)
     # The secrets are exactly the ones deliberately absent: they decide who may call, not
     # how many tokens a turn sends, and a record must never carry one.
-    assert not {"inference_api_key", "model_gateway_api_key", "web_search_api_key"} & set(declared)
+    assert not {
+        "inference_api_key",
+        "model_gateway_api_key",
+        "web_search_api_key",
+        "web_search_fallback_api_key",
+    } & set(declared)
 
 
 def test_no_command_is_unrunnable() -> None:
@@ -1148,3 +1159,79 @@ def test_a_unit_that_raises_or_fails_a_turn_is_listed_and_the_run_is_incomplete(
     [raised, refused] = payload["failures"]
     assert raised.endswith("RuntimeError('the unit fell over')")
     assert " turn 1: " in refused
+
+
+# ------------------------------------------- resuming keeps completed work (resumable rule) ---
+
+_RESUME_INPUTS = {"configuration": {"model": "m"}, "modules": [{"path": "a.py", "sha256": "1"}]}
+
+
+def _previous(directory: Path, *, failures: list[str], **overrides: Any) -> Path:
+    document = {
+        "split": "all",
+        "seed": 7,
+        "dials": ["none", "high"],
+        "languages": ["en", "ar"],
+        "inputs": _RESUME_INPUTS,
+        "run": "123",
+        "calls_refused": 0,
+        "failures": failures,
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "service_tier": "standard",
+        **overrides,
+    }
+    (directory / "measure.json").write_text(json.dumps(document), encoding="utf-8")
+    turns = [
+        {"reservation_id": "r1", "unit": "done|en|none", "turn": 1},
+        {"reservation_id": "r2", "unit": "done|en|none", "turn": 2},
+        {"reservation_id": "r3", "unit": "broken|ar|high", "turn": 1},
+    ]
+    calls = [
+        {"reservation_id": "r1", "input_tokens": 1},
+        {"reservation_id": "r2", "input_tokens": 2},
+        {"reservation_id": "r3", "input_tokens": 3},
+        {"reservation_id": None, "input_tokens": 4},
+    ]
+    for name, rows in (("turns.jsonl", turns), ("calls.jsonl", calls)):
+        (directory / name).write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+    return directory
+
+
+def _resume(directory: Path) -> calibration.Kept | str:
+    return calibration.resumable(
+        directory,
+        inputs=_RESUME_INPUTS,
+        split="all",
+        seed=7,
+        dials=("none", "high"),
+        languages=("en", "ar"),
+    )
+
+
+def test_a_resume_keeps_every_completed_unit_and_drops_the_failed_one(tmp_path: Path) -> None:
+    kept = _resume(_previous(tmp_path, failures=["broken|ar|high turn 2: the turn failed"]))
+
+    assert isinstance(kept, calibration.Kept)
+    assert kept.units == frozenset({"done|en|none"})
+    assert [row["reservation_id"] for row in kept.turns] == ["r1", "r2"]
+    assert [call["reservation_id"] for call in kept.calls] == ["r1", "r2"]
+    assert kept.run == "123"
+
+
+def test_a_resume_is_refused_where_the_inputs_differ(tmp_path: Path) -> None:
+    previous = _previous(tmp_path, failures=[], inputs={"configuration": {}, "modules": []})
+    assert isinstance(_resume(previous), str)
+
+
+def test_a_resume_is_refused_where_the_level_set_differs(tmp_path: Path) -> None:
+    assert isinstance(_resume(_previous(tmp_path, failures=[], dials=["none"])), str)
+
+
+def test_a_resume_keeps_nothing_from_a_stream_that_lost_rows(tmp_path: Path) -> None:
+    previous = _previous(
+        tmp_path, failures=["incomplete cost stream: 0 row(s) refused by the collector, 2 failed"]
+    )
+    assert isinstance(_resume(previous), str)

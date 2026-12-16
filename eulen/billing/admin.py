@@ -93,7 +93,7 @@ UNPRICED_DETAIL = (
 
 
 def _discount_limit(request: Request, tier: Tier) -> Decimal:
-    """The largest discount a seat on `tier` may carry inside the 49% ceiling (§32.107).
+    """The largest discount a seat on `tier` may carry inside its plan's ceiling (§32.107).
 
     The ceiling is sized from the served chat model's price, so a deployment serving no model,
     or one with no catalogued price today, cannot say how far a seat may be discounted. That is
@@ -327,7 +327,7 @@ class QuoteResponse(BaseModel):
     seats: int
     discount: float
     limited_by_cost_ceiling: bool
-    """Whether the plan's 49% ceiling held the discount below the schedule's band (§32.107)."""
+    """Whether the plan's ceiling held the discount below the schedule's band (§32.107)."""
 
     negotiable: bool
     """Whether the rate is a floor rather than the rate — true only on the 500+ band,

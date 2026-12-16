@@ -50,6 +50,7 @@ from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.service import wire_history
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.client import InferenceError, InferenceRequest, answer_of
+from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import (
     MissingReasoningLevelError,
     UnsupportedReasoningLevelError,
@@ -290,8 +291,11 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         # row as it stands then, never one of these.
         session.expunge_all()
 
+    # §9.4 rule 1: region A and the history as the turn's own calls sent them, then the
+    # instruction — so this call opens with the prefix the router just persisted in the cache.
     request = InferenceRequest(
         messages=(
+            region_a(student.preferred_language),
             *wire_history(path),
             WireMessage.user(
                 lifecycle.instruction_message(
@@ -644,7 +648,12 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         session.expunge_all()
 
     request = InferenceRequest(
-        messages=titles.request_messages(wire_history(path)),
+        messages=titles.request_messages(
+            (
+                region_a(student.preferred_language if student is not None else Language.EN),
+                *wire_history(path),
+            )
+        ),
         purpose=Purpose.TITLE,
         effort=effort_for(Purpose.TITLE, None, runtime.metered.client.levels),
     )
@@ -726,11 +735,12 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
             return "not_a_candidate"
         asked = question.content
         written = answer.content
+        student = generation.user_id
         session.expunge_all()
 
     request = follow_ups.build_request(asked, written, runtime.metered.client.levels)
     try:
-        async with runtime.metered.platform() as platform:
+        async with runtime.metered.platform(on_behalf_of=student) as platform:
             result = await platform.parse(request, follow_ups.Suggested)
     except InferenceError:
         logger.warning(

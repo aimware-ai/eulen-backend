@@ -139,7 +139,7 @@ async def test_the_router_picks_a_skill_for_a_category_the_student_left_free(
 
     assert sent.status_code == status.HTTP_200_OK, sent.text
     [classification] = _classified(bodies)
-    assert skill_library.MENU in classification["messages"][-1]["content"]
+    assert skill_library.MENU in classification["messages"][-2]["content"]
     [answer] = _streamed(bodies)
     assert answer["messages"][-1]["content"].startswith(skill_library.get("ieee").body)
     user, assistant = await _messages(api, thread)
@@ -307,8 +307,8 @@ async def test_the_next_turns_router_is_told_what_the_previous_answer_followed(
     assert (await _send(api, thread, "Add two more references.")).status_code == 200
 
     first, second = _classified(bodies)
-    assert "previous answer followed" not in first["messages"][-1]["content"]
-    assert "previous answer followed apa" in second["messages"][-1]["content"]
+    assert "previous answer followed" not in first["messages"][-2]["content"]
+    assert "previous answer followed apa" in second["messages"][-2]["content"]
 
 
 async def test_the_library_is_served_in_the_students_language_without_any_instruction(

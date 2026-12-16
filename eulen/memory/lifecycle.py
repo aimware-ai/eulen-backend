@@ -4,7 +4,8 @@
 ## Model Experience
 
 **Model-visible text:** `EXTRACTION_INSTRUCTION` below, appended as one trailing user
-message to the turn's own unchanged prefix, plus the student's university and major as
+message to the turn's own unchanged prefix — region A and the history up to the student's
+message — plus the student's university and major as
 their profile names them (`render_profile`) and the facts already held about them that
 apply in that context, each with what it depends on, so the judge can compare rather than
 guess.
@@ -26,11 +27,12 @@ fifth of them when it was measured — instead of a fact silently dropped. **The
 nothing to the prompt:** the application, not the model, decides what happens at
 `PER_USER_CEILING` (`service.make_room`), so the judge is never asked to reason about capacity.
 
-**KV cache effect:** none, and that is the point of the shape. §9.4's rule is that
-auxiliary calls **append, never prepend** — this replays the turn's unchanged system
-prompt and history and adds one trailing message, so the shared prefix in front of it
-stays cached. Prepending, or introducing a distinct system prompt for the judge, would
-invalidate the cache before the shared content on every turn that produced a memory.
+**KV cache effect:** positive, and that is the point of the shape. §9.4's rule is that
+auxiliary calls **append, never prepend** — this replays the turn's unchanged system prompt and
+history, the prefix the turn's router call sent and the provider persisted, and adds one
+trailing message, so the shared prefix in front of it is read from the cache. Prepending, or
+introducing a distinct system prompt for the judge, would invalidate the cache before the
+shared content on every turn that produced a memory.
 
 ---
 

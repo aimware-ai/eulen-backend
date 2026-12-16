@@ -1,12 +1,13 @@
-"""A turn's attachments: carried by the message, waited for, and read back as text (§4.3, §7.6,
-§7.7, §9.3).
+"""A turn's attachments: carried by the message, waited for, and read back as text — and an
+image as its pixels too (§4.3, §7.6, §7.7, §9.3).
 
 ## Model Experience
 
 **Model-visible text:** the extracted text of each file a message carries, in document order,
-inside `wire.py`'s delimiters; and, for a file whose text is not on the wire, the placeholder
-naming why (too large, unreadable, still being read). This module authors no string of its
-own — it decides *which* files and *how much* of each.
+inside `wire.py`'s delimiters; an image's pixels beside its text (`vision_image`); and, for a
+file whose text is not on the wire, the placeholder naming why (too large, unreadable, still
+being read). This module authors no string of its own — it decides *which* files and *how much*
+of each.
 
 **Token effect:** bounded by `inference_attachment_byte_budget` (256 KiB, roughly 64K tokens of
 English prose) across the whole thread, newest file first, and re-sent with every later turn of
@@ -51,19 +52,26 @@ and still being read (the turn waited as long as it will).
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import logging
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Final
 
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
+from eulen.inference.wire import IMAGE_PAYLOAD_BYTES, AttachmentState
 from eulen.inference.wire import Attachment as WireAttachment
-from eulen.inference.wire import AttachmentState
+from eulen.knowledge.ingestion.render import PageRenderError, single_image
 from eulen.knowledge.models import CorpusChunk
 
 logger = logging.getLogger(__name__)
@@ -77,6 +85,26 @@ noticed promptly, and a database read per second per waiting turn is far below a
 
 _PENDING = (IngestStatus.PENDING, IngestStatus.PROCESSING)
 
+VISION_PIXELS: Final = 1300 * 1300
+"""The most pixels an image is sent with. The provider resizes every image to about 1300×1300
+before the model reads it (api-docs.deepseek.com/guides/vision.md), so pixels beyond that are
+bandwidth the model never sees."""
+
+VISION_JPEG_QUALITY: Final = 90
+"""High enough that handwriting and small print survive the re-encode."""
+
+MAXIMUM_IMAGES_PER_REQUEST: Final = MAXIMUM_ATTACHMENTS_PER_MESSAGE
+"""The most images one request carries as pixels, newest first: as many as one message may
+attach. An older image beyond it still goes as its text. Bounds what a turn reads from storage
+and decodes, and what it sends, however many images a long thread has collected."""
+
+RENDERED_IMAGES_CACHED: Final = 32
+"""How many rendered images a process keeps, by content digest, so a thread about an image does
+not read and decode it again on every turn. At most a few hundred kilobytes each."""
+
+_rendered: OrderedDict[str, str] = OrderedDict()
+"""Rendered images by the upload's SHA-256, least recently used first."""
+
 
 @dataclass(frozen=True, slots=True)
 class _Row:
@@ -84,6 +112,34 @@ class _Row:
     attachment_id: uuid.UUID
     filename: str
     status: IngestStatus
+    mime: str
+    storage_key: str
+    sha256: str
+
+    @property
+    def is_image(self) -> bool:
+        return self.mime.startswith("image/")
+
+
+def vision_image(data: bytes) -> str:
+    """An uploaded image as the model is sent it: upright, stripped of metadata, at most
+    `VISION_PIXELS`, as a JPEG `data:` URL.
+
+    Decoded by ingestion's own `single_image`, so the pixels the model reads are the pixels OCR
+    read — the EXIF orientation applied and a phone capture's GPS and device never leaving the
+    process. Blocking CPU work: called through `asyncio.to_thread`.
+    """
+    from PIL import Image
+
+    page = single_image(data)
+    picture: Image.Image = Image.open(io.BytesIO(page.content))
+    if picture.width * picture.height > VISION_PIXELS:
+        scale = (VISION_PIXELS / (picture.width * picture.height)) ** 0.5
+        size = (max(1, int(picture.width * scale)), max(1, int(picture.height * scale)))
+        picture = picture.resize(size, Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    picture.convert("RGB").save(buffer, format="JPEG", quality=VISION_JPEG_QUALITY)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def reassemble(chunks: Sequence[tuple[str, int]]) -> str:
@@ -190,10 +246,21 @@ async def wait_until_read(
 
 
 async def wire_attachments(
-    session: AsyncSession, message_ids: Sequence[uuid.UUID], *, byte_budget: int
+    session: AsyncSession,
+    message_ids: Sequence[uuid.UUID],
+    *,
+    byte_budget: int,
+    storage: ObjectStorage | None = None,
 ) -> dict[uuid.UUID, tuple[WireAttachment, ...]]:
     """For each message (given oldest first), the attachments it carries as the model sees
-    them. A message that carries none is absent from the result."""
+    them. A message that carries none is absent from the result.
+
+    **An image carries its pixels as well as its text** where `storage` is given
+    (**[DECIDED — founder, 2026-12-15]**): the text is what OCR read, and the pixels are what it
+    cannot hold — a diagram, a graph, a worked solution's layout. Each image is charged
+    `IMAGE_PAYLOAD_BYTES` of the budget beside its text, the charge `wire.displaced_attachments`
+    makes, so an image with no readable text at all is still carried. An image that can no longer
+    be read from storage or decoded goes as its text alone, and is logged."""
     if not message_ids:
         return {}
     found = await session.execute(
@@ -202,6 +269,9 @@ async def wire_attachments(
             Attachment.id,
             Attachment.filename,
             Attachment.ingest_status,
+            Attachment.mime,
+            Attachment.storage_key,
+            Attachment.sha256,
         )
         .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
         .where(MessageAttachment.message_id.in_(message_ids))
@@ -234,6 +304,8 @@ async def wire_attachments(
         if row.attachment_id not in ready or row.attachment_id in included:
             continue
         size = sizes.get(row.attachment_id, 0)
+        if storage is not None and row.is_image:
+            size += IMAGE_PAYLOAD_BYTES
         if 0 < size <= remaining:
             included.add(row.attachment_id)
             remaining -= size
@@ -250,20 +322,70 @@ async def wire_attachments(
             pieces.setdefault(document_id, []).append((text, carried))
         texts = {document_id: reassemble(parts) for document_id, parts in pieces.items()}
 
+    images: dict[uuid.UUID, str] = {}
+    if storage is not None:
+        newest = sorted(
+            {row.attachment_id: row for row in rows}.values(),
+            key=lambda row: order[row.message_id],
+            reverse=True,
+        )
+        for row in newest:
+            if len(images) >= MAXIMUM_IMAGES_PER_REQUEST:
+                break
+            if row.is_image and row.attachment_id in included:
+                image = await _image(storage, row)
+                if image is not None:
+                    images[row.attachment_id] = image
+
     grouped: dict[uuid.UUID, list[WireAttachment]] = {}
     for row in rows:
         grouped.setdefault(row.message_id, []).append(
-            _wire(row, texts=texts, included=included, ready=ready)
+            _wire(row, texts=texts, images=images, included=included, ready=ready)
         )
     return {message_id: tuple(items) for message_id, items in grouped.items()}
 
 
+async def _image(storage: ObjectStorage, row: _Row) -> str | None:
+    """`row`'s image as `vision_image` renders it, or `None` where it cannot be had.
+
+    Rendered once per process for each upload (`_rendered`): an upload is immutable and
+    content-addressed, so its digest names its rendering."""
+    cached = _rendered.get(row.sha256)
+    if cached is not None:
+        _rendered.move_to_end(row.sha256)
+        return cached
+    try:
+        data = await storage.get(row.storage_key)
+        image = await asyncio.to_thread(vision_image, data)
+    except (BotoCoreError, ClientError, PageRenderError, OSError, ValueError) as error:
+        logger.warning(
+            "An image attachment goes to the model as its text alone",
+            extra={"attachment_id": str(row.attachment_id), "reason": type(error).__name__},
+        )
+        return None
+    _rendered[row.sha256] = image
+    while len(_rendered) > RENDERED_IMAGES_CACHED:
+        _rendered.popitem(last=False)
+    return image
+
+
 def _wire(
-    row: _Row, *, texts: dict[uuid.UUID, str], included: set[uuid.UUID], ready: set[uuid.UUID]
+    row: _Row,
+    *,
+    texts: dict[uuid.UUID, str],
+    images: dict[uuid.UUID, str],
+    included: set[uuid.UUID],
+    ready: set[uuid.UUID],
 ) -> WireAttachment:
     identifier = str(row.attachment_id)
-    if row.attachment_id in included and row.attachment_id in texts:
-        return WireAttachment(id=identifier, label=row.filename, text=texts[row.attachment_id])
+    image = images.get(row.attachment_id)
+    if row.attachment_id in included and (row.attachment_id in texts or image is not None):
+        return WireAttachment(
+            id=identifier,
+            label=row.filename,
+            text=texts.get(row.attachment_id, ""),
+            image=image,
+        )
     if row.attachment_id in ready:
         # Ready, with a text too large for what remains of the budget (or with no current
         # chunks at all, which can only be a document being re-ingested): said, not hidden.

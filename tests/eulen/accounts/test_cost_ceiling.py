@@ -1,4 +1,4 @@
-"""The gate that makes the 49% ceiling and Idle's one free session true (§32.107, §32.110).
+"""The gate that makes each paid plan's ceiling and Idle's one free session true (§32.107, §32.110).
 
 Against a real ledger, because the guarantee is a statement about what the ledger holds:
 failures Eulen absorbed, actions still running, the 31-day horizon, what purchased credits paid.
@@ -421,7 +421,11 @@ async def test_a_paid_plan_has_no_free_allowance(
 
 
 def test_the_settings_are_the_shipped_ones(metering_settings: AppSettings) -> None:
-    assert metering_settings.cost_ceiling_fraction == 0.49
+    assert (
+        metering_settings.cost_ceiling_fraction_plus,
+        metering_settings.cost_ceiling_fraction_pro,
+        metering_settings.cost_ceiling_fraction_max,
+    ) == (0.62, 0.62, 0.49)
 
 
 # ---------------------------------------------- purchased credits past the gate ---

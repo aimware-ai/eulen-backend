@@ -50,6 +50,11 @@ from eulen.knowledge.ingestion.candidates import (
     EasyOcrEngine,
     PaddleOcrEngine,
 )
+from eulen.knowledge.ingestion.deepseek_ocr import (
+    DEEPSEEK_OCR_ENGINE,
+    OCR_PATH,
+    DeepSeekOcrEngine,
+)
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE, OcrParser, RapidOcrEngine
 from eulen.knowledge.ingestion.parsers import DocumentParser, OcrEngine
@@ -72,6 +77,7 @@ STATE_ATTRIBUTE: Final = "ingestion"
 OCR_ENGINES: Final[frozenset[str]] = frozenset(
     {
         AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+        DEEPSEEK_OCR_ENGINE,
         RAPIDOCR_ENGINE,
         EASYOCR_ENGINE,
         PADDLEOCR_ENGINE,
@@ -81,8 +87,8 @@ OCR_ENGINES: Final[frozenset[str]] = frozenset(
 
 Five, and the set is what makes a name selectable: `INGESTION_OCR_ENGINE` is refused at
 startup for anything absent from it, so a deployment cannot silently run an engine nobody
-scored. One is the adopted production engine, three run locally and one is hosted on
-`INFERENCE_BASE_URL`; adding a sixth is an adapter plus an entry here.
+scored. One is the adopted production engine, one is hosted at the chat route's origin and
+three run locally; adding a sixth is an adapter plus an entry here.
 
 **Registered is not running** (§32.44). `azure-document-intelligence` is what
 `eval/ocr/README.md` records the acceptance gate selecting; the other four remain here
@@ -92,16 +98,18 @@ handwriting corpus arrives.
 """
 
 BILLED_OCR_ENGINES: Final[Mapping[str, Vendor]] = MappingProxyType(
-    {AZURE_DOCUMENT_INTELLIGENCE_ENGINE: Vendor.AZURE_DOCUMENT_INTELLIGENCE}
+    {
+        AZURE_DOCUMENT_INTELLIGENCE_ENGINE: Vendor.AZURE_DOCUMENT_INTELLIGENCE,
+        DEEPSEEK_OCR_ENGINE: Vendor.DEEPSEEK_OCR,
+    }
 )
 """The OCR engines that bill per page, and the vendor each one bills as (§18.9 Group C).
 
-**One of the four, and that asymmetry is the whole reason this mapping exists.** The other
+**Two of the five, and that asymmetry is the whole reason this mapping exists.** The other
 three run on hardware the ingestion image already pays for, so their marginal cost is
 CPU-seconds rather than an invoice — `eval/ocr/README.md` prices them at a measured zero and
-says so. Azure Document Intelligence is the exception §10.3.4's acceptance gate deliberately
-accepted: a hosted service, billed per page, and the item §18.9 Group C calls the largest
-single line on the platform-cost register.
+says so. Azure Document Intelligence and DeepSeek's OCR API are hosted services billed per
+page, the line §18.9 Group C calls the largest on the platform-cost register.
 
 **Engine names and vendor wire values are separate identities on purpose.** An engine is an
 adapter this build implements; a vendor is somebody who sends an invoice. They differ even
@@ -209,6 +217,16 @@ def build_ocr_engine(settings: AppSettings) -> OcrEngine | None:
             credential=CredentialReference(
                 entry_point="INGESTION_OCR_API_KEY", read=lambda: settings.ingestion_ocr_api_key
             ),
+            handwriting_accepted=accepted,
+            concurrency=settings.ingestion_ocr_concurrency,
+        )
+    if name == DEEPSEEK_OCR_ENGINE:
+        origin = httpx2.URL(settings.inference_base_url or "").copy_with(
+            path="/", query=None, fragment=None
+        )
+        return DeepSeekOcrEngine(
+            endpoint=str(origin.join(OCR_PATH)) if settings.inference_base_url else "",
+            api_key=settings.inference_api_key,
             handwriting_accepted=accepted,
             concurrency=settings.ingestion_ocr_concurrency,
         )

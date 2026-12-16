@@ -48,7 +48,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
@@ -85,10 +85,11 @@ from eulen.inference.client import (
     UsageReported,
     WireContractViolationError,
     attempt_failed,
+    provider_user_id,
 )
 from eulen.inference.reasoning import ReasoningLevels
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
-from eulen.inference.tokens import count_messages, count_text, count_tools
+from eulen.inference.tokens import count_prompt, count_text
 from eulen.inference.wire import serialise
 
 logger = logging.getLogger(__name__)
@@ -240,9 +241,11 @@ def _prompt_tokens(request: InferenceRequest, *, attachment_byte_budget: int) ->
     One function rather than the same expression at the hold and at the abandon path, so what
     a call is held for and what it is recorded as cannot disagree about the prompt's size.
     """
-    return count_messages(
-        serialise(request.messages, attachment_byte_budget=attachment_byte_budget)
-    ) + count_tools(request.tool_payloads())
+    return count_prompt(
+        serialise(request.messages, attachment_byte_budget=attachment_byte_budget),
+        request.tool_payloads(),
+        effort=request.effort,
+    )
 
 
 def _estimated_input_tokens(request: InferenceRequest, metering: CreditService) -> int:
@@ -347,6 +350,7 @@ class Turn:
         self._credits = metering
         self._database = database
         self._subscription = subscription
+        self._end_user = provider_user_id(subscription.user_id)
         self._reservation = reservation
         self._recorded: list[Recorded] = []
         self._usage_reported: set[Purpose] = set()
@@ -819,6 +823,10 @@ class Turn:
 
     # ------------------------------------------------------------------ calls ---
 
+    def _attributed(self, request: InferenceRequest) -> InferenceRequest:
+        """`request` as sent: named for this turn's student (`InferenceRequest.end_user`)."""
+        return replace(request, end_user=self._end_user)
+
     async def complete(
         self,
         request: InferenceRequest,
@@ -869,7 +877,7 @@ class Turn:
                 self.admitted_at = lease.admitted_at
                 dispatched = True
                 with _filing_retried_server_errors(self._file_server_error(request, started)):
-                    completion = await self._client.complete(request)
+                    completion = await self._client.complete(self._attributed(request))
         except EmptyResponseError as empty:
             # **The one failure with counts to file, and that is the whole difference from
             # the timeout below.** The provider answered, billed, and reported its usage;
@@ -961,7 +969,7 @@ class Turn:
                 # stopped can be closed from another task, where a token could not be spent.
                 attempt_failed.set(self._file_server_error(request, started))
                 try:
-                    async for event in self._client.stream(request):
+                    async for event in self._client.stream(self._attributed(request)):
                         if not answered:
                             answered = True
                             await self._admission.record_success(lease)
@@ -1081,7 +1089,7 @@ class Turn:
             ):
                 dispatched = True
                 result = await self._structured.parse(
-                    request,
+                    self._attributed(request),
                     response_model,
                     allow_retry=allow_retry,
                     on_discarded=record_discarded,
@@ -1133,12 +1141,19 @@ class PlatformWork:
         structured: StructuredOutput,
         admission: AdmissionController,
         attachment_byte_budget: int,
+        on_behalf_of: uuid.UUID | None = None,
     ) -> None:
         self._client = client
         self._structured = structured
         self._admission = admission
         self._attachment_byte_budget = attachment_byte_budget
+        self._end_user = None if on_behalf_of is None else provider_user_id(on_behalf_of)
         self._calls: list[ModelCall] = []
+
+    def _attributed(self, request: InferenceRequest) -> InferenceRequest:
+        """`request` as sent: named for the student whose content it carries, where there is one
+        (`InferenceRequest.end_user`), though the platform pays for it."""
+        return replace(request, end_user=self._end_user)
 
     @property
     def calls(self) -> tuple[ModelCall, ...]:
@@ -1185,7 +1200,7 @@ class PlatformWork:
                 with _filing_retried_server_errors(
                     lambda: self._abandoned(request, started=started, output_tokens=0)
                 ):
-                    completion = await self._client.complete(request)
+                    completion = await self._client.complete(self._attributed(request))
         except EmptyResponseError as empty:
             # The provider answered, billed, and reported its usage. Filed at that count
             # rather than at an estimate of the full output cap, for `Turn.complete`'s reason.
@@ -1240,7 +1255,10 @@ class PlatformWork:
             ):
                 dispatched = True
                 result = await self._structured.parse(
-                    request, response_model, allow_retry=True, on_discarded=record_discarded
+                    self._attributed(request),
+                    response_model,
+                    allow_retry=True,
+                    on_discarded=record_discarded,
                 )
         except (
             ProviderTimeoutError,
@@ -1394,7 +1412,13 @@ class MeteredInference:
             raise
         if turn.performed:
             await self._settle(
-                subscription, turn, retain=reservation.action is Action.REASONING_MESSAGE
+                subscription,
+                turn,
+                retain_level=(
+                    self._retention_level(turn)
+                    if reservation.action is Action.REASONING_MESSAGE
+                    else None
+                ),
             )
         else:
             await self._release(subscription, turn)
@@ -1450,11 +1474,15 @@ class MeteredInference:
             )
 
     @asynccontextmanager
-    async def platform(self) -> AsyncIterator[PlatformWork]:
+    async def platform(
+        self, *, on_behalf_of: uuid.UUID | None = None
+    ) -> AsyncIterator[PlatformWork]:
         """Run a model call that no student turn triggered (§18.9 Group A).
 
-        No reservation, no subscription, no bucket, and no student to attribute to. Admitted
-        at the Standard class: a platform call must never displace a student's turn.
+        No reservation, no subscription, no bucket, and no student to charge. Admitted at the
+        Standard class: a platform call must never displace a student's turn. `on_behalf_of`
+        names the student whose content the call carries — a recap of their week, the follow-up
+        questions beneath their answer — so the provider isolates it as theirs.
         """
         await self._require_open_account()
         work = PlatformWork(
@@ -1462,6 +1490,7 @@ class MeteredInference:
             structured=self._structured,
             admission=self._admission,
             attachment_byte_budget=self._credits.settings.inference_attachment_byte_budget,
+            on_behalf_of=on_behalf_of,
         )
         try:
             yield work
@@ -1478,7 +1507,21 @@ class MeteredInference:
         if await self._credits.fuse.closed(account, datetime.now(UTC)):
             raise ProviderPausedError
 
-    async def _settle(self, subscription: Subscription, turn: Turn, *, retain: bool) -> None:
+    def _retention_level(self, turn: Turn) -> str:
+        """The level a chat turn's retention is held at: the level its answer was sent at, which
+        the work record's refresh runs at too (§8.6.1). A turn that recorded no answer, or sent
+        it at an effort that is not one of the served levels (an evaluation's pinned arm), is
+        held at the most intensive level, the one whose retention covers every other."""
+        levels = self._client.levels.levels
+        for recorded in turn.recorded:
+            call = recorded.call
+            if call.purpose is Purpose.CHAT and call.reasoning_level in levels:
+                return call.reasoning_level
+        return levels[-1]
+
+    async def _settle(
+        self, subscription: Subscription, turn: Turn, *, retain_level: str | None
+    ) -> None:
         settled_at = datetime.now(UTC)
         async with self._database.session() as session:
             await self._credits.settle(
@@ -1488,7 +1531,7 @@ class MeteredInference:
                 calls=turn.recorded,
                 at=settled_at,
                 dimensions=turn.dimensions,
-                retain=retain,
+                retain_level=retain_level,
                 unresolved=turn.unresolved,
             )
 

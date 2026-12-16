@@ -206,8 +206,8 @@ surface of its own (founder, 2026-12-15).
 The default landing surface and the one most students spend the most time in.
 Conversation-centric, per `AIMWARE_CONCEPT.md` §4.7: message editing forks the
 conversation (Claude/ChatGPT pattern), deletion is soft, resend regenerates or
-forks depending on position, alternative responses use automatic sampling variation
-with no manual setting required. See §6 for the interaction patterns in detail.
+forks depending on position, and an alternative response is the same request generated
+again, which differs from the first answer with no manual setting required. See §6 for the interaction patterns in detail.
 
 ### 4.2 Library
 

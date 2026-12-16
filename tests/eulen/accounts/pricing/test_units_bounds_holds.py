@@ -146,18 +146,20 @@ def test_the_shipped_calibration_record_still_loads() -> None:
     assert calibration.key == MEASURED
     assert set(calibration.turns) == {"low", "medium", "high"}
     assert all(len(shapes) == 108 for shapes in calibration.turns.values())
-    assert len(calibration.post_turn) == 324
+    assert set(calibration.post_turn) == set(calibration.turns)
+    assert all(len(shapes) == 108 for shapes in calibration.post_turn.values())
 
 
 def test_the_served_model_is_held_from_its_own_measured_record() -> None:
-    """Measured on the served route on 2026-11-10 at every level the product offers (§32.109).
+    """Measured on the served route on 2026-12-15 at every level the product offers (§32.109).
     A model with no record still has no calibration."""
     served = calibration_for(CHAT)
     assert served is not None
     assert served.key == CHAT
     assert set(served.turns) == set(reasoning_levels(load_settings(Environment.TEST)).levels)
     assert all(len(shapes) == 108 for shapes in served.turns.values())
-    assert len(served.post_turn) == 432
+    assert set(served.post_turn) == set(served.turns)
+    assert all(len(shapes) == 108 for shapes in served.post_turn.values())
     assert calibration_for(ModelKey("deepseek", "a-later-model", "standard")) is None
 
 
@@ -166,7 +168,7 @@ def test_a_default_turn_fits_the_smallest_window() -> None:
     settings = load_settings(Environment.TEST)
     policy = HoldPolicy(settings)
     level = settings.inference_default_reasoning_level
-    assert policy.turn(_price(), level) + policy.retention(_price()) <= Decimal(
+    assert policy.turn(_price(), level) + policy.retention(_price(), level) <= Decimal(
         str(settings.credits_idle_5h)
     )
 
@@ -204,12 +206,10 @@ def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() ->
     price = _price()
     skill_text = price.cost_usd(
         input_tokens=holds.TURN_SKILL_TOKENS
-        + holds.TURN_SKILL_CHOICE_TOKENS
         + holds.TURN_CONTEXT_TOKENS
         + holds.TURN_WORK_RECORD_TOKENS
     )
     assert skill_text > price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS) > 0
-    assert holds.TURN_SKILL_CHOICE_TOKENS == 296
     for level, shapes in calibration.turns.items():
         predicted = held_quantile([shape.cost_usd(price) for shape in shapes])
         assert policy.turn_usd(price, level, calibration) == predicted + skill_text, level
@@ -279,19 +279,30 @@ def test_an_uncalibrated_retention_bounds_every_call_it_pays_for() -> None:
         max_output_tokens=bounds.output_cap(settings, reasoning_levels(settings).internal),
     )
 
-    assert policy.retention_usd(_price(), None) == bound * holds.POST_TURN_CALLS
+    assert policy.retention_usd(_price(), "high", None) == bound * holds.POST_TURN_CALLS
     assert holds.POST_TURN_CALLS == 6
 
 
-def test_a_retention_covers_the_measured_post_turn_work() -> None:
+def test_a_retention_covers_the_measured_post_turn_work_at_its_own_level() -> None:
     policy = HoldPolicy(load_settings(Environment.TEST))
     calibration = calibration_for(MEASURED)
     assert calibration is not None
     price = _measured_price()
-    retention = policy.retention_usd(price, calibration)
-    costs = [shape.cost_usd(price) for shape in calibration.post_turn]
-    assert sum(1 for cost in costs if cost <= retention) / len(costs) >= 0.95
-    assert policy.retention(price) == hold_credits(retention)
+    for level, shapes in calibration.post_turn.items():
+        retention = policy.retention_usd(price, level, calibration)
+        costs = [shape.cost_usd(price) for shape in shapes]
+        assert sum(1 for cost in costs if cost <= retention) / len(costs) >= 0.95, level
+        assert policy.retention(price, level) == hold_credits(retention)
+
+
+def test_a_turn_is_held_for_post_turn_work_at_its_own_level_not_the_costliest() -> None:
+    """The work record's refresh runs at the turn's level (§8.6.1), so a turn at a lighter level
+    keeps back less than one at `max`; pooled, every turn was held for `max`'s refreshes."""
+    policy = HoldPolicy(load_settings(Environment.TEST))
+    served = calibration_for(CHAT)
+    assert served is not None
+    held = {level: policy.retention(_price(), level) for level in served.post_turn}
+    assert held["none"] < held["high"] < held["max"]
 
 
 def test_the_typical_turn_is_the_median_and_below_the_hold() -> None:
@@ -318,7 +329,7 @@ def _record() -> dict[str, object]:
         "evidence": "e",
         "inputs": {"configuration": {"model": "m"}, "modules": []},
         "turns": {"low": [[1, 0, 1]], "high": [[1, 0, 1]]},
-        "post_turn": [[1, 0, 1]],
+        "post_turn": {"low": [[1, 0, 1]], "high": [[1, 0, 1]]},
     }
 
 
@@ -332,6 +343,8 @@ def _record() -> dict[str, object]:
         {"turns": {"low": [[-1, 0, 1]]}},
         {"turns": {"low": []}},
         {"post_turn": []},
+        {"post_turn": {}},
+        {"post_turn": {"low": []}},
         {"measured_on": None},
         {"inputs": {"modules": []}},
         {"inputs": {"configuration": "not a mapping"}},

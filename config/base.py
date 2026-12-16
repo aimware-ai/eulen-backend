@@ -82,10 +82,13 @@ class LogLevel(StrEnum):
 
 
 class WebSearchProvider(StrEnum):
-    """The web-search implementations behind one internal interface (§32.11)."""
+    """The web-search implementations behind one internal interface, in the fixed order
+    discovery asks them (§32.11): the chat provider's own Search API, then the two
+    configured fallbacks."""
 
-    TAVILY = "tavily"
+    DEEPSEEK = "deepseek"
     BRAVE = "brave"
+    TAVILY = "tavily"
 
 
 class BlankConfigurationValueError(ValueError):
@@ -698,9 +701,15 @@ class AppSettings(BaseSettings):
     DeepSeek counts concurrency per account, whichever key is used, and documents
     **2,500** concurrent requests for `deepseek-flash`; a request counts from when it is sent
     until its response completes, and one over the limit is answered `429`
-    (`eval/launch/deepseek_pricing.json`). 400 doubles the previous bound while staying well
-    inside that limit, and inside what Eulen's own workers, connection pools and database
-    are sized for — the provider's number is a ceiling, not an operating point.
+    (`eval/launch/deepseek_api_contract.json`). The provider's number is a ceiling, not an
+    operating point, and 400 is kept below it on the backend's own evidence (re-evaluated
+    2026-12-15): the bound sets the interactive replica count (`interactive_worker_max_jobs`,
+    `OPERATIONS.md`), so raising it raises standing cost for demand that load queues safely
+    anyway (§20.1); Redis, one core, carried ~52k commands/s at 76% with ~200 streams in flight
+    (`eval/launch/capacity_sim/REPORT.md` §4), so it saturates long before 2,500; and the
+    account's limit is shared with every evaluation and CI run that uses the same account.
+    Raise it when admission's own queue shows sustained waiting at 400, together with the
+    replicas and Redis headroom that number needs.
 
     Enforced in Redis rather than per process, because the bound belongs to the provider
     and `api` scales horizontally (§30.1): a per-process semaphore under N replicas is
@@ -1102,7 +1111,7 @@ class AppSettings(BaseSettings):
     # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
     #
     # **[DECIDED — founder, 2026-11-08, §32.107]** Emptying every window of a 31-day period
-    # that began with them full costs at most what a paid plan's 49% ceiling leaves for usage,
+    # that began with them full costs at most what a paid plan's ceiling leaves for usage,
     # at its lowest revenue: `7.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Each
     # 5-hour capacity is the 5-day one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md`
     # §10.3's decided ratio). The windows shape use; `eulen.accounts.cost_ceiling`'s gate is the
@@ -1129,10 +1138,18 @@ class AppSettings(BaseSettings):
     plan_price_max_year_usd: float = Field(default=359.0, gt=0.0)
     """Max, billed yearly. **[DECIDED — founder, 2026-11-08]**"""
 
-    cost_ceiling_fraction: float = Field(default=0.49, gt=0.0, le=0.49)
-    """The share of a plan's lowest monthly revenue that one student may cost, over any 31 days,
-    everything included (`eulen.accounts.cost_ceiling`). **[DECIDED — founder, 2026-11-08]**
-    Bounded at 0.49 here, so no environment can raise it."""
+    cost_ceiling_fraction_plus: float = Field(default=0.62, gt=0.0, le=0.62)
+    """The share of Plus's lowest monthly revenue that one student may cost, over any 31 days,
+    everything included (`eulen.accounts.cost_ceiling`). **[DECIDED — founder, 2026-12-15]**,
+    raised from 49% so Plus's windows could grow with the measured cost of a turn on
+    DeepSeek-V4.1-Flash-1214. Bounded at 0.62 here, so no environment can raise it."""
+
+    cost_ceiling_fraction_pro: float = Field(default=0.62, gt=0.0, le=0.62)
+    """Pro's ceiling, as `cost_ceiling_fraction_plus`. **[DECIDED — founder, 2026-12-15]**"""
+
+    cost_ceiling_fraction_max: float = Field(default=0.49, gt=0.0, le=0.49)
+    """Max's ceiling, as `cost_ceiling_fraction_plus`, unchanged at 49%. **[DECIDED — founder,
+    2026-11-08]** Bounded at 0.49 here, so no environment can raise it."""
 
     shared_cost_contribution_fraction: float = Field(default=0.05, ge=0.0, le=0.2)
     """The share of revenue set aside toward the bills every student shares: Firecrawl, the
@@ -1167,17 +1184,22 @@ class AppSettings(BaseSettings):
     credits_idle_5d: float = Field(default=1500.0, ge=0.0)
     """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""
 
-    credits_plus_5h: float = Field(default=88.0, ge=0.0)
-    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+    credits_plus_5h: float = Field(default=124.0, ge=0.0)
+    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED — founder, 2026-12-15] 1.40× the
+    88 the plan's price first sized, the measured rise in a turn's mean cost on
+    DeepSeek-V4.1-Flash-1214 (§32.109), inside Plus's 62% ceiling."""
 
-    credits_plus_5d: float = Field(default=289.0, ge=0.0)
-    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.289 of cost."""
+    credits_plus_5d: float = Field(default=405.0, ge=0.0)
+    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED — founder, 2026-12-15]
+    1.40× the 289 first sized; $0.405 of cost."""
 
-    credits_pro_5h: float = Field(default=200.0, ge=0.0)
-    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+    credits_pro_5h: float = Field(default=281.0, ge=0.0)
+    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED — founder, 2026-12-15] 1.40× the
+    200 the plan's price first sized, inside Pro's 62% ceiling."""
 
-    credits_pro_5d: float = Field(default=653.0, ge=0.0)
-    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.653 of cost."""
+    credits_pro_5d: float = Field(default=914.0, ge=0.0)
+    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED — founder, 2026-12-15]
+    1.40× the 653 first sized; $0.914 of cost."""
 
     credits_max_5h: float = Field(default=422.0, ge=0.0)
     """Max's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
@@ -1280,7 +1302,7 @@ class AppSettings(BaseSettings):
 
     | account | $/day | what a day buys | against |
     |---|---|---|---|
-    | `deepseek` | 150 | the chat model; the previous chat account's figure | prepaid balance |
+    | `deepseek` | 150 | the chat model and its Search API | prepaid balance |
     | `openrouter` | 25 | embeddings, transcription, page embeddings, reranking | prepaid credits |
     | `azure_document_intelligence` | 50 | 5,000 pages | book runs: raise for a run |
     | `firecrawl` | 20 | 4,000 credits at $5 per 1,000 | Standard, $99 a month |
@@ -1401,17 +1423,20 @@ class AppSettings(BaseSettings):
     layer is read in-process (`knowledge/external/pdf.py`, up to 40,000 characters, for free)
     and reaches the hosted parser only when it is mostly a scan."""
 
-    web_search_provider: WebSearchProvider | None = None
-    """Which implementation the web-search interface resolves to (§32.11)."""
-
     web_search_api_key: str | None = None
-    """Credential for whichever provider `web_search_provider` selects. One variable,
-    not one per vendor, because the provider sits behind one interface (§32.11)."""
+    """Credential for web search's first fallback, Brave (§32.11). Discovery asks the chat
+    provider's own Search API first, over `inference_api_key`, and reaches this provider only
+    when that one is unconfigured, paced out, failing or empty (`web_search_providers`)."""
+
+    web_search_fallback_api_key: str | None = None
+    """Credential for web search's second fallback, Tavily (§32.11), asked only when both
+    providers before it did not answer. Named for its place in the order rather than for the
+    vendor, so a change of fallback costs no rename (§30.3)."""
 
     eval_tavily_api_key: str | None = None
     """§33.1 item 7's bilingual provider comparison (`tools/websearch_provider.py`),
     deliberately named after the vendor rather than sitting behind
-    `web_search_provider`/`web_search_api_key`'s one interface.
+    `web_search_api_key`/`web_search_fallback_api_key`'s fixed order.
 
     **Exempted from `SWAPPABLE_VENDOR_NAMES`'s rule for the same reason `stripe` and
     `firecrawl` already are** (`tests/config/test_configuration_surface.py`):
@@ -1435,6 +1460,28 @@ class AppSettings(BaseSettings):
     of the names that list guards (`tests/config/test_configuration_surface.py`). One
     surface, or eleven (§30.3)."""
 
+    @property
+    def web_search_providers(self) -> tuple[WebSearchProvider, ...]:
+        """The web-search providers this deployment can ask, in the order discovery asks them
+        (§32.11). **[DECIDED — founder, 2026-12-15]**
+
+        The chat provider's Search API comes first wherever the chat route is DeepSeek's: it
+        answers over the credential the deployment already holds, bills $0.75 per 1,000
+        searches that return results and nothing for an empty or failed one, and allows 100
+        searches a second (`eval/launch/deepseek_api_contract.json`). Brave and Tavily follow,
+        each where its key is set, so a search the first provider cannot answer still has two
+        independent ones behind it."""
+        order: list[WebSearchProvider] = []
+        if self.inference_provider == WebSearchProvider.DEEPSEEK.value and (
+            self.inference_api_key and self.inference_base_url
+        ):
+            order.append(WebSearchProvider.DEEPSEEK)
+        if self.web_search_api_key:
+            order.append(WebSearchProvider.BRAVE)
+        if self.web_search_fallback_api_key:
+            order.append(WebSearchProvider.TAVILY)
+        return tuple(order)
+
     disabled_retrieval_providers: tuple[str, ...] = ()
     """Outbound content vendors this deployment must not call (§32.44, §32.73).
 
@@ -1446,10 +1493,10 @@ class AppSettings(BaseSettings):
     has to be something configuration can decide.
 
     Names are §32.73's vendor keys: `arxiv`, `doaj`, `pubmed`, `openalex`, `springer`,
-    `crossref`, `core`, `semanticscholar`, `brave`, `tavily`, `firecrawl`. An unrecognised name is
-    a boot failure rather than a no-op, because a deployment that believed it had stopped calling
-    a vendor would otherwise still be calling it (§30.3). Supplied as a JSON array, e.g.
-    `["arxiv"]`; the empty default disables nothing.
+    `crossref`, `core`, `semanticscholar`, `deepseek`, `brave`, `tavily`, `firecrawl`. An
+    unrecognised name is a boot failure rather than a no-op, because a deployment that believed it
+    had stopped calling a vendor would otherwise still be calling it (§30.3). Supplied as a JSON
+    array, e.g. `["arxiv"]`; the empty default disables nothing.
 
     What a disabled vendor reports depends on who owns it. Rung 4 and rung 5 have one vendor
     each, so disabling it makes the rung `source_unavailable`. A disabled academic provider is

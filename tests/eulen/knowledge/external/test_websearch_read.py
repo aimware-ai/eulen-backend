@@ -91,7 +91,7 @@ class _Ladder:
 
 def source(ladder: _Ladder, cache: _Cache) -> WebSearchSource:
     return WebSearchSource(
-        provider=None,  # type: ignore[arg-type]
+        providers=(),
         ladder=ladder,  # type: ignore[arg-type]
         cache=cache,  # type: ignore[arg-type]
         database=_Database(),  # type: ignore[arg-type]

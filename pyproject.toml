@@ -55,26 +55,19 @@ dependencies = [
     # SDK's connection pool, separate from the `httpx2` client every other outbound call
     # uses, and neither is a substitute for the other.
     "openai>=2.54",
-    # Structured output (§9.6, §32.10). `instructor` for native `json_schema` mode and
-    # its validation, `json-repair` for the JSON-object retry beneath it. `outlines` and
-    # `guidance` are ruled out by architecture, not preference: both need logit access a
-    # managed provider does not expose. Licences: MIT (§28's standing check).
-    "instructor>=1.15",
+    # Structured output (§9.6, §32.10): the served route has JSON-object mode only, so the
+    # schema travels in the prompt and `json-repair` closes what the model left unbalanced
+    # before Pydantic validates it. `outlines` and `guidance` are ruled out by architecture,
+    # not preference: both need logit access a managed provider does not expose. Licence: MIT
+    # (§28's standing check).
     "json-repair>=0.63",
     "pgvector>=0.5.0",
-    # The estimator's tokenizer (§8.7, §9.3), and a ceiling rather than an open floor
-    # because what sits on top of it is **measured, not derived**. `o200k_base` is a
-    # stand-in for the served model's vocabulary; the per-script ratio, the reconciliation
-    # tolerance and the divergence thresholds were all fitted against this encoding's
-    # counts (`eval/thinking/script_ratio.json`), and the encoding itself is pinned by blob
-    # URL and SHA-256 taken from `tiktoken`'s own `openai_public.py`
-    # (`tests/eulen/inference/test_tokens.py`). A minor release may move the encoding, its
-    # rank file or how those bytes are counted, which would change every one of those
-    # numbers without changing anything they were measured on — so the ceiling makes a
-    # tokenizer upgrade a deliberate re-measurement rather than a bot bump that lands
-    # quietly. A re-measurement has to reproduce the constants in
-    # `eulen/inference/tokens.py` against `eval/thinking/script_ratio.json`.
-    "tiktoken>=0.14.0,<0.15",
+    # The served model's own tokenizer, run over the file DeepSeek publishes
+    # (`eulen/inference/assets/deepseek_v4_tokenizer.zip`, verified by SHA-256 on load), so the
+    # context budget and every hold count exactly what the route bills (§8.7). Already in the
+    # lock through `transformers`; declared because Eulen imports it. A ceiling, because a minor
+    # release may change how the file's bytes are read. Licence: Apache-2.0.
+    "tokenizers>=0.23.1,<0.24",
     # Retrieval (§10.5, §27). The cross-encoder rerank stage — "top ~40 → top k" — behind
     # one library so the model identifier stays a configuration value rather than a
     # dependency choice (§30.3). **The production stage is a hosted GPU route**
@@ -166,7 +159,7 @@ dependencies = [
     # same two-stack coexistence for the `openai` SDK's own transport.
     #
     # Licence: MIT (§28's standing check). It brings `requests` and `tiktoken`, both
-    # already-permissive and `tiktoken` already direct.
+    # permissive.
     "tavily-python>=0.8",
     # §14.2's scheduler semantics (Phase 10): RFC 5545 `RRULE` parsing and occurrence
     # iteration for `scheduled_tasks.rrule`. Implementing RFC 5545 correctly from
@@ -220,8 +213,7 @@ dependencies = [
     # Markdown the model wrote, and `eulen/workspace/export/message_content.py` turns them
     # into Writer's document model. CommonMark's reference-conformant parser rather than a
     # hand-written splitter, for the reason every other parser here is adopted (§8.3).
-    # Already in the runtime tree through `instructor` -> `rich`; declared because this
-    # code imports it directly. Licence: MIT (§28's standing check).
+    # Licence: MIT (§28's standing check).
     "markdown-it-py>=4.0",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
     # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
@@ -1824,6 +1816,8 @@ ignore_imports = [
     # renders a PDF's pages through it. It replaces `ingestion.ocr`'s re-export, which was the
     # door this function used to be reached through (WP-S2b).
     "eulen.workspace.** -> eulen.knowledge.ingestion.render",
+    # An image attachment reaches the model decoded the way OCR decoded it (`single_image`).
+    "eulen.chat.** -> eulen.knowledge.ingestion.render",
     "eulen.chat.** -> eulen.knowledge.ingestion.runtime",
     "eulen.workspace.** -> eulen.knowledge.ingestion.runtime",
     "eulen.chat.** -> eulen.knowledge.ingestion.upload",

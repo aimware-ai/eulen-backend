@@ -389,7 +389,7 @@ def _whole_turns(price: ModelPrice, policy: HoldPolicy) -> dict[str, Any]:
             "overrun_rate_interval": _wilson(overrun, len(unseen)),
         }
     top = "max"
-    retention = float(policy.retention_usd(price, None) * 1000)
+    retention = float(policy.retention_usd(price, top, None) * 1000)
     bound_turn = float(policy.turn_usd(price, top, None) * 1000)
     return {
         "credits_at_todays_peak_price": {
