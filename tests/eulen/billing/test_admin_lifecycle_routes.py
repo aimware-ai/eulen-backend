@@ -427,6 +427,38 @@ async def test_an_admin_is_designated_by_the_address_they_sign_in_with(
     assert (await _read(api, institution_id)).json()["admin_email"] == "Registrar@JU.edu.jo"
 
 
+async def test_a_provisioning_that_names_the_admin_shows_it_in_the_history(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """Naming the admin at provisioning is the institution's first designation, so the operator
+    reads who it was on the provisioning row itself — with no previous admin."""
+    admin = await _account(database, "registrar@ju.edu.jo")
+    response = await _post(
+        api,
+        PROVISION,
+        signed_contract()
+        | {
+            "name": "University of Jordan",
+            "tier": Tier.PLUS.value,
+            "seats": 1,
+            "admin_user_id": str(admin),
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    (provisioned,) = (await _read(api, response.json()["institution_id"])).json()["events"]
+
+    assert provisioned["kind"] == "provisioned"
+    assert (provisioned["admin_user_id"], provisioned["admin_email"]) == (
+        str(admin),
+        "registrar@ju.edu.jo",
+    )
+    assert (provisioned["previous_admin_user_id"], provisioned["previous_admin_email"]) == (
+        None,
+        None,
+    )
+
+
 async def test_designating_the_current_admin_again_changes_and_records_nothing(
     api: httpx2.AsyncClient, database: Database
 ) -> None:
@@ -451,7 +483,7 @@ async def test_a_new_designation_replaces_the_admin(
     """One admin account per institution (§19.6): designating another moves the role, and
     each move is its own recorded event."""
     institution_id = (await _provisioned(api))["institution_id"]
-    await _account(database, "registrar@ju.edu.jo")
+    registrar = await _account(database, "registrar@ju.edu.jo")
     successor = await _account(database, "dean@ju.edu.jo")
     path = _admin_path(institution_id)
 
@@ -460,12 +492,84 @@ async def test_a_new_designation_replaces_the_admin(
 
     assert moved.json()["changed"] is True
     assert moved.json()["institution"]["admin_email"] == "dean@ju.edu.jo"
-    kinds = [event["kind"] for event in moved.json()["institution"]["events"]]
-    assert kinds == ["provisioned", "admin_designated", "admin_designated"]
+    events = moved.json()["institution"]["events"]
+    assert [event["kind"] for event in events] == [
+        "provisioned",
+        "admin_designated",
+        "admin_designated",
+    ]
+    # Each designation names the account it made the admin and the one it replaced (the
+    # founders' decision of 2026-12-12); nothing else in the history names an account.
+    named = [
+        (
+            event["admin_user_id"],
+            event["admin_email"],
+            event["previous_admin_user_id"],
+            event["previous_admin_email"],
+        )
+        for event in events
+    ]
+    assert named == [
+        (None, None, None, None),
+        (str(registrar), "registrar@ju.edu.jo", None, None),
+        (str(successor), "dean@ju.edu.jo", str(registrar), "registrar@ju.edu.jo"),
+    ]
+    assert all(event["unknown_kind"] is None for event in events)
     async with database.session() as session:
         stored = await session.get(Institution, uuid.UUID(institution_id))
     assert stored is not None
     assert stored.admin_user_id == successor
+
+
+async def test_the_history_says_when_an_account_it_names_is_deleted(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """A deleted account keeps its address (§4.6's soft delete), so an address alone would read
+    as a live admin. Each account the view names says whether it is deleted — the current admin
+    and both accounts on every history row — and a row naming nobody says nothing."""
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    await _account(database, "dean@ju.edu.jo")
+    path = _admin_path(institution_id)
+    await _put(api, path, _operation(email="registrar@ju.edu.jo"))
+    await _put(api, path, _operation(email="dean@ju.edu.jo"))
+    async with database.session() as session:
+        for email in ("registrar@ju.edu.jo", "dean@ju.edu.jo"):
+            user = (await session.execute(select(User).where(User.email == email))).scalar_one()
+            user.deleted_at = datetime.now(UTC)
+
+    body = (await _read(api, institution_id)).json()
+
+    assert (body["admin_email"], body["admin_deleted"]) == ("dean@ju.edu.jo", True)
+    assert [
+        (event["admin_deleted"], event["previous_admin_deleted"]) for event in body["events"]
+    ] == [
+        (None, None),
+        (True, None),
+        (True, True),
+    ]
+
+
+async def test_a_live_admin_is_not_reported_deleted(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    institution_id = (await _provisioned(api))["institution_id"]
+    await _account(database, "registrar@ju.edu.jo")
+    await _put(api, _admin_path(institution_id), _operation(email="registrar@ju.edu.jo"))
+
+    body = (await _read(api, institution_id)).json()
+
+    assert body["admin_deleted"] is False
+    assert body["events"][-1]["admin_deleted"] is False
+    assert body["events"][-1]["previous_admin_deleted"] is None
+
+
+async def test_an_institution_without_an_admin_reports_no_deletion(
+    api: httpx2.AsyncClient,
+) -> None:
+    body = (await _read(api, (await _provisioned(api))["institution_id"])).json()
+
+    assert (body["admin_email"], body["admin_deleted"]) == (None, None)
 
 
 async def test_an_address_no_account_uses_is_not_found(

@@ -459,9 +459,60 @@ async def test_a_turn_runs_on_the_interactive_queue_and_enqueues_what_follows(
     assert _dispatched(student) == [
         ("run_turn", JobQueue.INTERACTIVE.value),
         ("extract_memory", JobQueue.POST_TURN.value),
+        ("maintain_work_record", JobQueue.POST_TURN.value),
         ("generate_title", JobQueue.POST_TURN.value),
         ("record_activity", JobQueue.POST_TURN.value),
+        # §7.11: the questions beneath an answer delivered whole, at Eulen's own cost.
+        ("generate_follow_ups", JobQueue.POST_TURN.value),
     ]
+
+
+async def test_follow_up_questions_are_not_asked_for_while_they_are_switched_off(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+) -> None:
+    """`follow_ups_enabled` is the operator's switch for Eulen's own spend: off, nothing is
+    dispatched for them, and everything else still follows the answer."""
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(
+            student, settings=student.settings.model_copy(update={"follow_ups_enabled": False})
+        ),
+    )
+    thread_id = await _thread(api)
+    await _turn(api, thread_id)
+    await InlineQueue.settle()
+
+    dispatched = [name for name, _ in _dispatched(student)]
+    assert "generate_follow_ups" not in dispatched
+    assert "extract_memory" in dispatched
+
+
+async def test_a_stopped_answer_gets_no_follow_up_questions(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
+) -> None:
+    """§7.11: only an answer delivered whole. A stopped one is still remembered and counted
+    (§11.3, §17.2), but nothing is written beneath what the student cut short."""
+    gate = asyncio.Event()
+    runtime = install(api_app, paused(gate, ["Mitosis is "]))
+    thread_id = await _thread(api)
+    sending = asyncio.create_task(
+        api.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"content": "what is mitosis?"},
+            headers=bearer(TOKEN),
+        )
+    )
+    generation_id = await _generation_id(runtime)
+    await _until_published(runtime, generation_id, "Mitosis is ")
+    stop = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
+    await sending
+    await InlineQueue.settle()
+
+    assert stop.status_code == status.HTTP_200_OK
+    dispatched = [name for name, _ in _dispatched(runtime)]
+    assert "extract_memory" in dispatched
+    assert "generate_follow_ups" not in dispatched
 
 
 class _LosingPostTurnWork(InlineQueue):

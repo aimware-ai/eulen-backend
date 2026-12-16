@@ -63,6 +63,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/billing/seat-fallback",
         "/v1/institution/seats",
         "/v1/institution/usage",
+        # §19.6's student list as a file, each download audited (2026-12-12).
+        "/v1/institution/usage/export",
         # Phase 6 — §26.2's Conversation and Memory areas (§7, §8, §11.4).
         "/v1/threads",
         "/v1/threads/{thread_id}",
@@ -75,6 +77,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # Deleting's undo (§7.4).
         "/v1/messages/{message_id}/restore",
         "/v1/messages/{message_id}/regenerate",
+        # The reader's own rating of an answer (§7.10).
+        "/v1/messages/{message_id}/feedback",
         "/v1/generations/{generation_id}/stream",
         "/v1/generations/{generation_id}/cancel",
         # §7.9's turn queue: a submission, and a thread's live activity.
@@ -99,10 +103,13 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/deep-research/{run_id}",
         "/v1/deep-research/{run_id}/cancel",
         "/v1/deep-research/{run_id}/stream",
-        "/v1/council/sessions",
+        "/v1/deep-research/{run_id}/trail",
+        # Council is a mode of Chat (founder, 2026-12-15): asked in a thread, read by its session.
+        "/v1/threads/{thread_id}/council",
         "/v1/council/sessions/{session_id}",
         "/v1/council/sessions/{session_id}/cancel",
         "/v1/council/sessions/{session_id}/stream",
+        "/v1/council/sessions/{session_id}/trail",
         "/v1/tasks",
         "/v1/tasks/{task_id}",
         "/v1/tasks/{task_id}/runs",

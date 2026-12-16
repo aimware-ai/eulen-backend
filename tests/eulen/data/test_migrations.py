@@ -43,6 +43,7 @@ from config import get_settings
 from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.chat.models import Generation
+from eulen.data.base import ReadTolerantEnum
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace.models import (
@@ -137,10 +138,11 @@ async def _tables_at(url: str) -> set[str]:
 
 def test_generation_purposes_exclude_ledger_only_compute() -> None:
     stored_type = Generation.__table__.c.purpose.type
-    assert isinstance(stored_type, Enum)
-    values = set(stored_type.enums)
+    assert isinstance(stored_type, ReadTolerantEnum)
+    assert isinstance(stored_type.impl_instance, Enum)
+    values = set(stored_type.impl_instance.enums)
     assert values == {purpose.value for purpose in Purpose}
-    assert len(values) == 13
+    assert len(values) == 15
     assert not values & {purpose.value for purpose in ComputePurpose}
 
 
@@ -318,6 +320,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "card_schedule_state",
         "card_attempt_scope",
         "card_set_source_kind",
+        # 0086 — §7.10: whether a reader found an answer helpful.
+        "answer_rating",
     }
     assert after_types == set()
 
@@ -478,6 +482,16 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "card_schedules",
         # 0080 — §16.1: the page a student was last on in each of their own files.
         "reading_positions",
+        # 0083 — §19.6: each download of an institution's student list, and who took it.
+        "institution_exports",
+        # 0084 — §8.6.1: a conversation's work record, one version per refresh.
+        "work_records",
+        # 0086 — §7.10: one reader's rating of one answer.
+        "answer_feedback",
+        # 0087 — §12.3: a Deep Research run's activity trail, one row per step.
+        "deep_research_trail_items",
+        # 0088 — §13.2: a Council session's activity trail, one row per step.
+        "council_trail_items",
     }
 
 

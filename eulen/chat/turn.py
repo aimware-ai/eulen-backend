@@ -54,9 +54,9 @@ short session, for the reason `inference/metered.py` records: a turn that held a
 connection for the length of a High-reasoning generation would make the pool, rather than
 §20.2's semaphore, the concurrency limit.
 
-**Alternative responses vary sampling, with no user-facing setting** (§7.3).
-`ALTERNATIVE_TEMPERATURE` is what "the backend varies sampling itself" means concretely —
-a value the client neither sends nor sees.
+**An alternative response is a fresh generation of the same request** (§7.3): sampled at the
+provider's default, it differs from the first answer without any setting, the student's or the
+backend's.
 """
 
 from __future__ import annotations
@@ -83,11 +83,13 @@ from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import attachment_context, compaction, recall, service, streaming
+from eulen.chat import work as work_record
 from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
@@ -123,15 +125,6 @@ from eulen.services.diagrams import inline_diagrams
 from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
-
-ALTERNATIVE_TEMPERATURE: Final = 0.9
-"""The sampling temperature an alternative response is generated at (§7.3).
-
-**The backend varies sampling itself; no user-facing setting is involved, and none is
-required** — §7.3 states that as a decision, so this is not a knob and appears in no
-request body and no response. A first answer takes the provider's own default; an
-alternative asks for a different one, which is the whole of what "alternative" means here.
-"""
 
 MAX_CITATION_ATTEMPTS: Final = 2
 """How many times an answer may be generated before citations are stripped (§10.12).
@@ -253,7 +246,6 @@ class Prepared:
     silo: Silo
     scope: Scope | None
     user_id: uuid.UUID
-    temperature: float | None
     dial: str
     """The reasoning level the student's turn is held for and sent at — their stored
     level, resolved against the levels the served model offers (`ReasoningLevels.resolve`)."""
@@ -350,6 +342,15 @@ class Prepared:
     answers: tuple[uuid.UUID, ...] = ()
     """This conversation's latest answers, newest first, at most `recall.CITED_ANSWERS`: where a
     turn looks for evidence already cited that its message needs again (`_cited`)."""
+
+    work: str | None = None
+    """The conversation's work record as this turn reads it (`chat.work.render`), or `None` where
+    the thread has none on this turn's lineage or its record holds no piece of work (§8.6.1).
+
+    Read once, while composing, from the newest version covering a message of this lineage — a
+    fork never reads a record of a branch it does not have — and rendered with the turn's guidance
+    — what other surfaces delivered into the thread reaches it as evidence, being answers in the
+    thread like any other."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,6 +510,7 @@ class TurnRunner:
         diagram_max_characters: int = 20_000,
         attachment_byte_budget: int = 262_144,
         summaries: compaction.SummaryCache | None = None,
+        storage: ObjectStorage | None = None,
     ) -> None:
         self._database = database
         self._metered = metered
@@ -526,6 +528,9 @@ class TurnRunner:
         (§9.3). Read here as well as at the wire so that only the files that will fit are ever
         read out of the database."""
         """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
+        self._storage = storage
+        """Where uploads are kept, so an image attachment reaches the model as its pixels too
+        (`attachment_context.wire_attachments`); `None` sends every attachment as text alone."""
         self._summaries = summaries
         """§8.6's summary cache, or `None` where the caller runs turns without one.
 
@@ -767,7 +772,6 @@ class TurnRunner:
         content: str,
         university: str | None,
         major: str | None,
-        alternative: bool = False,
         scope: Scope | None = None,
         skills: Sequence[Skill] = (),
         situation: assembly.Situation | None = None,
@@ -823,6 +827,7 @@ class TurnRunner:
                 session,
                 [row.id for row in history if row.role is MessageRole.USER] + [written.id],
                 byte_budget=self._attachment_byte_budget,
+                storage=self._storage,
             )
         depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
         answered = [row for row in history if row.role is MessageRole.ASSISTANT]
@@ -852,6 +857,8 @@ class TurnRunner:
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
+        async with self._database.session() as session:
+            work_block = await work_record.for_turn(session, thread.id, path)
 
         return Prepared(
             thread=thread,
@@ -869,7 +876,6 @@ class TurnRunner:
             silo=Silo(university_id=user.university_id, major_id=user.major_id),
             scope=scope,
             user_id=user.id,
-            temperature=ALTERNATIVE_TEMPERATURE if alternative else None,
             dial=dial,
             depth=depth,
             shared=shared,
@@ -884,6 +890,7 @@ class TurnRunner:
             answers=tuple(row.id for row in reversed(answered) if row.content)[
                 : recall.CITED_ANSWERS
             ],
+            work=work_block,
         )
 
     async def prepare(
@@ -897,7 +904,6 @@ class TurnRunner:
         parent: MessageRow | None,
         idempotency_key: str | None,
         at_tip: bool = False,
-        alternative: bool = False,
         scope: Scope | None = None,
         skills: Sequence[Skill] = (),
     ) -> Prepared:
@@ -935,7 +941,6 @@ class TurnRunner:
                 content=content,
                 university=university,
                 major=major,
-                alternative=alternative,
                 scope=scope,
                 skills=skills,
             )
@@ -1228,6 +1233,7 @@ class TurnRunner:
             moment=prepared.moment,
             summary=prepared.summary,
             recalled=prepared.recalled,
+            work=prepared.work,
         )
 
     # ------------------------------------------------------------------ compaction ---
@@ -1502,7 +1508,6 @@ class TurnRunner:
                         messages=assembled.messages,
                         purpose=Purpose.CHAT,
                         effort=self.effort(prepared.dial),
-                        temperature=prepared.temperature,
                     )
                     held = grounding.is_grounded
                     marks.generation_started_at = now()
@@ -1753,7 +1758,6 @@ class TurnRunner:
             ),
             purpose=Purpose.CHAT,
             effort=self.effort(prepared.dial),
-            temperature=prepared.temperature,
         )
         try:
             completion = await metered.complete(

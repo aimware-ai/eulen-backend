@@ -331,22 +331,22 @@ async def test_a_thread_read_marks_exactly_the_messages_the_export_accepts(
 ) -> None:
     """A Deep Research write-up, a task's posted result and a snapshot copy of a report are
     reports; a student's message and an ordinary answer are not — and the export agrees with
-    each, by the one rule both read."""
+    each, by the one rule both read. The Deep Research report, and its copy, also name their run
+    and its question to its student; nothing else names either."""
     runtime = install(api_app, answering())
     thread_id = await _thread(api)
     await _conversation(api, thread_id, "Q1", "Q2", "Q3")
     q1, research, q2, task_result, q3, ordinary = await _messages(api, thread_id)
     user_id = uuid.UUID(student)
     async with runtime.database.session() as session:
-        session.add(
-            DeepResearchRun(
-                user_id=user_id,
-                thread_id=uuid.UUID(thread_id),
-                status=DeepResearchStatus.COMPLETED,
-                query="How does mitosis work?",
-                message_id=uuid.UUID(research["id"]),
-            )
+        run = DeepResearchRun(
+            user_id=user_id,
+            thread_id=uuid.UUID(thread_id),
+            status=DeepResearchStatus.COMPLETED,
+            query="How does mitosis work?",
+            message_id=uuid.UUID(research["id"]),
         )
+        session.add(run)
         task = ScheduledTask(
             user_id=user_id,
             thread_id=uuid.UUID(thread_id),
@@ -381,9 +381,31 @@ async def test_a_thread_read_marks_exactly_the_messages_the_export_accepts(
         )
         copy.copied_from_message_id = uuid.UUID(research["id"])
         snapshot_id = str(snapshot.id)
+        run_id = str(run.id)
 
-    marked = {message["id"]: message["report"] for message in await _messages(api, thread_id)}
+    read = await _messages(api, thread_id)
+    marked = {message["id"]: message["report"] for message in read}
     [copied] = await _messages(api, snapshot_id)
+
+    # The run and its question are named on its report, and on the copy of it, to its student.
+    assert {message["id"]: message["research_run_id"] for message in read} == {
+        q1["id"]: None,
+        research["id"]: run_id,
+        q2["id"]: None,
+        task_result["id"]: None,
+        q3["id"]: None,
+        ordinary["id"]: None,
+    }
+    assert {message["id"]: message["research_query"] for message in read} == {
+        q1["id"]: None,
+        research["id"]: "How does mitosis work?",
+        q2["id"]: None,
+        task_result["id"]: None,
+        q3["id"]: None,
+        ordinary["id"]: None,
+    }
+    assert copied["research_run_id"] == run_id
+    assert copied["research_query"] == "How does mitosis work?"
 
     assert marked == {
         q1["id"]: None,

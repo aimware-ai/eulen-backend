@@ -160,6 +160,25 @@ score. `sarapd/Qwen3-ASR-1.7B_Jordanian_Dialect_Arabic` was investigated and is 
 model at all** — it is speech recognition, and it belongs to §7.6's audio lane rather than this
 one.
 
+### DeepSeek's OCR API — measured 2026-12-15, not adopted
+
+The hosted OCR API at the chat provider's own origin (`deepseek-ocr`,
+`eulen/knowledge/ingestion/deepseek_ocr.py`) was scored on the 120-case acceptance set, fingerprint
+`145f3790a858` — the set Azure's re-run used — in CI run `49639561188`
+(`eval/ocr/bakeoff/49639561188/report.json`). Text fidelity:
+
+| engine | ar typeset | ar handwriting | ar table | en typeset | en handwriting | en table | bar |
+|---|---|---|---|---|---|---|---|
+| `azure-document-intelligence` | **0.929** | **0.848** | **0.695** | **0.582** | 0.808 | **0.550** | **0.808 ✓** |
+| `deepseek-ocr` | 0.704 | 0.520 | 0.012 | 0.423 | **0.843** | 0.127 | 0.520 ✗ |
+
+It fails §7.6's handwriting bar on Arabic and trails Azure on every Arabic measure, so Azure stays
+the engine. It is cheaper ($0.027 for the 120 pages, against Azure's per-page invoice) and faster
+(3.2 s a page against 5.0), and it reads English handwriting slightly better, none of which a
+failed bar can outweigh. It stays registered as an engine, uncleared for handwriting
+(`runtime.HANDWRITING_CLEARED`). Its Arabic-table fidelity of 0.012 is low enough to be partly a
+reading of its output format rather than of the page; the decision does not rest on it.
+
 **Surya is the one exclusion that a score cannot overturn.** It is the strongest open-weight
 result here and §28 flags its OpenRAIL-M weights as a commercial blocker; that is a licence
 decision, not a measurement.

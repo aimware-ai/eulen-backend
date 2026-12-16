@@ -1,5 +1,5 @@
-"""Running a turn, and what happens after the answer: memory extraction, titling, and
-embedding (§7.9, §11.3, §11.4, §18.3, §24.3).
+"""Running a turn, and what happens after the answer: memory extraction, titling, follow-up
+questions and embedding (§7.9, §7.11, §11.3, §11.4, §18.3, §24.3).
 
 `run_turn` is the interactive worker's one job: it runs a started turn to its end
 (`chat/conductor.py::execute`). `sweep_stalled_turns` is the scheduled repair for a turn
@@ -17,7 +17,9 @@ it.
 **Post-turn work is charged to the turn that triggered it, at exactly what it cost** (§9.4
 rule 2, §18.3, §18.9). It runs through `MeteredInference.attributed`, which takes §20.2's
 admission and charges every call against the retention the turn kept back when it settled
-— and past it, if the work cost more. **[DECIDED — founder, 2026-09-27]**
+— and past it, if the work cost more. **[DECIDED — founder, 2026-09-27]** The one exception is
+the follow-up questions beneath an answer, which are Eulen's own cost by a later decision and run
+through `MeteredInference.platform` (§18.9 Group A; founder, 2026-12-14).
 """
 
 from __future__ import annotations
@@ -41,13 +43,19 @@ from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import conductor, service, titles
-from eulen.chat.models import Generation, MessageRole, Thread
+from eulen.chat import conductor, follow_ups, service, streaming, titles, work
+from eulen.chat.models import ANSWERED, Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.service import wire_history
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.client import InferenceError, InferenceRequest, answer_of
-from eulen.inference.reasoning import effort_for
+from eulen.inference.prompt import region_a
+from eulen.inference.reasoning import (
+    MissingReasoningLevelError,
+    UnsupportedReasoningLevelError,
+    effort_for,
+)
 from eulen.inference.runtime import embedding_attempts
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
@@ -283,8 +291,11 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         # row as it stands then, never one of these.
         session.expunge_all()
 
+    # §9.4 rule 1: region A and the history as the turn's own calls sent them, then the
+    # instruction — so this call opens with the prefix the router just persisted in the cache.
     request = InferenceRequest(
         messages=(
+            region_a(student.preferred_language),
             *wire_history(path),
             WireMessage.user(
                 lifecycle.instruction_message(
@@ -493,6 +504,124 @@ async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid
     return reservation_id
 
 
+UNNAMED_AUTHOR = "a participant"
+"""How a shared thread's member with no display name is named to the evaluator — never an id the
+group has not seen (§26.3), the fallback the conversation itself uses."""
+
+
+async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
+    """Bring a conversation's work record up to date after an answer (§8.6.1, §32.123).
+
+    `message_id` is the answer. **Asked only when due** (`work.due`): most answers find their
+    record current, or their conversation too short, and spend nothing. When it is due, the
+    version covering the thread through this answer is **claimed before anything is spent**
+    (`work.claim`), so a retried job — §24.3 assumes at-least-once — makes no second call.
+
+    **The evaluator is not the author.** It reads the record as it stands and the newest
+    messages, numbered, and proposes changes; `work.apply` keeps only what the messages prove —
+    the objective from the student's own words, a requirement met only on the words of an answer
+    that delivered it — and counts what it refused.
+
+    **Charged to the turn that caused it, at its own level** (§9.4 rule 2, §18.9): post-turn work
+    of the answer's turn, on that turn's retention, like the memory judge; at the level the turn
+    ran at, as compaction is, because judging delivered work against requirements is not
+    classification. A turn with no reservation causes nothing chargeable and is declined.
+
+    **A failure costs a refresh, never the record**: the claim stays empty and is never read, and
+    the next answer that is due asks again.
+    """
+    runtime = _runtime(ctx)
+    answer_id = uuid.UUID(message_id)
+    async with runtime.database.session() as session:
+        answer = await session.get(MessageRow, answer_id)
+        if answer is None or answer.role is not MessageRole.ASSISTANT or not answer.content:
+            return "not_a_candidate"
+        thread = await session.get(Thread, answer.thread_id)
+        if thread is None:  # pragma: no cover — a message always has its thread
+            return "missing"
+        path = await service.lineage(session, answer)
+        shown = work.numbered(path)
+        latest = await work.latest_on(session, thread.id, [row.id for row in path])
+        if not work.due(shown, latest):
+            return "not_due"
+        generation = (
+            await session.execute(
+                select(Generation)
+                .where(Generation.message_id == answer.id)
+                .order_by(Generation.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if generation is None or generation.reservation_id is None:
+            return "unattributable"
+        claimed = await work.claim(session, thread_id=thread.id, through=answer)
+        if claimed is None:
+            return "already_claimed"
+        user_id = service.author_of(answer, thread)
+        student = await session.get(User, user_id)
+        subscription = await resolve_subscription(session, user_id)
+        labels = await _authors(session, thread, shown)
+        reservation_id = generation.reservation_id
+        level = generation.reasoning_effort
+        language = student.preferred_language.value if student is not None else None
+        session.expunge_all()
+
+    try:
+        effort = effort_for(Purpose.WORK_RECORD, level, runtime.metered.client.levels)
+    except (MissingReasoningLevelError, UnsupportedReasoningLevelError):
+        logger.info("The turn's level is no longer offered; its work record is not refreshed")
+        return "level_unavailable"
+    record = latest.record if latest is not None else work.Record()
+    shown_now = work.window(
+        work.since(shown, latest.through_message_id if latest is not None else None)
+    )
+    request = InferenceRequest(
+        messages=(WireMessage.user(work.maintenance_message(record, shown_now, label=labels)),),
+        purpose=Purpose.WORK_RECORD,
+        effort=effort,
+    )
+    try:
+        async with runtime.metered.attributed(
+            subscription,
+            user_id=user_id,
+            reservation_id=reservation_id,
+            dimensions=_dimensions(path, language),
+        ) as attributed:
+            result = await attributed.parse(request, work.WorkUpdate)
+    except InferenceError:
+        logger.warning("The work record could not be refreshed; it stays as it was", exc_info=True)
+        return "failed"
+
+    applied = work.apply(record, result.value, shown_now)
+    async with runtime.database.session() as session:
+        await work.store(session, claimed, applied.record)
+    logger.info(
+        "Work record refreshed",
+        extra={
+            "work_refused_changes": applied.refused,
+            "work_has_objective": applied.record.objective is not None,
+            "work_complete": applied.record.complete(),
+        },
+    )
+    return "recorded" if applied.record.objective is not None else "no_work"
+
+
+async def _authors(
+    session: AsyncSession, thread: Thread, shown: Sequence[work.Shown]
+) -> dict[uuid.UUID, str] | None:
+    """Each student message's author, by name, in a shared thread (§16.5.1); `None` in a private
+    one, whose every student message is the one student's."""
+    if thread.shared_thread_id is None:
+        return None
+    rows = [item.row for item in shown if item.row.role is MessageRole.USER]
+    authors = {service.author_of(row, thread) for row in rows}
+    found = await session.execute(
+        select(User.id, User.display_name).where(User.id.in_(tuple(authors)))
+    )
+    names = {user_id: name for user_id, name in found.all() if name}
+    return {row.id: names.get(service.author_of(row, thread), UNNAMED_AUTHOR) for row in rows}
+
+
 async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
     """§18.3's title call: once per thread, never over a name the student chose.
 
@@ -519,7 +648,12 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         session.expunge_all()
 
     request = InferenceRequest(
-        messages=titles.request_messages(wire_history(path)),
+        messages=titles.request_messages(
+            (
+                region_a(student.preferred_language if student is not None else Language.EN),
+                *wire_history(path),
+            )
+        ),
         purpose=Purpose.TITLE,
         effort=effort_for(Purpose.TITLE, None, runtime.metered.client.levels),
     )
@@ -545,6 +679,92 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         if stored is not None:
             await service.record_generated_title(session, stored, title)
     return "titled"
+
+
+async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
+    """Write up to three next questions beneath a finished answer (§7.11, §32.124).
+
+    `message_id` is the answer. **Only an ordinary chat answer that was delivered whole**: the
+    latest generation behind it is a `chat` one that ended `complete` or `truncated` — never a
+    stopped or failed answer, a Deep Research report, a task's result or a Council's. The call
+    reads the question that answer answered and the answer, nothing else (`follow_ups`), so the
+    questions are the same for every reader of a shared thread.
+
+    **Eulen's own cost, never the student's** (§18.9 Group A, founder decision 2026-12-14): made
+    through `MeteredInference.platform`, recorded on the platform stream, and charged to no
+    bucket, retention or ceiling of the student's. Off entirely while `follow_ups_enabled` is.
+
+    **Never fails the turn and never delays it**: it runs after the answer's `done`, and a
+    failure is logged and leaves the answer without questions. Idempotent enough for §24.3's
+    at-least-once delivery: an answer that already has questions is left alone. The questions are
+    also written onto a departed member's copy of the answer (`service.snapshot`), and each thread
+    that holds one is told on its activity stream (`streaming.follow_ups`).
+    """
+    runtime = _runtime(ctx)
+    if not runtime.settings.follow_ups_enabled:
+        return "disabled"
+    answer_id = uuid.UUID(message_id)
+    async with runtime.database.session() as session:
+        answer = await session.get(MessageRow, answer_id)
+        if (
+            answer is None
+            or answer.role is not MessageRole.ASSISTANT
+            or answer.deleted_at is not None
+            or not answer.content
+            or answer.parent_message_id is None
+        ):
+            return "not_a_candidate"
+        if answer.follow_ups:
+            return "already_written"
+        generation = (
+            await session.execute(
+                select(Generation)
+                .where(Generation.message_id == answer.id)
+                .order_by(Generation.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if (
+            generation is None
+            or generation.purpose != Purpose.CHAT
+            or generation.status not in ANSWERED
+        ):
+            return "not_a_candidate"
+        question = await session.get(MessageRow, answer.parent_message_id)
+        if question is None or question.role is not MessageRole.USER or not question.content:
+            return "not_a_candidate"
+        asked = question.content
+        written = answer.content
+        student = generation.user_id
+        session.expunge_all()
+
+    request = follow_ups.build_request(asked, written, runtime.metered.client.levels)
+    try:
+        async with runtime.metered.platform(on_behalf_of=student) as platform:
+            result = await platform.parse(request, follow_ups.Suggested)
+    except InferenceError:
+        logger.warning(
+            "Follow-up questions could not be written; the answer has none", exc_info=True
+        )
+        return "failed"
+
+    questions = follow_ups.clean(result.value.questions, asked=asked)
+    if not questions:
+        return "none"
+    async with runtime.database.session() as session:
+        threads = await service.record_follow_ups(session, answer_id, questions)
+    for thread_id, shown_id in threads:
+        try:
+            await runtime.activity.publish(
+                str(thread_id),
+                streaming.follow_ups(message_id=str(shown_id), questions=questions),
+            )
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "Follow-up questions could not be announced; the thread shows them when read",
+                exc_info=True,
+            )
+    return "written"
 
 
 async def _latest_turn(

@@ -1,0 +1,181 @@
+{
+  "question": "What does DeepSeek's API state on 2026-12-15 about the model Eulen serves, what did Eulen measure against it, and which of its features does Eulen use?",
+  "retrieved_at": "2026-12-15T14:00:00+00:00",
+  "sources": [
+    "https://api-docs.deepseek.com/api/create-chat-completion.md",
+    "https://api-docs.deepseek.com/api/fetch.md",
+    "https://api-docs.deepseek.com/api/list-models.md",
+    "https://api-docs.deepseek.com/api/ocr.md",
+    "https://api-docs.deepseek.com/api/search.md",
+    "https://api-docs.deepseek.com/guides/build_a_chatbot.md",
+    "https://api-docs.deepseek.com/guides/chat_prefix_completion.md",
+    "https://api-docs.deepseek.com/guides/conversation_title.md",
+    "https://api-docs.deepseek.com/guides/document_parsing.md",
+    "https://api-docs.deepseek.com/guides/files_api.md",
+    "https://api-docs.deepseek.com/guides/json_mode.md",
+    "https://api-docs.deepseek.com/guides/kv_cache.md",
+    "https://api-docs.deepseek.com/guides/latest_reminder.md",
+    "https://api-docs.deepseek.com/guides/ocr.md",
+    "https://api-docs.deepseek.com/guides/safety.md",
+    "https://api-docs.deepseek.com/guides/search.md",
+    "https://api-docs.deepseek.com/guides/thinking_mode.md",
+    "https://api-docs.deepseek.com/guides/tool_calls.md",
+    "https://api-docs.deepseek.com/guides/vision.md",
+    "https://api-docs.deepseek.com/guides/web_tools.md",
+    "https://api-docs.deepseek.com/news/news261214.md",
+    "https://api-docs.deepseek.com/quick_start/error_codes.md",
+    "https://api-docs.deepseek.com/quick_start/pricing.md",
+    "https://api-docs.deepseek.com/quick_start/rate_limit.md",
+    "https://api-docs.deepseek.com/quick_start/token_usage.md",
+    "https://api-docs.deepseek.com/updates.md"
+  ],
+  "model": {
+    "name_on_the_wire": "deepseek-flash",
+    "served_by": "DeepSeek-V4.1-Flash-1214",
+    "served_since": "2026-12-14",
+    "previous": "DeepSeek-V4.1-Flash-1017 (eval/launch/deepseek_pricing.json, read 2026-11-07)",
+    "stated_change": "'The API calling method and pricing remain unchanged — simply use `deepseek-flash` to access the latest model.' The release notes name stronger agentic and long-horizon behaviour and more parallel tool calls at a similar total output length.",
+    "consequence_for_eulen": "INFERENCE_MODEL=deepseek-flash reaches the new model with no configuration change, and the catalog's 2026-11-07 rates stay in force. The hold record is re-measured on 1214."
+  },
+  "pricing_unchanged": {
+    "input_per_million_peak": "0.30",
+    "cached_input_per_million_peak": "0.006",
+    "output_per_million_peak": "1.20",
+    "off_peak": "half of peak; peak is 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday, excluding Chinese public holidays",
+    "context_window": 1048576,
+    "max_output_tokens": 393216,
+    "concurrency_limit_per_account": 2500
+  },
+  "thinking": {
+    "supported_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "default_level": "high",
+    "none": "`reasoning_effort: none` turns thinking off; `thinking: {type}` takes precedence where sent",
+    "accepted_aliases": {
+      "minimal": "low",
+      "medium": "high",
+      "xhigh": "high",
+      "ultra": "max"
+    },
+    "eulen": "Sends none/low/high/max only, under their own names, and checks them against GET /models at readiness (InferenceClient.probe). Unchanged by 1214.",
+    "sampling_in_thinking_mode": "temperature, presence_penalty and frequency_penalty have no effect in thinking mode; temperature defaults to 1. For deepseek-flash, top_p is honoured only in thinking mode and only from 0.95 to 1.0; in non-thinking mode it is fixed at 1.0.",
+    "consequence_for_eulen": "Sampling parameters are not sent. The alternative-answer temperature was removed: it did nothing at low, high or max and narrowed sampling at none."
+  },
+  "usage_block": {
+    "required": [
+      "prompt_tokens",
+      "completion_tokens",
+      "total_tokens",
+      "prompt_tokens_details",
+      "prompt_cache_hit_tokens",
+      "prompt_cache_miss_tokens"
+    ],
+    "optional": [
+      "prompt_tokens_details.cached_tokens (documented as equal to prompt_cache_hit_tokens)",
+      "completion_tokens_details.reasoning_tokens",
+      "completion_tokens_details.safety_tokens"
+    ],
+    "eulen": "client.usage_from reads prompt_cache_hit_tokens first and cached_tokens second."
+  },
+  "finish_reasons": {
+    "documented": [
+      "stop",
+      "length",
+      "content_filter",
+      "tool_calls",
+      "insufficient_system_resource",
+      "aborted"
+    ],
+    "content_filter": "'content was omitted due to a flag from our content filters'; with safety review on, already-streamed text 'cannot be withdrawn ... remove the displayed answer'",
+    "insufficient_system_resource": "'the request is interrupted due to insufficient resource of the inference system'",
+    "aborted": "'the generation was interrupted'",
+    "eulen": "content_filter raises EmptyResponseError; insufficient_system_resource and aborted raise InterruptedResponseError (a provider failure: usage filed as absorbed, student not charged); length is truncated (kept on a chat turn, continued from its prefix in an agent's final answer, refused elsewhere)."
+  },
+  "error_codes": {
+    "400": "invalid format",
+    "401": "authentication fails",
+    "402": "insufficient balance",
+    "408": "request timeout — the upload was too slow (named for file, OCR and speech uploads)",
+    "413": "request too large",
+    "422": "invalid parameters",
+    "429": "rate limit — concurrency or QPS exceeded",
+    "500": "server error",
+    "503": "server overloaded",
+    "504": "gateway timeout",
+    "error_body": "No error-body format is documented.",
+    "eulen": "402 quota; 400/413 refusal with context-window classification; 401/403 auth; 429 busy (retried, outside the breaker); 408 now a transient transport failure, as may_retry already treated it; 5xx (incl. 504) server failure, retried."
+  },
+  "rate_limit_and_isolation": {
+    "concurrency": "2500 concurrent requests per account for deepseek-flash, counted from send to completion, whatever key is used; above it, 429",
+    "eulen_bound": "config.base inference concurrency 400, below the limit. Kept: a turn's latency is set by generation, not admission, and 400 concurrent generations is above any load measured; raising it would only let more requests wait on the provider side.",
+    "keep_alive": "Non-streaming requests receive empty lines and streams `: keep-alive` comments while waiting; a request that has not started inference after 10 minutes is closed. The SDK's JSON and SSE parsers absorb both.",
+    "user_id": "Optional, at most 512 UTF-8 bytes, no personal data. Eulen sends one on every call: sha256 of a domain tag and the account's random id (client.provider_user_id), so each student's content-safety handling, cache and scheduling are their own and the provider cannot recover the account. Region A is shared text, not a shared cache entry, so isolation costs only cross-student reuse of the system prompt."
+  },
+  "structured_output": {
+    "documented": "response_format type is `text` or `json_object`; `json_schema` is not documented. The prompt must ask for JSON; non-JSON output is replaced by spaces, so content can be blank with finish_reason stop.",
+    "measured": "DeepSeek refuses `json_schema` with 400 on every call (eval/reservations/AUDIT.md R18; CI run 42514923903).",
+    "eulen": "structured.py asks for json_object only, with the schema in one trailing user message, and validates locally after json-repair; the json_schema request path and instructor were removed. A blank reply is EmptyResponseError, discarded like an invalid one."
+  },
+  "tool_calls": {
+    "rules": "Function tools; parallel calls in one turn; in thinking mode with `tools`, reasoning_content of earlier turns must be passed back or the request is refused with 400.",
+    "eulen": "agent/toolloop.py answers every call of a turn with its own tool message and runs admitted calls concurrently; wire.serialise carries reasoning_content back on every assistant message that has it, from storage on later turns (chat/service.wire_history)."
+  },
+  "context_caching": {
+    "rule": "A request hits only a cache prefix unit it fully contains. Units are persisted at the end of each request's input and of its output, at a common prefix detected across requests, and at fixed token intervals. Best effort; built in seconds; cleared within hours to days.",
+    "measured_hit_share": {
+      "source": "eval/economics/holds_deepseek/calls.jsonl (run 42795630635, 1,486 DeepSeek calls)",
+      "router": 0.404,
+      "chat": 0.334,
+      "memory_lifecycle": 0.208,
+      "title": 0.005,
+      "all": 0.3,
+      "cost_at_peak_usd": {
+        "uncached_input": 0.956,
+        "cached_input": 0.008,
+        "output": 3.085
+      }
+    },
+    "replication": {
+      "source": "eval/reservations/calibration_nine_scenarios/calls.jsonl (741 DeepSeek calls)",
+      "router": 0.386,
+      "chat": 0.324,
+      "memory_lifecycle": 0.212,
+      "title": 0.0,
+      "all": 0.294
+    },
+    "finding": "Under DeepSeek's whole-unit rule a call reuses cache only where it begins with a unit an earlier call persisted. The router replays region A, the history and the student's message, then its instruction. The memory judge and the title call replayed the history without region A, so they began with nothing any earlier call had persisted.",
+    "eulen": "The memory judge and the title call now open with region A and the history, the prefix the turn's router call sent and the provider persisted, and append their instruction (§9.4 rule 1). The hold re-measurement records the hit share by purpose."
+  },
+  "tokenizer": {
+    "published": "https://cdn.deepseek.com/api-docs/deepseek_v4_tokenizer.zip",
+    "zip_sha256": "e7310d1dafe0a86d8a5629fe78a7c763760f651db9b8682718a1781dcd6fe495",
+    "tokenizer_json_sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+    "billing_check": "eval/reservations/probe/49597848634/report.json: 56 requests at max_tokens 1, English, Arabic and short texts, one-message, system-prompt and multi-turn layouts, at none and high. On every one, prompt_tokens was the tokenizer's count of the text plus one constant per layout and level: 4 for one user message, 5 with a system prompt, 9 for system, user, assistant, user; 26 more at high.",
+    "eulen": "Adopted (eulen/inference/tokens.py): text is counted with the published tokenizer, read from the committed archive and verified by SHA-256, and each request adds the measured framing (REQUEST_FRAMING_TOKENS, ROLE_FRAMING_TOKENS, THINKING_FRAMING_TOKENS, TOOLS_FRAMING_TOKENS, TOOL_CALL_FRAMING_TOKENS). tiktoken and the per-script correction were removed.",
+    "framing_check": "eval/reservations/probe/49605541177/report.json: thinking adds 26 tokens at low, high and max alike; offering tools adds 240 tokens beyond the declarations' own JSON; a tool call with its result adds 25 beyond their text. The counter reproduces every layout exactly, except a thinking-mode history (one token high) and tools at high (two high). A thinking-mode tool call sent without its reasoning is refused with 400, as the route documents; Eulen always sends it back."
+  },
+  "measured": [
+    "eval/reservations/probe/49597848634/report.json — tokenizer billing check, built-in titles against Eulen's, Search API",
+    "eval/reservations/probe/49605541177/report.json — framing at every reasoning level, with tools offered, and with a tool call and its result",
+    "eval/ocr/bakeoff/49639561188/report.json — DeepSeek's OCR API on the OCR acceptance set"
+  ],
+  "features": {
+    "chat_prefix_completion": "Used: an agent's final answer cut off at the output bound is continued from its prefix on the /beta/ path, up to twice (agent/toolloop.py). A chat answer is not: its bound is the student's reasoning dial.",
+    "vision": "Used: an image attachment reaches the model as an image_url part beside its OCR text, decoded as OCR decoded it, metadata dropped, bounded to 1300x1300 pixels, at most ten a request, counted at 1,024 tokens each (chat/attachment_context.py, inference/wire.py).",
+    "files_api": "Not used. Images go inline, far below the 48 MiB body limit; the Files API would put students' files in a second store with its own retention and deletion obligations, for no capability Eulen lacks.",
+    "file_parsing": "Not used. A parsed document enters the conversation whole and cannot be downloaded, so retrieval, citations and the quote check, which run on Eulen's own extraction, would never see it.",
+    "web_search_api": "Used: DeepSeek's Search API is the first web-search provider, ahead of Brave and Tavily (knowledge/external/websearch.py, §32.11). $0.75 per 1,000 searches that return results; empty and failed searches are free.",
+    "fetch_api": "Not used. It returns a title and Markdown with no final URL, so Eulen could not check where a redirect landed or cite the canonical page, and the text would bypass Eulen's own extraction, which removes hidden text before anything reaches the model (§21.4).",
+    "web_tools": "Not used. deepseek_web_search and deepseek_read_url put search results and page text into the model's context on the provider's side, past §21.4's extraction and Eulen's citation verification.",
+    "model_content_safety": "Not used. Its compliance note asks public services to meet obligations such as large-model registration, which Eulen cannot take on.",
+    "user_metadata_marker": "Not used. Region B already gives the model the turn's instant (§32.93); a latest_reminder message would add model-visible content and change the cache layout for nothing Eulen lacks.",
+    "conversation_title": "Not used. Compared on the same first turns (probe 49597848634, titles), a blind judge preferred Eulen's titles 4 to 2, and the built-in title was in the student's language on 5 of 6; Eulen's title call is kept.",
+    "ocr_api": "Evaluated, not adopted. On the 120-case acceptance set (eval/ocr/bakeoff/49639561188/report.json, the set Azure was scored on) its Arabic text fidelity is 0.704 typeset and 0.520 handwritten against Azure's 0.929 and 0.848, so it fails the handwriting bar; it is cheaper ($0.027 for 120 pages) and faster (3.2 s a page). Registered as an engine, uncleared for handwriting; Azure stays the OCR engine.",
+    "responses_and_anthropic_apis": "Alternative protocols for the same model. Eulen's client is the Chat Completions layer over `openai` (§9.2); no capability Eulen uses needs either. Not integrated.",
+    "fim_completion": "Non-thinking code completion; no Eulen surface completes code in place. Not integrated.",
+    "tts_asr": "Speech APIs. Transcription is OpenRouter's Whisper (§9.1)."
+  }
+}

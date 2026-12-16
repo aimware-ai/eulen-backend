@@ -188,8 +188,8 @@ level as its neighbour is the aliasing §9.5 forbids; both are open with this pr
 
 | `structured_mode` | Path |
 |---|---|
-| `json_schema` | `StructuredOutput.parse` via `instructor` `Mode.JSON_SCHEMA`; on HTTP 400, the existing JSON-object retry. |
-| `json_object` | `StructuredOutput._retry` directly: `response_format={"type":"json_object"}`, schema inlined in the trailing user message (§9.6). The `json_schema` attempt is not made. |
+| `json_schema` | Not built: `StructuredOutput` sends JSON-object mode only (2026-12-15), so a lane that offers `json_schema` would need that request path added. |
+| `json_object` | `StructuredOutput.parse`: `response_format={"type":"json_object"}`, schema inlined in the trailing user message (§9.6). |
 
 ### 4.3 Parameter rules
 

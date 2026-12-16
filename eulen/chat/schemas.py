@@ -33,13 +33,21 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    model_validator,
 )
 
 from eulen.chat import titles
-from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason, ReportKind
+from eulen.chat.agent_reads import (
+    CouncilStatus,
+    DeepResearchStatus,
+    DeepResearchStopReason,
+    ReportKind,
+)
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachments import IngestStatus
 from eulen.chat.models import (
+    AnswerRating,
+    FeedbackReason,
     GenerationStatus,
     MessageRole,
     Thread,
@@ -47,6 +55,7 @@ from eulen.chat.models import (
     TurnRequestMode,
     TurnRequestStatus,
 )
+from eulen.knowledge.external.sanitize import strip_invisible_characters
 from eulen.knowledge.scope import ScopeKind
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillChoice
@@ -233,6 +242,74 @@ class MemoryReference(BaseModel):
     """The fact in the student's or Eulen's plain words, as it reads now."""
 
 
+MAX_FEEDBACK_REASONS: Final = 6
+"""The most reasons one rating may carry (§7.10) — every reason there is today, once each."""
+
+MAX_FEEDBACK_NOTE_CHARACTERS: Final = 1_000
+"""The longest note a rating may carry, once trimmed (§7.10). `422` beyond, never cut: a note cut
+short says something its writer did not."""
+
+
+def _unique_reasons(reasons: tuple[FeedbackReason, ...]) -> tuple[FeedbackReason, ...]:
+    if len(set(reasons)) != len(reasons):
+        raise ValueError("Each reason may be given once.")
+    return reasons
+
+
+def _feedback_note(note: str | None) -> str | None:
+    """A note as stored: invisible and control characters removed (§21.4's rule, which keeps line
+    breaks), trimmed, and null where nothing is left; refused past
+    `MAX_FEEDBACK_NOTE_CHARACTERS`."""
+    if note is None:
+        return None
+    cleaned = strip_invisible_characters(note).strip()
+    if len(cleaned) > MAX_FEEDBACK_NOTE_CHARACTERS:
+        raise ValueError(f"A note may be at most {MAX_FEEDBACK_NOTE_CHARACTERS} characters.")
+    return cleaned or None
+
+
+class AnswerFeedbackRequest(BaseModel):
+    """`PUT /v1/messages/{id}/feedback` — the reader's rating of one answer (§7.10).
+
+    Replaces any rating the reader gave before, whole: what is sent is what is kept.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rating: AnswerRating
+    reasons: Annotated[
+        tuple[FeedbackReason, ...],
+        Field(max_length=MAX_FEEDBACK_REASONS),
+        AfterValidator(_unique_reasons),
+    ] = ()
+    """Why it was not helpful, in the order chosen, each at most once — only with `not_helpful`.
+    The list of reasons may grow; an unknown one is `422`."""
+
+    note: Annotated[str | None, AfterValidator(_feedback_note)] = None
+    """The reader's own words, with either rating: trimmed, null when blank, at most 1,000
+    characters (`422` beyond). Kept for Eulen's own review of answers and returned only to its
+    writer."""
+
+    @model_validator(mode="after")
+    def _reasons_need_not_helpful(self) -> AnswerFeedbackRequest:
+        if self.reasons and self.rating is not AnswerRating.NOT_HELPFUL:
+            raise ValueError("Reasons are given only with `not_helpful`.")
+        return self
+
+
+class AnswerFeedbackResponse(BaseModel):
+    """The reader's own rating of one answer (§7.10), as stored."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rating: AnswerRating
+    reasons: tuple[str, ...]
+    """`FeedbackReason` values. A client shows one it does not know as nothing: the list may
+    grow."""
+    note: str | None
+    updated_at: datetime
+
+
 class MessageResponse(BaseModel):
     """One message as a client sees it."""
 
@@ -328,15 +405,66 @@ class MessageResponse(BaseModel):
     and on answers written before references existed. Managed at `GET/PATCH/DELETE
     /v1/memories`."""
 
+    follow_ups: tuple[str, ...] = ()
+    """Up to three questions the student might ask next, beneath a finished answer (§7.11), in
+    order. A client shows them on the thread's newest answer only, and sends the one pressed as
+    an ordinary message (`POST /v1/threads/{id}/messages`).
+
+    Written after the answer ends, by a job of its own: empty until then, and announced by a
+    `follow_ups` event on `GET /v1/threads/{id}/activity` when there are any. The same for every
+    reader. Empty on every student message, on an answer that was stopped or failed, on a report,
+    on an answer none would help, and on answers written before follow-ups existed."""
+
+    feedback: AnswerFeedbackResponse | None = None
+    """The reader's own rating of this answer (§7.10), or null where they have given none.
+
+    Only ever the reader's: another participant's rating is never returned, to anyone. Null on
+    every student message. Set with `PUT /v1/messages/{id}/feedback`, removed with `DELETE`."""
+
     report: ReportKind | None = None
     """What makes this message an exportable report, or null (§16.4).
 
-    `deep_research` on a Deep Research run's write-up, `task_result` on an agent task's result
-    posted to the thread — and on a departure snapshot's copy of either, which is the same
-    report. Null on every student message and on an ordinary answer, which stays in the
-    conversation. Set exactly where `POST /v1/exports` with `subject_kind: message` accepts the
-    message (DOCX or PDF), by the one rule both read (`chat.service.reports_among`), so a
-    client offers Export here and nowhere else without guessing."""
+    `deep_research` on a Deep Research run's write-up, `council` on a Council session's answer,
+    `task_result` on an agent task's result posted to the thread — and on a departure snapshot's
+    copy of any of them, which is the same report. Null on every student message and on an
+    ordinary answer, which stays in the conversation. Set exactly where `POST /v1/exports` with
+    `subject_kind: message` accepts the message (DOCX or PDF), by the one rule both read
+    (`chat.service.reports_among`), so a client offers Export here and nowhere else without
+    guessing."""
+
+    research_run_id: uuid.UUID | None = None
+    """The Deep Research run that wrote this report, for its student alone, or null (§12.3).
+
+    Set where `report` is `deep_research` — on a departure snapshot's copy too, which names the
+    run that wrote the original — and the reader is the student who started that run: the one
+    reader `GET /v1/deep-research/{id}` and its `/trail` answer, so a client can show a finished
+    run's trail beside its report after the run has left `ThreadDetail.research_runs`. Null for
+    every other reader of the same message (a shared thread's other participants read the report,
+    not the run), on every other message, and on a task's result."""
+
+    research_query: str | None = None
+    """The question of the Deep Research run that wrote this report, for its student alone, or
+    null (§12.3).
+
+    The run's `query` exactly as stored, under `research_run_id`'s rule: set where that is set —
+    a `deep_research` report, or a departure snapshot's copy of one, read by the student who
+    started the run — so a client can show the finished run, its question included, beside its
+    report from the thread's read alone, before it reads `GET /v1/deep-research/{id}`. Null
+    wherever `research_run_id` is null, a task's result included."""
+
+    council_session_id: uuid.UUID | None = None
+    """The Council session whose answer this is, for its student alone, or null (§13.2).
+
+    Set where `report` is `council` — on a departure snapshot's copy too — and the reader is the
+    student who asked: the one reader `GET /v1/council/sessions/{id}` and its `/trail` answer, so
+    a client can show a finished deliberation's trail, and each perspective behind it, beside its
+    answer. Null for every other reader of the same message and on every other message, by
+    `research_run_id`'s rule. The question is not a message of the thread: it is here."""
+
+    council_question: str | None = None
+    """The question the Council session was asked, for its student alone, or null (§13.2): the
+    session's `question` exactly as stored, set where `council_session_id` is set and null
+    wherever it is null."""
 
     created_at: datetime
 
@@ -524,6 +652,11 @@ class TurnRequestResponse(BaseModel):
     """The skills attached to this submission, by identifier (§15.6)."""
 
     refusal: Refusal | None
+    resume_at: datetime | None = None
+    """Where this waiting submission's author's usage window is full and they keep auto-resume on
+    (`users.auto_resume`), the instant it will start; null otherwise. It may still be reworded or
+    withdrawn while it waits, never charged."""
+
     created_at: datetime
 
 
@@ -556,6 +689,11 @@ class DeepResearchResponse(BaseModel):
     confidence: Decimal | None
     stop_reason: DeepResearchStopReason | None
     message_id: uuid.UUID | None
+    created_at: datetime
+    """When the run was asked for — set from the start, where `started_at` stays null until a
+    worker picks it up, so a client orders a thread's runs and Council sessions by it
+    (`CouncilSessionSummary.created_at`)."""
+
     started_at: datetime | None
     finished_at: datetime | None
     skills: tuple[str, ...] = ()
@@ -566,6 +704,26 @@ class DeepResearchResponse(BaseModel):
     """The student asked for this to stop and it has not finished stopping: the run is still
     `running` until the worker that holds it closes it, which it does before its next provider
     call."""
+
+
+# A Council session as a thread's read lists it while it works (`ThreadDetail.council_sessions`),
+# declared here rather than in `agent.schemas` for `DeepResearchResponse`'s reason.
+class CouncilSessionSummary(BaseModel):
+    """A Council session still working in a thread: whose it is and where it stands. Its
+    deliberation is `GET /v1/council/sessions/{id}`, its student's alone."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    thread_id: uuid.UUID
+    user_id: uuid.UUID
+    """The student who asked and is paying for it (§16.5): the one reader who may follow, read
+    or cancel it, so in a shared thread this is who a client offers Cancel to."""
+
+    status: CouncilStatus
+    created_at: datetime
+    cancel_requested: bool = False
+    """The student asked for this to stop and it has not finished stopping."""
 
 
 class ThreadDetail(BaseModel):
@@ -590,6 +748,14 @@ class ThreadDetail(BaseModel):
     participant already sees their progress on the thread's activity stream, so a reload, a
     second tab or another member of a shared thread finds a working run without waiting for
     its next round. A run that ended is not here: its report is a message on the thread."""
+
+    council_sessions: tuple[CouncilSessionSummary, ...] = ()
+    """The thread's Council sessions that have not ended — `queued` or `running` — oldest first,
+    whoever asked them (§13.2), for `research_runs`' reason: a reload, a second tab or another
+    member of a shared thread finds a deliberation under way. Its question and trail are its
+    student's (`council_question`, `GET /v1/council/sessions/{id}/trail`); everyone sees it start
+    and end on the thread's activity stream (`council_progress`). A session that ended is not
+    here: its answer is a message on the thread."""
 
 
 class ThreadPatch(BaseModel):

@@ -35,11 +35,12 @@ from typing import TYPE_CHECKING, Protocol
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
-    from eulen.chat.schemas import DeepResearchResponse
+    from eulen.chat.schemas import CouncilSessionSummary, DeepResearchResponse
 
 __all__ = [
     "AgentReads",
     "CouncilDeliberation",
+    "CouncilStatus",
     "DeepResearchStatus",
     "DeepResearchStopReason",
     "ReportKind",
@@ -59,6 +60,17 @@ __all__ = [
 class DeepResearchStatus(StrEnum):
     """A run's lifecycle (§12.3). Durable, resumable, cancellable — one status column
     is the whole of what a client or a reattaching dispatcher needs to know."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class CouncilStatus(StrEnum):
+    """A Council session's lifecycle (§13.2), declared here for `DeepResearchStatus`'s reason: a
+    thread's read lists the sessions still working in it (`ThreadDetail.council_sessions`)."""
 
     QUEUED = "queued"
     RUNNING = "running"
@@ -133,17 +145,29 @@ class ReportKind(StrEnum):
     TASK_RESULT = "task_result"
     """An agent task's result, posted to a thread (§14)."""
 
+    COUNCIL = "council"
+    """A Council session's answer, delivered into the thread it was asked in (§13.2; founder,
+    2026-12-15). Exported as the answer alone, as the deliberation's synthesis always was
+    (§16.4)."""
+
 
 @dataclass(frozen=True, slots=True)
 class ReportSource:
     """Why a message is a report, and what it answered (§16.4).
 
-    `title` is raw: the Deep Research question, or the task's instruction as the student wrote
-    it. The export shapes it (`services.labels.label` for a task); the thread read uses only
-    `kind`."""
+    `title` is raw: the Deep Research or Council question, or the task's instruction as the
+    student wrote it. The export shapes it (`services.labels.label` for a task); the thread read
+    uses `kind`, and `run_id` and the question in `title` where its reader is `run_user_id`."""
 
     kind: ReportKind
     title: str
+    run_id: uuid.UUID | None = None
+    """The Deep Research run or Council session that wrote the report; `None` on a task's
+    result."""
+
+    run_user_id: uuid.UUID | None = None
+    """That run's or session's student — the one reader its trail is shown to (§12.3, §13.2);
+    `None` with `run_id`."""
 
 
 class AgentReads(Protocol):
@@ -212,11 +236,12 @@ class AgentReads(Protocol):
 
         `origins` are message ids as `chat.service.origin` gives them — a copy's original — so
         a copied report is recognised as the report it copies. A message a Deep Research run
-        wrote is a `deep_research` report titled with the run's question; one a task's run
-        posted (`task_runs.result_ref`) is a `task_result` titled with the task's raw
-        instruction. A message both name is the Deep Research report. A message neither names is
-        absent. A bounded number of queries however many ids are asked about, because a
-        thread's read asks about every message on its path."""
+        wrote is a `deep_research` report titled with the run's question, naming the run and its
+        student; one a Council session delivered is a `council` report titled and named the same
+        way by the session; one a task's run posted (`task_runs.result_ref`) is a `task_result`
+        titled with the task's raw instruction. A message more than one names is, in that order,
+        the first. A message none names is absent. A bounded number of queries however many ids
+        are asked about, because a thread's read asks about every message on its path."""
 
     async def open_research_runs(
         self, session: AsyncSession, *, thread_id: uuid.UUID
@@ -225,6 +250,12 @@ class AgentReads(Protocol):
         oldest first, each described exactly as `GET /v1/deep-research/{id}` describes it
         (§7.1, §12.3). Whose run it is does not narrow the answer: the caller has already
         decided the reader may read the thread."""
+
+    async def open_council_sessions(
+        self, session: AsyncSession, *, thread_id: uuid.UUID
+    ) -> tuple[CouncilSessionSummary, ...]:
+        """The thread's Council sessions that have not ended — `queued` or `running` — oldest
+        first, whoever started them (§13.2), for `open_research_runs`' reason."""
 
 
 _reads: AgentReads | None = None

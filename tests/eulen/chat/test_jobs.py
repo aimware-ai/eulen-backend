@@ -50,6 +50,7 @@ from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.data.engine import Database
+from eulen.inference import structured
 from eulen.knowledge.corpus import Embedded
 from eulen.memory import consolidation, lifecycle
 from eulen.memory import service as memory_service
@@ -438,18 +439,28 @@ async def _account(runtime: ChatRuntime) -> User:
         return (await session.execute(select(User))).scalars().one()
 
 
-def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], httpx.Response]:
-    """`_transport`, recording the last message of every non-streamed call.
+def _instruction(body: dict[str, Any]) -> str:
+    """A non-streamed call's own instruction: its last message, or the one before the schema a
+    structured call appends after it (`structured.SCHEMA_INSTRUCTION`)."""
+    messages = body["messages"]
+    schema = structured.SCHEMA_INSTRUCTION.split("{schema}")[0]
+    last = str(messages[-1]["content"])
+    return str(messages[-2]["content"]) if last.startswith(schema) else last
 
-    The last message is where §9.4 puts an auxiliary call's instruction, so this is the text
-    the memory judge was actually asked with.
+
+def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], httpx.Response]:
+    """`_transport`, recording the instruction of every non-streamed call.
+
+    §9.4 puts an auxiliary call's instruction last, before only the JSON-object schema a
+    structured call appends (`_instruction`), so this is the text the memory judge was actually
+    asked with.
     """
     inner = _transport(non_streamed)
 
     def respond(request: httpx.Request) -> httpx.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
-            seen.append(str(body["messages"][-1]["content"]))
+            seen.append(_instruction(body))
         return inner(request)
 
     return respond
@@ -469,7 +480,7 @@ def _reviewing(
     def respond(request: httpx.Request) -> httpx.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
-            last = str(body["messages"][-1]["content"])
+            last = _instruction(body)
             if last.endswith(consolidation.REVIEW_INSTRUCTION):
                 asked.append("review")
                 return reviewed(request)

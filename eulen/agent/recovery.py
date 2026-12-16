@@ -21,6 +21,10 @@ under load a run legitimately queues for a long time, and enqueueing a second jo
 would only grow the backlog; the lease is what keeps a duplicate from doing the work twice if
 one ever does slip through.
 
+**It also delivers a Council answer the previous release completed without delivering**
+(`council.deliver_undelivered`; migration 0088 is expand-only), once, under the session's row
+lock.
+
 The sweep does not end a run. A run whose hold was closed meanwhile is failed, and one whose
 lifetime has run out is failed honestly, by the executor the new job starts (`execute`), which
 is the one place that knows how to settle or release it.
@@ -39,7 +43,7 @@ from typing import Any, Final
 from arq.jobs import Job, JobStatus
 from sqlalchemy import or_, select
 
-from eulen.agent import runs
+from eulen.agent import council, runs
 from eulen.agent.jobs import CONTEXT_AGENT, RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import CouncilSession, CouncilStatus, DeepResearchRun, DeepResearchStatus
 from eulen.agent.runtime import AgentRuntime
@@ -135,6 +139,7 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
         )
     if runtime.queue is None or runtime.queue_of is None:
         logger.warning("No job queue is reachable; orphaned agent runs cannot be dispatched")
+        await _deliver_undelivered(runtime)
         return "no_queue"
     count = await recover(
         runtime.database,
@@ -144,7 +149,17 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
         redispatch_after=timedelta(seconds=runtime.settings.agent_run_redispatch_seconds),
         now=now,
     )
+    await _deliver_undelivered(runtime)
     return f"redispatched={count}"
+
+
+async def _deliver_undelivered(runtime: AgentRuntime) -> None:
+    """Deliver the Council answers the previous release completed (`council.deliver_undelivered`)
+    — after the runs are recovered and needing no queue, and never able to fail the sweep."""
+    try:
+        await council.deliver_undelivered(runtime.database, runtime)
+    except Exception:
+        logger.warning("Undelivered Council answers could not be looked for", exc_info=True)
 
 
 async def ensure_agent_schedules(database: Database, now: datetime) -> None:

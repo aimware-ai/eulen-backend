@@ -127,7 +127,7 @@ class RefusingInference:
     has to handle.
     """
 
-    def platform(self) -> Any:
+    def platform(self, *, on_behalf_of: Any = None) -> Any:
         from contextlib import asynccontextmanager
 
         from eulen.inference.client import InferenceError
@@ -646,6 +646,7 @@ class PhrasingInference:
         self.summary = summary
         self.finish_reason = finish_reason
         self.requests: list[Any] = []
+        self.on_behalf_of: list[Any] = []
         # The recap's request reads the served model's levels from the metered client.
         self.client = SimpleNamespace(levels=reasoning_levels(load_settings(Environment.TEST)))
 
@@ -653,10 +654,11 @@ class PhrasingInference:
         """Whether call number `_call` waits for admission for ever. Never, here."""
         return False
 
-    def platform(self) -> Any:
+    def platform(self, *, on_behalf_of: Any = None) -> Any:
         from contextlib import asynccontextmanager
 
         recorder = self
+        self.on_behalf_of.append(on_behalf_of)
 
         @asynccontextmanager
         async def opened() -> Any:
@@ -721,6 +723,8 @@ async def test_a_week_with_something_in_it_produces_one_recap_and_one_notificati
     [message] = phrasing.requests[0].messages
     assert "Days studied: 4 of 7" in message.content
     assert stored.language is Language.EN
+    # Phrased from this student's week, so made on their behalf (`InferenceRequest.end_user`).
+    assert phrasing.on_behalf_of == [user.id]
 
 
 async def test_a_recap_records_the_language_it_was_phrased_in(
@@ -1204,7 +1208,7 @@ class TimingOutOnce(PhrasingInference):
         super().__init__()
         self.timed_out = False
 
-    def platform(self) -> Any:
+    def platform(self, *, on_behalf_of: Any = None) -> Any:
         from contextlib import asynccontextmanager
 
         recorder = self

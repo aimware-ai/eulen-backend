@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import time
 import types
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -261,10 +264,38 @@ def _bucket(**overrides: Any) -> Bucket:
     return Bucket(**fields)
 
 
+@dataclass(frozen=True)
+class _ImageFeature:
+    """The shape of `datasets.Image`: a `decode` flag, and a decoder for one stored value.
+    The rows here already hold the image, so decoding returns it."""
+
+    decode: bool = True
+
+    def decode_example(self, value: Any) -> Any:
+        assert self.decode, "the builder must decode with a decoding-enabled copy of the feature"
+        return value
+
+
+class _Stream:
+    """A streamed split as `load_dataset(..., streaming=True)` returns one: iterable, with
+    features, and with decoding switched off by `.decode(False)`."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+        self.features: dict[str, Any] = {"image": _ImageFeature()}
+
+    def decode(self, enable: bool = True) -> _Stream:
+        self.features = {"image": _ImageFeature(decode=enable)}
+        return self
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return iter(self._rows)
+
+
 def _loader(rows: list[dict[str, Any]]) -> Any:
-    def load_dataset(dataset: str, split: str, streaming: bool) -> list[dict[str, Any]]:
+    def load_dataset(dataset: str, split: str, streaming: bool) -> _Stream:
         assert streaming, "a shard runs to gigabytes; the corpus needs a few dozen rows"
-        return rows
+        return _Stream(rows)
 
     return load_dataset
 
@@ -512,3 +543,31 @@ def test_the_build_records_where_its_sourcing_decision_is_written(
 
     assert document["sourcing"] == ocr_corpus.SOURCING_FILE
     assert (Path(ocr_corpus.SOURCING_FILE)).name == "ARABIC_OCR_CORPUS_SOURCING.md"
+
+
+def test_the_build_ends_its_process_even_with_library_threads_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A thread the download leaves running must not keep the process alive after the set is
+    written: the CLI ends it, with the code `main` returned, and names what was left."""
+    import threading
+
+    release = threading.Event()
+    left = threading.Thread(target=release.wait, name="library_worker", daemon=False)
+    left.start()
+    ended: list[int] = []
+
+    def end(code: int) -> None:
+        ended.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(os, "_exit", end)
+    try:
+        with pytest.raises(SystemExit):
+            ocr_corpus.finish(0)
+    finally:
+        release.set()
+        left.join()
+
+    assert ended == [0]
+    assert "library_worker" in capsys.readouterr().err

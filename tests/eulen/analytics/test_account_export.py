@@ -22,13 +22,22 @@ import json
 import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.institutions import (
+    Institution,
+    InstitutionEvent,
+    InstitutionEventKind,
+    InstitutionExport,
+    InstitutionStatus,
+)
 from eulen.accounts.models import User
+from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.agent.models import (
     GroupRole,
     StudyGroup,
@@ -40,6 +49,8 @@ from eulen.agent.models import (
 from eulen.analytics import account_export
 from eulen.analytics.models import AccountExportStatus
 from eulen.chat.models import (
+    AnswerFeedback,
+    AnswerRating,
     Generation,
     GenerationStatus,
     Message,
@@ -94,6 +105,10 @@ EXPECTED_TABLES = {
     "subscriptions",
     "entitlement_snapshots",
     "institution_seats",
+    # §19.6: the student lists it downloaded as an institution's admin, and the designations
+    # that made it one or ended that.
+    "institution_exports",
+    "institution_events",
     "credit_buckets",
     "web_search_quota",
     "overage_balances",
@@ -105,7 +120,9 @@ EXPECTED_TABLES = {
     "messages",
     "turn_requests",
     "generations",
+    "work_records",
     "message_citations",
+    "answer_feedback",
     "retrieval_events",
     "attachments",
     "message_attachments",
@@ -134,8 +151,10 @@ EXPECTED_TABLES = {
     "scheduled_tasks",
     "task_runs",
     "deep_research_runs",
+    "deep_research_trail_items",
     "council_sessions",
     "council_takes",
+    "council_trail_items",
     # What it was charged, and what it was told.
     "credit_ledger",
     "ledger_lines",
@@ -258,6 +277,120 @@ async def test_the_archive_holds_every_table_section_25_4_names(session: AsyncSe
     assert account_export.MANIFEST_NAME in files
     extracted = {name.removesuffix(".jsonl") for name in files if name.endswith(".jsonl")}
     assert extracted == EXPECTED_TABLES
+
+
+async def test_the_student_lists_an_admin_downloaded_are_their_own_record(
+    session: AsyncSession,
+) -> None:
+    """§19.6: an export of an institution's student list is the admin's act, so its audit row is
+    in the admin's archive — and another admin's export of the same institution is not."""
+    user_id = await seed(session)
+    other = User(email="registrar@example.edu.jo", email_verified_at=datetime.now(UTC))
+    institution = Institution(
+        name="University",
+        tier=Tier.PLUS,
+        billing_interval=BillingInterval.YEAR,
+        seat_count=1,
+        discount=Decimal(0),
+        status=InstitutionStatus.ACTIVE,
+    )
+    session.add_all([other, institution])
+    await session.flush()
+    at = datetime.now(UTC)
+    session.add_all(
+        [
+            InstitutionExport(
+                institution_id=institution.id, admin_user_id=user_id, row_count=3, at=at
+            ),
+            InstitutionExport(
+                institution_id=institution.id, admin_user_id=other.id, row_count=4, at=at
+            ),
+        ]
+    )
+    await session.flush()
+
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
+
+    exported = rows(files["institution_exports.jsonl"])
+    assert [(row["admin_user_id"], row["row_count"]) for row in exported] == [(str(user_id), 3)]
+
+
+async def test_the_designations_naming_the_account_are_its_record_and_nothing_else_is(
+    session: AsyncSession,
+) -> None:
+    """§19.6: a designation grants an account sight of every seat holder's address and usage, so
+    the provisioning that made the subject the first admin and the designation that took it away
+    are in its archive — while the institution's other history, and a designation between two other
+    accounts, are not."""
+    user_id = await seed(session)
+    other = User(email="registrar@example.edu.jo", email_verified_at=datetime.now(UTC))
+    stranger = User(email="dean@example.edu.jo", email_verified_at=datetime.now(UTC))
+    institution = Institution(
+        name="University",
+        tier=Tier.PLUS,
+        billing_interval=BillingInterval.YEAR,
+        seat_count=1,
+        discount=Decimal(0),
+        status=InstitutionStatus.ACTIVE,
+    )
+    session.add_all([other, stranger, institution])
+    await session.flush()
+    start = datetime.now(UTC)
+
+    def event(
+        kind: InstitutionEventKind,
+        minutes: int,
+        admin: uuid.UUID | None = None,
+        previous: uuid.UUID | None = None,
+    ) -> InstitutionEvent:
+        return InstitutionEvent(
+            institution_id=institution.id,
+            kind=kind,
+            from_status=InstitutionStatus.ACTIVE,
+            to_status=InstitutionStatus.ACTIVE,
+            actor="ops@aimware.test",
+            evidence="Order form",
+            admin_user_id=admin,
+            previous_admin_user_id=previous,
+            at=start + timedelta(minutes=minutes),
+        )
+
+    session.add_all(
+        [
+            event(InstitutionEventKind.PROVISIONED, 0, admin=user_id),
+            event(InstitutionEventKind.ADMIN_DESIGNATED, 2, admin=other.id, previous=user_id),
+            event(InstitutionEventKind.ADMIN_DESIGNATED, 3, admin=stranger.id, previous=other.id),
+            event(InstitutionEventKind.RENEWED, 4),
+        ]
+    )
+    await session.flush()
+
+    files = entries((await account_export.assemble(session, user_id, ACCOUNT_ROWS)).as_zip())
+
+    exported = rows(files["institution_events.jsonl"])
+    assert [
+        (row["kind"], row["admin_user_id"], row["previous_admin_user_id"]) for row in exported
+    ] == [
+        ("provisioned", str(user_id), None),
+        ("admin_designated", str(other.id), str(user_id)),
+    ]
+    # The founders' decision of 2026-12-13: what concerns the student, and none of the operator's
+    # own record — who acted, on what evidence, and the processor's identifiers.
+    for row in exported:
+        assert set(row) == {
+            "id",
+            "institution_id",
+            "kind",
+            "from_status",
+            "to_status",
+            "paid_through",
+            "admin_user_id",
+            "previous_admin_user_id",
+            "at",
+            "created_at",
+        }
+        assert "actor" not in row
+        assert "evidence" not in row
 
 
 async def test_soft_deleted_messages_and_superseded_memories_are_included(
@@ -537,6 +670,18 @@ async def test_embeddings_are_replaced_by_the_fact_that_there_was_one(
 
     assert "embedding" not in memory
     assert memory["has_embedding"] is True
+
+
+def test_every_omitted_column_is_a_column_of_a_carried_table() -> None:
+    """An omission naming a column that does not exist omits nothing, and one on a table the
+    archive does not carry decides nothing; both would read as a decision that was not made."""
+    import eulen.main  # noqa: F401 — registers every mapped table, as the app does
+    from eulen.data.base import Base
+
+    carried = {name for name, _ in account_export.extracts(uuid.uuid4(), ACCOUNT_ROWS)}
+    for table, columns in account_export.OMITTED_COLUMNS.items():
+        assert table in carried
+        assert columns <= set(Base.metadata.tables[table].columns.keys())
 
 
 def test_the_archive_names_every_table_the_schema_has() -> None:
@@ -841,6 +986,43 @@ async def test_a_students_reading_positions_are_theirs_and_nobody_elses(
 
     [position] = rows(files["reading_positions.jsonl"])
     assert (position["page"], position["user_id"]) == (12, str(subject_id))
+
+
+async def test_a_students_ratings_of_answers_are_theirs_and_nobody_elses(
+    session: AsyncSession,
+) -> None:
+    """How the subject rated an answer, with their reasons and note, is their record (§7.10);
+    another reader's rating of the very same answer is not."""
+    subject_id = await seed(session)
+    other = User(email="classmate@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    answer_id = (
+        await session.execute(
+            select(Message.id).where(Message.role == MessageRole.ASSISTANT).limit(1)
+        )
+    ).scalar_one()
+    session.add(
+        AnswerFeedback(
+            message_id=answer_id,
+            user_id=subject_id,
+            rating=AnswerRating.NOT_HELPFUL,
+            reasons=["incorrect"],
+            note="The second step is wrong.",
+        )
+    )
+    session.add(AnswerFeedback(message_id=answer_id, user_id=other.id, rating=AnswerRating.HELPFUL))
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
+
+    [rated] = rows(files["answer_feedback.jsonl"])
+    assert (rated["user_id"], rated["rating"], rated["reasons"], rated["note"]) == (
+        str(subject_id),
+        "not_helpful",
+        ["incorrect"],
+        "The second step is wrong.",
+    )
 
 
 # ------------------------------------------------------------- audit before execution ---

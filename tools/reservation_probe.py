@@ -19,7 +19,8 @@ The four facts, none of which recorded usage can settle because they concern the
 - disconnect: is a stream the client closed billed for what was delivered, or for all of it?
 
 `council` measures what a Council session's calls write, which nothing has recorded. `gateway`
-compares what OpenRouter reports charging with what the catalog would charge.
+compares what OpenRouter reports charging with what the catalog would charge. `tokenizer`,
+`titles` and `search` are `tools.deepseek_probe`'s.
 """
 
 from __future__ import annotations
@@ -58,13 +59,15 @@ from eulen.accounts.pricing.bounds import (
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.agent.council import (
     PANELIST_ROLES,
-    REVIEW_INSTRUCTION_TEMPLATE,
     SYNTHESIS_INSTRUCTION,
+    review_message,
+    take_message,
 )
 from eulen.chat.runtime import pooled_vector
 from eulen.inference.prompt import region_a
-from eulen.inference.tokens import count_messages, count_text
+from eulen.inference.tokens import count_messages, count_prompt, count_text
 from eulen.inference.wire import Message, serialise
+from tools import deepseek_probe
 from tools import spend as development_spend
 
 ACTIVITY: Final = Activity.LOAD_TEST
@@ -191,6 +194,10 @@ class Observed:
     delivered_characters: int
     status: int
     answer: str = ""
+    title: str | None = None
+    """The conversation title a stream carried (`title: {"enabled": true}`), if one came."""
+    held_open_seconds: float | None = None
+    """How long a stream stayed open after its answer's last token."""
 
 
 def wire_body(
@@ -254,7 +261,9 @@ class Probe:
     def _hold(self, body: Mapping[str, Any]) -> Decimal:
         worst = worst_case_usd(
             self.price,
-            estimated_input=count_messages(body["messages"]),
+            estimated_input=count_prompt(
+                body["messages"], body.get("tools", ()), effort=body.get("reasoning_effort")
+            ),
             max_tokens=int(body["max_tokens"]),
         )
         self.spend.hold(worst)
@@ -316,6 +325,9 @@ class Probe:
         finish: str | None = None
         delivered = 0
         chunks = 0
+        answer: list[str] = []
+        title: str | None = None
+        last_content: float | None = None
         async with self.client.stream(
             "POST",
             self._url(DEEPSEEK, "/chat/completions"),
@@ -331,11 +343,17 @@ class Probe:
                     usage = chunk["usage"]
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
+                    if delta.get("content"):
+                        answer.append(str(delta["content"]))
+                        last_content = time.monotonic()
+                    if delta.get("title"):
+                        title = str(delta["title"])
                     delivered += len(delta.get("content") or "")
                     delivered += len(delta.get("reasoning_content") or "")
                     finish = choice.get("finish_reason") or finish
                 if stop_after_chunks is not None and chunks >= stop_after_chunks:
                     break
+        ended = time.monotonic()
         self.journal.write(
             "stream_end",
             case=case,
@@ -344,11 +362,20 @@ class Probe:
             usage=usage,
             finish_reason=finish,
             status=response.status_code,
+            title=title,
         )
         if usage is not None:
             self.spend.settle(worst, provider_cost(self.price, usage))
             await self._file(case, usage)
-        return Observed(usage, finish, delivered, response.status_code)
+        return Observed(
+            usage,
+            finish,
+            delivered,
+            response.status_code,
+            answer="".join(answer),
+            title=title,
+            held_open_seconds=None if last_content is None else round(ended - last_content, 3),
+        )
 
     async def abandon(self, case: str, body: dict[str, Any], *, after: float) -> None:
         """A non-streamed request the client walks away from after `after` seconds."""
@@ -556,7 +583,9 @@ async def contract(probe: Probe, corpus: Path) -> dict[str, Any]:
             body = wire_body([_user(content)], level="none", max_tokens=1)
             seen = await probe.complete("input_estimator", body)
             if seen.usage is not None:
-                estimate = count_messages(body["messages"])
+                estimate = count_prompt(
+                    body["messages"], body.get("tools", ()), effort=body.get("reasoning_effort")
+                )
                 estimates.append(
                     {
                         "language": language or "mixed",
@@ -716,7 +745,7 @@ async def council(
         prefix = (region_a(language), Message.user(question))
         takes = await stage(
             Purpose.COUNCIL_TAKE,
-            [(*prefix, Message.user(role)) for role in PANELIST_ROLES],
+            [(*prefix, Message.user(take_message(index))) for index in range(len(PANELIST_ROLES))],
         )
         reviews = await stage(
             Purpose.COUNCIL_REVIEW,
@@ -724,8 +753,8 @@ async def council(
                 (
                     *prefix,
                     Message.user(
-                        REVIEW_INSTRUCTION_TEMPLATE.format(
-                            others="\n\n".join(
+                        review_message(
+                            "\n\n".join(
                                 take for other, take in enumerate(takes) if other != position
                             )
                         )
@@ -1007,6 +1036,9 @@ CASES: Final = (
     "embedding",
     "rerank",
     "data_policy",
+    "tokenizer",
+    "titles",
+    "search",
 )
 
 
@@ -1064,6 +1096,12 @@ async def run(
                 report["gateway"] = await gateway(probe)
             elif case == "data_policy":
                 report["data_policy"] = await data_policy(probe)
+            elif case == "tokenizer":
+                report["tokenizer"] = await deepseek_probe.tokenizer(probe, corpus)
+            elif case == "titles":
+                report["titles"] = await deepseek_probe.title_comparison(probe, scenarios)
+            elif case == "search":
+                report["search"] = await deepseek_probe.search(probe, scenarios)
     finally:
         report["held_at_end_usd"] = str(spend.held)
         (out / "report.json").write_text(

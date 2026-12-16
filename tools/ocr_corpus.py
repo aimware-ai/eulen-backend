@@ -56,16 +56,19 @@ fingerprint.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
+import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 CASES_FILE: Final = "cases.json"
 
@@ -432,7 +435,14 @@ def _fill(
         taken = 0
         seen = 0
         try:
-            stream = load_dataset(bucket.dataset, split=bucket.split, streaming=True)
+            # Read undecoded, and each kept image decoded here by its own feature. `datasets`
+            # otherwise decodes every row on a pool of 32 non-daemon threads that it never shuts
+            # down when a stream is left part-read, as every bucket here is: the set was written
+            # and the process then never exited (CI run 49599281093 sat at interpreter shutdown
+            # until its two-hour limit). The feature's `decode_example` is the decoder that pool
+            # runs, so the pixels are the ones the library would have produced.
+            stream = load_dataset(bucket.dataset, split=bucket.split, streaming=True).decode(False)
+            decoder = dataclasses.replace(stream.features[bucket.image_column], decode=True)
             for row in stream:
                 seen += 1
                 if taken >= bucket.count or seen > bucket.count * 30:
@@ -442,9 +452,10 @@ def _fill(
                 truth = _truth_of(row, bucket)
                 if not _usable(truth) or not _looks_like(truth, bucket.language):
                     continue
-                image = row.get(bucket.image_column)
-                if image is None:
+                raw = row.get(bucket.image_column)
+                if raw is None:
                     continue
+                image = decoder.decode_example(raw)
 
                 identifier = f"{bucket.name}-{taken:03d}"
                 path = pages / f"{identifier}.png"
@@ -540,5 +551,27 @@ def main(argv: list[str] | None = None) -> int:
     return EXIT_OK
 
 
+def finish(code: int) -> NoReturn:
+    """End the process once the set is written, whatever threads the download left behind.
+
+    The streaming stack under `load_dataset` leaves non-daemon threads running after its
+    iterators are abandoned part-read — its decode pool, and on Linux others besides — and the
+    interpreter waits for every one at exit. The set was written and the process then never
+    exited, twice, until CI's two-hour limit (runs 49599281093 and 49633500407). Everything this
+    tool produces is on disk by the time `main` returns, so the process ends there, after
+    flushing, and names any threads it left so a later run can see what they were.
+    """
+    lingering = sorted(
+        thread.name
+        for thread in threading.enumerate()
+        if thread is not threading.main_thread() and not thread.daemon
+    )
+    if lingering:
+        sys.stderr.write(f"ending with {len(lingering)} library thread(s) left: {lingering}\n")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    finish(main())

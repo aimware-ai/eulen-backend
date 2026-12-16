@@ -150,7 +150,7 @@ def report() -> dict[str, Any]:
     turns = measured_turns(price)
     policy = HoldPolicy(settings)
     message_bound = float(
-        (policy.turn_usd(price, "max", None) + policy.retention_usd(price, None)) * 1000
+        (policy.turn_usd(price, "max", None) + policy.retention_usd(price, "max", None)) * 1000
     )
     plans = {
         "Plus ($89/yr)": (settings, Tier.PLUS),

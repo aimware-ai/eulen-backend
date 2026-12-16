@@ -9,9 +9,11 @@ itself, which is assembled — and therefore estimated — before the call is ma
 (`eulen.inference.metered` estimates it; this module only inflates it).
 
 **The input estimate is inflated by `INPUT_TOLERANCE`, and the figure is measured.** The
-estimator is `tiktoken`'s `o200k_base` with a script correction (`inference.tokens`); over
-1,091 recorded generations the provider's own count never exceeded the estimate by more
-than 1.198× (`eval/thinking/runs/`). 1.25 covers every observation. An estimate the provider
+estimate counts text with the provider's own tokenizer (`inference.tokens`), exactly; what it
+approximates is the rendering of tool declarations and tool calls, which the route does not
+publish. 1.25 was measured against a coarser estimator — over 1,091 recorded generations the
+provider's count never exceeded that one by more than 1.198× (`eval/thinking/runs/`) — and an
+exact text count can only sit closer to the bill, so it remains a bound. An estimate the provider
 exceeds anyway is not absorbed: the difference is charged, and the student's balance
 carries it (`eulen.accounts.ledger.settle`).
 

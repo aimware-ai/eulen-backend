@@ -433,3 +433,129 @@ async def test_the_sweeps_schedule_is_created_once_however_often_it_is_ensured(
     await recovery.ensure_agent_schedules(world.database, now)
 
     assert len(await _sweeps(world)) == 1
+
+
+# ------------------------------------------- an answer the previous release completed ---
+
+
+async def _completed_by_the_previous_release(
+    world: World, *, asked_in: uuid.UUID | None
+) -> uuid.UUID:
+    """A session the previous release's worker completed after migration 0088 ran: its synthesis
+    stored, its notice raised as that release raised it, and no message — that release knew
+    nothing of delivering one."""
+    from eulen.agent.models import CouncilStage, CouncilTake
+    from eulen.services.models import Notification, NotificationCategory
+
+    session_id = await council_lifecycle._start(world)
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.status = CouncilStatus.COMPLETED
+        row.finished_at = datetime.now(UTC)
+        row.thread_id = asked_in
+        session.add(
+            CouncilTake(
+                session_id=session_id,
+                stage=CouncilStage.SYNTHESIS,
+                position=0,
+                content="The considered answer.",
+            )
+        )
+        session.add(
+            Notification(
+                user_id=world.user.id,
+                category=NotificationCategory.COUNCIL_READY,
+                payload={"council_session_id": str(session_id)},
+            )
+        )
+    return session_id
+
+
+@pytest.mark.parametrize("in_its_thread", [True, False])
+async def test_an_answer_the_previous_release_completed_reaches_chat_exactly_once(
+    world: World, in_its_thread: bool
+) -> None:
+    """The deploy window (migration 0088 is expand-only): the sweep delivers the stored synthesis
+    into the session's thread — or a thread of the student's own where it has none — names it on
+    the session and on its notice, and tells the thread; a second sweep finds nothing to do."""
+    from eulen.agent.jobs import CONTEXT_AGENT
+    from eulen.chat.models import Message, MessageRole, Thread
+    from eulen.chat.streaming import EventKind
+    from eulen.services.models import Notification
+
+    session_id = await _completed_by_the_previous_release(
+        world, asked_in=world.thread_id if in_its_thread else None
+    )
+    runtime = _runtime(world, None)
+
+    await recovery.sweep_agent_runs({CONTEXT_AGENT: runtime})
+    await recovery.sweep_agent_runs({CONTEXT_AGENT: runtime})
+
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None and row.message_id is not None and row.thread_id is not None
+        answers = (
+            (await session.execute(select(Message).where(Message.role == MessageRole.ASSISTANT)))
+            .scalars()
+            .all()
+        )
+        thread = await session.get(Thread, row.thread_id)
+        [notice] = (await session.execute(select(Notification))).scalars().all()
+    [answer] = answers
+    assert answer.id == row.message_id and answer.thread_id == row.thread_id
+    assert answer.content == "The considered answer."
+    assert answer.author_user_id == world.user.id
+    assert row.status is CouncilStatus.COMPLETED
+    if in_its_thread:
+        assert row.thread_id == world.thread_id
+    else:
+        assert thread is not None and thread.user_id == world.user.id
+        assert thread.title == council_lifecycle.QUESTION
+    assert notice.payload == {
+        "council_session_id": str(session_id),
+        "message_id": str(answer.id),
+    }
+    announced = [
+        event.data
+        for key, event in world.activity.published
+        if event.kind is EventKind.COUNCIL_PROGRESS and key == str(row.thread_id)
+    ]
+    assert announced == [
+        {"session_id": str(session_id), "status": "completed", "message_id": str(answer.id)}
+    ]
+
+
+async def test_an_answer_that_cannot_be_delivered_never_stops_the_others_or_the_sweep(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One session whose delivery fails is logged and left for the next sweep: the next session
+    is still delivered, and the sweep still schedules its successor and recovers its runs."""
+    from eulen.agent.jobs import CONTEXT_AGENT
+    from eulen.chat import service as chat_service
+
+    first = await _completed_by_the_previous_release(world, asked_in=world.thread_id)
+    second = await _completed_by_the_previous_release(world, asked_in=world.thread_id)
+    deliver = chat_service.deliver
+    refused: list[uuid.UUID] = []
+
+    async def failing_for_the_first(session: Any, thread_id: uuid.UUID, **kwargs: Any) -> Any:
+        if not refused:
+            refused.append(thread_id)
+            raise ConnectionError("the database went away mid-delivery")
+        return await deliver(session, thread_id, **kwargs)
+
+    monkeypatch.setattr(chat_service, "deliver", failing_for_the_first)
+
+    assert await recovery.sweep_agent_runs({CONTEXT_AGENT: _runtime(world, None)}) == "no_queue"
+
+    async with world.database.session() as session:
+        rows = [await session.get(CouncilSession, found) for found in (first, second)]
+    delivered = [row.message_id is not None for row in rows if row is not None]
+    assert sorted(delivered) == [False, True]
+    assert len(await _sweeps(world)) == 1
+    # The one left behind is delivered by the next sweep.
+    await recovery.sweep_agent_runs({CONTEXT_AGENT: _runtime(world, None)})
+    async with world.database.session() as session:
+        rows = [await session.get(CouncilSession, found) for found in (first, second)]
+    assert all(row is not None and row.message_id is not None for row in rows)

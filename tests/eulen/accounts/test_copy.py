@@ -65,10 +65,22 @@ def _notification_strings() -> dict[str, LocalisedText]:
     return found
 
 
+def _account_strings() -> dict[str, LocalisedText]:
+    """Every `LocalisedText` this module authors, whether it stands alone or is one of a set
+    filed in order (`INSTITUTION_EXPORT_HEADERS`)."""
+    found: dict[str, LocalisedText] = {}
+    for name, value in vars(copy_module).items():
+        if isinstance(value, LocalisedText):
+            found[name] = value
+        elif isinstance(value, tuple):
+            for index, text in enumerate(value):
+                if isinstance(text, LocalisedText):
+                    found[f"{name}[{index}]"] = text
+    return found
+
+
 AUTHORED: Final[dict[str, LocalisedText]] = {
-    **{
-        name: value for name, value in vars(copy_module).items() if isinstance(value, LocalisedText)
-    },
+    **_account_strings(),
     **_notification_strings(),
 }
 """Every authored string in the two modules, discovered rather than listed.
@@ -127,9 +139,12 @@ def test_the_arabic_carries_no_stray_english(name: str) -> None:
     """Beyond the `{placeholder}` names, which are substituted before a student sees
     them. §22.1: no surface is "good enough" in Arabic if it would not be acceptable in
     English, and a half-translated sentence is the clearest form of that failure. The product
-    name is the one Latin word Arabic copy carries: "Eulen" stays in Latin script in both
-    languages (`AuthEmail.md` §2)."""
-    stripped = re.sub(r"\{[a-z_]+\}", "", AUTHORED[name].ar).replace(PRODUCT_NAME, "")
+    name is one of two Latin words Arabic copy carries: "Eulen" stays in Latin script in both
+    languages (`AuthEmail.md` §2). The other is "UTC", the time-standard abbreviation, which a
+    spreadsheet heading names in Latin script in both languages (`INSTITUTION_EXPORT_HEADERS`)."""
+    stripped = (
+        re.sub(r"\{[a-z_]+\}", "", AUTHORED[name].ar).replace(PRODUCT_NAME, "").replace("UTC", "")
+    )
 
     assert not _LATIN.search(stripped)
 

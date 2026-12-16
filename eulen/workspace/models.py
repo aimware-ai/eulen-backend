@@ -82,7 +82,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 # --------------------------------------------------------------------------- Library ---
 
@@ -937,8 +937,8 @@ class CardSetAttempt(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     card_set_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    scope: Mapped[CardAttemptScope] = mapped_column(
-        native_enum(CardAttemptScope, "card_attempt_scope"),
+    scope: Mapped[CardAttemptScope | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(CardAttemptScope, "card_attempt_scope"),
         server_default=CardAttemptScope.SET.value,
         nullable=False,
     )
@@ -1078,9 +1078,9 @@ class ExportSubjectKind(StrEnum):
     """Flashcards or a quiz — CSV question/answer pairs (§16.3, §16.4)."""
 
     MESSAGE = "message"
-    """One assistant message — a Deep Research report or an agent task's result posted
-    to a thread — DOCX/PDF (§16.4). Not a chat answer in the ordinary sense, which is
-    never exported (§16.4's table marks it "— (in-conversation)")."""
+    """One assistant message — a Deep Research report, a Council session's answer or an agent
+    task's result posted to a thread — DOCX/PDF (§16.4). Not a chat answer in the ordinary
+    sense, which is never exported (§16.4's table marks it "— (in-conversation)")."""
 
     COUNCIL_SESSION = "council_session"
     """A Council deliberation's synthesis — DOCX/PDF, synthesis only by default

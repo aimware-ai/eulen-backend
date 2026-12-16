@@ -45,9 +45,17 @@ JUDGE_AGREEMENT_OWED: Final = (
     "written by `tools.judge_validation agree` only when the Arabic judge is validated on the "
     "committed answers; archived with the 2026-10-22 answers on the 2026-12-12 regeneration"
 )
+
+WHILE_DECLARED: Final = (
+    "written only while a module is reconciled, and absent since the hold record of 2026-12-15 "
+    "measured every module it does not defer"
+)
+
 LADDER: Final = "EULEN_PROVIDER_LADDER_ARCHITECTURE.md"
 
 DECLARED_ABSENT: Final[dict[tuple[str, str], str]] = {
+    ("EULEN_BACKEND_ARCHITECTURE.md", "eval/economics/holds/reconciled.json"): WHILE_DECLARED,
+    ("OPERATIONS.md", "eval/economics/holds/reconciled.json"): WHILE_DECLARED,
     ("EULEN_BACKEND_ARCHITECTURE.md", "eulen/knowledge/external/providers/elicit.py"): REMOVED,
     ("OPERATIONS.md", "tools/aux_calibration.py"): REMOVED,
     ("eval/economics/REPORT.md", "tools/aux_calibration.py"): REMOVED,

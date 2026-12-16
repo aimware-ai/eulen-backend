@@ -1,47 +1,47 @@
 {
  "concurrent_actions": 3,
- "generic_worst_case_message_credits": 1191.94,
+ "generic_worst_case_message_credits": 1309.44,
  "lost_call_share": 0.02,
  "note": "A student who never stops. Turns measured on the served model on 2026-11-10, at today's catalogued peak price; windows are left out on purpose.",
  "plans": {
   "Max ($359/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.8997,
-    "three_at_once": 0.696
+    "one_message_at_a_time": 0.8896,
+    "three_at_once": 0.6655
    },
-   "per_call_gate_largest_share_reached": 0.9975,
+   "per_call_gate_largest_share_reached": 0.9966,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9828,
-    "min": 0.9703
+    "mean": 0.9839,
+    "min": 0.9664
    },
    "usage_cap_credits": 11696.0
   },
   "Plus ($89/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.5785,
+    "one_message_at_a_time": 0.6558,
     "three_at_once": 0.0
    },
-   "per_call_gate_largest_share_reached": 0.9893,
+   "per_call_gate_largest_share_reached": 0.9942,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9299,
-    "min": 0.8604
+    "mean": 0.9477,
+    "min": 0.8907
    },
-   "usage_cap_credits": 2786.0
+   "usage_cap_credits": 3750.17
   },
   "Pro ($179/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.7961,
-    "three_at_once": 0.3819
+    "one_message_at_a_time": 0.8324,
+    "three_at_once": 0.4918
    },
-   "per_call_gate_largest_share_reached": 0.9947,
+   "per_call_gate_largest_share_reached": 0.9963,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9655,
-    "min": 0.9411
+    "mean": 0.9758,
+    "min": 0.9573
    },
-   "usage_cap_credits": 5756.0
+   "usage_cap_credits": 7695.17
   }
  },
  "seed": 20261108,

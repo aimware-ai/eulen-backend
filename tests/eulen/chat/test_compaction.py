@@ -412,7 +412,6 @@ def _prepared(
         silo=Silo(university_id=None, major_id=None),
         scope=None,
         user_id=uuid.uuid4(),
-        temperature=None,
         dial="max",
         depth=1,
         compaction=pending,

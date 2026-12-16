@@ -165,6 +165,13 @@ class MeResponse(BaseModel):
     request, and so the choice follows the student to every browser they sign in from.
     """
 
+    auto_resume: bool
+    """Whether work the usage window could not hold waits and continues by itself when the window
+    has room again, as the student last set it — `true` until they turn it off (founder decision,
+    2026-12-13). Returned beside the other preferences so its switch renders in its real position
+    without a second request.
+    """
+
     reduce_motion: bool
     """Whether the student turned on Eulen's own "Reduce motion", as they last set it —
     `false` until they turn it on (founder decision D10).
@@ -209,7 +216,7 @@ class MeResponse(BaseModel):
 
     institution_admin: bool
     """Whether this account is an institution's one designated admin (§19.6) — whether
-    `GET /v1/institution/seats` and `GET /v1/institution/usage` answer it.
+    `GET /v1/institution/seats`, `GET /v1/institution/usage` and its export answer it.
 
     Stated so a client offers the institution page only to the account it is for, and never
     probes the admin routes to find out: a refusal used as a signal is a request made to be
@@ -317,6 +324,16 @@ class PreferencesPatch(BaseModel):
 
     No gate: it is a presentation preference on every plan, applied by the client and never
     by the server.
+    """
+
+    auto_resume: bool | None = Field(default=None)
+    """Whether work the usage window could not hold waits and continues by itself when the window
+    has room again (founder decision, 2026-12-13): a message waits in its thread's queue, and a
+    task occurrence is booked again, for the instant the window can hold it.
+
+    No gate: it changes when a plan's own allowance is used, never how much of it there is.
+    Turned off, nothing new waits: a message the window cannot hold is refused, as before the
+    setting. A message already waiting keeps its place and its instant, and may be withdrawn.
     """
 
     reduce_motion: bool | None = Field(default=None)

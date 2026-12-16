@@ -50,9 +50,11 @@ from typing import Any, Final
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     ForeignKeyConstraint,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     func,
@@ -64,7 +66,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import FailureCause
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
 class MessageRole(StrEnum):
@@ -369,6 +371,18 @@ class Message(Base):
     no memory, §16.5.1), and on everything written before references existed.
     """
 
+    follow_ups: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    """Up to three questions the student might ask next, written beneath a finished answer
+    (§7.11, `chat.follow_ups`), in the order a client shows them.
+
+    Written once, after the answer was delivered, by `generate_follow_ups`; an answer that was
+    stopped, failed or is a report never gets any. Made of the answered question and the answer
+    alone, so every reader of the thread sees the same ones (§16.5.1). Empty on a student's
+    message, on an answer none would help, and on everything written before follow-ups existed.
+    """
+
 
 class MessageCitation(Base):
     """§4.2's `message_citations`: one quoted span, and whether it verified (§10.12).
@@ -529,7 +543,9 @@ class Generation(Base, UserScopedMixin):
         native_enum(GenerationStatus, "generation_status"), nullable=False
     )
 
-    purpose: Mapped[Purpose] = mapped_column(native_enum(Purpose, "model_purpose"), nullable=False)
+    purpose: Mapped[Purpose | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(Purpose, "model_purpose"), nullable=False
+    )
     """§9.4's closed enum, stored so a generation is classifiable without the ledger.
 
     The same value reaches §25.2's cost ledger through the reservation. Keeping it here
@@ -658,8 +674,8 @@ class Generation(Base, UserScopedMixin):
     finished were the same row.
     """
 
-    failure_cause: Mapped[FailureCause | None] = mapped_column(
-        native_enum(FailureCause, "failure_cause"), default=None
+    failure_cause: Mapped[FailureCause | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(FailureCause, "failure_cause"), default=None
     )
     """Why this generation failed, in Eulen's own vocabulary, or null (§20.5, §25.3).
 
@@ -877,6 +893,147 @@ class TurnRequest(Base):
     closed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When it left `pending` for a terminal state other than running's own end."""
 
+    resume_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When a pending submission its author's usage window could not hold may start, or null
+    (`users.auto_resume`, founder decision 2026-12-13).
+
+    Set when the request's turn came and the window was full, to the instant the window can hold
+    it again (`Admission.reset_at`); the queue passes over it until then and starts it at that
+    instant — the stalled-turn sweep finds it within a minute. Its author's later submissions wait
+    behind it, so their order holds; other participants' turns in a shared thread go ahead. Still
+    `pending`: its author may reword or withdraw it while it waits, never charged."""
+
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class WorkRecordRow(Base):
+    """One version of a thread's work record (`eulen/chat/work.py`, §8.6.1, §32.123).
+
+    **A version per refresh, never an update in place.** Each row covers the thread through one
+    message (`through_message_id`); a turn reads the newest whose message is on its own lineage,
+    so a fork never reads a record of a branch it does not have (§7.3), and the rows of a thread
+    are the history of how its work went.
+
+    **Claimed before it is written** (§24.3): the maintenance job inserts the row with no record
+    first, under the unique `(thread_id, through_message_id)`, and spends nothing unless the insert
+    was its own. A row whose record stayed null is a claim whose call failed, and is never read.
+
+    Derived from the thread's own messages — never memory or the profile — so it carries nothing
+    one participant of a shared thread could not already read (§16.5.1). Retained with the thread
+    under §4.6's indefinite posture, and exported with the account that owns the thread (§25.4).
+    """
+
+    __tablename__ = "work_records"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["thread_id"], ["threads.id"], name="fk_work_records_thread_id_threads"
+        ),
+        ForeignKeyConstraint(
+            ["through_message_id"],
+            ["messages.id"],
+            name="fk_work_records_through_message_id_messages",
+        ),
+        UniqueConstraint(
+            "thread_id",
+            "through_message_id",
+            name="uq_work_records_thread_id_through_message_id",
+        ),
+        # A turn's read: this thread's newest record, deepest first.
+        Index("ix_work_records_thread_id_through_sequence", "thread_id", "through_sequence"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    through_message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    through_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The covered message's `sequence`: the depth a turn orders its candidates by."""
+
+    record: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """The record (`work.Record`), or null for a claim whose call has not landed or failed."""
+
+
+class AnswerRating(StrEnum):
+    """Whether a reader found an answer helpful (§7.10)."""
+
+    HELPFUL = "helpful"
+    NOT_HELPFUL = "not_helpful"
+
+
+class FeedbackReason(StrEnum):
+    """Why an answer was not helpful, as the reader chose from a short list (§7.10).
+
+    **The list may grow**, and a client must show an identifier it does not know as nothing
+    rather than fail: a reason added later is a new chip, not a new shape. Stored as text
+    (`answer_feedback.reasons`) rather than as a native enum for that reason, so adding one is a
+    code change and never a migration.
+    """
+
+    INCORRECT = "incorrect"
+    NOT_WHAT_I_ASKED = "not_what_i_asked"
+    HARD_TO_FOLLOW = "hard_to_follow"
+    SOURCES_DONT_SUPPORT = "sources_dont_support"
+    TOO_LONG = "too_long"
+    UNSAFE = "unsafe"
+    """Unsafe or harmful (founder decision, 2026-12-14)."""
+
+
+class AnswerFeedback(Base, UserScopedMixin):
+    """`answer_feedback`: one reader's rating of one answer (§7.10, migration 0086).
+
+    **One row per answer per account** — the primary key — so a second rating replaces the
+    first (`chat.feedback.record`) and removing it deletes the row. Any participant who can read
+    the answer may rate it, and each reads back their own only: a rating is used to judge answer
+    quality inside Eulen and is never shown to another member of a group (founder decision,
+    2026-12-14).
+
+    `reasons` only with `not_helpful` and `note` at most 1,000 characters are checked here as well
+    as at the route, for `messages.content`'s reason: a constraint outlives the code that
+    currently protects it. Both keys cascade on delete; neither row is ever hard-deleted today
+    (§4.6, §7.4). Retained with the account, exported with it (§25.4), and copied onto a departed
+    member's snapshot with the answer it rates (`service.snapshot`).
+    """
+
+    __tablename__ = "answer_feedback"
+    __table_args__ = (
+        PrimaryKeyConstraint("message_id", "user_id", name="pk_answer_feedback"),
+        ForeignKeyConstraint(
+            ["message_id"],
+            ["messages.id"],
+            name="fk_answer_feedback_message_id_messages",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["user_id"],
+            ["users.id"],
+            name="fk_answer_feedback_user_id_users",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "rating = 'not_helpful' OR cardinality(reasons) = 0",
+            name="reasons_only_when_not_helpful",
+        ),
+        CheckConstraint("note IS NULL OR char_length(note) <= 1000", name="note_is_bounded"),
+    )
+
+    message_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The answer rated — always an assistant message."""
+
+    rating: Mapped[AnswerRating] = mapped_column(
+        native_enum(AnswerRating, "answer_rating"), nullable=False
+    )
+
+    reasons: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    """`FeedbackReason` values, in the order chosen, without repeats; empty unless `not_helpful`."""
+
+    note: Mapped[str | None] = mapped_column(default=None)
+    """The reader's own words, trimmed, or null. Untrusted text: never logged, never sent to a
+    model."""
+
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    """When the rating was last set."""

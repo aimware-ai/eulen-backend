@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -61,20 +61,18 @@ class DeepResearchRequest(BaseModel):
 
 
 class CouncilRequest(BaseModel):
-    """`POST /v1/council/sessions` (§13.2).
+    """`POST /v1/threads/{id}/council` (§13.2): Council as a mode of Chat (founder, 2026-12-15).
 
-    `thread_id` is optional context, not an attachment to a conversation: Council stays a
-    top-level surface keyed by its own id (§13.1), and a session posed as a bare question
-    carries none. Where one is given, the caller must be able to read that thread and its
-    recent messages travel with the question (`eulen/agent/context`), under the same
-    boundaries Deep Research's own context has — no memory, no private profile, and no
-    personal-material passage a shared thread would not already have shown.
+    The thread is the path's: the student asks in it, its recent messages travel with the
+    question (`eulen/agent/context`) under the same boundaries Deep Research's own context has —
+    no memory, no private profile, and no personal-material passage a shared thread would not
+    already have shown — and the answer is delivered into it. The question itself is not posted as
+    a message: the answer's message names it to its student (`MessageResponse.council_question`).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
-    thread_id: uuid.UUID | None = None
 
     skills: SkillChoice = ()
     """Eulen's skills for this deliberation, by identifier, at most one per category (§15.6).
@@ -88,10 +86,11 @@ class CouncilTakeResponse(BaseModel):
     stage: str
     position: int
     """This row's panelist within its stage, 0-based, and `0` for the synthesis.
-    `council_takes.position` itself (§13.2): the order a deliberation is read in, and what the
-    `Take N` a review names refers to. Not a model identity and not the panelist's role prompt —
-    `agent_role` is the posture's own label. The read route returns rows in this order rather
-    than by `created_at`, because every row one transaction writes shares its instant."""
+    `council_takes.position` itself (§13.2): the order a deliberation is read in, what the
+    `Take N` a review names refers to, and the `perspective_id` its trail steps carry. Not a
+    model identity and not the panelist's role prompt — `agent_role` is the posture's own label.
+    The read route returns rows in this order rather than by `created_at`, because every row one
+    transaction writes shares its instant."""
 
     agent_role: str | None
     content: str
@@ -101,40 +100,35 @@ class CouncilTakeResponse(BaseModel):
 
 
 class CouncilResponse(BaseModel):
+    """`GET /v1/council/sessions/{id}`: one session, its student's alone, with every take and
+    review in full — what a client shows behind a trail step's "read this perspective"."""
+
     model_config = ConfigDict(frozen=True)
 
     id: uuid.UUID
+    thread_id: uuid.UUID | None
+    """The thread the answer is in: where the session was asked — for a session posed before
+    Council became a mode of Chat, the thread migration 0088 gave it — or, where its student has
+    since lost access to that thread, their own copy of it (§16.5.1). A link to the session leads
+    to its conversation through this. Null on a session posed before then that ended with no
+    answer (failed or cancelled) — a link to it falls back to Chat — and, until it starts, on one
+    that was still waiting then or that the previous release opened since."""
+
+    user_id: uuid.UUID
     question: str
     status: CouncilStatus
+    message_id: uuid.UUID | None
+    """The answer's message in `thread_id`, once delivered; null until then and for a session
+    that ended without one."""
+
     takes: list[CouncilTakeResponse] = Field(default_factory=list)
     created_at: datetime
-    """When the session was posed — what the list orders by (`CouncilSessionSummary`), so a
-    session read alone can be placed beside the others (frontend-driven enhancement,
-    2026-12-09)."""
-
     finished_at: datetime | None
     skills: tuple[str, ...] = ()
     """The skills the deliberation follows, by identifier (§15.6) — the student's alone until
     Eulen has made its own choice before the first take."""
 
     cancel_requested: bool = False
-
-
-class CouncilSessionSummary(BaseModel):
-    """One of a student's Council sessions, as a list shows it (§13.2).
-
-    Metadata only. A session's deliberation is `GET /v1/council/sessions/{id}`: a list is what a
-    student opens one *from*, so it carries the question and where the session got to, never
-    every take of every session they have ever posed.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    id: uuid.UUID
-    question: str
-    status: CouncilStatus
-    created_at: datetime
-    finished_at: datetime | None
 
 
 # ---------------------------------------------------------------- agent tasks ---
@@ -602,7 +596,14 @@ class ReportResponse(BaseModel):
     """The title of the thread the message is in, on the same terms as `message_text`, and null
     while the thread is untitled."""
 
-    resolution: ReportResolution | None
+    resolution: ReportResolution | Literal["unknown"] | None
+    """How the owner closed the report, null while it is open, or `unknown` for a resolution
+    this release does not know (one a later release recorded, read after a rollback);
+    `unknown_resolution` then says what was stored."""
+
+    unknown_resolution: str | None
+    """The stored resolution exactly as it is, when `resolution` is `unknown`; null otherwise."""
+
     resolved_at: datetime | None
     created_at: datetime
 
@@ -611,7 +612,6 @@ __all__ = [
     "MAX_REQUEST_CHARACTERS",
     "CouncilRequest",
     "CouncilResponse",
-    "CouncilSessionSummary",
     "CouncilTakeResponse",
     "DeepResearchRequest",
     "DeepResearchResponse",

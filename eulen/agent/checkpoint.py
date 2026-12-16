@@ -14,7 +14,8 @@ lease, so what is stored is always a state the run really reached.
   the tasks set and not yet run, every task that ran with its quoted findings and what it could
   not establish, every search made with the passages it showed, the run's remaining allowances,
   every passage shown with the round it was shown in, which rounds searched, the decision to
-  stop once made, and the report's latest draft.
+  stop once made, the report's latest draft, and how far along the run's activity trail all of
+  that reaches.
 - **Not stored**: what each task's own conversation said along the way. A task starts from the
   record above and not from another's transcript, so a resumed run needs nothing else.
 - **Rebuilt**: the stop statistic (`stopcondition.RunTermStatistics`) is a pure function of the
@@ -107,6 +108,11 @@ class RunCheckpoint:
     """The report as last written, before the citation check's final verdict."""
 
     draft_attempts: int = 0
+    trail_seq: int = 0
+    """The last step of the run's activity trail this state accounts for (`trail.py`). A resumed
+    run redoes whatever came after it, so the steps after it are dropped when it resumes
+    (`trail.rewind`) rather than shown twice."""
+
     stop_embeddings: dict[str, list[float]] = field(default_factory=dict)
     """Validated, normalised stopping vectors keyed by model and text digest. Stored as
     each call completes so recovery reuses the measurement without another paid call."""
@@ -175,6 +181,7 @@ class RunCheckpoint:
             "stop": self.stop,
             "draft": self.draft,
             "draft_attempts": self.draft_attempts,
+            "trail_seq": self.trail_seq,
             "stop_embeddings": self.stop_embeddings,
         }
 
@@ -218,6 +225,7 @@ class RunCheckpoint:
             stop=data.get("stop"),
             draft=data.get("draft"),
             draft_attempts=int(data.get("draft_attempts", 0)),
+            trail_seq=int(data.get("trail_seq", 0)),
             stop_embeddings=data.get("stop_embeddings", {}),
         )
 

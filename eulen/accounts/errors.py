@@ -284,6 +284,18 @@ class ErrorCode(StrEnum):
     `not_editable`, which refuses the wrong target: this one clears by itself when the answer
     ends, or at once when it is stopped. `409`, for `queue_full`'s reason."""
 
+    NOT_AN_ANSWER = "not_an_answer"
+    """§7.10: feedback was sent for a student's message rather than an answer. Only Eulen's
+    answers are rated. A client mistake rather than a refusal of the student — a client offers
+    rating on answers alone — so, like `invalid_scope`, it carries no copy. `422`."""
+
+    ANSWER_NOT_FINISHED = "answer_not_finished"
+    """§7.10: feedback was sent for an answer still being written or waiting its turn. It clears
+    by itself when the answer ends, or at once when it is stopped — a stopped answer may be
+    rated. Distinct from `answer_in_progress`, which refuses a delete and is worded for one. No
+    copy: a client offers rating only once an answer has ended. `409`, for `queue_full`'s
+    reason."""
+
     NOT_GROUP_OWNER = "not_group_owner"
     """§16.5's owner-only permissions — inviting, removing another member, deleting the
     group, reading its reports — asked for by a member who is not the owner.
@@ -402,10 +414,11 @@ class ErrorCode(StrEnum):
     really holds."""
 
     SCOPE_UNAVAILABLE = "scope_unavailable"
-    """§10.6's scope names Library items this student cannot use: they do not exist, were
-    deleted, are not theirs, or are not cleared for use. **One code for all four**, so the answer
-    cannot be used to learn which identifiers belong to someone else. `details.ids` is only what
-    the client sent."""
+    """§10.6's scope names Library items or attachments this student cannot use: they do not
+    exist, were deleted, are not theirs, or are not cleared for use. **One code for every
+    reason**, so the answer cannot be used to learn which identifiers belong to someone else.
+    `details.ids` is only what the client sent. An edit or a regeneration carries its original's
+    scope and is refused the same way when it no longer can be used."""
 
 
 class ErrorBody(BaseModel):
@@ -883,6 +896,17 @@ def answer_in_progress() -> ApiError:
     return ApiError(ErrorCode.ANSWER_IN_PROGRESS, status.HTTP_409_CONFLICT, copy=ANSWER_IN_PROGRESS)
 
 
+def not_an_answer() -> ApiError:
+    """§7.10: only an answer may be rated (`ErrorCode.NOT_AN_ANSWER`)."""
+    return ApiError(ErrorCode.NOT_AN_ANSWER, status.HTTP_422_UNPROCESSABLE_CONTENT)
+
+
+def answer_not_finished() -> ApiError:
+    """§7.10: the answer is still being written or waits its turn
+    (`ErrorCode.ANSWER_NOT_FINISHED`)."""
+    return ApiError(ErrorCode.ANSWER_NOT_FINISHED, status.HTTP_409_CONFLICT)
+
+
 def invalid_scope(reason: str, *, code: str | None = None) -> ApiError:
     """§10.6's scope was well-typed and internally inconsistent.
 
@@ -944,7 +968,7 @@ def skill_conflict(category: str, skills: Sequence[str]) -> ApiError:
 
 
 def scope_unavailable(ids: Sequence[uuid.UUID]) -> ApiError:
-    """A turn's Library scope names items the student cannot use (`ErrorCode.SCOPE_UNAVAILABLE`).
+    """A turn's scope names items the student cannot use (`ErrorCode.SCOPE_UNAVAILABLE`).
 
     `422`, as `invalid_scope`: the scope is the part of the request that cannot be honoured.
     `ids` are the client's own values, echoed so it can drop them and send the rest; nothing

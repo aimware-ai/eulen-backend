@@ -114,10 +114,136 @@ def test_an_arabic_finding_is_held_to_the_same_rule() -> None:
 
 
 @pytest.mark.parametrize(
-    "said", ["Missing: nothing", "**Missing:** Nothing.", "- Missing: none", "missing:"]
+    "said",
+    [
+        "Missing: nothing",
+        "**Missing:** Nothing.",
+        "- Missing: none",
+        "missing:",
+        "Missing: nothing!",
+        "Missing: nothing?",
+        "Missing: nothing؟",
+        "Missing: nothing،",
+        "Missing: لا شيء.",
+        "Missing: لا يوجد۔",
+        "Missing: nothing؟ الملخص: يحسن النوم التذكر.",
+    ],
 )
 def test_a_task_that_is_missing_nothing_reports_no_gap(said: str) -> None:
     assert findings.read_note(said, []).missing == ""
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        'Summary: Sleep after learning improved recall, and "naps" did not.',
+        '**Summary:** Sleep after learning improved recall, and "naps" did not.',
+        '- summary:   Sleep after learning   improved recall, and "naps" did not. ',
+    ],
+)
+def test_a_notes_sentence_for_the_student_is_read_and_is_never_a_finding(said: str) -> None:
+    note = findings.read_note(
+        f'- Sleep helps memory: "improved recall by 20 percent"\nMissing: nothing\n{said}',
+        [SLEEP],
+    )
+
+    assert note.summary == 'Sleep after learning improved recall, and "naps" did not.'
+    assert len(note.findings) == 1
+    assert note.dropped == 0
+
+
+def test_an_arabic_sentence_keeps_its_punctuation() -> None:
+    sentence = "يحسن النوم بعد التعلم القدرة على التذكر لدى البالغين."
+    assert findings.read_note(f"Summary: {sentence}", [ARABIC]).summary == sentence
+
+
+@pytest.mark.parametrize(
+    ("note", "missing", "summary"),
+    [
+        ("Missing: nothing. Summary: Sleep helps recall.", "", "Sleep helps recall."),
+        (
+            "Missing: anything on adolescents **Summary:** Sleep helps recall.",
+            "anything on adolescents",
+            "Sleep helps recall.",
+        ),
+        ("Missing: nothing\nSummary:\nSleep helps recall.", "", "Sleep helps recall."),
+        ("الملخص: يحسن النوم التذكر.", "", "يحسن النوم التذكر."),
+        ("Missing: nothing\nملخص: يحسن النوم التذكر.", "", "يحسن النوم التذكر."),
+    ],
+)
+def test_a_sentence_is_read_wherever_the_note_put_it_and_never_becomes_the_gap(
+    note: str, missing: str, summary: str
+) -> None:
+    read = findings.read_note(note, [SLEEP])
+    assert (read.missing, read.summary) == (missing, summary)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Two sources agree that sleep helps recall [3].",
+        "The search found two studies on sleep.",
+        "The passages say sleep helps recall.",
+        "I searched for naps and found nothing.",
+        "No query returned anything on naps.",
+        "The queries I ran found nothing on naps.",
+        "The query returned two studies on sleep.",
+        "لم تُظهر عمليات البحث شيئاً عن القيلولة.",
+    ],
+)
+def test_a_sentence_that_cites_or_tells_how_the_work_was_done_is_withheld(said: str) -> None:
+    assert findings.read_note(f"Summary: {said}", [SLEEP]).summary == ""
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Research on adults shows sleep helps recall.",
+        "B-tree indexes make database queries faster.",
+        "The query optimizer uses B-tree indexes.",
+        "The queries students write are often slow without an index.",
+        "Search engines rank pages by the links that point to them.",
+        "يتناول المقطع الثاني من القصيدة الحنين إلى الوطن.",
+    ],
+)
+def test_a_sentence_about_a_subject_that_shares_those_words_is_shown(said: str) -> None:
+    assert findings.read_note(f"Summary: {said}", [SLEEP]).summary == said
+
+
+FOUND_LINE = '- Sleep helps memory: "improved recall by 20 percent"'
+NAPS_LINE = '- Naps may not: "no measurable effect on recall"'
+
+
+@pytest.mark.parametrize(
+    ("note", "kept", "missing"),
+    [
+        # A bare label used as a heading: the findings under it are findings, as they always were.
+        (f"**Summary:**\n{FOUND_LINE}\n{NAPS_LINE}\nMissing: nothing", 2, ""),
+        # A bare label with nothing after it: the gap after it is the gap.
+        (
+            f"{FOUND_LINE}\nSummary:\nMissing: anything on adolescents",
+            1,
+            "anything on adolescents",
+        ),
+        (f"{FOUND_LINE}\nSummary:\nMissing: nothing", 1, ""),
+    ],
+)
+def test_a_bare_label_never_takes_the_notes_own_next_line(
+    note: str, kept: int, missing: str
+) -> None:
+    read = findings.read_note(note, [SLEEP, NAPS])
+    assert (len(read.findings), read.missing, read.dropped, read.summary) == (kept, missing, 0, "")
+
+
+def test_a_gap_that_mentions_a_summary_stays_the_gap() -> None:
+    read = findings.read_note("Missing: a chapter summary: not found", [SLEEP])
+    assert (read.missing, read.summary) == ("a chapter summary: not found", "")
+
+
+def test_a_sentence_too_long_to_be_one_is_dropped_rather_than_cut() -> None:
+    long = "Sleep helps. " * (findings.MAX_SUMMARY_CHARACTERS // 10)
+    assert findings.read_note(f"Summary: {long}", [SLEEP]).summary == ""
+    assert findings.read_note("No summary line at all.", [SLEEP]).summary == ""
 
 
 def test_a_note_cannot_flood_the_record() -> None:
@@ -392,3 +518,8 @@ def test_a_run_begun_as_one_conversation_resumes_without_repeating_its_searches(
 
     assert read.searches == {"mitosis phases": None}
     assert (read.pending, read.tasks) == ([], [])
+
+
+def test_a_real_gap_ending_in_either_scripts_punctuation_is_still_the_gap() -> None:
+    read = findings.read_note("Missing: anything on adolescents؟ الملخص: يحسن النوم التذكر.", [])
+    assert (read.missing, read.summary) == ("anything on adolescents؟", "يحسن النوم التذكر.")

@@ -179,7 +179,8 @@ being paid for at this tier.
 Per the founder's decision, Eulen ships as a full workspace: **Chat**, **Library**,
 and **Writer** are three coequal top-level surfaces from day one, plus a
 **Dashboard** (named directly in the concept doc's tier matrix as a differentiated
-feature), **Council** (Max-exclusive, §4.7), and **Settings**.
+feature) and **Settings**. **Council** (Max-exclusive, §4.7) is a mode of Chat, not a
+surface of its own (founder, 2026-12-15).
 
 ```
 ┌──────────┬──────────────────────────────────┐
@@ -205,8 +206,8 @@ feature), **Council** (Max-exclusive, §4.7), and **Settings**.
 The default landing surface and the one most students spend the most time in.
 Conversation-centric, per `AIMWARE_CONCEPT.md` §4.7: message editing forks the
 conversation (Claude/ChatGPT pattern), deletion is soft, resend regenerates or
-forks depending on position, alternative responses use automatic sampling variation
-with no manual setting required. See §6 for the interaction patterns in detail.
+forks depending on position, and an alternative response is the same request generated
+again, which differs from the first answer with no manual setting required. See §6 for the interaction patterns in detail.
 
 ### 4.2 Library
 
@@ -299,16 +300,15 @@ Web-only at MVP (`AIMWARE_CONCEPT.md` §4.12, Stage 1). Persistent left-hand rai
 (Chat/Library/Writer/Dashboard + thread list), consistent with the mockup in §4
 above — familiar to anyone who's used any chat-based AI product, extended with the
 workspace surfaces rather than replacing the pattern outright. RTL mirrors the
-entire layout, not just the text direction (§12.6). Council (§4.7) adds a fifth nav
-item, visible only on Max — on Idle, Plus and Pro it simply isn't in the rail, rather than
-appearing greyed-out, consistent with how the reasoning-temperature tier gate
-handles a locked option (§6.5) versus a capability that doesn't exist for that tier
-at all.
+entire layout, not just the text direction (§12.6). Council (§4.7) adds no nav item: it is
+turned on in Chat's composer, as Deep Research is (founder, 2026-12-15).
 
 ### 4.7 Council
 
-**Per the founder's decision: an independent, top-level surface, not a mode inside
-Chat or a behavior folded into the highest reasoning level.** Max-exclusive. Where Chat is
+**Per the founder's decision of 2026-12-15: a mode of Chat, as Deep Research is — not a
+surface of its own, and not a behavior folded into the highest reasoning level.** This
+supersedes the earlier decision that Council was "an independent, top-level surface, not a
+mode inside Chat." Max-exclusive. Where Chat is
 Eulen answering directly, Council is Eulen answering by first deliberating with
 itself — inspired by the mechanism in `karpathy/llm-council` (independent parallel
 takes → cross-review → a synthesized final answer), rebuilt around Eulen-native
@@ -316,12 +316,13 @@ takes → cross-review → a synthesized final answer), rebuilt around Eulen-nat
 own identity rather than a generic multi-model demo. Full specification, tier gate,
 and the reasoning behind the design choices are in §7.6.
 
-At the surface level: a student poses a question in Council the same way they would
-in Chat, but the view that unfolds shows the deliberation itself — several
-independent takes, then Eulen's own combined answer — rather than a single response
-appearing after a pause. This is a deliberate, visible design (see §7.6) matching
-the founder's requirement that Council read as its own feature, not an invisible
-depth setting.
+At the surface level: a student turns Council on in the Chat composer and asks in the
+thread they are in. The deliberation runs in the background and unfolds in that thread as
+an activity trail — the perspectives convened, each one's take and review as it lands, a
+sentence from each where one can be shown, then Eulen's own combined answer arriving as an
+answer in the conversation — rather than a single response appearing after a pause. This is
+a deliberate, visible design (see §7.6), so Council still reads as its own feature, not an
+invisible depth setting, without taking the student away from their conversation.
 
 ---
 
@@ -721,8 +722,9 @@ details and never weakens the checkable-citation guarantee (§6.2).
 
 ### 7.6 Council — concrete specification
 
-**Per the founder's decision: an independent feature with its own interface (§4.7),
-Max-exclusive, and its own reasoning-temperature control, separate from the
+**Per the founder's decision: a mode of Chat (§4.7; founder, 2026-12-15, superseding "an
+independent feature with its own interface"), Max-exclusive, and its own
+reasoning-temperature control, separate from the
 main reasoning dial used everywhere else (§6.5).** Concept and base mechanism
 are drawn from `karpathy/llm-council` — independent parallel takes on the same
 question, cross-reviewed, then synthesized into one final answer — rebuilt around
@@ -732,7 +734,7 @@ demonstration.
 
 **How it works, concretely:**
 
-1. The student poses a question in the Council surface.
+1. The student turns Council on in a thread's composer and asks there.
 2. Several independent agents — the same committed base model, given different
    roles/framings rather than being different models — each produce their own
    answer, without seeing each other's work.
@@ -743,7 +745,8 @@ demonstration.
    the product speaks.
 
 **What the student sees:** the independent takes and the cross-review are visibly
-shown, not hidden — this is a deliberate exception to the usual invisible-routing
+shown in the thread as an activity trail, with each take and review readable in full
+behind it, and the answer is delivered into the thread — this is a deliberate exception to the usual invisible-routing
 posture (`EULEN_VOICE.md` §2.1), because for Council specifically, *seeing the
 deliberation* is the feature the founder is asking for, not an internal mechanism
 being disclosed. Nothing about *how* the underlying model works is named or
@@ -867,7 +870,8 @@ Rare and factual by default (`EULEN_VOICE.md` §4.6), each independently togglea
 - **Streak** — a genuine milestone, not a daily nag.
 - **Agent-task results** — a recurring-monitoring result, or a deadline-prep
   milestone, ready to view.
-- **Council session ready** — a Council deliberation (§7.6) has finished.
+- **Council session ready** — a Council deliberation (§7.6) has finished; it opens the
+  thread the question was asked in, at the answer.
 - **Weekly recap** — ready to view, only on the weeks there's something real in
   it (§11.4).
 - **Usage window** — approaching or resetting, disclosed ahead of the block
@@ -1310,7 +1314,7 @@ handful the founder settled directly.
 | Flashcards / quiz | Generated from the student's material, agent tasks (§7.4) | **A lightweight dedicated viewer** (§13.2) | CSV (question/answer pairs) |
 | Recurring-monitoring digest | Agent tasks (§7.4) | Dashboard + notification | N/A (in-product only) |
 | Weekly study recap | Retention (§11.4) | Dashboard + notification | Shareable card (§11.4) |
-| Council deliberation + synthesis | Council (§7.6) | Council surface | DOCX, PDF (synthesis only, by default) |
+| Council deliberation + synthesis | Council (§7.6) | Answer in-thread, deliberation behind its trail | DOCX, PDF (synthesis only, by default) |
 | Bibliography / citation list | Writer, Library | Compiled from any conversation or document | BibTeX, RIS |
 | Diagram | Chat, Writer (§6.2) | Validated text specification the client renders | SVG, PNG; embedded in DOCX/PDF/PPTX |
 
@@ -1356,15 +1360,15 @@ each row records how the item was subsequently resolved, or why it stays out of 
   coursework, not a general research tool adapted for students.
 - **Voice:** Eulen, a real character (`EULEN_VOICE.md`) — precise like Elicit, quietly
   credible like Anara, first-person, its own thing entirely.
-- **Shape:** a full workspace — Chat, Library, Writer, Dashboard, and (Max)
-  Council — not a single chat window.
+- **Shape:** a full workspace — Chat (with, on Max, Council as one of its modes),
+  Library, Writer and Dashboard — not a single chat window.
 - **Trust mechanism:** every grounded claim shows its source, inline, checkable,
   always; the academic source stack's raw-retrieval path is verified real, not
   assumed (§12.7).
 - **Escalation:** deep research is offered — auto-suggested or manually triggered,
   never sprung or hidden.
 - **Deliberation:** Council (Max) makes Eulen's own reasoning process visible by
-  design, on its own surface, with its own reasoning-temperature control.
+  design, in the conversation, with its own reasoning-temperature control.
 - **Memory:** visible, editable, the primary vehicle for warmth.
 - **Outputs:** full export parity (DOCX/PDF/CSV/XLSX/PPTX/BibTeX/RIS) across every
   tier, plus a dedicated flashcard/quiz viewer and reference-manager import.

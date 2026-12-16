@@ -557,7 +557,7 @@ async def _generate_one(
     if facts is None:
         return False
 
-    summary = await _phrase(jobs, facts, language, deadline=deadline)
+    summary = await _phrase(jobs, user_id, facts, language, deadline=deadline)
     if summary is None:
         return False
 
@@ -579,7 +579,12 @@ async def _generate_one(
 
 
 async def _phrase(
-    jobs: RetentionJobs, facts: recaps.Facts, language: Language, *, deadline: float
+    jobs: RetentionJobs,
+    user_id: uuid.UUID,
+    facts: recaps.Facts,
+    language: Language,
+    *,
+    deadline: float,
 ) -> str | None:
     """The one model call §17.3 allows, as platform cost (§18.9 Group A).
 
@@ -596,7 +601,7 @@ async def _phrase(
     open here, so nothing half-written is left behind.
     """
     try:
-        async with jobs.metered.platform() as work:
+        async with jobs.metered.platform(on_behalf_of=user_id) as work:
             completion = await work.complete(
                 recaps.build_request(facts, language, jobs.metered.client.levels),
                 admit_by=deadline,

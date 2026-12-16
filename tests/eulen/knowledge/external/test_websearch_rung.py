@@ -82,6 +82,10 @@ class StubSearch:
     def name(self) -> str:
         return "brave"
 
+    @property
+    def bills_unanswered(self) -> bool:
+        return True
+
     def available(self) -> bool:
         return self.is_available
 
@@ -190,7 +194,7 @@ def rung(
     ttl_hours: int = 168,
 ) -> WebSearchSource:
     return WebSearchSource(
-        provider=provider,
+        providers=(provider,),
         ladder=ladder,  # type: ignore[arg-type]
         cache=WebCache(ttl=timedelta(hours=ttl_hours)),
         database=database,

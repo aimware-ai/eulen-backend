@@ -54,6 +54,7 @@ import importlib
 import io
 import json
 import random
+import re
 import subprocess
 import sys
 import tarfile
@@ -306,10 +307,10 @@ POST_TURN_JOBS: Final[dict[str, Callable[..., Awaitable[str]]]] = {
 }
 """Every job a turn enqueues for after itself, by the name it is enqueued under.
 
-Only one, because the harness calls the other two itself: `_follow_up` enqueues the memory
-judge and the title after the conductor closes a turn, and the harness drives a turn
-without the conductor (`_run_unit`). What the judge then enqueues — the embedding of the
-fact it stored — is the queue's to run, and no harness call stands in for it.
+Only one, because the harness calls the others itself: `_follow_up` enqueues the memory judge, the
+work record and the title after the conductor closes a turn, and the harness drives a turn without
+the conductor (`_run_unit`). What the judge then enqueues — the embedding of the fact it stored — is
+the queue's to run, and no harness call stands in for it.
 
 A name missing here is a job production runs and the measurement would not, which is the
 one failure this harness must never make quietly: `_drive_post_turn` raises rather than
@@ -340,12 +341,12 @@ async def _run_unit(
     """One thread's turns and the post-turn work each of them causes.
 
     The turns are driven through `prepare`/`run` — what `chat/router.py` calls — and then
-    `extract_memory` and `generate_title` are invoked with the runtime `worker.py` hands
-    them, followed by whatever they enqueued (`_drive_post_turn`). `generate_title` guards
-    on `thread.title_generated`, so calling it after every turn is what the router does
-    rather than an approximation of it: the job itself decides that only the first turn pays
-    for a title. The fact's embedding is enqueued by the judge and never called directly, so
-    it reaches the measurement only through that queue.
+    `extract_memory`, `maintain_work_record` and `generate_title` are invoked with the runtime
+    `worker.py` hands them, followed by whatever they enqueued (`_drive_post_turn`).
+    `generate_title` guards on `thread.title_generated`, so calling it after every turn is what the
+    router does rather than an approximation of it: the job itself decides that only the first turn
+    pays for a title. The fact's embedding is enqueued by the judge and never called directly, so it
+    reaches the measurement only through that queue.
     """
     async with database.session() as session:
         user = await session.get(User, user_id)
@@ -386,12 +387,16 @@ async def _run_unit(
         queued = _Enqueued()
         context = {chat_jobs.STATE_KEY: replace(runtime, queue=queued, queue_of=lambda name: name)}
         await chat_jobs.extract_memory(context, str(prepared.user_message_id))
-        await chat_jobs.generate_title(context, str(prepared.thread.id))
-        await _drive_post_turn(context, queued)
-
         async with database.session() as session:
             generation = await session.get(Generation, prepared.generation_id)
             reservation_id = generation.reservation_id if generation is not None else None
+            answer_id = generation.message_id if generation is not None else None
+        if answer_id is not None:
+            # The job itself decides whether the record is due, as `generate_title` decides
+            # whether a title is: calling it after every turn is what `conclude` does.
+            await chat_jobs.maintain_work_record(context, str(answer_id))
+        await chat_jobs.generate_title(context, str(prepared.thread.id))
+        await _drive_post_turn(context, queued)
         if reservation_id is None:
             return index, f"{unit.key} turn {turn['n']}: the turn settled without a reservation"
 
@@ -489,15 +494,12 @@ def _routing_sends(module: Any) -> dict[str, Any]:
 def _structured_sends(module: Any) -> dict[str, Any]:
     """What `eulen/inference/structured.py` puts in front of a model.
 
-    The primary path sends nothing in the message array: `json_schema` mode carries the schema
-    in `response_format`, built by the library. The fallback appends one user message, the
-    instruction over the response model's schema, and asks for a JSON object. Those two
-    constants are everything the module authors; the bound it puts around the call is transport
-    and sends nothing.
+    Every structured call appends one user message, the instruction over the response model's
+    schema, and asks for a JSON object. Those two constants are everything the module authors.
     """
     return {
         "instruction": module.SCHEMA_INSTRUCTION,
-        "fallback_response_format": module.JSON_OBJECT_FORMAT,
+        "response_format": module.JSON_OBJECT_FORMAT,
     }
 
 
@@ -1188,9 +1190,13 @@ scored with one.
 """
 
 
-_IMPORT_DATA: Final = "eulen/inference/tokenizer_cache"
-"""The one data directory `surface_at_revision` materialises: the tokenizer's rank file, which a
-revision's own import reads (`eulen.inference.tokens.ENCODING_CACHE`)."""
+_IMPORT_DATA: Final = (
+    "eulen/inference/tokenizer_cache",
+    "eulen/inference/assets/deepseek_v4_tokenizer.zip",
+)
+"""The data `surface_at_revision` materialises: the tokenizer a revision's own import reads —
+DeepSeek's published tokenizer (`eulen.inference.tokens.TOKENIZER_ARCHIVE`) from 2026-12-15, and
+the rank file of the stand-in encoding revisions before it counted with."""
 
 
 def surface_at_revision(path: str, commit: str) -> str | None:
@@ -1206,12 +1212,12 @@ def surface_at_revision(path: str, commit: str) -> str | None:
     `commit` must name a commit reachable from HEAD, so an entry can only ever point at a
     revision this history was measured at.
 
-    Only the revision's Python sources are materialised, and the tokenizer's rank file where the
-    revision ships one (`_IMPORT_DATA`). A surface is computed by importing modules and running
+    Only the revision's Python sources are materialised, and its tokenizer where the revision
+    ships one (`_IMPORT_DATA`). A surface is computed by importing modules and running
     extractors whose fixtures are literals in this file, so no corpus, asset or cached model
     belongs to the computation — and this repository carries hundreds of megabytes of them. The
-    rank file is the exception because importing a recent tree needs it: `eulen.services.skills`
-    counts its skills' tokens at import, and without the file every revision since could not be
+    tokenizer is the exception because importing a recent tree needs it: `eulen.services.skills`
+    counts its skills' tokens at import, and without it every revision since could not be
     scored at all. A revision that reads any other data file while scoring fails here rather
     than quietly being scored from a partial tree.
     """
@@ -1249,7 +1255,7 @@ def surface_at_revision(path: str, commit: str) -> str | None:
         )
 
     # Named only where the revision has it: `git archive` refuses a path that matches nothing.
-    data = [_IMPORT_DATA] if git("ls-tree", resolved, "--", _IMPORT_DATA).strip() else []
+    data = [item for item in _IMPORT_DATA if git("ls-tree", resolved, "--", item).strip()]
     blob = git("archive", resolved, "--", "*.py", *data)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1258,7 +1264,13 @@ def surface_at_revision(path: str, commit: str) -> str | None:
                 member
                 for member in archive.getmembers()
                 if member.isfile()
-                and (member.name.endswith(".py") or member.name.startswith(f"{_IMPORT_DATA}/"))
+                and (
+                    member.name.endswith(".py")
+                    or any(
+                        member.name == item or member.name.startswith(f"{item}/")
+                        for item in _IMPORT_DATA
+                    )
+                )
             )
             archive.extractall(root, filter="data", members=sources)
         result = subprocess.run(
@@ -1296,6 +1308,75 @@ MEASUREMENT_WINDOWS: Final[dict[str, float]] = {
 """Windows no measurement can reach. The accounts a measurement runs under are on Max."""
 
 
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """What a resumed measurement keeps from the run it resumes: every unit that completed,
+    its turns, and every call those turns made."""
+
+    run: str | None
+    units: frozenset[str]
+    turns: tuple[dict[str, Any], ...]
+    calls: tuple[dict[str, Any], ...]
+
+
+_UNIT_KEY: Final = re.compile(r"[^ :]+")
+"""A failure's unit: the `SCENARIO|LANGUAGE|LEVEL` it opens with (`_run_unit`, `measure`)."""
+
+
+def resumable(
+    previous: Path,
+    *,
+    inputs: Mapping[str, Any],
+    split: str,
+    seed: int,
+    dials: tuple[str, ...],
+    languages: tuple[str, ...],
+) -> Kept | str:
+    """The completed work of the measurement in `previous`, or why none of it can be kept.
+
+    **A resumed run measures only what is missing** — the units that failed or never ran —
+    and keeps every unit that completed (the project's resumable-work rule). Kept work is
+    valid only where it measured the same thing: the same serving configuration and modules
+    (`_inputs`), and the same split, seed, levels and languages. A cost stream that lost or
+    refused rows cannot say which turns it shortened, so it keeps nothing. A unit with any
+    failure keeps nothing, turns or calls, because a failed unit's surviving turns are not a
+    random sample of it.
+    """
+    document = _measurement(previous)
+    if document is None:
+        return f"{previous} holds no measure.json to resume from"
+    if document.get("inputs") != inputs:
+        return "the previous measurement ran under different inputs, so none of it is this one"
+    for name, value in (
+        ("split", split),
+        ("seed", seed),
+        ("dials", list(dials)),
+        ("languages", list(languages)),
+    ):
+        if document.get(name) != value:
+            return f"the previous measurement's {name} differs ({document.get(name)!r})"
+    failures = [str(failure) for failure in document.get("failures") or ()]
+    if document.get("calls_refused") or any(
+        failure.startswith("incomplete cost stream") for failure in failures
+    ):
+        return "the previous cost stream lost rows, so no turn of it is known complete"
+    failed = {match.group(0) for f in failures if (match := _UNIT_KEY.match(f)) is not None}
+    turns = [row for row in _lines(previous / "turns.jsonl") if row["unit"] not in failed]
+    reservations = {row["reservation_id"] for row in turns}
+    calls = [
+        call
+        for call in _lines(previous / "calls.jsonl")
+        if call.get("reservation_id") in reservations
+    ]
+    run = document.get("run")
+    return Kept(
+        run=None if run is None else str(run),
+        units=frozenset(row["unit"] for row in turns),
+        turns=tuple(turns),
+        calls=tuple(calls),
+    )
+
+
 async def measure(
     *,
     dials: tuple[str, ...],
@@ -1308,6 +1389,7 @@ async def measure(
     run: str | None = None,
     directory: Path = DIRECTORY,
     unit_filter: tuple[str, ...] = (),
+    resume: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run the corpus and keep every model call §25.2's stream carries.
 
@@ -1342,6 +1424,21 @@ async def measure(
     random.Random(seed).shuffle(units)
     if limit is not None:
         units = units[:limit]
+
+    kept: Kept | None = None
+    if resume is not None:
+        found = resumable(
+            resume,
+            inputs=_inputs(base.model_copy(update=dict(MEASUREMENT_WINDOWS))),
+            split=split,
+            seed=seed,
+            dials=dials,
+            languages=languages,
+        )
+        if isinstance(found, str):
+            return EXIT_UNRUNNABLE, {"error": f"cannot resume from {resume}: {found}"}
+        kept = found
+        units = [unit for unit in units if unit.key not in kept.units]
 
     revision = _revision()
     by_id = {s["id"]: s for s in scenarios}
@@ -1485,6 +1582,10 @@ async def measure(
             f"{lost} failed to append"
         )
 
+    if kept is not None:
+        index = [*kept.turns, *index]
+        rows = [*kept.calls, *rows]
+
     calls = directory / "calls.jsonl"
     with calls.open("w", encoding="utf-8") as handle:
         for row in rows:
@@ -1514,6 +1615,8 @@ async def measure(
         "inputs": _inputs(settings),
         "failures": failures,
     }
+    if kept is not None:
+        payload["resumed"] = {"from_run": kept.run, "units_kept": len(kept.units)}
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload
 
 
@@ -1542,7 +1645,8 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
     answer, the router, the memory judge, the title, the memory embedding — and, separately,
-    the sum of the three that run after it, which its retention pays for. Dated by the last
+    the sum of the work that runs after it, which its retention pays for — both keyed by the
+    level the turn was sent at. Dated by the last
     call measured, so the same evidence always yields the same record.
 
     **What is post-turn is read from the row, not inferred from its purpose.** The judge and
@@ -1590,7 +1694,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
         else list(dict.fromkeys(str(row["dial"]) for row in index))
     )
     turns: dict[str, list[list[int]]] = {level: [] for level in levels}
-    post_turn: list[list[int]] = []
+    post_turn: dict[str, list[list[int]]] = {level: [] for level in levels}
     for row in index:
         reservation = row["reservation_id"]
         if reservation not in whole:
@@ -1604,7 +1708,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
                 f"does not say it measured ({levels})"
             )
         turns[row["dial"]].append(whole[reservation])
-        post_turn.append(after[reservation])
+        post_turn[row["dial"]].append(after[reservation])
     measured_on = (
         max(datetime.fromisoformat(call["occurred_at"]) for call in calls).astimezone(UTC)
         if calls
@@ -1684,14 +1788,14 @@ def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
             "max_credits": str(charge_credits(max(costs))),
             "turns_over_hold": over,
             "unconditioned_hold_credits": str(hold_credits(policy.turn_usd(price, dial, None))),
+            "retention_credits": str(hold_credits(policy.retention_usd(price, dial, calibration))),
         }
-    post = [shape.cost_usd(price) for shape in calibration.post_turn]
+    post = [shape.cost_usd(price) for shapes in calibration.post_turn.values() for shape in shapes]
     return {
         "priced_at": at.isoformat(),
         "price_version": price.version,
         "hold_quantile": str(HOLD_QUANTILE),
         "dials": dials,
-        "retention_credits": str(hold_credits(policy.retention_usd(price, calibration))),
         "post_turn_max_credits": str(charge_credits(max(post))),
     }
 
@@ -1857,6 +1961,13 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
     run.add_argument("--unit", action="append", help="SCENARIO|LANGUAGE|LEVEL. Repeatable.")
     run.add_argument("--limit", type=int, default=None)
+    run.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        help="A previous measurement's directory: keep every unit it completed and measure only "
+        "the rest. Refused where it ran under different inputs or lost cost rows.",
+    )
     run.add_argument("--out", type=Path, default=None)
     run.add_argument(
         "--run",
@@ -1917,6 +2028,7 @@ def main(argv: list[str] | None = None) -> int:
                 run=arguments.run,
                 directory=arguments.directory,
                 unit_filter=tuple(arguments.unit or ()),
+                resume=arguments.resume,
             )
         )
         text = json.dumps(payload, indent=2, ensure_ascii=False)

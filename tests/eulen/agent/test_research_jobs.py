@@ -745,8 +745,9 @@ async def _subscription(runtime: AgentRuntime, user_id: uuid.UUID) -> Subscripti
 
 
 async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
+    thread_id = await open_thread(api, TOKEN)
     response = await api.post(
-        "/v1/council/sessions",
+        f"/v1/threads/{thread_id}/council",
         json={"question": "Is dark matter a particle?"},
         headers=bearer(TOKEN),
     )
@@ -830,20 +831,14 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
         + [(CouncilStage.SYNTHESIS.value, 0)]
     )
 
-    # §7.5 places Council progress on the student's own channel, and each stage is announced as
-    # it finishes — so a client watching the deliberation receives it as it unfolds, rather than
-    # polling `GET /v1/council/sessions/{id}` until the whole thing is in.
-    progress = [
+    # The answer is a message in the thread it was asked in, named on the session; nothing rides
+    # the student's own channel any more (the trail replaced `council_stage`).
+    assert read.json()["message_id"] is not None
+    assert [
         event
         for event in await bounded.notifications.since(str(user_id), after=None)
-        if event.kind is EventKind.COUNCIL_STAGE
-    ]
-    assert [event.data["stage"] for event in progress] == [
-        CouncilStage.TAKE.value,
-        CouncilStage.REVIEW.value,
-        CouncilStage.SYNTHESIS.value,
-    ]
-    assert {event.data["session_id"] for event in progress} == {str(session_id)}
+        if event.kind is not EventKind.NOTIFICATION
+    ] == []
 
     async with bounded.database.session() as session:
         council_row = await session.get(CouncilSession, session_id)
@@ -854,6 +849,18 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
             .all()
         )
     assert [row.category for row in notified] == [NotificationCategory.COUNCIL_READY]
+    # "Your session is ready" leads into the thread it was asked in, to the answer there.
+    [notice] = (await api.get("/v1/notifications", headers=bearer(TOKEN))).json()
+    assert notice["category"] == "council_ready"
+    assert notice["payload"]["message_id"] == read.json()["message_id"]
+    assert notice["thread_id"] == read.json()["thread_id"] == str(council_row.thread_id)
+    thread = (await api.get(f"/v1/threads/{council_row.thread_id}", headers=bearer(TOKEN))).json()
+    [delivered] = thread["messages"]
+    assert delivered["id"] == notice["payload"]["message_id"]
+    assert delivered["content"] == "The considered answer."
+    assert delivered["report"] == "council"
+    assert delivered["council_session_id"] == str(session_id)
+    assert delivered["council_question"] == "Is dark matter a particle?"
     assert await _ledger_status(bounded, council_row.reservation_id) is LedgerStatus.SETTLED
 
 
@@ -880,12 +887,9 @@ async def test_a_failed_review_fails_the_session_and_releases_its_hold(
     assert await _ledger_status(bounded, reservation_id) is LedgerStatus.RELEASED
     stages = {take.stage for take in await _takes(bounded, session_id)}
     assert stages == {CouncilStage.TAKE}
-    # The stage that finished was announced; the stage that failed was not. Progress never
-    # outruns the outcome, and a session with no answer says nothing is ready.
-    assert [
-        event.data["stage"]
-        for event in await bounded.notifications.since(str(row.user_id), after=None)
-    ] == [CouncilStage.TAKE.value]
+    # A session with no answer delivers nothing and says nothing is ready.
+    assert row.message_id is None
+    assert await bounded.notifications.since(str(row.user_id), after=None) == []
 
 
 async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(
@@ -1072,11 +1076,8 @@ async def test_a_council_session_grounds_its_question_in_the_threads_conversatio
         None,
     )
     started = await api.post(
-        "/v1/council/sessions",
-        json={
-            "question": "What follows for the expansion of the universe?",
-            "thread_id": str(thread_id),
-        },
+        f"/v1/threads/{thread_id}/council",
+        json={"question": "What follows for the expansion of the universe?"},
         headers=bearer(TOKEN),
     )
     assert started.status_code == 200, started.text

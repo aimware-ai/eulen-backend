@@ -53,7 +53,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 import sqlalchemy as sa
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -63,6 +63,7 @@ from eulen.chat import search, titles
 from eulen.chat.agent_reads import ReportSource, agent_reads
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
+    AnswerFeedback,
     Generation,
     GenerationStatus,
     Message,
@@ -421,6 +422,17 @@ async def extend(
     return await append(session, thread, role=role, content=content, parent=parent, author=author)
 
 
+def question_title(question: str) -> str | None:
+    """A thread titled with the question that opened it — a Deep Research run's or a Council
+    session's, where the work lands in a thread of its own (`deliver`, `agent.council`): one
+    line (`titles.safe`), cut to `titles.MAX_TITLE_LENGTH` with an ellipsis, or `None` where
+    nothing is left."""
+    line = titles.safe(question)
+    if len(line) > titles.MAX_TITLE_LENGTH:
+        line = f"{line[: titles.MAX_TITLE_LENGTH - 1]}…"
+    return line or None
+
+
 async def deliver(
     session: AsyncSession,
     thread_id: uuid.UUID,
@@ -459,7 +471,7 @@ async def deliver(
     if thread is None:
         thread = Thread(
             user_id=author,
-            title=title,
+            title=question_title(title) if title is not None else None,
             snapshot_of_thread_id=thread_id,
             snapshot_at=datetime.now(UTC),
         )
@@ -521,7 +533,8 @@ async def snapshot(
     words postdate the departure. `member`'s own is copied empty and completed when it
     finishes (`complete_copies`), because it is their paid work. A reasoning trace is
     copied only on `member`'s own messages: it is shown to its author alone (§16.5.1), and
-    a copy must not show more than the original did.
+    a copy must not show more than the original did. `member`'s own ratings of the answers
+    they could see are copied onto those answers' copies (§7.10); nobody else's are.
 
     Timestamps are the originals', which is what keeps branch order — the newest sibling
     is the active one (§7.3) — the same in the copy as it was in the thread. Rows are
@@ -588,6 +601,8 @@ async def snapshot(
                 # with on an edit or a regeneration, and what a copied answer says it followed.
                 # A message copied without its words carries none either.
                 skills=list(row.skills) if worded else [],
+                # The questions beneath an answer travel with its words too (§7.11).
+                follow_ups=list(row.follow_ups) if worded else [],
                 reasoning_content=row.reasoning_content
                 if hidden_at is None and author == member
                 else None,
@@ -618,6 +633,25 @@ async def snapshot(
         session.add(
             MessageAttachment(
                 message_id=new_ids[attached.message_id], attachment_id=attached.attachment_id
+            )
+        )
+    # `member`'s own ratings of the answers they could see go with them (§7.10): their copy shows
+    # what they said of each answer, as the thread did. Nobody else's rating is theirs to carry.
+    rated = await session.execute(
+        select(AnswerFeedback).where(
+            AnswerFeedback.user_id == member, AnswerFeedback.message_id.in_(shown)
+        )
+    )
+    for feedback in rated.scalars().all():
+        session.add(
+            AnswerFeedback(
+                message_id=new_ids[feedback.message_id],
+                user_id=member,
+                rating=feedback.rating,
+                reasons=list(feedback.reasons),
+                note=feedback.note,
+                created_at=feedback.created_at,
+                updated_at=feedback.updated_at,
             )
         )
     await session.flush()
@@ -698,11 +732,46 @@ async def complete_copies(session: AsyncSession, message: Message) -> None:
     for copy in copies:
         copy.content = message.content
         copy.skills = list(message.skills)
+        copy.follow_ups = list(message.follow_ups)
         copy.reasoning_content = message.reasoning_content
         copy.deleted_at = message.deleted_at
         for citation in cited:
             session.add(_copied_citation(citation, copy.id))
     await session.flush()
+
+
+async def record_follow_ups(
+    session: AsyncSession, message_id: uuid.UUID, questions: Sequence[str]
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Store an answer's follow-up questions on it and on every copy of it still shown (§7.11).
+
+    A departed member's copy of the answer is the same answer (§16.5.1), so it carries the same
+    questions; one hidden in the copy — another participant's answer that was still being written
+    when they left — gets none, as it got no words. Returns each `(thread_id, message_id)` written,
+    the original first, for the activity streams to be told.
+    """
+    rows = list(
+        (
+            await session.execute(
+                select(Message).where(
+                    or_(
+                        Message.id == message_id,
+                        and_(
+                            Message.copied_from_message_id == message_id,
+                            Message.deleted_at.is_(None),
+                        ),
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    rows.sort(key=lambda row: row.id != message_id)
+    for row in rows:
+        row.follow_ups = list(questions)
+    await session.flush()
+    return [(row.thread_id, row.id) for row in rows]
 
 
 def origin(message: Message) -> uuid.UUID:
@@ -717,7 +786,8 @@ async def reports_among(
     """Which of these messages are reports, by message id (§16.4).
 
     **The one rule for what a report is**: an answer — never a student's message — that a Deep
-    Research run wrote or an agent task's run posted, or a copy of one (`origin`). The export
+    Research run wrote, a Council session delivered or an agent task's run posted, or a copy of
+    one (`origin`). The export
     accepts exactly these (`workspace.exports.report`) and a thread's read marks exactly these
     (`MessageResponse.report`), so a client never offers an export the server would refuse. One
     batch through `agent_reads()` (B6) for the whole list, so a long thread is not a query per

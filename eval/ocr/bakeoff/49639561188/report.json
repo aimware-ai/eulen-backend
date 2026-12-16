@@ -1,0 +1,1716 @@
+{
+  "case_set": "acceptance-v1",
+  "fingerprint": "145f3790a8582895b2e7444b6b611b7f7d3cb1278690104f01a7f0307f9b7c8f",
+  "started_at": "2026-12-15T20:39:04.848462+00:00",
+  "activity": "ocr_bakeoff",
+  "handwriting_floor": 0.75,
+  "grounding_reference": null,
+  "grounding_limit": 6,
+  "engines": [
+    {
+      "engine": "deepseek-ocr",
+      "activity": "ocr_bakeoff",
+      "pages": 120,
+      "seconds": 388.6751729079999,
+      "cost_usd": 0.026999999999999965,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "failures": 0,
+      "seconds_per_page": 3.239,
+      "cost_per_page_usd": 0.000225,
+      "clears_handwriting": false,
+      "grounding": null,
+      "summary": {
+        "ar": {
+          "typeset": {
+            "reading_order": 0.5787,
+            "text_fidelity": 0.7039,
+            "table_structure": 0.0
+          },
+          "handwritten": {
+            "reading_order": 0.2892,
+            "text_fidelity": 0.5198,
+            "table_structure": 0.0
+          },
+          "table": {
+            "reading_order": 0.0964,
+            "text_fidelity": 0.0121,
+            "table_structure": 0.3373
+          }
+        },
+        "en": {
+          "typeset": {
+            "reading_order": 0.3922,
+            "text_fidelity": 0.423,
+            "table_structure": 0.0
+          },
+          "handwritten": {
+            "reading_order": 0.7503,
+            "text_fidelity": 0.8433,
+            "table_structure": 0.0
+          },
+          "table": {
+            "reading_order": 0.1394,
+            "text_fidelity": 0.127,
+            "table_structure": 0.7441
+          }
+        }
+      },
+      "counts": {
+        "ar": {
+          "typeset": 44,
+          "handwritten": 28,
+          "table": 10
+        },
+        "en": {
+          "typeset": 12,
+          "handwritten": 16,
+          "table": 10
+        }
+      },
+      "intervals": {
+        "ar": {
+          "typeset": {
+            "reading_order": [
+              0.4515,
+              0.6989
+            ],
+            "text_fidelity": [
+              0.589,
+              0.8088
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "handwritten": {
+            "reading_order": [
+              0.2117,
+              0.3695
+            ],
+            "text_fidelity": [
+              0.4061,
+              0.6305
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "table": {
+            "reading_order": [
+              0.0306,
+              0.1687
+            ],
+            "text_fidelity": [
+              0.0,
+              0.029
+            ],
+            "table_structure": [
+              0.1107,
+              0.565
+            ]
+          }
+        },
+        "en": {
+          "typeset": {
+            "reading_order": [
+              0.231,
+              0.5565
+            ],
+            "text_fidelity": [
+              0.2439,
+              0.6011
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "handwritten": {
+            "reading_order": [
+              0.5821,
+              0.8839
+            ],
+            "text_fidelity": [
+              0.6648,
+              0.9742
+            ],
+            "table_structure": [
+              0.0,
+              0.0
+            ]
+          },
+          "table": {
+            "reading_order": [
+              0.0535,
+              0.2421
+            ],
+            "text_fidelity": [
+              0.0267,
+              0.2676
+            ],
+            "table_structure": [
+              0.5153,
+              0.9457
+            ]
+          }
+        }
+      },
+      "by_capture": {
+        "native-digital": {
+          "n": 22,
+          "text_fidelity": {
+            "ar": {
+              "mean": 0.4925,
+              "n": 22,
+              "interval": [
+                0.2805,
+                0.7078
+              ]
+            },
+            "en": {
+              "mean": 0.0,
+              "n": 0,
+              "interval": null
+            }
+          },
+          "by_modality": {
+            "typeset": {
+              "ar": {
+                "mean": 0.8929,
+                "n": 12,
+                "interval": [
+                  0.7276,
+                  0.9816
+                ]
+              }
+            },
+            "table": {
+              "ar": {
+                "mean": 0.0121,
+                "n": 10,
+                "interval": [
+                  0.0,
+                  0.029
+                ]
+              }
+            }
+          }
+        },
+        "scan": {
+          "n": 98,
+          "text_fidelity": {
+            "ar": {
+              "mean": 0.5802,
+              "n": 60,
+              "interval": [
+                0.4862,
+                0.6737
+              ]
+            },
+            "en": {
+              "mean": 0.5221,
+              "n": 38,
+              "interval": [
+                0.3914,
+                0.6503
+              ]
+            }
+          },
+          "by_modality": {
+            "typeset": {
+              "ar": {
+                "mean": 0.633,
+                "n": 32,
+                "interval": [
+                  0.4934,
+                  0.7624
+                ]
+              },
+              "en": {
+                "mean": 0.423,
+                "n": 12,
+                "interval": [
+                  0.2439,
+                  0.6011
+                ]
+              }
+            },
+            "handwritten": {
+              "ar": {
+                "mean": 0.5198,
+                "n": 28,
+                "interval": [
+                  0.4061,
+                  0.6305
+                ]
+              },
+              "en": {
+                "mean": 0.8433,
+                "n": 16,
+                "interval": [
+                  0.6648,
+                  0.9742
+                ]
+              }
+            },
+            "table": {
+              "en": {
+                "mean": 0.127,
+                "n": 10,
+                "interval": [
+                  0.0267,
+                  0.2676
+                ]
+              }
+            }
+          }
+        }
+      },
+      "scores": [
+        {
+          "case": "ar-digital-000",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.4862200789999918,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-001",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.9166666666666666,
+          "text_fidelity": 0.9839142091152815,
+          "table_structure": 0.0,
+          "seconds": 2.4726301000000035,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-002",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.891566265060241,
+          "text_fidelity": 0.9680968096809681,
+          "table_structure": 0.0,
+          "seconds": 2.6366557890000024,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-003",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.927710843373494,
+          "text_fidelity": 0.9857433808553971,
+          "table_structure": 0.0,
+          "seconds": 2.6707172200000002,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-004",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.9212598425196851,
+          "text_fidelity": 0.9808917197452229,
+          "table_structure": 0.0,
+          "seconds": 2.5392297330000133,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-005",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.8807947019867549,
+          "text_fidelity": 0.9346733668341709,
+          "table_structure": 0.0,
+          "seconds": 2.5729398779999997,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-006",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.8294573643410853,
+          "text_fidelity": 0.957972805933251,
+          "table_structure": 0.0,
+          "seconds": 2.634648795000004,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-007",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.9924812030075187,
+          "text_fidelity": 0.998745294855709,
+          "table_structure": 0.0,
+          "seconds": 2.6446719759999837,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-008",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.3467611510000097,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-009",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.9382022471910112,
+          "text_fidelity": 0.9803516028955532,
+          "table_structure": 0.0,
+          "seconds": 2.53145379700004,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-010",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.891156462585034,
+          "text_fidelity": 0.9738717339667459,
+          "table_structure": 0.0,
+          "seconds": 2.583776697000019,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-digital-011",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "native-digital",
+          "reading_order": 0.8625954198473282,
+          "text_fidelity": 0.9503448275862069,
+          "table_structure": 0.0,
+          "seconds": 2.502591566000035,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-000",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.5882352941176471,
+          "text_fidelity": 0.847887323943662,
+          "table_structure": 0.0,
+          "seconds": 2.7082486360000075,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-001",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.1917808219178082,
+          "text_fidelity": 0.6038781163434903,
+          "table_structure": 0.0,
+          "seconds": 2.7015790570000036,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-002",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.4722222222222222,
+          "text_fidelity": 0.8005540166204986,
+          "table_structure": 0.0,
+          "seconds": 2.608197519999976,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-003",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.45714285714285713,
+          "text_fidelity": 0.7651933701657458,
+          "table_structure": 0.0,
+          "seconds": 2.5381038020000233,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-004",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.7608568969999965,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-005",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.5571428571428572,
+          "text_fidelity": 0.864321608040201,
+          "table_structure": 0.0,
+          "seconds": 2.9112769710000066,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-006",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.24691358024691357,
+          "text_fidelity": 0.56,
+          "table_structure": 0.0,
+          "seconds": 2.833230039,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-007",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.13157894736842105,
+          "text_fidelity": 0.4447174447174447,
+          "table_structure": 0.0,
+          "seconds": 2.604571080000028,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-008",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.07407407407407407,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 11.111578389999977,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-scanned-009",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.3764705882352941,
+          "text_fidelity": 0.7403189066059226,
+          "table_structure": 0.0,
+          "seconds": 2.8692673259999992,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-000",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9736842105263158,
+          "text_fidelity": 0.9911111111111112,
+          "table_structure": 0.0,
+          "seconds": 2.454403701999979,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-001",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.4314615600000025,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-002",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.4274249329999975,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-003",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9807692307692307,
+          "text_fidelity": 0.9966329966329966,
+          "table_structure": 0.0,
+          "seconds": 2.418973746000006,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-004",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.423562315999959,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-005",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.439945088999991,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-006",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9821428571428571,
+          "text_fidelity": 0.9969604863221885,
+          "table_structure": 0.0,
+          "seconds": 2.437834404,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-007",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9824561403508771,
+          "text_fidelity": 0.9969788519637462,
+          "table_structure": 0.0,
+          "seconds": 2.4606372090000264,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-008",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9827586206896551,
+          "text_fidelity": 0.9970326409495549,
+          "table_structure": 0.0,
+          "seconds": 2.4617793439999787,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-009",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9830508474576272,
+          "text_fidelity": 0.9970326409495549,
+          "table_structure": 0.0,
+          "seconds": 2.4442150100000504,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-010",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.440081403000022,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-print-011",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9821428571428571,
+          "text_fidelity": 0.9970414201183432,
+          "table_structure": 0.0,
+          "seconds": 2.440764000999991,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-000",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0625,
+          "text_fidelity": 0.5121951219512195,
+          "table_structure": 0.0,
+          "seconds": 3.47169085500002,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-001",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.42647058823529416,
+          "table_structure": 0.0,
+          "seconds": 2.950705964000008,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-002",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 11.281851233000054,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-003",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.7689780160000055,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-004",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.850848747999976,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-005",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.974229374999993,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-006",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.14285714285714285,
+          "text_fidelity": 0.6438356164383562,
+          "table_structure": 0.0,
+          "seconds": 2.9647722180000073,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-007",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 7.738592998000001,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-008",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.17647058823529413,
+          "text_fidelity": 0.7560975609756098,
+          "table_structure": 0.0,
+          "seconds": 3.0057309040000177,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-history-009",
+          "language": "ar",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.06666666666666667,
+          "text_fidelity": 0.3188405797101449,
+          "table_structure": 0.0,
+          "seconds": 2.9829591230000005,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-000",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.10526315789473684,
+          "text_fidelity": 0.08423326133909292,
+          "table_structure": 0.6666666666666666,
+          "seconds": 2.57808255599997,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-001",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.10204081632653061,
+          "text_fidelity": 0.0,
+          "table_structure": 0.42857142857142855,
+          "seconds": 2.554187064999951,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-002",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 6.758949893000022,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-003",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.16,
+          "text_fidelity": 0.0,
+          "table_structure": 0.9,
+          "seconds": 2.441310267999995,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-004",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.2631578947368421,
+          "text_fidelity": 0.0,
+          "table_structure": 0.9375,
+          "seconds": 2.5804561460000173,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-005",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 6.736993869999992,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-006",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.3333333333333333,
+          "text_fidelity": 0.03703703703703709,
+          "table_structure": 0.44,
+          "seconds": 2.5359084429999825,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-007",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.4873771559999795,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-008",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.582316042000002,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-tables-009",
+          "language": "ar",
+          "modality": "table",
+          "capture": "native-digital",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 7.291784772000028,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-000",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.3333333333333333,
+          "text_fidelity": 0.6625,
+          "table_structure": 0.0,
+          "seconds": 2.5529375859999845,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-001",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.16666666666666666,
+          "text_fidelity": 0.6140350877192983,
+          "table_structure": 0.0,
+          "seconds": 2.5491209230000322,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-002",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.461199340999997,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-003",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.125,
+          "text_fidelity": 0.375,
+          "table_structure": 0.0,
+          "seconds": 2.431456362000006,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-004",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5454545454545454,
+          "text_fidelity": 0.8771929824561404,
+          "table_structure": 0.0,
+          "seconds": 2.5614200159999996,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-005",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.125,
+          "text_fidelity": 0.7714285714285715,
+          "table_structure": 0.0,
+          "seconds": 2.590163239999981,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-006",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.11764705882352941,
+          "text_fidelity": 0.5714285714285714,
+          "table_structure": 0.0,
+          "seconds": 2.519622804999983,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-007",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.09090909090909091,
+          "text_fidelity": 0.24590163934426235,
+          "table_structure": 0.0,
+          "seconds": 2.535929167000006,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-008",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5454545454545454,
+          "text_fidelity": 0.8275862068965517,
+          "table_structure": 0.0,
+          "seconds": 2.580061342000022,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-009",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.23076923076923078,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 6.706203931999994,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-010",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.2727272727272727,
+          "text_fidelity": 0.7916666666666666,
+          "table_structure": 0.0,
+          "seconds": 2.5464342559999977,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-011",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 6.579873465999981,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-012",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5,
+          "text_fidelity": 0.7037037037037037,
+          "table_structure": 0.0,
+          "seconds": 2.523244347000002,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-013",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5833333333333334,
+          "text_fidelity": 0.8472222222222222,
+          "table_structure": 0.0,
+          "seconds": 2.518648914000039,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-014",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.18181818181818182,
+          "text_fidelity": 0.4691358024691358,
+          "table_structure": 0.0,
+          "seconds": 2.601787996999974,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-015",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5333333333333333,
+          "text_fidelity": 0.7671232876712328,
+          "table_structure": 0.0,
+          "seconds": 2.5159229070000038,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-000",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.6037735849056604,
+          "text_fidelity": 0.9143835616438356,
+          "table_structure": 0.0,
+          "seconds": 2.8794086230000175,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-001",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.3695652173913043,
+          "text_fidelity": 0.7238805970149254,
+          "table_structure": 0.0,
+          "seconds": 2.8387032370000043,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-002",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.4025974025974026,
+          "text_fidelity": 0.5972222222222222,
+          "table_structure": 0.0,
+          "seconds": 2.9012025549999976,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-003",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5882352941176471,
+          "text_fidelity": 0.8773234200743494,
+          "table_structure": 0.0,
+          "seconds": 2.6994531870000174,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-004",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 3.1760697919999643,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-005",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.3116883116883117,
+          "text_fidelity": 0.5082872928176796,
+          "table_structure": 0.0,
+          "seconds": 2.8348132209999903,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-006",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.12,
+          "text_fidelity": 0.3037249283667621,
+          "table_structure": 0.0,
+          "seconds": 2.8418552880000334,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-007",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5471698113207547,
+          "text_fidelity": 0.8802588996763754,
+          "table_structure": 0.0,
+          "seconds": 2.8527018689999863,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-008",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.6481481481481481,
+          "text_fidelity": 0.9202453987730062,
+          "table_structure": 0.0,
+          "seconds": 2.809021470999994,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-009",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.03773584905660377,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.736889204000022,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-010",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.2246575342465753,
+          "table_structure": 0.0,
+          "seconds": 2.9599884949999478,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "ar-handwritten-paragraph-011",
+          "language": "ar",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.11688311688311688,
+          "text_fidelity": 0.08033240997229918,
+          "table_structure": 0.0,
+          "seconds": 2.8508707689999824,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-000",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.5757575757575758,
+          "text_fidelity": 0.5089863407620416,
+          "table_structure": 0.0,
+          "seconds": 2.8735915150000437,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-001",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.5063694267515924,
+          "text_fidelity": 0.6446715328467154,
+          "table_structure": 0.0,
+          "seconds": 3.5545479660000296,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-002",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.9071428571428571,
+          "text_fidelity": 0.9407951598962835,
+          "table_structure": 0.0,
+          "seconds": 3.7086325960000295,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-003",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 3.489000551999993,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-004",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.09195402298850575,
+          "text_fidelity": 0.18101545253863138,
+          "table_structure": 0.0,
+          "seconds": 2.5014523250000025,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-005",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.6612903225806451,
+          "text_fidelity": 0.8234649122807017,
+          "table_structure": 0.0,
+          "seconds": 2.8826526699999704,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-006",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.48046875,
+          "text_fidelity": 0.4180451127819549,
+          "table_structure": 0.0,
+          "seconds": 2.805572460999997,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-007",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.059322033898305086,
+          "text_fidelity": 0.04824561403508776,
+          "table_structure": 0.0,
+          "seconds": 9.779798862000007,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-008",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 3.2534974100000227,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-009",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.42410714285714285,
+          "text_fidelity": 0.5304087736789631,
+          "table_structure": 0.0,
+          "seconds": 2.8690969900000027,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-010",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.26785714285714285,
+          "text_fidelity": 0.2292682926829268,
+          "table_structure": 0.0,
+          "seconds": 2.6629811579999796,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-typeset-011",
+          "language": "en",
+          "modality": "typeset",
+          "capture": "scan",
+          "reading_order": 0.7317436661698957,
+          "text_fidelity": 0.7508385241974126,
+          "table_structure": 0.0,
+          "seconds": 4.508596338000075,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-000",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.540985431000081,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-001",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.43703703703703706,
+          "text_fidelity": 0.6579352850539291,
+          "table_structure": 1.0,
+          "seconds": 2.7392858510000906,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-002",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.05719557195571956,
+          "text_fidelity": 0.0,
+          "table_structure": 0.9898477157360406,
+          "seconds": 3.405097062999971,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-003",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.1608695652173913,
+          "text_fidelity": 0.08691674290942364,
+          "table_structure": 0.9705882352941176,
+          "seconds": 3.474616511000022,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-004",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.24489795918367346,
+          "text_fidelity": 0.2884310618066561,
+          "table_structure": 0.7857142857142857,
+          "seconds": 2.8332536550000214,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-005",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.3659217877094972,
+          "text_fidelity": 0.1470588235294118,
+          "table_structure": 0.9534883720930233,
+          "seconds": 3.372682597999983,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-006",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.800559597000074,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-007",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.1276595744680851,
+          "text_fidelity": 0.08995502248875564,
+          "table_structure": 0.8055555555555556,
+          "seconds": 8.253455665999923,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-008",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.9375,
+          "seconds": 3.4209038989999954,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-tables-009",
+          "language": "en",
+          "modality": "table",
+          "capture": "scan",
+          "reading_order": 0.0007782101167315176,
+          "text_fidelity": 0.0,
+          "table_structure": 0.9982142857142857,
+          "seconds": 8.344446626000035,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-000",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.7266266020000103,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-001",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8888888888888888,
+          "text_fidelity": 0.9411764705882353,
+          "table_structure": 0.0,
+          "seconds": 2.73280781699998,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-002",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.6087981890000265,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-003",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5714285714285714,
+          "text_fidelity": 0.9428571428571428,
+          "table_structure": 0.0,
+          "seconds": 2.734821780999937,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-004",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.5714285714285714,
+          "text_fidelity": 0.95,
+          "table_structure": 0.0,
+          "seconds": 2.624375787999952,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-005",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.6371427810000796,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-006",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.6358895399999938,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-007",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8333333333333334,
+          "text_fidelity": 0.9666666666666667,
+          "table_structure": 0.0,
+          "seconds": 2.598753235999993,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-008",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.875,
+          "text_fidelity": 0.9545454545454546,
+          "table_structure": 0.0,
+          "seconds": 2.6267733490000182,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-009",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.6666666666666666,
+          "text_fidelity": 0.8043478260869565,
+          "table_structure": 0.0,
+          "seconds": 2.69682047099991,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-010",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.9090909090909091,
+          "text_fidelity": 0.9777777777777777,
+          "table_structure": 0.0,
+          "seconds": 2.693819243000007,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-011",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8888888888888888,
+          "text_fidelity": 0.9777777777777777,
+          "table_structure": 0.0,
+          "seconds": 2.6156318920000103,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-012",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.613015199000074,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-013",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.8,
+          "text_fidelity": 0.9782608695652174,
+          "table_structure": 0.0,
+          "seconds": 2.6033846139999923,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-014",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 1.0,
+          "text_fidelity": 1.0,
+          "table_structure": 0.0,
+          "seconds": 2.55905046700002,
+          "failed": false,
+          "grounding": null
+        },
+        {
+          "case": "en-handwritten-015",
+          "language": "en",
+          "modality": "handwritten",
+          "capture": "scan",
+          "reading_order": 0.0,
+          "text_fidelity": 0.0,
+          "table_structure": 0.0,
+          "seconds": 2.5956195750000006,
+          "failed": false,
+          "grounding": null
+        }
+      ]
+    }
+  ]
+}

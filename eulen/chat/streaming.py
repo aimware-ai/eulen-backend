@@ -32,7 +32,7 @@ import logging
 import re
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 
@@ -111,6 +111,12 @@ class EventKind(StrEnum):
     On an ungrounded turn these arrive as the provider produces them. On a grounded one
     they arrive after §10.12's verification has passed, because a citation that is stripped
     and regenerated cannot be un-read — see `chat/turn.py`.
+
+    A Deep Research report arrives the same way on its run's stream, and later still: after the
+    citation check and after the transaction that delivered it, immediately before the run's
+    `done`, so no fragment is ever of a report a Cancel then withheld. Joined, the fragments are
+    exactly the delivered message's `content` — but the stream is a courtesy: on `done`, the
+    message it names is the report, and the fragments before it may be missing or partial.
     """
 
     REASONING = "reasoning"
@@ -195,22 +201,66 @@ class EventKind(StrEnum):
     reason for this mechanism to exist: "agent tasks produce results with no client
     attached at all", of which a Deep Research run is the first concrete case), and on
     the thread's activity stream, which is how a study group watching a shared thread sees a
-    member's run (`GET /v1/threads/{id}/activity`)."""
+    member's run (`GET /v1/threads/{id}/activity`).
 
-    COUNCIL_STAGE = "council_stage"
-    """One Council stage's calls have all finished (§13.2, Phase 10).
+    **Its shape only grows.** The run's own stream also carries the run's activity trail
+    (`RESEARCH_TRAIL`) and, once the report is delivered, the report itself as `delta`s; this
+    event is unchanged by either."""
 
-    Carries the session it belongs to and which stage — `take`, `review` or `synthesis`, the
-    same three words a take row's own `stage` returns — and nothing else. Published on the
-    per-user channel, which is where §7.5 places Council progress, so the page already
-    watching that student's notifications learns the deliberation has moved on without
-    polling it.
+    RESEARCH_TRAIL = "research_trail"
+    """One step of a Deep Research run's activity trail (`eulen/agent/trail.py`): exactly the item
+    `GET /v1/deep-research/{id}/trail` returns, `seq` and all.
 
-    **A boundary, never a result.** What a stage produced stays where it is read from
-    (`GET /v1/council/sessions/{id}`): this says there is more to render, not what it says.
-    No model identity, no role prompt and no count of anything internal rides on it (§13.2,
-    §26.3).
-    """
+    **Published on the run's own stream only**, never on the thread's activity stream: a run's
+    steps arrive several a minute from tasks running at once, and the activity stream is what
+    every participant of a shared thread follows for a run's progress, which `RESEARCH_PROGRESS`
+    already gives them once a round. Reading and following a run stay its student's alone.
+
+    **Student-facing by construction.** The sub-questions the run set, the queries it searched
+    for, the titles of the sources it read, a sentence the run wrote for the student as each part
+    of the work ended, and when it began writing — never a prompt, a model's reasoning, a model or
+    provider, a tool's name, a budget, a score or an internal identifier (§26.3). A client must
+    ignore a `kind` it does not know: the kinds may grow.
+
+    **Positions are contiguous across steps and resets.** A client applies only the event at the
+    position after the highest it holds, ignores any at or below it — a late copy from an executor
+    that has since lost the run is one — and reads the trail again on a jump, which is a step the
+    stream never carried, and once more when the run ends (`trail.DeepResearchTrailResponse`)."""
+
+    RESEARCH_TRAIL_RESET = "research_trail_reset"
+    """A resumed Deep Research run is redoing work it had not finished (`eulen/agent/trail.py`):
+    drop every trail item held whose `seq` is greater than `after_seq`. Carries its own `seq`, in
+    the trail's order, so a client that took a snapshot at a later position ignores it like any
+    other step it already has. On the run's own stream only, like `RESEARCH_TRAIL`."""
+
+    COUNCIL_TRAIL = "council_trail"
+    """One step of a Council session's activity trail (`eulen/agent/council_trail.py`): exactly
+    the item `GET /v1/council/sessions/{id}/trail` returns, `seq` and all.
+
+    **Published on the session's own stream only**, as `RESEARCH_TRAIL` is on a run's: reading
+    and following a session are its student's alone, and the rest of a shared thread sees the
+    session on the thread's activity stream (`COUNCIL_PROGRESS`).
+
+    **Student-facing by construction.** The perspectives convened, by their stable labels; each
+    perspective's take and its review of the others as they are kept, each with one plain
+    sentence where one could be shown; and when the answer began to be written — never a prompt,
+    a role instruction, a model's reasoning, a model or provider, or an internal identifier
+    (§26.3). A client must ignore a `kind` it does not know: the kinds may grow.
+
+    **Positions are contiguous**, and the rule a client follows is `RESEARCH_TRAIL`'s: apply only
+    the event at the position after the highest it holds, ignore any at or below it, and read the
+    trail again on a jump and once more when the session ends. A step is written in the
+    transaction that keeps the work it reports, so a resumed session never redoes a step and the
+    trail has nothing to reset."""
+
+    COUNCIL_PROGRESS = "council_progress"
+    """A Council session in a thread was started or ended (§13.2): on the thread's activity
+    stream, so every participant of a shared thread learns that a deliberation is under way and,
+    when it ends, that its answer is in the thread.
+
+    Carries `session_id`, `status` — `queued` or `running` when started, then `completed` (with
+    the answer's `message_id`), `cancelled` or `failed` — and nothing about the deliberation
+    itself, which stays its student's (`COUNCIL_TRAIL`)."""
 
     NOTIFICATION = "notification"
     """One of §17.4's notifications, on the per-user channel (Phase 12).
@@ -255,6 +305,15 @@ class EventKind(StrEnum):
 
     Published on the thread's own activity stream, never on a generation's. A snapshot
     rather than a delta, so a client that missed one needs only the next."""
+
+    FOLLOW_UPS = "follow_ups"
+    """An answer's follow-up questions were written (§7.11): `message_id`, and `questions`, the
+    same list `GET /v1/threads/{id}` now returns on that message.
+
+    Published on the thread's activity stream, never on a generation's: the questions are
+    written after the answer's `done`, by a job of their own, so the answer is never held back
+    for them. Sent only when there is at least one; an answer with none sends nothing. A client
+    that missed it reads the questions with the thread."""
 
     DIAGRAMS = "diagrams"
     """Which of the answer's diagram blocks may be drawn (§16.4.1).
@@ -900,13 +959,29 @@ def research_progress(
     return Event(kind=EventKind.RESEARCH_PROGRESS, data=data)
 
 
-def council_stage(*, session_id: str, stage: str) -> Event:
-    """One Council stage's calls have all finished (§13.2, Phase 10).
+def research_trail(item: Mapping[str, Any]) -> Event:
+    """One step of a run's activity trail, as its read returns it (`EventKind.RESEARCH_TRAIL`)."""
+    return Event(kind=EventKind.RESEARCH_TRAIL, data=dict(item))
 
-    `session_id` is the session the stage belongs to, because the channel it travels on is the
-    student's rather than the session's: one student may have several deliberations running and
-    the event has to say which one moved. See `EventKind.COUNCIL_STAGE`."""
-    return Event(kind=EventKind.COUNCIL_STAGE, data={"session_id": session_id, "stage": stage})
+
+def research_trail_reset(*, seq: int, after_seq: int) -> Event:
+    """Drop the trail items after `after_seq` (`EventKind.RESEARCH_TRAIL_RESET`)."""
+    return Event(kind=EventKind.RESEARCH_TRAIL_RESET, data={"seq": seq, "after_seq": after_seq})
+
+
+def council_trail_event(item: Mapping[str, Any]) -> Event:
+    """One step of a session's activity trail, as its read returns it
+    (`EventKind.COUNCIL_TRAIL`)."""
+    return Event(kind=EventKind.COUNCIL_TRAIL, data=dict(item))
+
+
+def council_progress(*, session_id: str, status: str, message_id: str | None = None) -> Event:
+    """A Council session started or ended, on its thread's activity stream
+    (`EventKind.COUNCIL_PROGRESS`)."""
+    data: dict[str, Any] = {"session_id": session_id, "status": status}
+    if message_id is not None:
+        data["message_id"] = message_id
+    return Event(kind=EventKind.COUNCIL_PROGRESS, data=data)
 
 
 def notification_event(*, notification_id: str, category: str, payload: Mapping[str, Any]) -> Event:
@@ -952,8 +1027,13 @@ def accepted(request: Mapping[str, Any]) -> Event:
     return Event(kind=EventKind.ACCEPTED, data={"request": dict(request)})
 
 
-def waiting(*, position: int) -> Event:
-    return Event(kind=EventKind.WAITING, data={"position": position})
+def waiting(*, position: int, resume_at: datetime | None = None) -> Event:
+    """A submission's place in its thread's queue (§7.9) and, where it waits for its author's
+    usage window (`users.auto_resume`), the instant it will start — ISO-8601 with an offset."""
+    data: dict[str, Any] = {"position": position}
+    if resume_at is not None:
+        data["resume_at"] = resume_at.isoformat()
+    return Event(kind=EventKind.WAITING, data=data)
 
 
 def stopped(*, message_id: str, by: str) -> Event:
@@ -966,3 +1046,9 @@ def withdrawn(*, code: str) -> Event:
 
 def turns(snapshot: Mapping[str, Any]) -> Event:
     return Event(kind=EventKind.TURNS, data=dict(snapshot))
+
+
+def follow_ups(*, message_id: str, questions: Sequence[str]) -> Event:
+    return Event(
+        kind=EventKind.FOLLOW_UPS, data={"message_id": message_id, "questions": list(questions)}
+    )

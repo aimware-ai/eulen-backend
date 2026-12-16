@@ -80,6 +80,10 @@ class RecordingCredits:
             )
         )
 
+    def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
+        """Every vendor is priced: the shipped catalog prices each one a rung here calls."""
+        return True
+
     def as_service(self) -> CreditService:
         """The same object, typed as what the rungs declare they take.
 

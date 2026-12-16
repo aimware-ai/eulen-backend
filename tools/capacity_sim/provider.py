@@ -242,6 +242,30 @@ def unit_vector(text: str, dimensions: int) -> list[float]:
     return [round(value / norm, 6) for value in vector]
 
 
+def requested_schema(body: Mapping[str, Any]) -> str | None:
+    """The response model a JSON-object request asks for, or `None` for any other request.
+
+    `StructuredOutput.parse` sends `response_format: {"type": "json_object"}` with the model's
+    JSON Schema inlined in a trailing user message after `SCHEMA_INSTRUCTION`'s fixed text; the
+    schema's `title` is the model's name.
+    """
+    response_format = body.get("response_format")
+    messages = body.get("messages")
+    if not isinstance(response_format, dict) or response_format.get("type") != "json_object":
+        return None
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return None
+    content = messages[-1].get("content")
+    if not isinstance(content, str) or "\n\n{" not in content:
+        return None
+    try:
+        schema = json.loads(content[content.index("\n\n{") + 2 :])
+    except json.JSONDecodeError:
+        return None
+    title = schema.get("title") if isinstance(schema, dict) else None
+    return title if isinstance(title, str) else None
+
+
 def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> str:
     """A valid instance of the backend's response model `name` (`StructuredOutput.parse`).
 
@@ -486,17 +510,10 @@ def build_app(provider: Provider, *, run_dir: Path | None = None) -> Starlette:
                 await asyncio.sleep(
                     plan.first_token_seconds + plan.output_tokens / plan.tokens_per_second
                 )
-                response_format = body.get("response_format") or {}
-                schema = (
-                    response_format.get("json_schema")
-                    if isinstance(response_format, dict)
-                    else None
-                )
+                schema_name = requested_schema(body)
                 content: str
-                if isinstance(schema, dict) and isinstance(schema.get("name"), str):
-                    content = structured_answer(
-                        str(schema["name"]), provider.behaviour, provider.rng
-                    )
+                if schema_name is not None:
+                    content = structured_answer(schema_name, provider.behaviour, provider.rng)
                 else:
                     answer = plan.output_tokens - plan.reasoning_tokens
                     content = " ".join(VOCABULARY[i % len(VOCABULARY)] for i in range(answer))

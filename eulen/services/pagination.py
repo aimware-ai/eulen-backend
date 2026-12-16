@@ -1,8 +1,8 @@
 """Keyset pagination for "mine, newest first" lists: the Library, Writer documents, card sets,
-Council sessions and notifications.
+standing tasks and notifications.
 
 **Why it is on the platform tier** (`EULEN_MODULAR_MONOLITH.md` §3.4, B5). `workspace` pages its
-Library, documents and card sets with it, and `agent` its Council sessions — two blocks, one
+Library, documents and card sets with it, and `agent` its standing tasks — two blocks, one
 cursor, and neither owns it. Held in `workspace` it made `agent.router` reach sideways into a
 sibling block for a helper with no workspace-specific dependency.
 

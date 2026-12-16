@@ -512,8 +512,9 @@ first fact of a message that stated several and lost the rest. The comparison se
 (`ranked`), `COMPARISON_LIMIT` and every rule D11 settled are unchanged.
 
 *What it was decided without.* Nothing here was measured. The founder chose to record the change
-and defer its measurement rather than spend on it (2026-12-12), the same decision recorded for the
-hold in `eval/economics/holds/deferred_remeasurement.json`. `eval/launch/memory_parameters.json`
+and defer its measurement rather than spend on it (2026-12-12). The hold record has since been
+re-measured with this judge (2026-12-15, `OPERATIONS.md`), which prices it and says nothing about
+its accuracy. `eval/launch/memory_parameters.json`
 still describes what B6 measured, P1e, byte for byte; `tests/tools/test_memory_parameters.py`
 admits the shipped instruction only as the replacement the founder authorized, beside the record
 and never written into it. **No accuracy, false-add or poisoning figure in that record describes

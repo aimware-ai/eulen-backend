@@ -23,7 +23,12 @@ an ordinary turn. A task is sent the question, the record and its own brief, nev
 conversation, so what a round re-reads does not grow with everything earlier rounds were shown.
 The record is kept near `RECORD_CHARACTERS`. The plan's skill choice adds 274 tokens to the
 planning call (measured with `inference/tokens.py`, 2026-11-12), and each skill the run follows
-adds its body — 468 to 550 tokens — to the synthesis and its corrective regeneration only.
+adds its body — 468 to 550 tokens — to the synthesis and its corrective regeneration only. The
+note's `Summary:` line, the activity trail's sentence for the student, adds 65 tokens to
+`NOTE_INSTRUCTION` (159 to 224), so to every call of a task's loop, where they sit in the cached
+prefix after the first; and one line of output per task, 19 tokens for a typical English sentence
+and 40 for its Arabic counterpart (measured with `inference/tokens.py`, 2026-12-15). No other
+call reads it.
 
 **KV cache effect:** every call of a run opens with the same region A, conversation and question,
 and what differs trails it (§9.4): a round's tasks share the record as well and part only at
@@ -78,6 +83,17 @@ Eulen's or the provider's side is released and its calls recorded as Eulen's (§
 **Confirmation is a server-enforced precondition, not client courtesy** (§12.2).
 `start` refuses outright, before any reservation, when `confirmed` is not `True`.
 
+## What its student sees while it works
+
+`research_progress` once a round, on the run's own stream and on its thread's activity stream;
+and, on the run's own stream only, its **activity trail** (`trail.py`): the sub-questions the plan
+set, each search as it is made, each source read into the evidence, a note as each task ends —
+its sentence for the student and where its sub-question stands — and the moment the report starts
+being written. Each step is kept as it happens, so `GET /v1/deep-research/{id}/trail` gives a
+reopened page the same. Once the report is delivered it follows on the same stream as `delta`s,
+then `done` — after the citation check and the delivering commit, so nothing streamed can be
+retracted.
+
 ## Durable, resumable, and settled once
 
 **Every call is in the ledger when it completes** (`Turn.enable_write_ahead`), so an
@@ -95,6 +111,10 @@ run is completed *or* cancelled, never both, nothing is delivered after a Cancel
 and a job redelivered after the commit finds a terminal run and does nothing. A failure at
 that point is not terminal: the draft is already checkpointed, so the retry delivers it
 without another provider call.
+
+**A resumed run's trail is never doubled.** The checkpoint records how far along the trail it
+reaches; a claim that resumes drops the steps after that — the unfinished round it is about to
+redo — in its own transaction, and tells a live client to drop them too (`trail.rewind`).
 """
 
 from __future__ import annotations
@@ -137,12 +157,14 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
-from eulen.agent import research_tools, runs
+from eulen.agent import research_tools, runs, trail
 from eulen.agent.checkpoint import RoundRecord, RunCheckpoint, UnsupportedCheckpointError
 from eulen.agent.findings import (
+    FIGURES_NOT_FOUND,
     TASKS_PER_ROUND,
     AngleState,
     Finding,
+    Note,
     ResearchTask,
     TaskRecord,
     accept_tasks,
@@ -176,9 +198,11 @@ from eulen.agent.stopcondition import (
     unit,
 )
 from eulen.agent.toolloop import StopRequestedError, ToolLoopResult, ToolRunSet, run_tool_loop
+from eulen.agent.trail import SubQuestionState, TrailWriter
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageCitation, Thread
 from eulen.chat.streaming import (
+    Event,
     GenerationStream,
     NotificationStream,
     ThreadActivity,
@@ -295,11 +319,16 @@ NOTE_INSTRUCTION: Final = (
     "When you have what you need, or searching stops producing anything new, stop and write a "
     "note — not the final answer. Give each finding its own line starting with a dash: the claim, "
     "and after it the exact words that support it, copied from a passage, in quotation marks. A "
-    "finding without such a quotation is discarded. End with a line starting with Missing: that "
-    "says what you could not establish, or Missing: nothing."
+    "finding without such a quotation is discarded. After the findings, write a line starting "
+    "with Missing: that says what you could not establish, or Missing: nothing. The note's last "
+    "line, on its own, starts with Summary: and is one short sentence for the student, in the "
+    "language of their question, on what this part of the research established, or that it found "
+    "nothing usable. Say only what your quoted findings show, and nothing about how you worked."
 )
 """How a task works and what it hands back, in both kinds of task. `findings.read_note` reads
-the note, so the two change together."""
+the note, so the two change together. The `Summary:` line is the one thing a task writes for the
+student rather than for the research: it is shown on the run's activity trail (`trail.py`) only
+where the quotation check took nothing from the note (`_sentence`), and passed to no other call."""
 
 BATCH_INSTRUCTION_TEMPLATE: Final = (
     "Continue researching the student's question using the search tool. "
@@ -424,6 +453,33 @@ def task_brief(task: ResearchTask, angles: Sequence[str]) -> str:
         if value.strip():
             lines.append(f"{label}: {value.strip()}")
     return "\n".join(lines) + f"\n\n{NOTE_INSTRUCTION}"
+
+
+_FIGURES_MARK: Final = FIGURES_NOT_FOUND.split("{", 1)[0]
+
+
+def _sentence(note: Note) -> str | None:
+    """The note's sentence for the student, where the run can stand behind it — or `None`.
+
+    The sentence is written with the note, before the quotation check reads the note, so it is
+    shown only where that check took nothing away: at least one finding kept, no line dropped,
+    and no kept finding stating a figure its source does not. A sentence over less than that
+    could claim what the check discarded."""
+    if not note.summary or not note.findings or note.dropped:
+        return None
+    if any(_FIGURES_MARK in finding.text for finding in note.findings):
+        return None
+    return note.summary
+
+
+def _state_of(state: AngleState) -> SubQuestionState:
+    """Where a sub-question stands, for the student: supported by a quoted finding; or not yet,
+    and still owed a look; or not, after every look it was owed."""
+    if state.findings:
+        return SubQuestionState.SUPPORTED
+    if state.settled:
+        return SubQuestionState.UNRESOLVED
+    return SubQuestionState.OPEN
 
 
 def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
@@ -799,6 +855,11 @@ class _Claimed:
     reservation: Reservation
     checkpoint: RunCheckpoint
     carried: Decimal
+    trail_reset: Event | None
+    """The reset to publish before resuming, where the claim dropped steps (`trail.rewind`)."""
+
+    trail_known: trail.Known
+    """What the run's trail has already named (`trail.known`)."""
 
 
 async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed | Outcome:
@@ -879,6 +940,8 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 checkpoint.dial = collaborators.client.levels.resolve(user.reasoning_default)
                 checkpoint.language = user.preferred_language.value
                 run.checkpoint = checkpoint.to_json()
+            # Whatever the trail shows past the checkpoint is work this executor redoes.
+            reset = await trail.rewind(session, run, checkpoint.trail_seq)
             thread = await session.get(Thread, run.thread_id)
             return _Claimed(
                 run_id=run.id,
@@ -899,6 +962,8 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 reservation=reservation,
                 checkpoint=checkpoint,
                 carried=await collaborators.credits.student_spend(session, reservation.id),
+                trail_reset=reset,
+                trail_known=await trail.known(session, run.id),
             )
 
     assert ended is not None
@@ -1113,12 +1178,22 @@ class _Execution:
             lease_seconds=self.settings.agent_run_lease_seconds,
             heartbeat_seconds=self.settings.agent_run_heartbeat_seconds,
         )
+        self.trail = TrailWriter(
+            database=collaborators.database,
+            stream=collaborators.stream,
+            run_id=claimed.run_id,
+            lock=self._lock,
+            checkpoint=self.checkpoint,
+            known=claimed.trail_known,
+        )
 
     # ------------------------------------------------------------------------ running ---
 
     async def run(self, *, final_attempt: bool) -> Outcome:
         try:
             async with self.guard:
+                if self.claimed.trail_reset is not None:
+                    await self.trail.publish([self.claimed.trail_reset])
                 # No action may outlive its hold (`admitted_work_ceiling`): one still
                 # working when `release_stranded` reached it would have its credits
                 # returned under it. Running out is a provider failure like any other.
@@ -1192,6 +1267,7 @@ class _Execution:
             if planned.value.angles:
                 self.plan = planned.value
                 self.checkpoint.pending = accept_tasks(planned.value.tasks, self.plan.angles, ())
+                await self.trail.plan(1, list(enumerate(self.plan.angles, start=1)))
             # The plan's skill choice, under the student's own (§15.6).
             self.checkpoint.skills = skill_library.identifiers(
                 skill_library.combine(
@@ -1228,15 +1304,16 @@ class _Execution:
             )
         )
 
-    async def _set_tasks(self) -> None:
-        """Decide what the next round looks into (§12.3), from what is still missing.
+    async def _set_tasks(self, number: int) -> None:
+        """Decide what round `number` looks into (§12.3), from what is still missing.
 
         Where to look is a judgement, so a model makes it, with the record in front of it.
         Whether to go on is not asked: a plan that sets nothing new, or that could not be made,
         leaves the sub-questions still owed a look as the next tasks, and where none is owed the
-        question as a whole.
+        question as a whole. A sub-question it adds is shown on the trail before the round runs.
         """
         checkpoint = self.checkpoint
+        known = len(self.plan.angles)
         whole = ResearchTask(question=self.claimed.query)
         record = self._record()
         if record is None or not any(done.task.angle for done in checkpoint.tasks):
@@ -1265,6 +1342,8 @@ class _Execution:
             or tasks_for_gaps(self._standing())
             or [whole]
         )
+        added = list(enumerate(self.plan.angles, start=1))[known:]
+        await self.trail.plan(number, added)
         await self._save(plan=self._plan_column())
 
     # ------------------------------------------------------------------- statistics ---
@@ -1430,7 +1509,7 @@ class _Execution:
             number = checkpoint.rounds_done + 1
             try:
                 if not checkpoint.pending:
-                    await self._set_tasks()
+                    await self._set_tasks(number)
                 all_held = await self._investigate(number, ceiling)
             except HoldExhaustedError:
                 # The student's budget cannot hold another round: the research ends here and
@@ -1492,7 +1571,7 @@ class _Execution:
         opening = self.prefix if record is None else (*self.prefix, record)
         outcomes = await asyncio.gather(
             *(
-                self._run_task(task, share, opening)
+                self._run_task(task, share, opening, number)
                 for task, share in zip(running, shares, strict=True)
             ),
             return_exceptions=True,
@@ -1504,15 +1583,23 @@ class _Execution:
         self.budget.absorb(shares)
         unheld = [failure for failure in failures if isinstance(failure, HoldExhaustedError)]
         if len(failures) == len(outcomes):
+            # Every task's part of the trail still ends in its note, before the round does.
+            await self._note(
+                number,
+                [TaskRecord(round=number, task=task, finished=False) for task in running],
+                [None] * len(running),
+            )
             raise (unheld or failures)[0]
 
         finished: list[TaskRecord] = []
+        summaries: list[str | None] = []
         calls = dropped = 0
         for task, share, outcome in zip(running, shares, outcomes, strict=True):
             if isinstance(outcome, BaseException):
                 logger.warning("A research task failed; its round goes on", exc_info=outcome)
                 calls += share.searches_this_round
                 finished.append(TaskRecord(round=number, task=task, finished=False))
+                summaries.append(None)
                 continue
             note = read_note(outcome.final.message.content, tuple(share.gathered.values()))
             calls += outcome.tool_calls_made
@@ -1526,9 +1613,11 @@ class _Execution:
                     missing=note.missing,
                 )
             )
+            summaries.append(_sentence(note))
         self.budget.calls_remaining = max(0, self.budget.calls_remaining - calls)
         checkpoint.tasks.extend(finished)
         checkpoint.pending = checkpoint.pending[len(running) :]
+        await self._note(number, finished, summaries)
         logger.info(
             "Deep Research round finished",
             extra={
@@ -1543,8 +1632,28 @@ class _Execution:
         )
         return not unheld
 
+    async def _note(
+        self, number: int, finished: Sequence[TaskRecord], summaries: Sequence[str | None]
+    ) -> None:
+        """Close each task's part of the trail with its note: its sentence for the student, where
+        its sub-question stands now that the round's findings are counted, and where every other
+        listed one does — a task on the question as a whole can move any of them."""
+        states = {state.number: _state_of(state) for state in self._standing()}
+        await self.trail.notes(
+            number,
+            [
+                (record.task.angle, summary, states.get(record.task.angle))
+                for record, summary in zip(finished, summaries, strict=True)
+            ],
+            states,
+        )
+
     async def _run_task(
-        self, task: ResearchTask, share: ResearchBudget, opening: tuple[WireMessage, ...]
+        self,
+        task: ResearchTask,
+        share: ResearchBudget,
+        opening: tuple[WireMessage, ...],
+        number: int,
     ) -> ToolLoopResult:
         """One task, in a context of its own: the question, the record, and its brief."""
         context = (
@@ -1552,7 +1661,12 @@ class _Execution:
             if task.scholarly_only
             else self.search_context
         )
-        search = build_search_tool(self.c.knowledge, context=context, budget=share)
+        search = build_search_tool(
+            self.c.knowledge,
+            context=context,
+            budget=share,
+            observer=self.trail.for_task(number, task.angle),
+        )
         return await run_tool_loop(
             self.turn,
             messages=(*opening, WireMessage.user(task_brief(task, self.plan.angles))),
@@ -1603,6 +1717,7 @@ class _Execution:
 
         if checkpoint.draft is None:
             await self.guard.check()
+            await self.trail.writing(checkpoint.rounds_done)
             request = InferenceRequest(
                 messages=base, purpose=Purpose.DEEP_RESEARCH_SYNTHESIS, effort=effort
             )
@@ -1750,9 +1865,23 @@ class _Execution:
                     )
             batches, confidence = run.batches_completed, float(run.confidence or 0)
         status = "completed" if message_id is not None else "cancelled"
+        if message_id is not None:
+            await self._stream_report(report.text)
         await self._announce(status, batches, confidence, message_id)
         await _notify_origin(self.c, notice)
         return Outcome(status)
+
+    async def _stream_report(self, text: str) -> None:
+        """The delivered report, on the run's own stream, as `delta`s ahead of its `done`
+        (`trail.stream_delivered`): only now, once it has passed the citation check and its
+        delivery is committed."""
+        await trail.stream_delivered(
+            self.c.stream,
+            self.claimed.run_id,
+            text,
+            failure="A run's report could not be streamed; its message holds it",
+            extra={"deep_research_run_id": str(self.claimed.run_id)},
+        )
 
     async def _finish_cancelled(
         self, session: AsyncSession, run: DeepResearchRun, now: datetime

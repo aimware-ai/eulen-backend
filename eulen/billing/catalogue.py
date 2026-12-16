@@ -4,7 +4,7 @@ Implements `accounts.subscriptions.PlanSource`, which is how the capabilities en
 publishes real prices without `accounts` importing `billing`.
 
 **Every price shown is Stripe's**, fetched through the gateway's cached read, but only while it
-is the configured plan price (`plan_price_*`): the windows and the 49% ceiling are sized from
+is the configured plan price (`plan_price_*`): the windows and the ceiling are sized from
 that figure (§32.107), so a plan priced differently in Stripe is withheld and logged rather than
 offered at a price nobody sized. The gateway's `sellable_price` decides that, the same answer a
 checkout and a seat's fallback charge get, so this view can never offer what they would refuse.

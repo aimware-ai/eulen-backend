@@ -27,7 +27,7 @@ from typing import Any, Final
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import Admission, CreditService, Refusal
@@ -40,7 +40,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import deep_research, monitoring, recovery, runs, tasks
@@ -1436,7 +1436,7 @@ async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     assert content.index(APA) < content.index("The student is preparing for")
     assert len(writing["messages"]) == 2
     assert "tools" not in writing
-    assert cards["messages"][-1]["content"].startswith(f"{APA}\n\n")
+    assert cards["messages"][-2]["content"].startswith(f"{APA}\n\n")
     assert provider.bodies(SELECTION) == []
 
 
@@ -1465,9 +1465,9 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instr
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    assert all(
-        f"{APA}\n\n" in body["messages"][-1]["content"] for body in provider.bodies(AGENT_TASK)
-    )
+    writing, cards = provider.bodies(AGENT_TASK)
+    assert f"{APA}\n\n" in writing["messages"][-1]["content"]
+    assert f"{APA}\n\n" in cards["messages"][-2]["content"]
 
 
 async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it(
@@ -2629,6 +2629,86 @@ async def test_a_check_the_window_cannot_hold_is_skipped_with_its_code(
     assert following.status is TaskRunStatus.RUNNING
     # Eulen's condition, not the page's: it never counts toward the self-pause.
     assert (await _task_row(agent, task_id)).consecutive_failures == 0
+
+
+def _window_full_until(monkeypatch: pytest.MonkeyPatch, reopens: datetime) -> None:
+    """`_window_full`, with the instant the window could hold the hold again (`reset_at`)."""
+    real = tasks._hold
+
+    async def refused(
+        collaborators: tasks.TaskCollaborators, subscription: Subscription, amount: Decimal
+    ) -> Admission:
+        admitted = await real(collaborators, subscription, amount)
+        assert admitted.reservation is not None
+        async with collaborators.database.session() as session:
+            await collaborators.credits.release(
+                session, subscription, reservation=admitted.reservation, at=datetime.now(UTC)
+            )
+        return replace(
+            admitted, reservation=None, refusal=Refusal.WINDOW_EXHAUSTED, reset_at=reopens
+        )
+
+    monkeypatch.setattr(tasks, "_hold", refused)
+
+
+@pytest.mark.parametrize("auto_resume", [True, False], ids=["auto-resume", "off"])
+async def test_a_check_the_window_cannot_hold_is_booked_again_when_it_can(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    auto_resume: bool,
+) -> None:
+    """Auto-resume (founder decision 2026-12-13): an occurrence skipped for a full window is
+    booked again for the instant the window can hold it, ahead of the series' next occurrence;
+    with the switch off, the series simply continues. Either way the skip is Eulen's condition
+    and never counts toward the self-pause."""
+    user_id = await _student(api, identity, subscribe)
+    async with agent.database.session() as session:
+        await session.execute(
+            update(User).where(User.id == user_id).values(auto_resume=auto_resume)
+        )
+    task_id, _ = await _task(api)
+    [pending] = await _runs(agent, task_id)
+    reopens = pending.scheduled_instant + timedelta(minutes=30)
+    _window_full_until(monkeypatch, reopens)
+
+    hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    assert await _run_next(agent, task_id, _collaborators(agent, hosted, priced)) == "ok"
+
+    [run, following] = await _runs(agent, task_id)
+    assert run.failure_code == TaskRunFailure.WINDOW_FULL
+    assert following.status is TaskRunStatus.RUNNING
+    if auto_resume:
+        assert following.scheduled_instant == reopens
+    else:
+        assert following.scheduled_instant == pending.scheduled_instant + timedelta(days=1)
+    assert (await _task_row(agent, task_id)).next_run_at == following.scheduled_instant
+    assert (await _task_row(agent, task_id)).consecutive_failures == 0
+
+
+async def test_a_retry_past_the_series_next_occurrence_is_not_booked(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window that reopens only after the next occurrence would be due makes a retry
+    pointless: the next occurrence is the retry."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    [pending] = await _runs(agent, task_id)
+    _window_full_until(monkeypatch, pending.scheduled_instant + timedelta(days=2))
+
+    hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    assert await _run_next(agent, task_id, _collaborators(agent, hosted, priced)) == "ok"
+
+    [_, following] = await _runs(agent, task_id)
+    assert following.scheduled_instant == pending.scheduled_instant + timedelta(days=1)
 
 
 async def test_a_deadline_prep_the_window_cannot_hold_is_skipped_not_an_internal_error(

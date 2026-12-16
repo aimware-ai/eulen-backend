@@ -381,6 +381,16 @@ class SearchContext:
     """Which kinds of source the searches may reach, or `None` for every one (§10.2)."""
 
 
+class SearchObserver(Protocol):
+    """Who is told, as a task searches, what it searched for and which passages it read: the
+    run's activity trail (`trail.TaskTrail`). Told only of searches actually made and of
+    passages actually shown, the same passages the run's bibliography keeps."""
+
+    async def searching(self, queries: Sequence[str]) -> None: ...
+
+    async def read(self, passages: Sequence[Passage]) -> None: ...
+
+
 def _merge_round_robin(
     ranked: list[tuple[Passage, ...]],
     *,
@@ -480,6 +490,7 @@ async def run_searches(
     knowledge: KnowledgeRuntime,
     context: SearchContext,
     budget: ResearchBudget,
+    observer: SearchObserver | None = None,
 ) -> list[str]:
     """Run the searches of one model turn together, and answer each in order.
 
@@ -488,6 +499,9 @@ async def run_searches(
     share of the round's room those calls are entitled to (see the module docs). Every call is
     answered with text — a refusal and a failure included — so the model never reads an empty
     result and never has to guess what happened.
+
+    `observer` is told of each admitted search before it runs and of the passages shown once
+    they are chosen; a refused or repeated search is not a search, and is not reported.
     """
     answers: list[str | None] = [None] * len(calls)
     admitted: list[tuple[int, str]] = []
@@ -516,6 +530,8 @@ async def run_searches(
         return [answer or "" for answer in answers]
 
     try:
+        if observer is not None:
+            await observer.searching([query for _, query in admitted])
         outcomes = await asyncio.gather(
             *(_search_one(query, knowledge=knowledge, context=context) for _, query in admitted),
             return_exceptions=True,
@@ -546,6 +562,7 @@ async def run_searches(
         round_characters=budget.round_characters_remaining,
     )
 
+    shown: list[Passage] = []
     for position, (index, query) in enumerate(admitted):
         outcome = outcomes[position]
         grounding = groundings[position]
@@ -563,6 +580,7 @@ async def run_searches(
                 budget.gathered.setdefault(passage.chunk_id, passage)
                 budget.shown_in_round.setdefault(passage.chunk_id, budget.round_number)
             budget.asked[key] = tuple(passage.chunk_id for passage in selected)
+            shown.extend(selected)
             answers[index] = passages.block(selected, grounding.states() if grounding else ())
         elif grounding is not None and grounding.passages:
             found = tuple(item.chunk_id for item in grounding.passages)
@@ -577,6 +595,8 @@ async def run_searches(
             answers[index] = (
                 passages.block([], grounding.states()) if grounding is not None else None
             ) or NOTHING_FOUND
+    if observer is not None and shown:
+        await observer.read(shown)
     return [answer or "" for answer in answers]
 
 
@@ -611,21 +631,29 @@ def _shown_again(earlier: Sequence[Passage], budget: ResearchBudget, otherwise: 
 
 
 def build_search_tool(
-    knowledge: KnowledgeRuntime, *, context: SearchContext, budget: ResearchBudget
+    knowledge: KnowledgeRuntime,
+    *,
+    context: SearchContext,
+    budget: ResearchBudget,
+    observer: SearchObserver | None = None,
 ) -> ToolExecution:
     """One Deep Research task's search tool, closed over its own budget and context.
 
     A fresh `ToolExecution` per task rather than a shared one, because `budget` is
     mutable state (§14.4) — sharing it would let one task, or one student's run, exhaust a
-    budget meant for another's.
+    budget meant for another's. `observer` is the task's part of the run's trail.
     """
 
     async def run(args: dict[str, Any]) -> str:
-        [answer] = await run_searches([args], knowledge=knowledge, context=context, budget=budget)
+        [answer] = await run_searches(
+            [args], knowledge=knowledge, context=context, budget=budget, observer=observer
+        )
         return answer
 
     async def run_group(calls: list[dict[str, Any]]) -> list[str]:
-        return await run_searches(calls, knowledge=knowledge, context=context, budget=budget)
+        return await run_searches(
+            calls, knowledge=knowledge, context=context, budget=budget, observer=observer
+        )
 
     return ToolExecution(
         definition=SEARCH_TOOL_DEFINITION,
@@ -739,6 +767,7 @@ __all__ = [
     "EmbedFn",
     "ResearchBudget",
     "SearchContext",
+    "SearchObserver",
     "build_search_tool",
     "build_skill_tool",
     "evidence_of",

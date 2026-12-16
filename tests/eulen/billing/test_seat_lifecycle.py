@@ -65,6 +65,7 @@ from eulen.billing.stripe_gateway import (
     StripeUnavailableError,
 )
 from eulen.chat.streaming import NotificationStream
+from eulen.data.base import UnknownEnumValue
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from eulen.data.scheduling import DueWork
@@ -303,7 +304,7 @@ async def plan(
 
 async def snapshots(
     database: Database, user_id: uuid.UUID
-) -> list[tuple[TransitionReason, datetime]]:
+) -> list[tuple[TransitionReason | UnknownEnumValue, datetime]]:
     async with database.session() as session:
         rows = await session.execute(
             select(EntitlementSnapshot.reason, EntitlementSnapshot.at)

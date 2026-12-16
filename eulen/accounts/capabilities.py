@@ -503,11 +503,9 @@ async def _account(request: Request, subscription: Subscription) -> AccountBilli
 
 def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tuple[ActionCost, ...]:
     """Each action's publishable cost (§18.8's second obligation)."""
-    vendor = (
-        None
-        if settings.web_search_provider is None
-        else billed_as(settings.web_search_provider.value)
-    )
+    # A search is held at the first provider discovery asks; a fallback is held only when asked.
+    searches = settings.web_search_providers
+    vendor = billed_as(searches[0].value) if searches else None
     costs: list[ActionCost] = []
     for action in Action:
         if action is Action.REASONING_MESSAGE:

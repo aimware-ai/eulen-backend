@@ -34,6 +34,7 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.deepseek_ocr import DEEPSEEK_OCR_ENGINE
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.parsers import DocumentParseError, ParsedDocument
 from eulen.knowledge.ingestion.pipeline import Extraction
@@ -82,11 +83,11 @@ def ingestor(ledger: RecordingCredits) -> BookLibraryIngestor:
 
 
 class TestWhichEnginesBill:
-    def test_exactly_one_of_the_five_implemented_engines_bills(self) -> None:
-        """The asymmetry the whole mapping exists for. Four run on hardware the ingestion
+    def test_exactly_the_two_hosted_engines_of_the_five_bill(self) -> None:
+        """The asymmetry the whole mapping exists for. Three run on hardware the ingestion
         image already pays for; carrying their pages as money would overstate the register
         in the one direction it is otherwise careful never to move."""
-        assert set(BILLED_OCR_ENGINES) == {AZURE_DOCUMENT_INTELLIGENCE_ENGINE}
+        assert set(BILLED_OCR_ENGINES) == {AZURE_DOCUMENT_INTELLIGENCE_ENGINE, DEEPSEEK_OCR_ENGINE}
         assert set(BILLED_OCR_ENGINES) < OCR_ENGINES
 
     def test_engine_names_and_vendor_wire_values_are_separate_identities(self) -> None:
@@ -99,6 +100,7 @@ class TestWhichEnginesBill:
         assert BILLED_OCR_ENGINES[AZURE_DOCUMENT_INTELLIGENCE_ENGINE] is (
             Vendor.AZURE_DOCUMENT_INTELLIGENCE
         )
+        assert BILLED_OCR_ENGINES[DEEPSEEK_OCR_ENGINE] is Vendor.DEEPSEEK_OCR
 
 
 class TestTheBookLibrary:

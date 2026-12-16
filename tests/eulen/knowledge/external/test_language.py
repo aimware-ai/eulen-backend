@@ -20,11 +20,8 @@ threshold gets wrong — stays `ar`.
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
-from eulen.inference import tokens
 from eulen.knowledge.external.language import (
     LATIN_MAJORITY,
     MINIMUM_SAMPLE_LETTERS,
@@ -249,12 +246,11 @@ def test_a_message_too_short_to_measure_is_not_guessed_at(resolver: LanguageReso
     assert resolver.detect("") is None
 
 
-# ------------------------------------------------- against the token estimate's table ---
+# ------------------------------------------------------------ the script tables ---
 
 
 def test_arabic_extended_b_counts_as_arabic() -> None:
-    """The newest Arabic block (Unicode 14) is in the detector's table; the token estimate's
-    table omits it and prices it identically anyway (`inference.tokens.ARABIC_BLOCKS`)."""
+    """The newest Arabic block (Unicode 14) is in the detector's table."""
     assert script_ratio("".join(chr(point) for point in range(0x0870, 0x0888))) == 1.0
 
 
@@ -267,29 +263,3 @@ def test_a_latin_letter_outside_the_table_lowers_the_share_rather_than_guessing(
     assert latin_ratio(sample) == 0.0
     assert resolution.language == "fr"
     assert not resolution.checked
-
-
-def test_the_two_script_tables_differ_only_where_each_errs_on_its_own_safe_side() -> None:
-    """The detector here and the token estimate (`inference.tokens`) keep different tables.
-
-    That is harmless only while, for every letter Unicode defines, what the detector reads as
-    Arabic is priced at the Arabic end and what it reads as Latin is priced at the Latin end —
-    so the estimate never prices cheaply a letter the detector would call Arabic, and never
-    over-prices one it would call English. Checked over the whole code space rather than
-    sampled, because a block added to either table is exactly the edit this guards.
-    """
-    letters = [chr(point) for point in range(sys.maxunicode + 1) if chr(point).isalpha()]
-
-    arabic_priced_latin = [
-        f"U+{ord(letter):04X}"
-        for letter in letters
-        if script_ratio(letter) == 1.0 and tokens._script_share(letter) != 1.0
-    ]
-    latin_priced_arabic = [
-        f"U+{ord(letter):04X}"
-        for letter in letters
-        if latin_ratio(letter) == 1.0 and tokens._script_share(letter) != 0.0
-    ]
-
-    assert not arabic_priced_latin
-    assert not latin_priced_arabic

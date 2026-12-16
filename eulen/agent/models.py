@@ -44,8 +44,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.chat.agent_reads import DeepResearchStatus, DeepResearchStopReason
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.chat.agent_reads import CouncilStatus, DeepResearchStatus, DeepResearchStopReason
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
 def _credits() -> Numeric[Decimal]:
@@ -163,16 +163,56 @@ class DeepResearchRun(Base, UserScopedMixin):
     (`run_deep_research:{id}:{n}`), so one dispatch retried is one job and a recovery sweep's is
     another."""
 
+    trail_seq: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """The last position given out on the run's activity trail (`eulen/agent/trail.py`).
+
+    Kept here rather than read back as the trail's highest row, because a resumed run deletes the
+    rows of the work it is about to redo, and a position must never be handed out twice: a client
+    tells an item it holds, and the reset that drops it, apart by position alone."""
+
+
+class DeepResearchTrailItem(Base):
+    """`deep_research_trail_items`: one step of a run's activity trail, as its student is shown
+    it (`eulen/agent/trail.py`, migration 0087).
+
+    Written as the run works, one short transaction per item fenced by the run's lease, so a
+    reopened page reads what a live one was shown. `seq` orders a run's items and is unique within
+    it; `data` is the kind's own fields, exactly as a client receives them. `document_id` is the
+    document a `source` item names, kept so a resumed run still names each source once, and never
+    sent to a client. The rows go with their run.
+    """
+
+    __tablename__ = "deep_research_trail_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id"],
+            ["deep_research_runs.id"],
+            name="fk_deep_research_trail_items_run_id_deep_research_runs",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("run_id", "seq", name="uq_deep_research_trail_items_run_id_seq"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    """`trail.TrailKind`'s value. Text rather than a native enum: the kinds may grow, and a
+    release rolled back past a new one skips those rows rather than failing the whole read."""
+
+    sub_question: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The sub-question the step served, numbered from 1 as the plan lists them, or null for the
+    question as a whole and for a step that serves no one sub-question."""
+
+    document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    data: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+
 
 # ----------------------------------------------------------------------------- Council ---
-
-
-class CouncilStatus(StrEnum):
-    QUEUED = "queued"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
+#
+# A session's status is declared beneath `chat` (`chat.agent_reads`), for the reason a Deep
+# Research run's is: a thread's read lists the sessions still working in it.
 
 
 class CouncilStage(StrEnum):
@@ -189,23 +229,39 @@ class CouncilStage(StrEnum):
 
 
 class CouncilSession(Base, UserScopedMixin):
-    """§13.2's `council_sessions`: one per question.
+    """§13.2's `council_sessions`: one per question, asked in a thread.
 
-    Deliberately carries no `thread_id`. Council is "an independent, top-level
-    surface... not a mode inside Chat" (§13.1), and its own reattachment channel is
-    keyed by this row's own id through the same `GenerationStream` mechanism a
-    generation's is (§7.5) — a second Redis role for one more id-keyed stream would be
-    the same mechanism under a second name.
+    Council is a mode of Chat (founder, 2026-12-15, superseding §13.1's earlier "independent,
+    top-level surface... not a mode inside Chat"): a session is started from a thread, its
+    progress is that thread's student's to follow on the session's own stream, keyed by this
+    row's id through the same `GenerationStream` mechanism a generation's is (§7.5), and its
+    answer is delivered into the thread as an assistant message (`message_id`).
     """
 
     __tablename__ = "council_sessions"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_council_sessions_user_id_users"),
+        ForeignKeyConstraint(
+            ["thread_id"], ["threads.id"], name="fk_council_sessions_thread_id_threads"
+        ),
         UniqueConstraint(
             "user_id", "idempotency_key", name="uq_council_sessions_user_id_idempotency_key"
         ),
         Index("ix_council_sessions_user_id_created_at", "user_id", "created_at"),
         Index("ix_council_sessions_status", "status"),
+        # A thread's sessions that are not finished: its read (§7.1) and a departure's payers
+        # (§16.5.1).
+        Index("ix_council_sessions_thread_id_status", "thread_id", "status"),
+        # The answer a message is: a thread's read asks for every message on its path.
+        Index("ix_council_sessions_message_id", "message_id"),
+        # A completed session whose answer is not yet in Chat: what the recovery sweep looks for
+        # each minute (`council.deliver_undelivered`). Partial, because nearly every completed
+        # session has its message.
+        Index(
+            "ix_council_sessions_undelivered",
+            "id",
+            postgresql_where=text("status = 'completed' AND message_id IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -215,18 +271,35 @@ class CouncilSession(Base, UserScopedMixin):
     convenes one Council rather than two, for the reason `deep_research_runs`' identical
     column records."""
 
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The thread the session was asked in, where its answer is delivered (§13.2; founder,
+    2026-12-15). A real foreign key, as `deep_research_runs.thread_id` is: a session has no life
+    beyond the conversation that asked for it. A completed session posed before Council became a
+    mode of Chat was given a thread of its own by migration 0088 (founder, 2026-12-15).
+
+    Null on a session posed before then that ended with no answer (failed or cancelled), which
+    has no conversation to show; and on one still waiting or running then, or opened by the
+    previous application version since (expand-only, §30.4), until it first starts and is given a
+    thread of its own (`council._own_thread`) — or, completed by that version, until the
+    recovery sweep delivers its answer (`council.deliver_undelivered`). Every session this
+    version opens names its thread."""
+
+    message_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The assistant message carrying the answer, or null until it is delivered — written in the
+    transaction that completes the session. Not a foreign key, for `deep_research_runs.
+    message_id`'s reason."""
+
     question: Mapped[str] = mapped_column(nullable=False)
 
     context: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB, default=None)
-    """The recent messages of the thread the student grounded this session in, as region C, or
-    null for a session posed as a bare question (§13.2, founder 2026-10-13).
+    """The recent messages of the session's thread, as region C, or null where it had none
+    (§13.2, founder 2026-10-13).
 
-    Council remains "an independent, top-level surface... not a mode inside Chat" (§13.1): the
-    session carries no thread, only what that thread said when the session was admitted — read
-    once under the boundaries `eulen/agent/context.py` keeps (no memory, no private profile),
-    sized into the hold, and replayed by every call and every resumed attempt. Stored rather than
-    re-read so a message posted while the session waits cannot change what it sends or what its
-    hold covers. `jsonb` in `eulen/agent/checkpoint.py`'s message form."""
+    What the thread said when the session was admitted — read once under the boundaries
+    `eulen/agent/context.py` keeps (no memory, no private profile), sized into the hold, and
+    replayed by every call and every resumed attempt. Stored rather than re-read so a message
+    posted while the session waits cannot change what it sends or what its hold covers. `jsonb`
+    in `eulen/agent/checkpoint.py`'s message form."""
 
     status: Mapped[CouncilStatus] = mapped_column(
         native_enum(CouncilStatus, "council_status"), nullable=False
@@ -272,6 +345,44 @@ class CouncilSession(Base, UserScopedMixin):
     """How many times the run has been handed to the queue; names the job
     (`run_deep_research:{id}:{n}`), so one dispatch retried is one job and a recovery sweep's is
     another."""
+
+    trail_seq: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """The last position given out on the session's activity trail
+    (`eulen/agent/council_trail.py`), as `deep_research_runs.trail_seq` is for a run's."""
+
+
+class CouncilTrailItem(Base):
+    """`council_trail_items`: one step of a session's activity trail, as its student is shown it
+    (`eulen/agent/council_trail.py`, migration 0088).
+
+    Written in the transaction that keeps the work it reports — a take or a review with its row
+    in `council_takes` — fenced by the session's lease, so a reopened page reads what a live one
+    was shown and a resumed session never shows a step twice. `seq` orders a session's items and
+    is unique within it; `perspective` is the panelist's `council_takes.position`, or null for a
+    step about the whole deliberation; `data` is the kind's own fields, exactly as a client
+    receives them. The rows go with their session.
+    """
+
+    __tablename__ = "council_trail_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["session_id"],
+            ["council_sessions.id"],
+            name="fk_council_trail_items_session_id_council_sessions",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("session_id", "seq", name="uq_council_trail_items_session_id_seq"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    """`council_trail.CouncilTrailKind`'s value. Text rather than a native enum, for
+    `deep_research_trail_items.kind`'s reason."""
+
+    perspective: Mapped[int | None] = mapped_column(Integer, default=None)
+    data: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
 
 
 class CouncilTake(Base):
@@ -370,7 +481,7 @@ class ScheduledTask(Base, UserScopedMixin):
         Index("ix_scheduled_tasks_user_id_status", "user_id", "status"),
         Index("ix_scheduled_tasks_next_run_at", "next_run_at"),
         # The task list: "mine, newest first", walked by cursor in `(created_at, id)` order
-        # (§26.3), as `ix_council_sessions_user_id_created_at` serves the Council list.
+        # (§26.3).
         Index("ix_scheduled_tasks_user_id_created_at", "user_id", "created_at"),
     )
 
@@ -810,8 +921,8 @@ class StudyGroupReport(Base):
     note: Mapped[str | None] = mapped_column(default=None)
     """What the reporter chose to add, or null. Shown to the owner and to nobody else."""
 
-    resolution: Mapped[ReportResolution | None] = mapped_column(
-        native_enum(ReportResolution, "study_group_report_resolution"), default=None
+    resolution: Mapped[ReportResolution | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(ReportResolution, "study_group_report_resolution"), default=None
     )
     resolved_at: Mapped[datetime | None] = mapped_column(default=None)
     """Both null while the report is open; both set, together, when the owner closes it."""
@@ -872,8 +983,8 @@ class StudyGroupEvent(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     group_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    kind: Mapped[StudyGroupEventKind] = mapped_column(
-        native_enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
+    kind: Mapped[StudyGroupEventKind | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(StudyGroupEventKind, "study_group_event_kind"), nullable=False
     )
 
     actor_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
@@ -886,8 +997,8 @@ class StudyGroupEvent(Base):
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The thread a share or unshare concerned."""
 
-    role: Mapped[GroupRole | None] = mapped_column(
-        native_enum(GroupRole, "study_group_role"), default=None
+    role: Mapped[GroupRole | UnknownEnumValue | None] = mapped_column(
+        read_tolerant_enum(GroupRole, "study_group_role"), default=None
     )
     """The role an invite offered or a member joined at."""
 
@@ -897,9 +1008,11 @@ __all__ = [
     "CouncilStage",
     "CouncilStatus",
     "CouncilTake",
+    "CouncilTrailItem",
     "DeepResearchRun",
     "DeepResearchStatus",
     "DeepResearchStopReason",
+    "DeepResearchTrailItem",
     "GroupRole",
     "ReportResolution",
     "ScheduleKind",

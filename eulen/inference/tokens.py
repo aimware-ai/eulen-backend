@@ -6,18 +6,21 @@ the same number, and §8.4's priority order decides who loses under pressure. Th
 supplies the measurement that competition is settled by; `context.py` supplies the
 competition.
 
-**The estimate is an estimate, and the architecture says so.** §8.7 requires budgeting to
-use "the provider's own tokenizer semantics" and the estimate to be **reconciled against
-the provider's returned `usage` block on every generation**, with a persistent divergence
-beyond a small tolerance raising an operational alert — because a drifting estimator
-silently corrupts both the context budget and the credit model. There is no published
-tokenizer for the served model, so §27's `tiktoken`-class tokenizer is what estimates,
-and the reconciliation is what makes relying on it safe rather than hopeful.
+**Counted with the served model's own tokenizer.** §8.7 requires budgeting to use "the provider's
+own tokenizer semantics". DeepSeek publishes the tokenizer it bills with
+(`assets/deepseek_v4_tokenizer.zip`), and a live check settled that it is exact: over every
+layout Eulen sends, in English and Arabic, the route's `prompt_tokens` was the tokenizer's count
+of the text plus a fixed framing per message and per request
+(`eval/reservations/probe/49597848634/report.json`, `tokenizer`). **[DECIDED — founder,
+2026-12-15]**, replacing a stand-in encoding that under-counted Arabic by a median of 5.2%.
+The framing constants below are that measurement and its follow-up over every reasoning level
+and tool layout (`eval/reservations/probe/49605541177/report.json`), which the counter
+reproduces exactly or, for a thinking-mode history, one token high.
 
-**Estimates round up, never down.** A budget built on an underestimate overruns the real
-window, and the failure lands on the provider as a rejected request after the reservation
-has already been taken. Overestimating costs a little unused headroom; underestimating
-costs a turn.
+**The estimate is still reconciled against the provider's returned `usage` block on every
+generation** (§8.7): what is exact for text is approximate for tool declarations and tool
+calls, whose rendering the route does not publish, and a persistent divergence raises an
+operational alert.
 """
 
 from __future__ import annotations
@@ -25,68 +28,38 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
-from collections import Counter, deque
+import zipfile
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-import tiktoken
+from eulen.inference.wire import IMAGE_TOKENS
 
-from config import default_third_party_variable
+if TYPE_CHECKING:
+    from tokenizers import Tokenizer
 
 logger = logging.getLogger(__name__)
 
-ENCODING: Final = "o200k_base"
-"""The `tiktoken` encoding used to estimate.
+TOKENIZER_ARCHIVE: Final = Path(__file__).resolve().parent / "assets" / "deepseek_v4_tokenizer.zip"
+"""DeepSeek's published tokenizer, committed as DeepSeek ships it
+(`assets/deepseek_v4_tokenizer.provenance.md`), so no process ever downloads one."""
 
-Not the served model's own tokenizer, which is not published — this is the closest
-widely-available modern encoding, and §8.7's reconciliation against the provider's real
-counts is what turns "closest available" into a controlled approximation rather than an
-assumption. `RECONCILIATION_TOLERANCE` below is where the control lives.
-"""
+TOKENIZER_MEMBER: Final = "deepseek_v4_tokenizer/tokenizer.json"
 
-ENCODING_URL: Final = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
-"""Where `tiktoken` would fetch this encoding's rank file from, if it ever fetched it."""
-
-ENCODING_SHA256: Final = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-"""The SHA-256 `tiktoken` pins for that file, and the one this module verifies against.
-
-The library checks the same digest on every cache hit, so a mismatch here would be caught
-one layer down anyway; checking it first is what makes the failure *this* module's, named
-and raised before any code that could reach the network runs (`_verify_cache`)."""
-
-ENCODING_CACHE_KEY: Final = hashlib.sha1(ENCODING_URL.encode()).hexdigest()
-"""The filename `tiktoken` gives the rank file in its cache: the SHA-1 of its URL."""
-
-ENCODING_CACHE: Final = Path(__file__).resolve().parent / "tokenizer_cache"
-"""Where the encoding's rank file ships, so no process ever downloads it.
-
-`tiktoken` fetches an encoding from a public blob store the first time a process counts
-tokens, and the backend counts tokens on its first turn — so a fresh replica that could not
-reach that host failed the turn (`eval/launch/capacity_sim/REPORT.md` §6, F5). The file is
-committed here under the name `tiktoken`'s own cache gives it, the SHA-1 of its source URL,
-and `tiktoken` checks it against the encoding's pinned SHA-256 on every load
-(`tests/eulen/inference/test_tokens.py`). An operator's own `TIKTOKEN_CACHE_DIR` still wins,
-and it must contain the same verified file: `_verify_cache` refuses anything else rather
-than letting `tiktoken` repair it from the network."""
-
-ENCODING_CACHE_VARIABLE: Final = "TIKTOKEN_CACHE_DIR"
-"""`tiktoken`'s documented cache-directory variable."""
+TOKENIZER_SHA256: Final = "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614"
+"""The SHA-256 of `tokenizer.json` as published, verified on every load."""
 
 
-class EncodingCacheError(RuntimeError):
-    """The encoding's rank file is absent from the cache or is not the file it should be.
+class TokenizerError(RuntimeError):
+    """The packaged tokenizer is missing or is not the file it should be: a deployment defect,
+    named at the first count rather than discovered as a wrong budget."""
 
-    **A named failure rather than a silent repair.** `tiktoken` treats a missing or corrupt
-    cache entry as a cache miss and re-downloads it, which is the F5 failure this module's
-    packaged cache exists to prevent: a replica that cannot reach the blob store would fail
-    mid-turn, and one that can would have quietly depended on it. Raising here makes a
-    missing, truncated or replaced file a deployment defect that names itself at the first
-    count, instead of a network call nobody asked for.
-    """
 
+IMAGE_PART: Final = "image_url"
+"""The content-part type an image travels in (`wire.serialise`)."""
 
 UNCOUNTED_KEYS: Final[frozenset[str]] = frozenset({"reasoning_content"})
 """Wire fields the route accepts and provably does not read (§8.1, §8.7, §9.3).
@@ -94,7 +67,7 @@ UNCOUNTED_KEYS: Final[frozenset[str]] = frozenset({"reasoning_content"})
 **`reasoning_content` is sent and discarded, and that was measured rather than assumed.**
 §9.3 makes round-tripping the trace a wire rule and `wire.py` implements it; what nobody
 had established is whether the route *consumes* it. It does not. Two otherwise identical
-requests — one carrying 2,801 `tiktoken` tokens of `reasoning_content` on an assistant
+requests — one carrying 2,801 tokens of `reasoning_content` on an assistant
 turn, one carrying none — both return `prompt_tokens: 25`, while the same text moved into
 `content` returns 2,826 (`eval/thinking/route_contract.json`). The field is dropped before
 the prompt is counted.
@@ -113,13 +86,36 @@ costs rather than what the payload contains. `tests/eulen/inference/test_live_pr
 pins the provider-side fact so a change in it is a red test rather than a silent regression.
 """
 
-MESSAGE_OVERHEAD_TOKENS: Final = 4
-"""Per-message framing the provider's own counting includes and a naive sum does not.
+ROLE_FRAMING_TOKENS: Final[Mapping[str, int]] = {
+    "system": 1,
+    "user": 1,
+    "assistant": 3,
+    "tool": 3,
+}
+"""What the route bills around one message beyond its text, by role (measured, 2026-12-15).
 
-Every chat message costs more than its text: the role, the delimiters the serving stack
-puts around it. Four is the long-standing figure for OpenAI-shaped chat encodings and it
-errs high for short messages, which is the direction §8.7 wants an estimate to err in.
-"""
+A user turn's role marker is one token, and so is a system prompt's separator; an assistant
+turn costs its marker, the thinking marker and its end-of-sentence. A tool result is counted at
+the assistant's three, the larger of the measured markers, because its own framing is not
+published and an estimate must not run low."""
+
+REQUEST_FRAMING_TOKENS: Final = 3
+"""What the route bills once per request: the beginning-of-sentence token and the assistant
+marker and thinking marker the answer is generated after (measured, 2026-12-15)."""
+
+THINKING_FRAMING_TOKENS: Final[Mapping[str, int]] = {"none": 0, "low": 26, "high": 26, "max": 26}
+"""What a reasoning level adds to the request's framing: the thinking instruction the route
+places before the answer (measured, 2026-12-15, the same at every level)."""
+
+TOOLS_FRAMING_TOKENS: Final = 240
+"""What offering any tools adds beyond the declarations' own text: the tool-use instructions
+the route renders once per request (measured, 2026-12-15: one declaration billed 272 tokens,
+of which its JSON counts 32)."""
+
+TOOL_CALL_FRAMING_TOKENS: Final = 25
+"""What one tool call and the result answering it add beyond their text: the call and output
+markers the route renders around them (measured, 2026-12-15). Charged per call, on the
+assistant message that makes it."""
 
 RECONCILIATION_TOLERANCE: Final = 0.10
 """How far the estimate may sit from the provider's own count before it is a defect.
@@ -133,222 +129,73 @@ the number; what matters is that the comparison happens on **every** generation,
 
 
 @lru_cache(maxsize=1)
-def _encoding() -> tiktoken.Encoding:
-    """The encoder, built once per process.
+def _tokenizer() -> Tokenizer:
+    """The tokenizer, read and verified once per process."""
+    from tokenizers import Tokenizer
 
-    `tiktoken` builds a rank table on first use, which is expensive enough that doing it
-    per turn would be measurable on the busiest path in the product. It reads the ranks from
-    `ENCODING_CACHE` unless the process was pointed elsewhere, and the file it will read is
-    verified before the library sees it.
-    """
-    directory = default_third_party_variable(ENCODING_CACHE_VARIABLE, str(ENCODING_CACHE))
-    _verify_cache(directory)
     try:
-        return tiktoken.get_encoding(ENCODING)
-    except Exception as exc:  # any load failure is the same deployment defect
-        raise EncodingCacheError(
-            f"The {ENCODING} encoding could not be loaded from {directory!r}: {exc}"
-        ) from exc
-
-
-def _verify_cache(directory: str) -> None:
-    """Check the rank file `tiktoken` is about to read, before it can decide to repair it.
-
-    `tiktoken` verifies the file's SHA-256 on a cache *hit* and silently re-downloads on a
-    miss or a mismatch. That ordering is right for a library and wrong for this backend: a
-    missing file would become a network fetch on the first turn of a fresh replica, which is
-    F5, and an altered file would be replaced rather than reported. Verifying first turns
-    both into one explicit failure at the point the estimate is first asked for.
-
-    The digest is the library's own pin, so a file this function accepts is one `tiktoken`
-    would also accept; nothing is loosened, only checked earlier.
-    """
-    path = Path(directory) / ENCODING_CACHE_KEY
-    try:
-        payload = path.read_bytes()
-    except OSError as exc:
-        raise EncodingCacheError(
-            f"The {ENCODING} encoding is not in the cache at {str(path)!r}: {exc}. "
-            "A replica must ship the rank file; it never downloads one."
+        with zipfile.ZipFile(TOKENIZER_ARCHIVE) as archive:
+            payload = archive.read(TOKENIZER_MEMBER)
+    except (OSError, KeyError, zipfile.BadZipFile) as exc:
+        raise TokenizerError(
+            f"The tokenizer could not be read from {TOKENIZER_ARCHIVE}: {exc}"
         ) from exc
     digest = hashlib.sha256(payload).hexdigest()
-    if digest != ENCODING_SHA256:
-        raise EncodingCacheError(
-            f"The {ENCODING} encoding at {str(path)!r} has SHA-256 {digest}, "
-            f"not the pinned {ENCODING_SHA256}. A damaged or substituted file is a "
-            "deployment defect, and fetching a replacement is not this backend's repair path."
+    if digest != TOKENIZER_SHA256:
+        raise TokenizerError(
+            f"The packaged tokenizer has SHA-256 {digest}, not the published {TOKENIZER_SHA256}."
         )
-
-
-LATIN_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
-    (0x0041, 0x005A),  # Basic Latin capitals
-    (0x0061, 0x007A),  # Basic Latin small letters
-    (0x00C0, 0x024F),  # Latin-1 Supplement and Latin Extended-A/B
-    (0x1E00, 0x1EFF),  # Latin Extended Additional
-    (0x2C60, 0x2C7F),  # Latin Extended-C
-    (0xA720, 0xA7FF),  # Latin Extended-D
-)
-"""The code-point ranges `_script_share` counts as Latin script.
-
-An accent is not a script change: `é` and `ñ` sit inside these ranges and are priced at the
-Latin end of the line, which is where they were measured. A character that is a letter and
-is in neither these ranges nor `ARABIC_BLOCKS` is treated as **unmeasured**, and priced at
-the Arabic endpoint — see `_script_share`."""
-
-ARABIC_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
-    (0x0600, 0x06FF),  # Arabic
-    (0x0750, 0x077F),  # Arabic Supplement
-    (0x08A0, 0x08FF),  # Arabic Extended-A
-    (0xFB50, 0xFDFF),  # Arabic Presentation Forms-A
-    (0xFE70, 0xFEFF),  # Arabic Presentation Forms-B
-)
-"""The code-point ranges `_script_share` counts as Arabic script.
-
-**Deliberately not the same table as `knowledge.external.language`'s, and not a defect.**
-That module *detects* a script; this one *prices* one, and only `LATIN_BLOCKS` decides a
-price here: a letter outside it is priced at the Arabic end whether or not it is listed
-above. So the Arabic Extended-B block (`U+0870`–`U+089F`), which the detector lists and this
-table does not, is priced exactly as it would be if it were added — verified over every
-letter Unicode 15.1 defines, where swapping in the detector's Arabic table moves the price of
-none. Conversely `LATIN_BLOCKS` holds Latin Extended-C and -D, which the detector leaves out;
-each table's gaps fall on its own safe side (here an over-count, there an abstention that
-keeps the declared label). `tests/eulen/knowledge/external/test_language.py` pins the two
-relations that make the difference harmless: whatever the detector reads as Arabic is priced
-at the Arabic end, and whatever it reads as Latin at the Latin end."""
-
-SCRIPT_RATIO_BASE: Final = 1.0191
-SCRIPT_RATIO_ARABIC: Final = 0.0946
-"""How far `tiktoken` sits from the route's own tokenizer, as a function of script.
-
-**`o200k_base` is a stand-in for a vocabulary Eulen does not have, and the size of the
-error depends on the language being counted** — which is why one constant cannot serve both
-(§22.1, and the founder decision of 2026-09-22 that language is a legitimate technical
-dimension rather than something to normalise away).
-
-Measured against the live route: the same passage rendered at five Arabic/Latin mixes and
-sent with `max_tokens: 1`, comparing `tiktoken` against the returned `prompt_tokens`. The
-ratio is linear in the Arabic share of the text's letters —
-
-    share 0.00 -> 1.0113    share 0.47 -> 1.0706    share 1.00 -> 1.1065
-    share 0.23 -> 1.0447    share 0.72 -> 1.0915
-
-— and the least-squares line through those five points is the pair above, rounded to four
-decimals, with residuals no larger than 0.008. The five points, the fit and the
-cross-validation below are recorded in `eval/thinking/script_ratio.json`, and
-`tests/eulen/inference/test_tokens.py` refits the points and fails unless each constant is
-that fit rounded to four decimals — the constants exist as an artifact rather than as prose
-a reader has to trust.
-
-**Cross-validated against production runs rather than only against the probe.** §8.7's
-reconciliation compares the estimate against the provider's own count on every turn, so the
-estimate's quality is measurable from the runs themselves. Over the two runs made before
-this correction (766 settled turns in `primary` and `holdout`), the uncorrected estimate sat
-within ±10% on 93.5% of English turns but only **43.0%** of Arabic ones — the same under-count
-from the other direction, and an operational signal that fired on a third of all turns is one
-nobody reads. The first run made after it (`layout-ab`, 216 settled turns) sits at 88.0% of
-English turns and **91.7%** of Arabic ones.
-
-**Under-counting Arabic was the unsafe direction**, which is why this is a correction and
-not a refinement. §8.4 truncates region B against this estimate, so an 11% under-count
-packed 11% more context than it believed into every Arabic turn — the failure mode is
-exceeding the real window, and it fell on one language only.
-"""
-
-
-def _script_share(text: str) -> float:
-    """The fraction of `text`'s letters whose script is priced at the Arabic endpoint.
-
-    Letters rather than all characters, because digits, spaces and punctuation tokenize
-    about the same either way and counting them would dilute the signal with whatever
-    proportion of markup a passage happens to carry.
-
-    A property of the string, deliberately, rather than of the student's language setting:
-    a turn is a mixture — an English system prompt above Arabic passages — and the mixture
-    is what the route tokenizes. Reading the setting would also get a student asking in
-    Arabic under an English preference exactly wrong.
-
-    **Scripts the line was not measured on are priced at its Arabic end, not its Latin one.**
-    The five measured mixes were Arabic and Latin, so the line says nothing about Greek,
-    Cyrillic, Hebrew or CJK — and pricing those at the Latin end, which is what counting
-    only Arabic did, assumes the cheapest error in the table applies to a script nobody
-    measured. `o200k_base` charges a CJK character several times what the route's tokenizer
-    does, so that assumption is wrong in the unsafe direction. Pricing every unmeasured
-    letter at the Arabic endpoint is the **conservative bound the measurement supports**: it
-    is the largest correction this line can justify, and it is a bound rather than a
-    measurement, which is why `reconcile` is what would eventually show a script that needs
-    a line of its own.
-
-    **Vocalised Arabic is over-counted, and deliberately not corrected.** The measured
-    samples were unvocalised, and `tiktoken` charges each diacritic as its own tokens (a
-    probe string of 45 Arabic letters costs 24 tokens unvocalised and 59 vocalised), so a
-    fully vocalised passage is estimated high. That is the safe direction for a budget
-    (§8.7: an under-estimate overruns a real window), and inventing a discount nobody
-    measured would be the unsafe one. `tests/eulen/inference/test_tokens.py` pins the
-    direction so a later "fix" cannot quietly reverse it.
-
-    **Each distinct character is classified once** (`Counter` tallies them in C), so the cost
-    follows the text's alphabet rather than its length: a two-million-character paste was
-    3.7 seconds of per-character Python, and is now one C pass and a loop over its alphabet.
-    """
-    if text.isascii():
-        return 0.0
-    letters = 0
-    priced = 0
-    for character, occurrences in Counter(text).items():
-        if not character.isalpha():
-            continue
-        letters += occurrences
-        point = ord(character)
-        if _within(point, ARABIC_BLOCKS) or not _within(point, LATIN_BLOCKS):
-            priced += occurrences
-    if not letters:
-        return 0.0
-    return priced / letters
-
-
-def _within(point: int, blocks: tuple[tuple[int, int], ...]) -> bool:
-    return any(low <= point <= high for low, high in blocks)
+    return Tokenizer.from_str(payload.decode("utf-8"))
 
 
 def count_text(text: str) -> int:
-    """Estimated tokens for one string, corrected for script (§8.7).
+    """The tokens the route bills for `text`, exactly (§8.7).
 
-    The raw `tiktoken` count scaled by `SCRIPT_RATIO_BASE + share x SCRIPT_RATIO_ARABIC`,
-    which is what turns "closest available encoding" into the controlled approximation this
-    module's docstring claims. Applied here rather than at a call site so that every
-    consumer gets the same number: the context budget (§8.1) and `corpus_chunks.token_count`
-    both read this function, and a correction applied to one of them would make a chunk's
-    stored cost disagree with the budget that spends it.
+    Every consumer reads this function — the context budget (§8.1), every hold and
+    `corpus_chunks.token_count` — so a chunk's stored cost and the budget that spends it agree.
     """
     if not text:
         return 0
-    raw = len(_encoding().encode(text, disallowed_special=()))
-    return round(raw * (SCRIPT_RATIO_BASE + _script_share(text) * SCRIPT_RATIO_ARABIC))
+    if not text.isascii():
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate (a JSON body can decode to one) has no UTF-8 form, and the
+            # tokenizer takes only text that has: it is counted as the replacement character.
+            text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return len(_tokenizer().encode(text, add_special_tokens=False).ids)
+
+
+FRAMING_KEYS: Final[frozenset[str]] = frozenset({"role", "tool_call_id", "prefix"})
+"""A message's own keys whose values are not rendered as text: the role is its framing
+(`ROLE_FRAMING_TOKENS`), and the call id and the prefix flag address and mark the message."""
 
 
 def count_message(message: dict[str, Any]) -> int:
-    """Estimated tokens for one serialized wire message, framing included.
+    """Tokens for one serialized wire message, framing included.
 
-    Counts every string the payload carries **except the ones the route discards**. A tool
-    call's arguments are on the wire and are counted, because Phase 7 makes them large and
-    a budget that ignored them would understate the threads that use tools most.
-    `reasoning_content` is sent and dropped, so counting it would charge the budget for
-    text the model never reads — see `UNCOUNTED_KEYS`.
+    Its text exactly, and its role's framing (`ROLE_FRAMING_TOKENS`). Counts every string the
+    payload carries **except the ones the route discards**: `reasoning_content` is sent and
+    dropped, so counting it would charge the budget for text the model never reads — see
+    `UNCOUNTED_KEYS` — except on a prefix to continue from, where the route reads it as the
+    reasoning the answer was written from (Prefix Completion).
 
-    Keyed exclusion rather than a type check, so what is skipped is a named, reviewable
-    list with a measurement behind each entry instead of a rule somebody has to infer.
-
-    **A message's own keys are covered by `MESSAGE_OVERHEAD_TOKENS`; a nested dict's keys
-    are counted.** The per-message overhead is the four-token allowance for the framing the
-    provider puts around a message, and `role`/`content` are part of that framing. A tool
-    call is not: its `id`, `type` and `function` structure is re-rendered for every call, and
-    the per-message allowance does not grow with the number of calls — so counting only
-    string *values* charged a transcript of forty calls the same framing as one, which is
-    the under-count `_count_value` below now closes.
+    A tool call's arguments are on the wire and are counted, and so is the structure around
+    them: the route renders each call's type, name and arguments between markers of its own,
+    so counting the nested keys and values stands in for a rendering it does not publish.
     """
-    total = MESSAGE_OVERHEAD_TOKENS
+    role = message.get("role")
+    total = (
+        ROLE_FRAMING_TOKENS.get(role, max(ROLE_FRAMING_TOKENS.values()))
+        if isinstance(role, str)
+        else max(ROLE_FRAMING_TOKENS.values())
+    )
+    continued = message.get("prefix") is True
+    calls = message.get("tool_calls")
+    if isinstance(calls, list):
+        total += TOOL_CALL_FRAMING_TOKENS * len(calls)
     for key, value in message.items():
-        if key in UNCOUNTED_KEYS:
+        if key in FRAMING_KEYS or (key in UNCOUNTED_KEYS and not continued):
             continue
         total += _count_value(value)
     return total
@@ -357,6 +204,10 @@ def count_message(message: dict[str, Any]) -> int:
 def _count_value(value: object) -> int:
     if isinstance(value, str):
         return count_text(value)
+    if isinstance(value, dict) and value.get("type") == IMAGE_PART:
+        # An image part carries its pixels as a base64 `data:` URL, which is not text the model
+        # reads: it is counted at the provider's bound on one image (`wire.IMAGE_TOKENS`).
+        return IMAGE_TOKENS
     if isinstance(value, dict):
         return sum(
             count_text(key) + _count_value(item)
@@ -369,8 +220,25 @@ def _count_value(value: object) -> int:
 
 
 def count_messages(messages: Sequence[dict[str, Any]]) -> int:
-    """Estimated tokens for a whole assembled payload."""
+    """Tokens for an assembled payload's messages, without the request's own framing."""
     return sum(count_message(message) for message in messages)
+
+
+def count_prompt(
+    messages: Sequence[dict[str, Any]],
+    tools: Sequence[Mapping[str, Any]] = (),
+    *,
+    effort: str | None,
+) -> int:
+    """Tokens the route bills for a whole request's prompt: its messages, its tool
+    declarations, and the request's own framing at reasoning level `effort`
+    (`REQUEST_FRAMING_TOKENS`, `THINKING_FRAMING_TOKENS`). `None` — a hold sized before the
+    level is known — and a level not measured are counted at the largest measured framing, so
+    an estimate never runs low for want of a measurement."""
+    largest = max(THINKING_FRAMING_TOKENS.values())
+    thinking = largest if effort is None else THINKING_FRAMING_TOKENS.get(effort, largest)
+    offered = TOOLS_FRAMING_TOKENS + count_tools(tools) if tools else 0
+    return REQUEST_FRAMING_TOKENS + thinking + count_messages(messages) + offered
 
 
 def count_tools(tools: Sequence[Mapping[str, Any]]) -> int:

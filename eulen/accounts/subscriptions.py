@@ -50,7 +50,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from config.base import AppSettings
 from eulen.accounts.events.outbox import EventType, Outbox
-from eulen.data.base import Base, UserScopedMixin, native_enum
+from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 logger = logging.getLogger(__name__)
 
@@ -339,22 +339,26 @@ class EntitlementSnapshot(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    from_tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
-    to_tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
-
-    from_status: Mapped[SubscriptionStatus] = mapped_column(
-        native_enum(SubscriptionStatus, "subscription_status"), nullable=False
+    from_tier: Mapped[Tier | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(Tier, "subscription_tier"), nullable=False
     )
-    to_status: Mapped[SubscriptionStatus] = mapped_column(
-        native_enum(SubscriptionStatus, "subscription_status"), nullable=False
+    to_tier: Mapped[Tier | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(Tier, "subscription_tier"), nullable=False
+    )
+
+    from_status: Mapped[SubscriptionStatus | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(SubscriptionStatus, "subscription_status"), nullable=False
+    )
+    to_status: Mapped[SubscriptionStatus | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(SubscriptionStatus, "subscription_status"), nullable=False
     )
     """Not in §4.2's column list, and not an addition to the model either: §19.5's pause
     is a *status* change that frequently leaves the tier alone — a past-due Plus
     subscriber is still on Plus — so a snapshot recording only tiers would show nothing
     happened on the transition the section is actually about."""
 
-    reason: Mapped[TransitionReason] = mapped_column(
-        native_enum(TransitionReason, "entitlement_transition_reason"), nullable=False
+    reason: Mapped[TransitionReason | UnknownEnumValue] = mapped_column(
+        read_tolerant_enum(TransitionReason, "entitlement_transition_reason"), nullable=False
     )
 
     at: Mapped[datetime] = mapped_column(nullable=False)

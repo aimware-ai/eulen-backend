@@ -19,12 +19,20 @@ its author — the name the group already sees them by (§16.5.1's conversation 
 model reading `[from Nour]` does not attribute one participant's words to the asker. A private
 thread carries no labels, exactly as an ordinary turn in it does not.
 
+**The conversation's work record travels with it** (§8.6.1, §32.123). Where the thread keeps a
+record of a piece of work, its block — objective, requirements, stages, decisions and what was set
+aside — follows the recent messages, with guidance that the run serve the objective and the
+requirements still open rather than repeat what was delivered. A run reads only the last
+`agent_context_max_messages` of a conversation; the record is how the goal set forty messages
+earlier still reaches it. It is made of the thread's own words, so it crosses none of the
+boundaries above.
+
 **Tenant and entitlement boundaries belong to the caller.** This reads a thread by id and
 checks nothing itself: every caller has already proved the run's owner may read that thread
-before it asks — Deep Research through `chat.service.postable`, since its report is posted
-there, and Council through `chat.service.readable`, since it only reads — so what is returned is
-only ever what that owner may read. It is read **once, at admission**, and kept
-with the run — the hold is sized against it, so the calls must send exactly it.
+before it asks — Deep Research and Council both through `chat.service.postable`, since each
+delivers its answer there — so what is returned is only ever what that owner may read. It is
+read **once, at admission**, and kept with the run — the hold is sized against it, so the calls
+must send exactly it.
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
+from eulen.chat import work
 from eulen.chat.models import Message, Thread
 from eulen.chat.service import active_path, author_of, wire_history
 from eulen.inference.wire import Message as WireMessage
@@ -52,7 +61,8 @@ async def conversation(
     *,
     limit: int,
 ) -> tuple[WireMessage, ...]:
-    """The thread's most recent `limit` messages as region C, or empty for a bare request.
+    """The thread's most recent `limit` messages as region C, and its work record behind them where
+    it keeps one — or empty for a bare request.
 
     Reads the thread's current active path (its present, not a fork's past) and returns the
     tail of it, already rendered as wire messages: user turns (labelled by author in a shared
@@ -67,16 +77,18 @@ async def conversation(
     if not path:
         return ()
     window = path[-limit:]
+    record = await work.for_agents(session, thread_id, path)
+    trailing = (WireMessage.user(record),) if record is not None else ()
     if thread.shared_thread_id is None:
         # A private thread: one author's own words, no attribution to add (`wire_history`'s
         # own rule for a thread with one writer).
-        return wire_history(window)
+        return (*wire_history(window), *trailing)
     names = await _display_names(session, thread, window)
 
     def label(row: Message) -> str:
         return names.get(author_of(row, thread)) or UNNAMED_PARTICIPANT
 
-    return wire_history(window, label=label)
+    return (*wire_history(window, label=label), *trailing)
 
 
 async def _display_names(

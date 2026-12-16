@@ -13,15 +13,18 @@ from eulen.accounts.subscriptions import Tier
 from tools import cost_ceiling
 
 
-def test_each_plans_worst_case_is_under_49_percent() -> None:
+def test_each_plans_worst_case_is_under_its_ceiling() -> None:
+    """62% for Plus and Pro, 49% for Max (founder, 2026-12-15)."""
     plans = cost_ceiling.report(
         load_settings(Environment.TEST),
         counts={Tier.PLUS: 0, Tier.MAX: 0},
         shared_bill=Decimal(0),
     )["plans"]
 
-    for plan in plans.values():
-        assert Decimal(plan["share_of_revenue"]) <= Decimal("0.49")
+    ceilings = {"plus": Decimal("0.62"), "pro": Decimal("0.62"), "max": Decimal("0.49")}
+    assert set(plans) == set(ceilings)
+    for name, plan in plans.items():
+        assert Decimal(plan["share_of_revenue"]) <= ceilings[name]
         assert Decimal(plan["total_worst_case_usd"]) <= Decimal(plan["ceiling_usd"])
 
 

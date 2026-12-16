@@ -617,7 +617,7 @@ async def test_a_turns_retention_pays_for_its_post_turn_work_and_the_rest_return
             reservation=admission.reservation,
             calls=(Recorded(call=answer),),
             at=now,
-            retain=True,
+            retain_level="high",
         )
     assert settlement is not None and settlement.retained_credits > 0
     await metering.charge_post_turn(
@@ -663,7 +663,7 @@ async def test_post_turn_work_is_marked_whatever_its_purpose_says(
             reservation=admission.reservation,
             calls=(Recorded(call=answer),),
             at=now,
-            retain=True,
+            retain_level="high",
         )
     await metering.charge_post_turn(
         reservation_id=admission.reservation.id, calls=(Recorded(call=embedding),), at=now

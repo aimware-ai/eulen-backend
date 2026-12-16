@@ -30,7 +30,12 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from config import get_settings
 from eulen.accounts.events.memory_outbox import PendingMemoryEvent
 from eulen.accounts.events.outbox import OutboundEvent
-from eulen.accounts.institutions import Institution, InstitutionEvent, InstitutionSeat
+from eulen.accounts.institutions import (
+    Institution,
+    InstitutionEvent,
+    InstitutionExport,
+    InstitutionSeat,
+)
 from eulen.accounts.metering import (
     BalanceMovement,
     CallExposure,
@@ -52,7 +57,9 @@ from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.agent.models import (
     CouncilSession,
     CouncilTake,
+    CouncilTrailItem,
     DeepResearchRun,
+    DeepResearchTrailItem,
     ScheduledTask,
     StudyGroup,
     StudyGroupEvent,
@@ -69,7 +76,15 @@ from eulen.billing.models import (
     StripeEvent,
 )
 from eulen.chat.attachments import Attachment, MessageAttachment
-from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
+from eulen.chat.models import (
+    AnswerFeedback,
+    Generation,
+    Message,
+    MessageCitation,
+    Thread,
+    TurnRequest,
+    WorkRecordRow,
+)
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
@@ -119,6 +134,7 @@ MAPPED_MODELS = (
     AccountExport,
     Announcement,
     AnnouncementDismissal,
+    AnswerFeedback,
     Attachment,
     BalanceMovement,
     CallExposure,
@@ -138,10 +154,12 @@ MAPPED_MODELS = (
     CorpusPageImage,
     CouncilSession,
     CouncilTake,
+    CouncilTrailItem,
     CreditBucket,
     CreditLedgerEntry,
     DailyActivity,
     DeepResearchRun,
+    DeepResearchTrailItem,
     DeviceSignal,
     DisposableDomain,
     Document,
@@ -154,6 +172,7 @@ MAPPED_MODELS = (
     Generation,
     Institution,
     InstitutionEvent,
+    InstitutionExport,
     InstitutionSeat,
     LedgerLine,
     LibraryItem,
@@ -196,6 +215,7 @@ MAPPED_MODELS = (
     UserMemory,
     WebCacheEntry,
     WebSearchQuota,
+    WorkRecordRow,
 )
 """Every mapped model, listed so importing this module registers all of their tables.
 

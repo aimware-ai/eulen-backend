@@ -1,0 +1,787 @@
+{
+ "budget_usd": "0.10",
+ "cases": [
+  "tokenizer"
+ ],
+ "held_at_end_usd": "0.003204756",
+ "tokenizer": {
+  "counted_minus_billed": [
+   -265,
+   -240,
+   -238,
+   0,
+   1
+  ],
+  "exact": false,
+  "framing": {
+   "system+user+assistant+user|high": [
+    34
+   ],
+   "system+user+assistant+user|none": [
+    9
+   ],
+   "system+user|none": [
+    5
+   ],
+   "user+tools+call+result|none": [
+    324
+   ],
+   "user+tools|high": [
+    300
+   ],
+   "user+tools|none": [
+    276
+   ],
+   "user|high": [
+    30
+   ],
+   "user|low": [
+    30
+   ],
+   "user|max": [
+    30
+   ],
+   "user|none": [
+    4
+   ]
+  },
+  "rows": [
+   {
+    "billed": 125,
+    "counted": 125,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 121
+   },
+   {
+    "billed": 152,
+    "counted": 152,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 148
+   },
+   {
+    "billed": 128,
+    "counted": 128,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 124
+   },
+   {
+    "billed": 110,
+    "counted": 110,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 106
+   },
+   {
+    "billed": 114,
+    "counted": 114,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 110
+   },
+   {
+    "billed": 193,
+    "counted": 193,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 189
+   },
+   {
+    "billed": 121,
+    "counted": 121,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 117
+   },
+   {
+    "billed": 129,
+    "counted": 129,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 125
+   },
+   {
+    "billed": 176,
+    "counted": 176,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 172
+   },
+   {
+    "billed": 198,
+    "counted": 198,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 194
+   },
+   {
+    "billed": 95,
+    "counted": 95,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 91
+   },
+   {
+    "billed": 115,
+    "counted": 115,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 111
+   },
+   {
+    "billed": 104,
+    "counted": 104,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 100
+   },
+   {
+    "billed": 74,
+    "counted": 74,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 70
+   },
+   {
+    "billed": 192,
+    "counted": 192,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 188
+   },
+   {
+    "billed": 194,
+    "counted": 194,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 190
+   },
+   {
+    "billed": 112,
+    "counted": 112,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 108
+   },
+   {
+    "billed": 123,
+    "counted": 123,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 119
+   },
+   {
+    "billed": 79,
+    "counted": 79,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 75
+   },
+   {
+    "billed": 87,
+    "counted": 87,
+    "framing": 4,
+    "language": "en",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 83
+   },
+   {
+    "billed": 379,
+    "counted": 379,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 375
+   },
+   {
+    "billed": 442,
+    "counted": 442,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 438
+   },
+   {
+    "billed": 20,
+    "counted": 20,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 16
+   },
+   {
+    "billed": 302,
+    "counted": 302,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 298
+   },
+   {
+    "billed": 247,
+    "counted": 247,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 243
+   },
+   {
+    "billed": 123,
+    "counted": 123,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 119
+   },
+   {
+    "billed": 215,
+    "counted": 215,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 211
+   },
+   {
+    "billed": 239,
+    "counted": 239,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 235
+   },
+   {
+    "billed": 266,
+    "counted": 266,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 262
+   },
+   {
+    "billed": 232,
+    "counted": 232,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 228
+   },
+   {
+    "billed": 331,
+    "counted": 331,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 327
+   },
+   {
+    "billed": 224,
+    "counted": 224,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 220
+   },
+   {
+    "billed": 258,
+    "counted": 258,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 254
+   },
+   {
+    "billed": 205,
+    "counted": 205,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 201
+   },
+   {
+    "billed": 308,
+    "counted": 308,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 304
+   },
+   {
+    "billed": 204,
+    "counted": 204,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 200
+   },
+   {
+    "billed": 156,
+    "counted": 156,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 152
+   },
+   {
+    "billed": 457,
+    "counted": 457,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 453
+   },
+   {
+    "billed": 241,
+    "counted": 241,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 237
+   },
+   {
+    "billed": 223,
+    "counted": 223,
+    "framing": 4,
+    "language": "ar",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 219
+   },
+   {
+    "billed": 6,
+    "counted": 6,
+    "framing": 4,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 2
+   },
+   {
+    "billed": 32,
+    "counted": 32,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "low",
+    "messages": 1,
+    "text": 2
+   },
+   {
+    "billed": 32,
+    "counted": 32,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "text": 2
+   },
+   {
+    "billed": 32,
+    "counted": 32,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "max",
+    "messages": 1,
+    "text": 2
+   },
+   {
+    "billed": 7,
+    "counted": 7,
+    "framing": 4,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 33,
+    "counted": 33,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "low",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 33,
+    "counted": 33,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 33,
+    "counted": 33,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "max",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 5,
+    "counted": 5,
+    "framing": 4,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 1
+   },
+   {
+    "billed": 31,
+    "counted": 31,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "low",
+    "messages": 1,
+    "text": 1
+   },
+   {
+    "billed": 31,
+    "counted": 31,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "text": 1
+   },
+   {
+    "billed": 31,
+    "counted": 31,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "max",
+    "messages": 1,
+    "text": 1
+   },
+   {
+    "billed": 7,
+    "counted": 7,
+    "framing": 4,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 33,
+    "counted": 33,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "low",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 33,
+    "counted": 33,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 33,
+    "counted": 33,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "max",
+    "messages": 1,
+    "text": 3
+   },
+   {
+    "billed": 9,
+    "counted": 9,
+    "framing": 4,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 5
+   },
+   {
+    "billed": 35,
+    "counted": 35,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "low",
+    "messages": 1,
+    "text": 5
+   },
+   {
+    "billed": 35,
+    "counted": 35,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "text": 5
+   },
+   {
+    "billed": 35,
+    "counted": 35,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "max",
+    "messages": 1,
+    "text": 5
+   },
+   {
+    "billed": 12,
+    "counted": 12,
+    "framing": 4,
+    "language": "short",
+    "layout": "user",
+    "level": "none",
+    "messages": 1,
+    "text": 8
+   },
+   {
+    "billed": 38,
+    "counted": 38,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "low",
+    "messages": 1,
+    "text": 8
+   },
+   {
+    "billed": 38,
+    "counted": 38,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "high",
+    "messages": 1,
+    "text": 8
+   },
+   {
+    "billed": 38,
+    "counted": 38,
+    "framing": 30,
+    "language": "short",
+    "layout": "user",
+    "level": "max",
+    "messages": 1,
+    "text": 8
+   },
+   {
+    "billed": 699,
+    "counted": 699,
+    "framing": 5,
+    "language": "en",
+    "layout": "system+user",
+    "level": "none",
+    "messages": 2,
+    "text": 694
+   },
+   {
+    "billed": 708,
+    "counted": 708,
+    "framing": 9,
+    "language": "en",
+    "layout": "system+user+assistant+user",
+    "level": "none",
+    "messages": 4,
+    "text": 699
+   },
+   {
+    "billed": 733,
+    "counted": 734,
+    "framing": 34,
+    "language": "en",
+    "layout": "system+user+assistant+user",
+    "level": "high",
+    "messages": 4,
+    "text": 699
+   },
+   {
+    "billed": 960,
+    "counted": 960,
+    "framing": 5,
+    "language": "ar",
+    "layout": "system+user",
+    "level": "none",
+    "messages": 2,
+    "text": 955
+   },
+   {
+    "billed": 969,
+    "counted": 969,
+    "framing": 9,
+    "language": "ar",
+    "layout": "system+user+assistant+user",
+    "level": "none",
+    "messages": 4,
+    "text": 960
+   },
+   {
+    "billed": 994,
+    "counted": 995,
+    "framing": 34,
+    "language": "ar",
+    "layout": "system+user+assistant+user",
+    "level": "high",
+    "messages": 4,
+    "text": 960
+   },
+   {
+    "billed": 281,
+    "counted": 41,
+    "framing": 276,
+    "language": "short",
+    "layout": "user+tools",
+    "level": "none",
+    "messages": 1,
+    "text": 5
+   },
+   {
+    "billed": 305,
+    "counted": 67,
+    "framing": 300,
+    "language": "short",
+    "layout": "user+tools",
+    "level": "high",
+    "messages": 1,
+    "text": 5
+   },
+   {
+    "billed": 477,
+    "counted": 212,
+    "framing": 324,
+    "language": "short",
+    "layout": "user+tools+call+result",
+    "level": "none",
+    "messages": 3,
+    "text": 153
+   },
+   {
+    "language": "short",
+    "layout": "user+tools+call+result",
+    "level": "high",
+    "status": 400
+   }
+  ]
+ }
+}

@@ -797,6 +797,7 @@ POST /internal/v1/admin/institutions                       # provision and mint 
 GET  /internal/v1/admin/institutions/{id}                  # standing, seats, paid-through, full history
 POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
 POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
+PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator", "evidence"}
 ```
 
 - **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
@@ -817,6 +818,19 @@ POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "o
   their own, or they withdraw their consent.
 - The `stripe_customer_id` is unique across institutions and may not be a student's: events for
   it are recorded against the institution and never reach a student's plan.
+- **Designate the institution's admin** by the address they sign in with, once they have an
+  account: `404` when no account uses it, `409` when two do or it already administers another
+  institution, and a repeat changes nothing. The role moves in one write, and the history row names
+  both the account made the admin and the one it replaced, with their addresses. An admin named at
+  provisioning appears the same way on the `provisioned` row. A deleted account keeps its address,
+  so check `admin_deleted` / `previous_admin_deleted` (and the institution's own `admin_deleted`)
+  before treating an address as someone who can sign in.
+- **The institution's admin can download its student list** (`GET /v1/institution/usage/export`,
+  a CSV of the usage page's rows). Every download writes an `institution_exports` row — the
+  institution, the admin account, how many students the file named, and when — which is where to
+  look when an institution asks who took a copy. An admin may download it
+  `INSTITUTION_EXPORT_RATE_LIMIT_PER_HOUR` times an hour (default `30`); past that the route
+  answers a bare `429` with `Retry-After`.
 
 **The personal-card fallback is off** (`INSTITUTIONAL_CARD_FALLBACK_ENABLED`, default `false`).
 While off, the consent route answers `billing_unavailable`, notices use the pause wording and
@@ -1000,6 +1014,30 @@ by §21.1's own predicate — including the reference-manager tokens, which is t
 person's record that *is* a credential. **Every run leaves a row in `account_exports` naming who
 ran it and why** — that is a control, not bookkeeping, so state a real reason.
 
+### Follow-up questions and answer ratings (§7.10, §7.11)
+
+**Follow-up questions are Eulen's own cost** (§18.9 Group A, founder decision 2026-12-14): after
+an ordinary chat answer is delivered whole, the post-turn job `generate_follow_ups` makes one call
+(purpose `follow_ups`, internal level) and stores up to three questions on the answer. It is
+recorded on the platform cost stream with no student, so it never touches a student's credits.
+**To stop that spend at once**, set `FOLLOW_UPS_ENABLED=false` (default `true`) and restart the API
+and the post-turn worker: no call is made and no question written while it is off; answers that
+already have questions keep them. A failure leaves an answer without questions and logs
+`Follow-up questions could not be written`; nothing a student does is affected.
+
+**Ratings** (`answer_feedback`, one row per answer per account) are for reviewing answer quality.
+Each `PUT /v1/messages/{id}/feedback` logs `Answer rated` with the rating, the reasons and whether
+there is a note — never the note itself. Read the notes, when a review needs them, from the table:
+
+```
+SELECT f.rating, f.reasons, f.note, f.updated_at, m.thread_id, m.id AS message_id
+FROM answer_feedback f JOIN messages m ON m.id = f.message_id
+WHERE f.rating = 'not_helpful' ORDER BY f.updated_at DESC LIMIT 100;
+```
+
+A note is a student's own words: treat it as untrusted text, and as personal data of the account
+that wrote it (it is in that account's archive, §25.4).
+
 ---
 
 ## 6. Secret rotation
@@ -1026,7 +1064,7 @@ presented — those rows say so.
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
 | `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
-| `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
+| `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `WEB_SEARCH_FALLBACK_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
 | `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `api`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `api` and `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source, and clients show diagrams not drawn before as source; nothing fails |
@@ -1090,7 +1128,7 @@ the vendors whose spend the dollar total omits.
 | 33.1/8 — language threshold | `uv run python -m tools.language_threshold --out eval/launch/language_threshold.json` | Sweeps §10.7.1's accept threshold over the gold set and a live DOAJ sample |
 | 33.1/5 — pixel retrieval, corpus | `uv run --env-file .env --group ingest python -m tools.pixel_corpus --out eval/pixel/books-v1` | Materialises the 74-document bilingual page corpus. Downloads and renders; the PDFs and caches are gitignored, the manifest is committed. **Measured 2026-09-16** |
 | 33.1/5 — pixel retrieval, run | `uv run --env-file .env --group ingest python -m tools.pixel_retrieval --corpus eval/pixel/books-v1` | Five arms over that corpus, writing `report.json` beside the manifest. **Discovery `do not adopt` on the pre-registered `fusion` arm; the confirmatory run (2026-09-17) ADOPTED `visual+text`** — see below. Re-runs are near-free: page vectors and OCR pages are cached, so only what is missing is billed |
-| 33.1/7 — web-search provider | `uv run --env-file .env python -m tools.websearch_provider` | Tavily against Brave over `eval/websearch/queries-v1.json` (50 Arabic + 50 English), two arms, four Tier-1 metrics. **Needs `EVAL_TAVILY_API_KEY` and `EVAL_BRAVE_API_KEY`**, which are the harness's own two variables rather than `WEB_SEARCH_API_KEY` — the application holds one provider's key at a time and a head-to-head needs both. Bounded by `--call-budget`, default 440 |
+| 33.1/7 — web-search provider | `uv run --env-file .env python -m tools.websearch_provider` | Tavily against Brave over `eval/websearch/queries-v1.json` (50 Arabic + 50 English), two arms, four Tier-1 metrics. **Needs `EVAL_TAVILY_API_KEY` and `EVAL_BRAVE_API_KEY`**, which are the harness's own two variables rather than the application's, so a head-to-head never runs on production credentials. Bounded by `--call-budget`, default 440 |
 | 33.1/6 — paper rung, discovery | `uv run --env-file .env python -m tools.paper_retrieval_comparison discover` | Four arms over the same 100 bilingual queries: the keyless academic stack, OpenAlex on the polite pool, Exa's `publication` category, Firecrawl's research index. **Needs `EVAL_EXA_API_KEY`** — the harness's own variable, because whether Exa becomes a production credential is what this item decides — **and `FIRECRAWL_API_KEY`**, which the application already reads. Writes `eval/papers/raw-v1.jsonl` |
 | 33.1/6 — paper rung, blind rating | `uv run --env-file .env python -m tools.paper_retrieval_comparison sample-for-rating` | Draws 40 Arabic pairs for the independent rater. **Run it before `grade`** — the file records whether it was, and a rater who could have seen the grader's scores is not an independent one |
 | 33.1/6 — paper rung, grading | `uv run --env-file .env python -m tools.paper_retrieval_comparison grade` | Grades every pooled work 0–3 on the production model, blind to provenance. Resumable: re-running skips pairs already in `grades-v1.jsonl` |
@@ -1130,11 +1168,11 @@ item is only "settled" where something was measured.
 |---|---|---|---|
 | 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted, on the 120-case re-score (`acceptance-v1/report.json`, fingerprint `145f3790a858`): ar typeset 0.929, handwriting bar 0.808 ≥ 0.75, 0/120 failed. English is its weaker language and is recorded rather than hidden; both are split by `capture` (native-digital vs scan) with a 95% bootstrap interval per cell. The corpus's sourcing is recorded in `ARABIC_OCR_CORPUS_SOURCING.md` — e-Marefa's subscription text is excluded as non-reproducible, Arcif frames the journal selection. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision | `eval/ocr/README.md`, `acceptance-v1/report.json`, `ARABIC_OCR_CORPUS_SOURCING.md` |
 | 2 — `w_aux` | **Superseded 2026-09-27** — auxiliary calls are charged exactly (§18.6). Before that: **re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
-| 3 — 256K | **Measured at the input point; the semaphore is the provider's documented limit** | 262,144-token prompts: **200/200 requests, 0 failures** (100 at concurrency 1, 100 at 8). p50 13.4 s / 12.8 s, TTFT p50 ≈12 s; estimate reconciled at +1.94%. The earlier "Settled" read a 23,086-token run as the ceiling — see the section below. **Not** a semaphore measurement, and none is owed: §20.2's `INFERENCE_MAX_CONCURRENCY = 200` is DeepInfra's documented default of 200 concurrent requests per model, adopted by decision | `eval/launch/load_test_256k/` |
+| 3 — 256K | **Measured at the input point; the semaphore is the provider's documented limit** | 262,144-token prompts: **200/200 requests, 0 failures** (100 at concurrency 1, 100 at 8). p50 13.4 s / 12.8 s, TTFT p50 ≈12 s; estimate reconciled at +1.94%. The earlier "Settled" read a 23,086-token run as the ceiling — see the section below. **Not** a semaphore measurement | `eval/launch/load_test_256k/` |
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. The catalog's input rate was corrected 0.08 → **0.06**, the published rate (`catalog.toml`) | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
 | 5 — pixel retrieval | **Discovery 2026-09-16; confirmatory ADOPTED 2026-09-17** | Discovery: 74 documents, 6,026 pages, 859 human-written queries (ViDoRe V3 CC BY 4.0; TyDi QA Apache-2.0). The pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, Arabic significantly worse (**−0.1282**) — the image-only arm collapses in Arabic (**−0.3658**). Two pre-specified arms the rule did not name beat text significantly in both languages: `visual+text` **+0.1480**, `fusion+text` **+0.1101**; on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding, not as an adoption. Cost $3.52 ($0.09 embeddings, $3.43 OCR). **Confirmatory run** (disjoint 26-document / 230-query corpus, pre-registered §4–§9 locked): both hypotheses pass; the tie-break resolved to **`visual+text`** — pooled Δ nDCG@10 **+0.1521** [0.0966, 0.2186], English **+0.1952** [0.0874, 0.3590], Arabic **+0.1332** [0.0722, 0.2014]. Shipped as `library.VisualPageSource` over `corpus_page_embeddings` (migration 0013); §28 licensing entry for `nvidia/llama-nemotron-embed-vl-1b-v2`. Cost $1.2463 | `eval/launch/pixel_retrieval.json`, `eval/pixel/books-v1/report.json`, `eval/pixel/confirmatory-v1/PREREGISTRATION.md` §10, `confirmatory_decision.json`, `report.json` |
 | 6 — paper rung (Exa, Firecrawl) | **Settled 2026-09-18; neither adopted on the academic rung** | Re-scoped the same day by founder decision — Elicit removed as a dependency and as a candidate, Exa named in its place; the item was never Elicit-dependent in substance. 100 bilingual queries, five arms, **4,213 works graded** 0–3 by the production model blind to provenance; **Arabic grader validated at 0.85 binary agreement** against an independent rater who scored before the grader ran (floor 0.70, `tier2.MINIMUM_AGREEMENT`). Both vendors clear the pre-registered complement bar — unique relevant beyond the free stack **Exa +8.46/query [8.04, 8.86] en, +7.06 [6.20, 7.84] ar; Firecrawl +6.48 [5.54, 7.40] en, +5.42 [4.44, 6.32] ar** — and neither is adopted, because the measure does not price what decides it: **Exa $7/1k (=$6.58 per 1,000 academic-eligible turns at the measured 0.94/turn, ~140 turns against Idle's entire $1.00 ceiling), 60% open-access against the stack's 90%, and query text used to train the vendor's models on every plan below Enterprise**. **Firecrawl's rung was separately broken in Eulen's code, and is now fixed**: `read_paper` yields no passage on **81%** of papers, so the rung went `EMPTY` about two turns in three, while the free `search_papers` metadata the rung discarded was materially additive. Redesigned: `search_papers`' abstracts are now first-class evidence for every paper found, `read_paper` enriches the top few with passages rather than gating on them, both share rung 3's retraction-exclusion pipeline (`candidate_ranking.py`), a resolvable locator is built per identifier, and the blanket Arabic short-circuit is gone in favour of per-turn re-verification. `eulen/knowledge/external/papers.py`, `tests/eulen/knowledge/external/test_papers.py`, `tests/eulen/knowledge/external/test_firecrawl.py`. **The incumbent is the real finding — free-stack precision@10 is 0.158 en / 0.071 ar.** Two free causes named, neither a vendor problem. Spend: **$0.70 Exa discovery + $1.27 Exa on the S6 and exploratory runs, $0.0789 grading, $0 Firecrawl (0 of 1,000 credits across 500 research calls)**. **CLOSED — no remaining precondition** | `eval/launch/exa_vs_firecrawl.json`, `eval/launch/exa_websearch_arm.json`, `eval/launch/exa_jordan_probe.json`, `eval/papers/PREREGISTRATION.md`, `eval/papers/exa-probes.json` |
-| 7 — web-search provider | **Settled 2026-09-17; Brave primary, Tavily secondary** | 400 paired discovery calls, 50 Arabic + 50 English, two arms. Arabic `rung_yield` **saturated** (0.92–1.00) so the primary metric did not decide (+0.080 [+0.020, +0.160], under the pre-registered 0.15 bar); Tier 2 unavailable (no inference credential); **Arabic p95 decided it — Brave 728 ms vs Tavily 4,531 ms, 6.2×**. `reachable_at_3` +0.580 [+0.340, +0.820] corroborates. Brave is also cheaper ($0.0050/call flat vs $0.008 PAYG). Cost of the run: $0 (inside both free allowances). **Legal/commercial check cleared 2026-09-17 — both providers COMPATIBLE, no remaining precondition:** Brave attribution is *optional* (ToS 1 Sep 2026 §3(d)) and §10.10's cache is permitted because it holds fetched page text, not Search Results. **Internal-only:** Tavily ToS §3.2(x) bars disclosing its performance figures to third parties — do not publish the numbers in this row | `eval/launch/websearch_provider.json`, `eval/websearch/raw-v1.jsonl` (URLs hashed) |
+| 7 — web-search provider | **Brave before Tavily, both behind DeepSeek's Search API (§32.11)** | 400 paired discovery calls, 50 Arabic + 50 English, two arms. Arabic `rung_yield` **saturated** (0.92–1.00) so the primary metric did not decide (+0.080 [+0.020, +0.160], under the pre-registered 0.15 bar); Tier 2 unavailable (no inference credential); **Arabic p95 decided it — Brave 728 ms vs Tavily 4,531 ms, 6.2×**. `reachable_at_3` +0.580 [+0.340, +0.820] corroborates. Brave is also cheaper ($0.0050/call flat vs $0.008 PAYG). Cost of the run: $0 (inside both free allowances). **Legal/commercial check cleared 2026-09-17 — both providers COMPATIBLE, no remaining precondition:** Brave attribution is *optional* (ToS 1 Sep 2026 §3(d)) and §10.10's cache is permitted because it holds fetched page text, not Search Results. **Internal-only:** Tavily ToS §3.2(x) bars disclosing its performance figures to third parties — do not publish the numbers in this row | `eval/launch/websearch_provider.json`, `eval/websearch/raw-v1.jsonl` (URLs hashed) |
 | 8 — language threshold | **Settled; 0.25 stands** | Zero errors at 0.25 on 216 gold records; clean interval 0.01–0.67. 59 of 150 live DOAJ "Arabic" records (39.3%) are not Arabic, all rejected | `eval/launch/language_threshold.json` |
 | 9 — OpenAlex | **Settled; stay metered** | 0.88 academic consultations per turn (187/212, counted); the $1/day allowance covers ~34,500 turns a month, so the snapshot cannot win on cost at launch volume | `eval/launch/openalex_metered_vs_snapshot.json` |
 | 10 — memory parameters (B6) | **Closed 2026-10-03** | Values in architecture §11.5, decision §32.79: per-user ceiling 200, `STANDING_LIMIT` 6, `MEMORY_TOP_K` 20, ranking weights 0.45/0.45/0.10, embedding `Qwen/Qwen3-Embedding-0.6B` | `eval/launch/memory_parameters.json` |
@@ -1252,12 +1290,12 @@ application no longer reads them.
 
 | | Idle | Plus | Pro | Max |
 |---|---|---|---|---|
-| General 5h / 5d | one free session | 88 / 289 | 200 / 653 | 422 / 1,374 |
+| General 5h / 5d | one free session | 124 / 405 | 281 / 914 | 422 / 1,374 |
 | Web search 5h / 5d | one free session | 14 / 48 | 28 / 97 | 54 / 181 |
 | Absorbed budget / 5d | n/a | 48 | 48 | 68.7 |
-| Worst 31 days | $0.75 once per account | **$3.62 of $7.42** (48.81%) | **$7.30 of $14.92** (48.93%) | **$14.65 of $29.92** (48.98%) |
+| Worst 31 days | $0.75 once per account | **$4.46 of $7.42** (60.07%) | **$9.18 of $14.92** (61.53%) | **$14.65 of $29.92** (48.98%) |
 
-Idle is one free session per account, one chat turn with its files, then the paywall, under a $0.75 cap on everything it costs (architecture §32.110). The paid figures are against each plan's lowest monthly revenue, its annual price over twelve (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Stripe's prices must be exactly $9/$89, $19/$179 and $39/$359**, in US dollars, recurring once a month or once a year as their slot says, and active: a plan whose Stripe price is anything else is withheld from the pricing view, refused at checkout (`billing_unavailable`) and never charged as a seat fallback, and the error log line `A Stripe price is not the plan it is configured as; it is not sold` names the price id and what differs. The overage price must be an active one-off price in US dollars, or overage purchases are refused (`The Stripe overage price cannot be sold`).
+Idle is one free session per account, one chat turn with its files, then the paywall, under a $0.75 cap on everything it costs (architecture §32.110). The paid figures are against each plan's lowest monthly revenue, its annual price over twelve, inside each plan's ceiling: 62% for Plus and Pro, 49% for Max (`EULEN_PLANS_AND_PRICING.md`, architecture §32.107). `uv run --frozen python -m tools.cost_ceiling` reprints them. **Stripe's prices must be exactly $9/$89, $19/$179 and $39/$359**, in US dollars, recurring once a month or once a year as their slot says, and active: a plan whose Stripe price is anything else is withheld from the pricing view, refused at checkout (`billing_unavailable`) and never charged as a seat fallback, and the error log line `A Stripe price is not the plan it is configured as; it is not sold` names the price id and what differs. The overage price must be an active one-off price in US dollars, or overage purchases are refused (`The Stripe overage price cannot be sold`).
 
 **Three things to know operationally.**
 
@@ -1350,7 +1388,7 @@ live response read that day; the sources are listed at the end of this section.
 
 | Vendor | Plan | The limits that matter | Eulen's setting | Verdict |
 |---|---|---|---|---|
-| DeepSeek (chat) | Pay-as-you-go, prepaid balance (founder, 2026-11-07) | **2,500 concurrent requests** per account for `deepseek-flash`, counted from send until the response completes, `429` above it; keep-alive lines while a request waits, and the connection closed if inference has not started within 10 minutes; context 1,048,576 and `max_output_tokens` 393,216; levels `low` / `high` / `max` declared by `/models`, `none` switching thinking off (`eval/launch/deepseek_pricing.json`) | `INFERENCE_MAX_CONCURRENCY` 400; output bounds `none` 16k / `low` 16k / `high` 96k / `max` 128k; spend fuse $150 a day | **Open** — read from DeepSeek's pages, not yet measured live (no production key in the repository's checks) |
+| DeepSeek (chat) | Pay-as-you-go, prepaid balance (founder, 2026-11-07) | **2,500 concurrent requests** per account for `deepseek-flash`, counted from send until the response completes, `429` above it; keep-alive lines while a request waits, and the connection closed if inference has not started within 10 minutes; context 1,048,576 and `max_output_tokens` 393,216; levels `low` / `high` / `max` declared by `/models`, `none` switching thinking off (`eval/launch/deepseek_api_contract.json`) | `INFERENCE_MAX_CONCURRENCY` 400 (`config/base.py` says why it stays below the limit); output bounds `none` 16k / `low` 16k / `high` 96k / `max` 128k; spend fuse $150 a day | Measured live by the hold calibration (`eval/economics/holds_deepseek/`); the concurrency limit is DeepSeek's documented figure |
 | Model gateway — OpenRouter (embeddings, transcription, page embeddings, rerank) | Pay-as-you-go | No concurrency limit documented; a model may be served by more than one upstream (Whisper by two, `eval/launch/openrouter_pricing.json`) | Spend fuse $25 a day; audio 200 MiB | **Open** — not measured live. **The 200 MiB audio cap was proven on the previous provider's route** (`eval/launch/whisper_limits.json`, 2026-10-06) **and is unproven on the gateway's**; probe it before relying on it |
 | Azure Document Intelligence | S0 | 15 analyze/s, 500 MB, 2,000 pages, **50 to 10,000 px per side** | One page per call; pages reduced to 10,000 px a side before they are sent | **Closed** |
 | Brave | Search | 50 requests/s, $5 per 1,000, `q` up to 600 characters and 75 words, `count` up to 20 | 5/s; queries ≤ 400 characters; ≤ 8 results | **Closed** |
@@ -1787,37 +1825,29 @@ it produced is committed here. Every evidence branch written up to 2026-11-12 is
 `archive/2026-11-12-consolidation`, whose `ARCHIVE.md` lists each run, its tip, and whether its
 files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` retrieves them.
 
-**The measurement in force** is runs `42795630635` and `42803595322`, measured 2026-11-10 at
-`6512872f` and `32d46498`, whose tracked modules and configuration are identical: 144 units and 432
-turns over all 18 scenarios, 2,589 calls, **no failed unit** (12 units the first run lost to plan
-windows, and one truncated answer, are what the second run measured). Provider `deepseek`, model
-`deepseek-flash`, tier `standard`. It derives to holds of **8 / 20 / 18 / 44** credits at None / Low /
-High / Max at DeepSeek's peak price, with a post-turn retention of 3. A chat turn holds **10 / 21 / 20 / 46**: the derived figure plus the longest skill instruction its answer could be given (`TURN_SKILL_TOKENS`, 550 input tokens), the skill choice its router call carries (`TURN_SKILL_CHOICE_TOKENS`, 296; architecture §15.6) and the most it may bring back from earlier in its conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120). Holding out each scenario in
-turn, 2.78% of 432 turns went over their hold, at every level
-(`eval/reservations/hold_validation.json`). Results and costs: `eval/reservations/RESULTS.md`.
+**The measurement in force** is runs `49610273359` and `49628157832`, measured 2026-12-15 on
+DeepSeek-V4.1-Flash-1214. The first measured 107 of the 144 units before the spend fuse paused it;
+the second resumed from its evidence under identical inputs (`measure --resume`, CI
+`calibrate_resume`) and measured the other 37: 432 turns over all 18 scenarios, 2,775 calls, **no
+failed unit**. Provider `deepseek`, model `deepseek-flash`, tier `standard`. It derives to holds of
+**13 / 27 / 41 / 66** credits at None / Low / High / Max at DeepSeek's peak price, with post-turn
+retentions of **6 / 11 / 16 / 41**, held per level because the work record's refresh runs at the
+turn's own level (founder, 2026-12-15); a chat turn's hold also adds the longest skill instruction its answer could be
+given (`TURN_SKILL_TOKENS`, 543 input tokens), the most it may bring back from earlier in its
+conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120) and its conversation's work record
+(`TURN_WORK_RECORD_TOKENS`, 2,500), which round into the same credits. Holding out each scenario in
+turn, 13 of 432 turns (3.0%) went over their hold (`eval/reservations/hold_validation.json`).
+The record is stale in `eulen/agent/council.py`, `deep_research.py` and `findings.py` by founder
+decision (2026-12-16): Council as a mode of Chat (#198) changed them after this measurement, and
+the re-measurement is deferred in `eval/economics/holds/deferred_remeasurement.json`.
 
-**Its re-measurement is deferred by five founder decisions.** On 2026-11-11 for
-`eulen/agent/tasks.py`, which changed to file a monitoring check's unanswered scrape as Eulen's
-estimate and moves nothing a model receives (architecture §32.110); and on 2026-11-13 for the
-skills redesign's ten further modules, which do change what a turn sends (architecture §32.112);
-on 2026-11-16 for the dialect's removal from the router and `eulen/inference/prompt.py`
-(architecture §22.2); and on 2026-12-11 for the context layer's `eulen/chat/compaction.py` and
-`eulen/chat/recall.py` (architecture §32.120), and for research orchestration's
-`eulen/agent/deep_research.py`, `eulen/agent/research_tools.py` and the new
-`eulen/agent/findings.py` (architecture §32.121).
-A full re-measurement costs about $2.02 of DeepSeek off-peak. Until it runs, every hold adds the
-longest skill instruction a request could still pick, and the selection call's own prediction
-where the channel makes one. A chat turn's hold also adds the skill choice its router call
-carries — the menu and its rule, 274 tokens, 296 where it names the previous answer's skill —
-because that call is part of the measured turn and was measured without it
-(`TURN_SKILL_CHOICE_TOKENS`), and the most it may bring back from earlier in its conversation
-(`TURN_CONTEXT_TOKENS`). What a compaction costs under its new instruction, and
-what a research step writes under orchestration, are unmeasured.
-`eval/economics/holds/deferred_remeasurement.json` names exactly those fifteen modules; the next
-authorized measurement replaces the record and the file is deleted.
-
-**The measurement before it** is run `42558779244`, measured 2026-11-09 at `9aa36cf3`, 72 units and
-216 turns; its calls are kept in `eval/reservations/calibration_nine_scenarios/`.
+**What moved since the measurement of 2026-11-10** (runs `42795630635` and `42803595322`, holds
+8 / 20 / 18 / 44, retention 3). Most of the retention is the work record's maintenance (architecture
+§8.6.1), measured here for the first time: it runs at the turn's own reasoning level, and at Max it
+writes a median of 15,350 output tokens per refresh. The turn holds follow the served model's longer
+answers at High and Max and the larger prompts of the context layer and research orchestration,
+which were unmeasured until this run. The memory judge and the title call now open with region A,
+and read 49% and 18% of their input from cache (21% and 0% before).
 
 **The previous measurement** is run `41823358126`, measured 2026-11-04 at `66231864`
 (`feat/d9-calibration`, PR #102), with a clean tree, 108 units and 324 turns, 1,989 model calls,
@@ -2568,6 +2598,60 @@ charged credit columns keep their physical names. Rows written before it carry a
 `credit_usd` — they were charged in peg-era credits — and no balance is converted. Rolling
 back leaves `ledger_lines` written but unread, and the previous version settles against
 `credit_ledger` exactly as it did.
+
+**0085 (who a designation named)** adds `institution_events.admin_user_id` and
+`previous_admin_user_id`, both nullable with `ON DELETE SET NULL`, and a check that only an
+`admin_designated` row sets them, apart from a `provisioned` row naming the admin the provisioning
+set (the first designation; never a previous admin). Nothing is backfilled: the account a past
+designation replaced was never recorded, so rows from before it show both as null. The previous version never
+writes either column, so every row it writes satisfies the check, and rolling the image back
+leaves the columns unread. It also renames 0050's two checks, which the naming convention had
+prefixed twice, to `ck_institution_events_operator_attributed` and `…_stripe_attributed`.
+`alembic downgrade` drops the check, the keys and the columns, names those checks back, and keeps
+every row.
+
+**An institution's history survives a rollback past a new event kind, from this release on.**
+Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
+after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
+label in `unknown_kind`, in `GET /internal/v1/admin/institutions/{id}` and every response that
+carries the history; it never writes one. A release built before it (0079 to 0084) cannot read an
+unknown kind and fails that institution's history until the newer image is restored.
+
+**What every other native enum column does with a value it does not know, from the release that
+shipped this note on** (the founders' decision of 2026-12-14). Each column is one of two kinds, and
+`tests/eulen/data/test_enum_tolerance.py` fails on a new column that is neither. No migration came
+with this: the Postgres types and labels are unchanged.
+
+- **Tolerant: histories, audit records and values only ever shown.** Nothing decides anything from
+  them, so a later release's value is read as an `UnknownEnumValue` and the row is kept:
+  `institution_events.kind`, `.from_status`, `.to_status`; `study_group_events.kind`, `.role`;
+  `entitlement_snapshots.from_tier`, `.to_tier`, `.from_status`, `.to_status`, `.reason`;
+  `picture_moderations.action`; `ledger_lines.kind`, `.attribution`, `.cause`;
+  `retrieval_events.state`, `.not_checked_reason`; `generations.purpose`, `.failure_cause`;
+  `card_set_attempts.scope`; `study_group_reports.resolution`.
+  A response that shows one carries `unknown` with the stored label in an `unknown_…` field beside
+  it: the operator's institution history (`unknown_from_status`, `unknown_to_status`) and picture
+  moderation history (`unknown_action`), and the student's card attempts (`unknown_scope`) and
+  group reports (`unknown_resolution`). The account export (§25.4)
+  carries the label as stored, and the capability-state metric counts it under its label. SQL that
+  only filters or sums on these columns never reads a value back and is unaffected.
+- **Strict: every column a business rule branches on fails closed.** Subscription, institution,
+  seat and fallback state; the credit ledger, balance movements and windows; roles; job, run,
+  export and ingest states; editor and card kinds; languages and preferences; and three columns
+  that look like display but are not: `notifications.category` (delivery decides from it whether
+  the category is on, which unsubscribe link to sign and which email to write),
+  `profile_pictures.source` (it chooses which picture is shown) and `document_revisions.origin`
+  (the writer's history attaches a request's instruction only to an assistant revision). Read as an `UnknownEnumValue`, an
+  unknown status would make every `is` / `in` test on it quietly false, and a rule could grant
+  entitlement, charge or skip a refund on the wrong branch, so the read raises `LookupError`
+  instead. During a rollback past a new value in one of these columns, every request that loads
+  a row holding it fails until the newer image is restored, and an account export that reaches
+  such a row is retried and then closed as `failed` with `error_reason = LookupError`, never
+  assembled from part of the record. The full list, with the reason for each, is `STRICT` in that
+  test. Adding a value to one of them carries the old rollback cost, so treat it as such.
+
+**This protects rollbacks to this release and later ones only.** A release built before it reads
+every one of these columns strictly, as before.
 
 ---
 

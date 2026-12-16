@@ -45,10 +45,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
-from eulen.chat import conductor, search, service, streaming
-from eulen.chat.agent_reads import ReportKind, agent_reads
+from eulen.chat import conductor, feedback, search, service, streaming
+from eulen.chat.agent_reads import ReportKind, ReportSource, agent_reads
 from eulen.chat.attachments import Attachment
 from eulen.chat.models import (
+    AnswerFeedback,
     Generation,
     Message,
     MessageRole,
@@ -61,6 +62,8 @@ from eulen.chat.runtime import ChatRuntime, runtime_of
 from eulen.chat.schemas import (
     MAX_PAGE_SIZE,
     THREAD_PAGE_SIZE,
+    AnswerFeedbackRequest,
+    AnswerFeedbackResponse,
     CitationMarker,
     CitationResponse,
     GenerationResponse,
@@ -114,10 +117,16 @@ def _message(
     attachments: Sequence[Attachment] = (),
     stopped_by: uuid.UUID | None = None,
     report: ReportKind | None = None,
+    research_run_id: uuid.UUID | None = None,
+    research_query: str | None = None,
+    council_session_id: uuid.UUID | None = None,
+    council_question: str | None = None,
     memories: Mapping[uuid.UUID, str] | None = None,
+    rated: AnswerFeedback | None = None,
     diagram_max_characters: int,
 ) -> MessageResponse:
     author = service.author_of(message, thread)
+    answer = message.role is MessageRole.ASSISTANT
     return MessageResponse(
         id=message.id,
         parent_message_id=message.parent_message_id,
@@ -138,11 +147,17 @@ def _message(
             for marker in service.citation_markers(message.content, citations)
         ),
         diagrams=inline_diagrams(message.content, max_characters=diagram_max_characters)
-        if message.role is MessageRole.ASSISTANT
+        if answer
         else (),
         stopped_by_user_id=stopped_by,
         skills=tuple(message.skills),
+        follow_ups=tuple(message.follow_ups) if answer else (),
+        feedback=_feedback(rated) if answer and rated is not None else None,
         report=report,
+        research_run_id=research_run_id,
+        research_query=research_query,
+        council_session_id=council_session_id,
+        council_question=council_question,
         memories=_memories(message, author, viewer, memories),
         created_at=message.created_at,
     )
@@ -341,6 +356,16 @@ def _search_result(hit: service.ThreadHit, terms: tuple[str, ...]) -> ThreadSear
     )
 
 
+def _run_of(sources: Mapping[uuid.UUID, ReportSource], message_id: uuid.UUID) -> uuid.UUID | None:
+    source = sources.get(message_id)
+    return source.run_id if source is not None else None
+
+
+def _question_of(sources: Mapping[uuid.UUID, ReportSource], message_id: uuid.UUID) -> str | None:
+    source = sources.get(message_id)
+    return source.title if source is not None else None
+
+
 @router.get("/threads/{thread_id}", summary="A thread along its active path, or a chosen branch")
 async def read_thread(
     request: Request,
@@ -358,8 +383,12 @@ async def read_thread(
 
     Any participant may read: the creator, and — in a shared thread — every member of its
     study group at any of §16.5's three roles, while their plan still admits them. Each of them
-    also gets the thread's Deep Research runs that are still working, whoever started them
-    (`ThreadDetail.research_runs`).
+    also gets the thread's Deep Research runs and Council sessions that are still working, whoever
+    started them (`ThreadDetail.research_runs`, `council_sessions`). A Deep Research report names
+    the run that wrote it, and its question, to that run's student alone
+    (`MessageResponse.research_run_id`, `research_query`), as its trail is theirs alone; a
+    Council answer names its session and question the same way (`council_session_id`,
+    `council_question`).
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -377,9 +406,25 @@ async def read_thread(
         carried = await service.attachments_on(
             session, list({service.origin(message) for message in path})
         )
-        reports = {
-            message_id: source.kind
-            for message_id, source in (await service.reports_among(session, path)).items()
+        sources = await service.reports_among(session, path)
+        reports = {message_id: source.kind for message_id, source in sources.items()}
+        # A report's run or session and its question, named only to its student: the trail is
+        # theirs alone (§12.3, §13.2). A task's result names no run's student, so it never
+        # matches.
+        own = {
+            message_id: source
+            for message_id, source in sources.items()
+            if source.run_user_id == principal.user_id
+        }
+        own_research = {
+            message_id: source
+            for message_id, source in own.items()
+            if source.kind is ReportKind.DEEP_RESEARCH
+        }
+        own_council = {
+            message_id: source
+            for message_id, source in own.items()
+            if source.kind is ReportKind.COUNCIL
         }
         memories = await memory_service.referenced(
             session,
@@ -391,8 +436,11 @@ async def read_thread(
                 for memory_id in message.memory_ids
             ],
         )
+        # The reader's own ratings, and nobody else's (§7.10).
+        rated = await feedback.own(session, principal.user_id, ids)
         turns = await conductor.turns_of(session, thread.id)
         research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
+        council_sessions = await agent_reads().open_council_sessions(session, thread_id=thread.id)
         session.expunge_all()
     return ThreadDetail(
         thread=ThreadResponse.of(thread),
@@ -406,13 +454,19 @@ async def read_thread(
                 attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
                 report=reports.get(message.id),
+                research_run_id=_run_of(own_research, message.id),
+                research_query=_question_of(own_research, message.id),
+                council_session_id=_run_of(own_council, message.id),
+                council_question=_question_of(own_council, message.id),
                 memories=memories,
+                rated=rated.get(message.id),
                 diagram_max_characters=runtime.settings.diagram_max_characters,
             )
             for message in path
         ),
         turns=turns,
         research_runs=research_runs,
+        council_sessions=council_sessions,
     )
 
 
@@ -596,8 +650,9 @@ async def send_message(
 
 async def _own_message(
     request: Request, message_id: uuid.UUID, principal: Principal
-) -> tuple[Message, Thread]:
-    """A student message this participant wrote, in a thread they can read (§7.3).
+) -> tuple[Message, Thread, Scope | None]:
+    """A student message this participant wrote, in a thread they can read (§7.3), and the
+    scope it was asked with (`conductor.scope_sent_with`).
 
     Edit and regenerate both re-send a student's words as a new turn, so both are the
     author's alone: in a shared thread, another participant editing or re-asking someone
@@ -613,8 +668,9 @@ async def _own_message(
             raise errors.not_editable()
         if service.author_of(message, thread) != principal.user_id:
             raise errors.not_editable()
+        scope = await conductor.scope_sent_with(session, message)
         session.expunge_all()
-    return message, thread
+    return message, thread, scope
 
 
 @router.patch("/messages/{message_id}", summary="Edit a message (forks the thread)")
@@ -630,10 +686,11 @@ async def edit_message(
     **Nothing is overwritten and nothing is truncated.** Both subtrees survive and the new
     one becomes the active path, which is what makes the client's branch arrows possible.
     Queued or steered like any submission (§7.9). The edited message keeps the original's skills
-    (§15.6), as it keeps its attachments: an edit rewords a request, it does not change how it
-    is to be answered.
+    (§15.6), attachments and scope (§10.6): an edit rewords a request, it does not change how it
+    is to be answered. The scope is checked again as a send's is, so an item that can no longer
+    be used refuses the edit with `scope_unavailable` rather than being dropped from it.
     """
-    message, thread = await _own_message(request, message_id, principal)
+    message, thread, scope = await _own_message(request, message_id, principal)
     return await _submitted(
         request,
         principal,
@@ -642,6 +699,7 @@ async def edit_message(
         mode=patch.mode,
         content=patch.content,
         source=message,
+        scope=scope,
         skills=skill_library.recall(message.skills),
         idempotency_key=idempotency_key,
     )
@@ -659,10 +717,11 @@ async def regenerate(
 
     The variation is the backend's own and no setting is involved (§7.3). The optional
     body says only how it meets a running turn (§7.9). The message is re-asked with its own
-    skills (§15.6), so an alternative answer is another answer to the same request rather than an
-    answer to a different one.
+    skills (§15.6), files and scope (§10.6), so an alternative answer is another answer to the
+    same request rather than an answer to a different one. The scope is checked again as a
+    send's is (`scope_unavailable`).
     """
-    message, thread = await _own_message(request, message_id, principal)
+    message, thread, scope = await _own_message(request, message_id, principal)
     return await _submitted(
         request,
         principal,
@@ -671,6 +730,7 @@ async def regenerate(
         mode=body.mode if body is not None else TurnRequestMode.QUEUE,
         content=message.content,
         source=message,
+        scope=scope,
         skills=skill_library.recall(message.skills),
         idempotency_key=idempotency_key,
     )
@@ -752,6 +812,88 @@ async def restore_message(
         )
         await service.restore(session, message)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ------------------------------------------------------------------ answer feedback ---
+
+
+def _feedback(row: AnswerFeedback) -> AnswerFeedbackResponse:
+    return AnswerFeedbackResponse(
+        rating=row.rating,
+        reasons=tuple(row.reasons),
+        note=row.note,
+        updated_at=row.updated_at,
+    )
+
+
+@router.put("/messages/{message_id}/feedback", summary="Rate an answer")
+async def rate_answer(
+    request: Request,
+    principal: PrincipalDep,
+    message_id: uuid.UUID,
+    body: AnswerFeedbackRequest,
+) -> AnswerFeedbackResponse:
+    """Set the reader's own rating of an answer, replacing any they gave before (§7.10).
+
+    Any participant who can read the answer may rate it — in a shared thread every member, at any
+    role, while their plan admits them to the thread (`not_entitled` otherwise) — and each rating
+    is theirs alone: it is never shown to anyone else. Only an answer (`422 not_an_answer` for a
+    student's message), and only once it has ended (`409 answer_not_finished` while it is being
+    written or waits its turn); a stopped answer may be rated. A message the reader cannot see,
+    or one hidden, is `not_found`. Answers with what is now stored.
+    """
+    async with runtime_of(request).database.session() as session:
+        message = await _readable_message(session, message_id, principal)
+        await feedback.require_rateable(session, message)
+        stored = await feedback.record(
+            session,
+            message_id=message.id,
+            user_id=principal.user_id,
+            rating=body.rating,
+            reasons=body.reasons,
+            note=body.note,
+        )
+        return _feedback(stored)
+
+
+@router.delete(
+    "/messages/{message_id}/feedback",
+    summary="Remove a rating of an answer",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_answer_rating(
+    request: Request, principal: PrincipalDep, message_id: uuid.UUID
+) -> Response:
+    """Remove the reader's own rating of an answer (§7.10). Idempotent: removing a rating that
+    is not there changes nothing.
+
+    Any participant of the thread may remove their own, at any role and whatever their plan —
+    taking back what they said only ever reduces what is kept, as deleting a message does
+    (§7.4). A student's message is `422 not_an_answer`; a message the reader cannot see, or one
+    hidden, is `not_found`.
+    """
+    async with runtime_of(request).database.session() as session:
+        found = await service.message_for_participant(session, message_id, principal.user_id)
+        if found is None or found[0].deleted_at is not None:
+            raise errors.not_found()
+        if found[0].role is not MessageRole.ASSISTANT:
+            raise errors.not_an_answer()
+        await feedback.remove(session, message_id=message_id, user_id=principal.user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _readable_message(
+    session: AsyncSession, message_id: uuid.UUID, principal: Principal
+) -> Message:
+    """A message shown in a thread this participant may read right now (§16.5): `not_found`
+    where it is not theirs to see or is hidden (§7.4, §21.2), `not_entitled` where their plan no
+    longer admits them to the shared thread it is in."""
+    found = await service.message_for_participant(session, message_id, principal.user_id)
+    if found is None or found[0].deleted_at is not None:
+        raise errors.not_found()
+    message, thread = found
+    await service.readable(session, thread.id, principal.user_id, entitled=_entitled(principal))
+    return message
 
 
 # ------------------------------------------------------------------ the thread's queue ---

@@ -1156,7 +1156,8 @@ async def test_every_change_to_who_is_in_a_group_is_recorded(session: AsyncSessi
         (kind.LEFT, guest.id, guest.id): 1,
         (kind.DELETED, owner.id, None): 1,
     }
-    assert {row.thread_id for row in found if row.kind.name.startswith("THREAD")} == {theirs.id}
+    shared = (kind.THREAD_SHARED, kind.THREAD_UNSHARED)
+    assert {row.thread_id for row in found if row.kind in shared} == {theirs.id}
     assert {row.role for row in found if row.kind is kind.JOINED} == {
         GroupRole.CONTRIBUTOR,
         GroupRole.READER,

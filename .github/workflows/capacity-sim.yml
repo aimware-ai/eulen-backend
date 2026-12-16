@@ -141,8 +141,8 @@ jobs:
           docker exec "$(docker ps -qf ancestor=pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11)" \
             psql -U eulen -tAc 'SHOW max_connections'
 
-      # No tokenizer pre-fetch: the backend ships its encoding (`eulen/inference/tokens.py`,
-      # `ENCODING_CACHE`), and a run with egress blocked is what proves it downloads nothing.
+      # No tokenizer pre-fetch: the backend ships its tokenizer (`eulen/inference/tokens.py`,
+      # `TOKENIZER_ARCHIVE`), and a run with egress blocked is what proves it downloads nothing.
       - name: Block the simulation's outbound internet
         run: |
           sudo groupadd --force capsim

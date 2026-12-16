@@ -609,10 +609,11 @@ fine-tuning available: the grounding-need router, the Deep Research escalation
 threshold, the memory ADD/UPDATE/DELETE/NOOP lifecycle judge, and Council's
 cross-review pass.
 
-**Disposition:** adopt `instructor` + `json-repair` as the structured-output
-stack; **before relying on it**, deliberately reproduce quant-mind's documented
-failure mode against the real DeepInfra endpoint to confirm `instructor`'s
-fallback handles it. **Effort:** trivial. **Impact:** high — several of
+**Disposition (current, 2026-12-15):** JSON-object mode with the schema
+inlined, `json-repair`, then Pydantic validation. The failure mode was
+reproduced on the served DeepSeek route, which refuses `json_schema` on every
+call, so `instructor` was removed and no `json_schema` request is made
+(`EULEN_BACKEND_ARCHITECTURE.md` §32.10). **Effort:** trivial. **Impact:** high — several of
 Eulen's core routing/lifecycle decisions depend on this working reliably.
 
 ### 2.15 — `dspy` is the correctly-shaped "no fine-tuning" lever for Eulen's small, high-volume internal classifiers
@@ -763,8 +764,8 @@ noted for each. Full detail, version numbers, and verification method are in
 the individual sub-reports.
 
 ### 4.1 Structured output / LLM programming
-- **`instructor`** (MIT-class) — adopt for reliable structured output from
-  DeepSeek; configure against the failure mode in §2.14.
+- **`json-repair`** with JSON-object mode — structured output from DeepSeek,
+  which refuses `json_schema` (§2.14); `instructor` is not used.
 - **`dspy`** — adopt experimentally for offline-compiled prompt optimization
   of Eulen's internal classifiers (§2.15); never on the request path.
 - **`outlines` / `guidance`** — retain as reference only; both require logit
@@ -955,9 +956,9 @@ nothing here should be read as authorization to close an `[OPEN]` item.
    (§2.3).
 5. The auxiliary-call prefix-discipline rule (append, never prepend) as an
    architectural constraint (§2.2).
-6. `instructor` + `json-repair` as the structured-output stack, with the
-   DeepSeek `json_schema`-rejection failure mode explicitly reproduced and
-   verified (§2.14).
+6. JSON-object mode with the schema inlined and `json-repair` as the
+   structured-output stack, after DeepSeek's `json_schema` refusal was
+   reproduced (§2.14).
 7. The consolidated licensing risk register (§2.8), recorded as a founder
    decision point.
 8. The bounding-box-schema requirement (`doc_id`, `page`, `bbox` on every
