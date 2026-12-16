@@ -161,13 +161,15 @@ on:
           gold corpus's vectors for the configured embedder where none are recorded, regenerates
           eval/gold/v2/answers.jsonl through the shipping turn path, then judges the new answers:
           Tier 2 and the evidence judgments in English, and the Arabic validation samples for
-          both judges' second raters. `judge_only` judges the committed answers again, for a run
-          whose judging failed after its answers were committed. Spends provider credit, so it
-          is never implied by a push.
+          both judges' second raters. `resume` answers only the pairs the committed
+          answers.jsonl lacks, keeping every row already in it, then judges as `full` does, for a
+          generation that failed part-way and whose rows were committed. `judge_only` judges the
+          committed answers again, for a run whose judging failed after its answers were
+          committed. Spends provider credit, so it is never implied by a push.
         required: false
         default: none
         type: choice
-        options: [none, full, judge_only]
+        options: [none, full, resume, judge_only]
       judge_validation:
         description: >-
           Re-validate the Arabic Tier-2 judge on the committed configuration (§32.45): score
@@ -1907,7 +1909,7 @@ jobs:
       # left in place would be read as this generation's (`judge_validation.rated_sample`
       # re-draws the old rater's sample), so it must be archived beside its own generation first.
       - name: Refuse to regenerate over another generation's ratings
-        if: ${{ inputs.answer_generation == 'full' }}
+        if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
         run: |
           for rated in eval/gold/v2/validation/evaluator_scores.json eval/gold/v2/validation/claims/rater_verdicts.json; do
             if [ -f "$rated" ]; then
@@ -1917,7 +1919,7 @@ jobs:
           done
 
       - name: Record the corpus vectors for the configured embedder
-        if: ${{ inputs.answer_generation == 'full' }}
+        if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
         shell: bash
         env:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1936,20 +1938,23 @@ jobs:
       # retire. `!cancelled()` rather than `always()`, so a cancelled run stops spending.
       # The two languages run one after the other into the same file: the first replaces the
       # old answers, the second appends to them, so no merge step can drop or reorder a row.
+      # `resume` replaces nothing: each language answers only the pairs the file lacks (§8.10).
       - name: Answer every gold pair
         id: generate
-        if: ${{ inputs.answer_generation == 'full' }}
+        if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
         # bash, so `pipefail` keeps the tool's exit status through `tee`.
         shell: bash
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
+          MODE: ${{ inputs.answer_generation }}
         run: |
+          if [ "$MODE" = resume ]; then first=--resume; second=--resume; else first=; second=--append; fi
           uv run --frozen --env-file eval/economics/calibration.env \
-            python -m tools.gold_answers --language en | tee "$REPORTS/generation-en.json"
+            python -m tools.gold_answers --language en $first | tee "$REPORTS/generation-en.json"
           uv run --frozen --env-file eval/economics/calibration.env \
-            python -m tools.gold_answers --language ar --append | tee "$REPORTS/generation-ar.json"
+            python -m tools.gold_answers --language ar $second | tee "$REPORTS/generation-ar.json"
 
       - name: Tier 2 in English
         shell: bash
