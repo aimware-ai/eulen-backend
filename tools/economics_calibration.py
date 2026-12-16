@@ -1645,7 +1645,8 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
     answer, the router, the memory judge, the title, the memory embedding — and, separately,
-    the sum of the three that run after it, which its retention pays for. Dated by the last
+    the sum of the work that runs after it, which its retention pays for — both keyed by the
+    level the turn was sent at. Dated by the last
     call measured, so the same evidence always yields the same record.
 
     **What is post-turn is read from the row, not inferred from its purpose.** The judge and
@@ -1693,7 +1694,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
         else list(dict.fromkeys(str(row["dial"]) for row in index))
     )
     turns: dict[str, list[list[int]]] = {level: [] for level in levels}
-    post_turn: list[list[int]] = []
+    post_turn: dict[str, list[list[int]]] = {level: [] for level in levels}
     for row in index:
         reservation = row["reservation_id"]
         if reservation not in whole:
@@ -1707,7 +1708,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
                 f"does not say it measured ({levels})"
             )
         turns[row["dial"]].append(whole[reservation])
-        post_turn.append(after[reservation])
+        post_turn[row["dial"]].append(after[reservation])
     measured_on = (
         max(datetime.fromisoformat(call["occurred_at"]) for call in calls).astimezone(UTC)
         if calls
@@ -1787,14 +1788,14 @@ def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
             "max_credits": str(charge_credits(max(costs))),
             "turns_over_hold": over,
             "unconditioned_hold_credits": str(hold_credits(policy.turn_usd(price, dial, None))),
+            "retention_credits": str(hold_credits(policy.retention_usd(price, dial, calibration))),
         }
-    post = [shape.cost_usd(price) for shape in calibration.post_turn]
+    post = [shape.cost_usd(price) for shapes in calibration.post_turn.values() for shape in shapes]
     return {
         "priced_at": at.isoformat(),
         "price_version": price.version,
         "hold_quantile": str(HOLD_QUANTILE),
         "dials": dials,
-        "retention_credits": str(hold_credits(policy.retention_usd(price, calibration))),
         "post_turn_max_credits": str(charge_credits(max(post))),
     }
 

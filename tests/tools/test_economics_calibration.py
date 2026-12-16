@@ -131,7 +131,7 @@ def test_the_report_states_every_measured_levels_hold_at_todays_prices() -> None
         # charged the difference at settlement (§18.6), and the report counts them.
         assert float(figures["typical_credits"]) <= hold <= float(figures["max_credits"]) + 1
         assert figures["turns_over_hold"] <= 0.05 * figures["turns"] + 1
-    assert float(report["retention_credits"]) >= 1
+    assert all(float(figures["retention_credits"]) >= 1 for figures in report["dials"].values())
 
 
 def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
@@ -181,7 +181,11 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
         "medium": [[220, 64, 84]],
         "high": [[300, 0, 90]],
     }
-    assert record["post_turn"] == [[7, 0, 3], [20, 0, 4], [0, 0, 0]]
+    assert record["post_turn"] == {
+        "low": [[7, 0, 3]],
+        "medium": [[20, 0, 4]],
+        "high": [[0, 0, 0]],
+    }
     assert record["measured_on"] == "2026-09-26"
     assert record["inputs"] == inputs
     assert parse_calibration(record).key == key
@@ -233,7 +237,7 @@ def test_the_row_decides_what_post_turn_work_is_and_not_its_purpose(tmp_path: Pa
 
     # Keyed by the levels the evidence indexes, since it states none (no `measure.json`).
     assert record["turns"] == {"low": [[227, 0, 53], [700, 0, 80]]}
-    assert record["post_turn"] == [[127, 0, 3], [0, 0, 0]]
+    assert record["post_turn"] == {"low": [[127, 0, 3], [0, 0, 0]]}
 
 
 def test_blank_lines_in_the_evidence_change_nothing(tmp_path: Path) -> None:
@@ -433,7 +437,10 @@ def test_check_covers_every_record_not_only_the_default_one(
     assert calibration.main(["derive", "--check"]) == calibration.EXIT_OK
     assert _statuses(capsys) == {"model-a": "current", "model-b": "current"}
 
-    _edit(_record_path("model-b"), lambda document: document["post_turn"][0].__setitem__(0, 10**9))
+    _edit(
+        _record_path("model-b"),
+        lambda document: next(iter(document["post_turn"].values()))[0].__setitem__(0, 10**9),
+    )
 
     assert calibration.main(["derive", "--check"]) == calibration.EXIT_INCOMPLETE
     assert _statuses(capsys) == {"model-a": "current", "model-b": "stale"}

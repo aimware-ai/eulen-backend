@@ -7,39 +7,39 @@
   "Max ($359/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.8897,
+    "one_message_at_a_time": 0.8896,
     "three_at_once": 0.6655
    },
-   "per_call_gate_largest_share_reached": 0.9975,
+   "per_call_gate_largest_share_reached": 0.9966,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9828,
-    "min": 0.9703
+    "mean": 0.9839,
+    "min": 0.9664
    },
    "usage_cap_credits": 11696.0
   },
   "Plus ($89/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.5367,
+    "one_message_at_a_time": 0.5363,
     "three_at_once": 0.0
    },
-   "per_call_gate_largest_share_reached": 0.9893,
+   "per_call_gate_largest_share_reached": 0.9809,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9299,
-    "min": 0.8604
+    "mean": 0.9314,
+    "min": 0.8779
    },
    "usage_cap_credits": 2786.0
   },
   "Pro ($179/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.7751,
-    "three_at_once": 0.3205
+    "one_message_at_a_time": 0.7753,
+    "three_at_once": 0.3204
    },
-   "per_call_gate_largest_share_reached": 0.9947,
+   "per_call_gate_largest_share_reached": 0.9933,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9655,
-    "min": 0.9411
+    "mean": 0.9663,
+    "min": 0.9376
    },
    "usage_cap_credits": 5756.0
   }

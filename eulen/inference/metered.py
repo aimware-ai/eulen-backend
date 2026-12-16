@@ -1412,7 +1412,13 @@ class MeteredInference:
             raise
         if turn.performed:
             await self._settle(
-                subscription, turn, retain=reservation.action is Action.REASONING_MESSAGE
+                subscription,
+                turn,
+                retain_level=(
+                    self._retention_level(turn)
+                    if reservation.action is Action.REASONING_MESSAGE
+                    else None
+                ),
             )
         else:
             await self._release(subscription, turn)
@@ -1501,7 +1507,19 @@ class MeteredInference:
         if await self._credits.fuse.closed(account, datetime.now(UTC)):
             raise ProviderPausedError
 
-    async def _settle(self, subscription: Subscription, turn: Turn, *, retain: bool) -> None:
+    def _retention_level(self, turn: Turn) -> str:
+        """The level a chat turn's retention is held at: the level its answer was sent at, which
+        the work record's refresh runs at too (§8.6.1). A turn that recorded no answer is held at
+        the most intensive level, the one whose retention covers every other."""
+        for recorded in turn.recorded:
+            call = recorded.call
+            if call.purpose is Purpose.CHAT and call.reasoning_level is not None:
+                return call.reasoning_level
+        return self._client.levels.levels[-1]
+
+    async def _settle(
+        self, subscription: Subscription, turn: Turn, *, retain_level: str | None
+    ) -> None:
         settled_at = datetime.now(UTC)
         async with self._database.session() as session:
             await self._credits.settle(
@@ -1511,7 +1529,7 @@ class MeteredInference:
                 calls=turn.recorded,
                 at=settled_at,
                 dimensions=turn.dimensions,
-                retain=retain,
+                retain_level=retain_level,
                 unresolved=turn.unresolved,
             )
 

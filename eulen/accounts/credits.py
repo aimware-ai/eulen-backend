@@ -1182,15 +1182,16 @@ class CreditService:
         audio: Sequence[AudioUse] = (),
         at: datetime,
         dimensions: TurnDimensions | None = None,
-        retain: bool = False,
+        retain_level: str | None = None,
         unresolved: Collection[uuid.UUID] = (),
     ) -> Settlement | None:
         """Charge an action exactly what it cost (§18.6), in one transaction.
 
         The lines are written, the action's row is settled from their sum, the bucket moves
         by the difference between what was held and what is now spoken for — back when the
-        action cost less, out when it cost more — and the balances are mirrored. `retain`
-        keeps back a chat turn's post-turn retention (§11.3).
+        action cost less, out when it cost more — and the balances are mirrored. `retain_level`,
+        given for a chat turn, keeps back its post-turn retention at the level it was sent at
+        (§11.3).
 
         The Tinybird append is registered on the caller's after-commit seam, so it happens
         once the ledger row is in and never while the transaction that wrote it is still
@@ -1213,7 +1214,11 @@ class CreditService:
             self._queue_lines(session, late, reservation.action, dimensions)
             return None
         written = await ledger.write_lines(session, lines)
-        retained = self._holds.retention(self.model_price(at)) if retain else Decimal(0)
+        retained = (
+            self._holds.retention(self.model_price(at), retain_level)
+            if retain_level is not None
+            else Decimal(0)
+        )
         settlement = await ledger.settle(
             session,
             reservation=reservation,

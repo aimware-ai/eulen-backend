@@ -1826,15 +1826,16 @@ DeepSeek-V4.1-Flash-1214. The first measured 107 of the 144 units before the spe
 the second resumed from its evidence under identical inputs (`measure --resume`, CI
 `calibrate_resume`) and measured the other 37: 432 turns over all 18 scenarios, 2,775 calls, **no
 failed unit**. Provider `deepseek`, model `deepseek-flash`, tier `standard`. It derives to holds of
-**13 / 27 / 41 / 66** credits at None / Low / High / Max at DeepSeek's peak price, with a post-turn
-retention of 30; a chat turn's hold also adds the longest skill instruction its answer could be
+**13 / 27 / 41 / 66** credits at None / Low / High / Max at DeepSeek's peak price, with post-turn
+retentions of **6 / 11 / 16 / 41**, held per level because the work record's refresh runs at the
+turn's own level (founder, 2026-12-15); a chat turn's hold also adds the longest skill instruction its answer could be
 given (`TURN_SKILL_TOKENS`, 543 input tokens), the most it may bring back from earlier in its
 conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120) and its conversation's work record
 (`TURN_WORK_RECORD_TOKENS`, 2,500), which round into the same credits. Holding out each scenario in
 turn, 13 of 432 turns (3.0%) went over their hold (`eval/reservations/hold_validation.json`).
 
 **What moved since the measurement of 2026-11-10** (runs `42795630635` and `42803595322`, holds
-8 / 20 / 18 / 44, retention 3). The retention is the work record's maintenance (architecture
+8 / 20 / 18 / 44, retention 3). Most of the retention is the work record's maintenance (architecture
 §8.6.1), measured here for the first time: it runs at the turn's own reasoning level, and at Max it
 writes a median of 15,350 output tokens per refresh. The turn holds follow the served model's longer
 answers at High and Max and the larger prompts of the context layer and research orchestration,

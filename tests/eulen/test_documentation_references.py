@@ -41,9 +41,19 @@ REMOVED: Final = "removed; the document that names it says so"
 NOT_BUILT: Final = "a proposed specification, marked [OPEN] and not built, in its own document"
 NOT_TRACKED: Final = "written by a command and ignored by git"
 
+WHILE_DECLARED: Final = (
+    "written only while a re-measurement is deferred or a module reconciled, and absent since the "
+    "hold record of 2026-12-15 measured the tree as it is"
+)
+
 LADDER: Final = "EULEN_PROVIDER_LADDER_ARCHITECTURE.md"
 
 DECLARED_ABSENT: Final[dict[tuple[str, str], str]] = {
+    ("EULEN_BACKEND_ARCHITECTURE.md", "eval/economics/holds/reconciled.json"): WHILE_DECLARED,
+    ("OPERATIONS.md", "eval/economics/holds/reconciled.json"): WHILE_DECLARED,
+    ("EULEN_MODULAR_MONOLITH.md", "eval/economics/holds/deferred_remeasurement.json"): (
+        WHILE_DECLARED
+    ),
     ("EULEN_BACKEND_ARCHITECTURE.md", "eulen/knowledge/external/providers/elicit.py"): REMOVED,
     ("OPERATIONS.md", "tools/aux_calibration.py"): REMOVED,
     ("eval/economics/REPORT.md", "tools/aux_calibration.py"): REMOVED,

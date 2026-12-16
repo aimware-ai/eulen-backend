@@ -236,9 +236,12 @@ class Calibration:
     summed per turn, keyed by the reasoning level the turn was sent at. A level the record
     did not measure has no entry, and a turn at it is held at its hard bounds."""
 
-    post_turn: tuple[TokenShape, ...]
-    """The work each turn's retention pays for — the memory judge, the title and the memory
-    embeddings — summed per turn.
+    post_turn: Mapping[str, tuple[TokenShape, ...]]
+    """The work each turn's retention pays for — the memory judge, the title, the memory
+    embeddings and the work record's refresh — summed per turn, keyed by the reasoning level the
+    turn was sent at, as `turns` is. Per level because the work record's refresh runs at the
+    turn's own level (§8.6.1): pooled, a turn at `none` would be held for what a refresh at `max`
+    writes.
 
     Read from each call's `post_turn` row (`CostEvent.post_turn`) rather than from its
     purpose: the memory embedding shares a purpose with an upload's chunks, which belong to
@@ -310,8 +313,14 @@ def parse_calibration(document: Mapping[str, object]) -> Calibration:
         evidence=evidence,
         inputs=inputs,
         turns=turns,
-        post_turn=_shapes(document.get("post_turn"), "post_turn"),
+        post_turn=_post_turn(document.get("post_turn")),
     )
+
+
+def _post_turn(raw: object) -> dict[str, tuple[TokenShape, ...]]:
+    if not isinstance(raw, dict) or not raw:
+        raise CalibrationError("A calibration record carries `post_turn` by reasoning level.")
+    return {str(level): _shapes(shapes, f"post_turn.{level}") for level, shapes in raw.items()}
 
 
 def _read_record(key: ModelKey) -> Calibration | None:
@@ -555,10 +564,14 @@ class HoldPolicy:
         )
         return answer + auxiliary * TURN_AUXILIARY_CALLS
 
-    def retention_usd(self, price: ModelPrice, calibration: Calibration | None) -> Decimal:
-        """What a settled turn keeps back for its post-turn work, in dollars."""
-        if calibration is not None:
-            return held_quantile([shape.cost_usd(price) for shape in calibration.post_turn])
+    def retention_usd(
+        self, price: ModelPrice, level: str, calibration: Calibration | None
+    ) -> Decimal:
+        """What a settled turn at reasoning `level` keeps back for its post-turn work, in dollars:
+        the held quantile of what turns at that level measured, or, where the record did not
+        measure the level, every post-turn call at its hard bound."""
+        if calibration is not None and level in calibration.post_turn:
+            return held_quantile([shape.cost_usd(price) for shape in calibration.post_turn[level]])
         internal = reasoning_levels(self._settings).internal
         return (
             call_bound_usd(
@@ -573,9 +586,9 @@ class HoldPolicy:
         """A turn's hold in whole credits."""
         return hold_credits(self.turn_usd(price, level, calibration_for(price.key)))
 
-    def retention(self, price: ModelPrice) -> Decimal:
-        """A turn's post-turn retention in whole credits."""
-        return hold_credits(self.retention_usd(price, calibration_for(price.key)))
+    def retention(self, price: ModelPrice, level: str) -> Decimal:
+        """A turn's post-turn retention at reasoning `level`, in whole credits."""
+        return hold_credits(self.retention_usd(price, level, calibration_for(price.key)))
 
     def predicted_output(self, price: ModelPrice, purpose: str, level: str, *, cap: int) -> int:
         """The output a `purpose` call at `level` is predicted to write: the held quantile of
