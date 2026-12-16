@@ -28,7 +28,7 @@ from the student's credits.
 subscriber shares — book-library OCR, corpus embeddings, general evaluation — benefit no
 individual student. A purchased overage credit is paid for by the student who spends it.
 
-**Idle earns nothing, so 49% of it would be nothing.** It has one free session instead, once
+**Idle earns nothing, so a share of it would be nothing.** It has one free session instead, once
 per account: one chat turn, with the files it reads, then the paywall (founder, 2026-11-11). The
 same gate holds the session to a dollar cap, what `idle_lifetime_input_tokens` and
 `idle_lifetime_output_tokens` cost together at the catalogued chat price ($0.75), and every cost
@@ -47,7 +47,7 @@ from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import Pool
 from eulen.accounts.pricing.bounds import call_bound_usd, output_cap
 from eulen.accounts.pricing.catalog import ModelPrice
-from eulen.accounts.pricing.units import CREDIT_USD
+from eulen.accounts.pricing.units import CREDIT_USD, MICRO_CREDIT
 from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
 
 CEILING_PERIOD: Final = timedelta(days=31)
@@ -90,7 +90,13 @@ class CeilingBreakdown:
 
     @property
     def usage_cap_credits(self) -> Decimal:
-        return self.usage_cap_usd / CREDIT_USD
+        """The cap in credits, down to the micro-credit a ledger amount carries.
+
+        Down, because a revenue share need not end within `MICRO_CREDIT` (62% of Plus's
+        annual month does not): an unrounded cap would sit between two storable amounts, and
+        a balance stored at the cap would read as past it.
+        """
+        return (self.usage_cap_usd / CREDIT_USD).quantize(MICRO_CREDIT, rounding=ROUND_FLOOR)
 
 
 def recap_bound_usd(settings: AppSettings, chat_price: ModelPrice) -> Decimal:

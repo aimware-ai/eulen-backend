@@ -33,8 +33,9 @@ from fastapi import FastAPI, status
 from sqlalchemy import func, select, update
 
 from eulen.accounts import credits as credit_service
+from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.ledger import Reservation
-from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.blocks import seeders
@@ -835,8 +836,9 @@ async def _fill_window(runtime: ChatRuntime, user_id: str) -> list[Reservation]:
     async with runtime.database.session() as session:
         plan = await resolve_subscription(session, uuid.UUID(user_id))
     held: list[Reservation] = []
-    # Plus's 5-hour window is 88 credits and a message holds a whole number of them.
-    for amount in (Decimal(40), Decimal(48)):
+    # The two holds sum to the window, and a message holds a whole number of credits.
+    window = capacities_for(runtime.metered.credits.settings, plan.tier, Pool.GENERAL).five_hour
+    for amount in (Decimal(40), window - Decimal(40)):
         admission = await runtime.metered.credits.reserve(
             plan, action=Action.ATTACHMENT_PROCESSING, now=datetime.now(UTC), hold=amount
         )

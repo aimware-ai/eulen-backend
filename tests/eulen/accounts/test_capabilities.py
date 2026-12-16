@@ -54,6 +54,7 @@ from eulen.accounts.subscriptions import (
     pause,
     transition,
 )
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_stripe_gateway
 from eulen.billing.stripe_gateway import PRICE_CACHE_SEGMENT
@@ -600,9 +601,10 @@ def test_a_window_without_capacity_is_never_near() -> None:
 async def test_near_is_the_servers_judgement_of_each_pool_separately(
     api: httpx2.AsyncClient, api_app: FastAPI, database: Database, student: uuid.UUID
 ) -> None:
-    """Plus then Max: an upgrade raises the ceilings and carries the balance (above), which
-    leaves the general pool under a quarter of Max's windows and the web-search quota just over
-    it. One read, two pools, each judged on its own against the configured line (§18.2)."""
+    """Plus then Max: an upgrade raises the ceilings and carries the balance (above). With
+    an action holding part of Plus's general pool, what is carried is under a quarter of Max's
+    windows, while the untouched web-search quota is just over it. One read, two pools, each
+    judged on its own against the configured line (§18.2)."""
 
     async def upgrade_and_read(tier: Tier) -> dict[str, Any]:
         async with database.session() as session:
@@ -618,8 +620,21 @@ async def test_near_is_the_servers_judgement_of_each_pool_separately(
         return await _usage(api)
 
     await upgrade_and_read(Tier.PLUS)
+    accounts = _accounts(api_app)
+    line = Decimal(str(accounts.settings.usage_near_fraction_remaining))
+    # A full Plus general window is over a quarter of Max's, so hold enough of it first.
+    plus = capacities_for(accounts.settings, Tier.PLUS, Pool.GENERAL).five_hour
+    most = capacities_for(accounts.settings, Tier.MAX, Pool.GENERAL).five_hour
+    async with database.session() as session:
+        plan = await resolve_subscription(session, student)
+    admission = await accounts.credits.reserve(
+        plan,
+        action=Action.ATTACHMENT_PROCESSING,
+        now=datetime.now(UTC),
+        hold=plus - line * most + 1,
+    )
+    assert admission.reservation is not None
     body = await upgrade_and_read(Tier.MAX)
-    line = Decimal(str(_accounts(api_app).settings.usage_near_fraction_remaining))
 
     general = Decimal(body["general"]["fraction_remaining"])
     web_search = Decimal(body["web_search"]["fraction_remaining"])

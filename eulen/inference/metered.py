@@ -1509,13 +1509,15 @@ class MeteredInference:
 
     def _retention_level(self, turn: Turn) -> str:
         """The level a chat turn's retention is held at: the level its answer was sent at, which
-        the work record's refresh runs at too (§8.6.1). A turn that recorded no answer is held at
-        the most intensive level, the one whose retention covers every other."""
+        the work record's refresh runs at too (§8.6.1). A turn that recorded no answer, or sent
+        it at an effort that is not one of the served levels (an evaluation's pinned arm), is
+        held at the most intensive level, the one whose retention covers every other."""
+        levels = self._client.levels.levels
         for recorded in turn.recorded:
             call = recorded.call
-            if call.purpose is Purpose.CHAT and call.reasoning_level is not None:
+            if call.purpose is Purpose.CHAT and call.reasoning_level in levels:
                 return call.reasoning_level
-        return self._client.levels.levels[-1]
+        return levels[-1]
 
     async def _settle(
         self, subscription: Subscription, turn: Turn, *, retain_level: str | None

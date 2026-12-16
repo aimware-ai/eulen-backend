@@ -1,4 +1,4 @@
-"""The gate that makes the 49% ceiling and Idle's one free session true (§32.107, §32.110).
+"""The gate that makes each paid plan's ceiling and Idle's one free session true (§32.107, §32.110).
 
 Against a real ledger, because the guarantee is a statement about what the ledger holds:
 failures Eulen absorbed, actions still running, the 31-day horizon, what purchased credits paid.

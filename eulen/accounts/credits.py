@@ -817,7 +817,7 @@ class CreditService:
     def _ceiling_credits(self, subscription: Subscription, now: datetime) -> Decimal:
         """What this student may cost over `_ceiling_start`, in credits (§32.107, §32.108).
 
-        A paying student's is what the plan's 49% leaves for usage. Idle earns nothing, so its
+        A paying student's is what the plan's ceiling leaves for usage. Idle earns nothing, so its
         ceiling is its dollar cap: what `idle_lifetime_input_tokens` and
         `idle_lifetime_output_tokens` cost together, $0.75 (§32.110). One gate holds both.
         """

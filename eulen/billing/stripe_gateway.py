@@ -10,7 +10,7 @@ else holds an amount.
 The backend's part is "exposing prices, intervals and the daily-equivalent as computed
 values rather than hardcoded client strings, so a price change never requires a client
 release" — so what is shown is Stripe's own figure, on a cached read. But each plan's
-windows and its 49% ceiling are sized from the configured plan price (`plan_price_*`), so a
+windows and its ceiling are sized from the configured plan price (`plan_price_*`), so a
 price id is sold only while Stripe bills it as that plan: that amount, in dollars, once per
 the plan's interval, and still active (`sellable_price`). A price changed in the Stripe
 dashboard is withheld from every pricing surface, checkout and fallback charge until the
@@ -104,7 +104,7 @@ class PriceRef:
     interval: BillingInterval
     price_id: str
     amount_usd: Decimal
-    """The configured plan price (`plan_price_*`) — the figure the plan's windows and 49%
+    """The configured plan price (`plan_price_*`) — the figure the plan's windows and
     ceiling are sized from (§32.107), and so the only amount this id may be sold at."""
 
 

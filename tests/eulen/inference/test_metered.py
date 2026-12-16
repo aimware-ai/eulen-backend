@@ -49,6 +49,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import hold_credits, usd_of
+from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
@@ -1334,7 +1335,9 @@ async def _at_the_ceiling(
 async def test_a_call_the_ceiling_cannot_hold_never_reaches_the_provider(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    await _at_the_ceiling(database, metering, student, Decimal(40))
+    # Room for the turn's hold, so it opens, and not for what its call could cost at worst.
+    hold = metering.turn_hold("high", datetime.now(UTC))
+    await _at_the_ceiling(database, metering, student, hold)
     recorder = Recorder()
     service = metered(database, redis, metering, _answered(), recorder=recorder)
     reservation_id: uuid.UUID | None = None
@@ -1383,7 +1386,9 @@ async def test_an_embedding_clears_the_ceiling_and_closes_when_it_reports(
 async def test_an_embedding_past_the_ceiling_is_refused_and_leaves_nothing_open(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    await _at_the_ceiling(database, metering, student, Decimal(10))
+    await _at_the_ceiling(
+        database, metering, student, metering.turn_hold("none", datetime.now(UTC))
+    )
     service = metered(database, redis, metering, _answered())
     now = datetime.now(UTC)
     async with service.turn(
@@ -1406,7 +1411,8 @@ async def test_idle_past_its_allowance_is_told_so_rather_than_about_a_monthly_ce
     now = datetime.now(UTC)
     plan = subscription(student, Tier.IDLE)
     # Room for the hold, so the turn opens, and not for what the call could cost at worst.
-    await spent(database, student, metering._ceiling_credits(plan, now) - Decimal(30), at=now)
+    room = metering.turn_hold("high", now)
+    await spent(database, student, metering._ceiling_credits(plan, now) - room, at=now)
     service = metered(database, redis, metering, _answered())
 
     with pytest.raises(FreeAllowanceSpentError):
@@ -1623,6 +1629,36 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
     # work (§11.3), give or take what it refilled between the two reads.
     assert row.retained_credits is not None
     assert abs(spent - (row.charged_credits + row.retained_credits)) < Decimal("0.1")
+
+
+@pytest.mark.parametrize(("sent_at", "retained_at"), [("low", "low"), ("xhigh", "max")])
+async def test_a_turn_keeps_back_the_retention_of_the_level_its_answer_was_sent_at(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    sent_at: str,
+    retained_at: str,
+) -> None:
+    """Per level (founder, 2026-12-15), and an effort that is no served level — an evaluation's
+    pinned arm — at the most intensive one rather than at every post-turn call's hard bound."""
+    assert reasoning_levels(metering.settings).levels[-1] == "max"
+    service = metered(database, redis, metering)
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
+
+    async with service.adopt(plan, reservation) as turn:
+        turn.record_interrupted(
+            Purpose.CHAT,
+            input_tokens=1_500,
+            output_tokens=200,
+            started=datetime.now(UTC),
+            reasoning_level=sent_at,
+        )
+
+    row = await ledger_row(database, reservation.id)
+    expected = metering._holds.retention(metering.model_price(datetime.now(UTC)), retained_at)
+    assert row.retained_credits == expected
 
 
 async def test_a_stream_stopped_after_its_usage_arrived_is_charged_once(

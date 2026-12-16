@@ -24,6 +24,7 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -31,6 +32,7 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
+    Pool,
 )
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -444,12 +446,15 @@ async def test_a_credit_refusal_does_not_burn_the_idempotency_key(
     document_id = await _create(api)
     answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
 
-    # Plus's 5-hour window is 203 credits, so two holds a credit apart leave nothing a draft
-    # can hold — the same real exhaustion `test_shared_threads` induces.
+    # Two holds that sum to Plus's 5-hour window leave nothing a draft can hold — the same
+    # real exhaustion `test_shared_threads` induces.
     holds = []
     async with workspace.database.session() as session:
         subscription = await resolve_subscription(session, student)
-        for hold in (Decimal(40), Decimal(48)):  # together, Plus's 5-hour window
+        window = capacities_for(
+            workspace.metered.credits.settings, subscription.tier, Pool.GENERAL
+        ).five_hour
+        for hold in (Decimal(40), window - Decimal(40)):
             held = await workspace.metered.credits.reserve(
                 subscription,
                 action=Action.WRITER_DRAFT,

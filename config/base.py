@@ -1111,7 +1111,7 @@ class AppSettings(BaseSettings):
     # -- General pool: text, attachments, Council, Deep Research (§18.1, §18.2) --------
     #
     # **[DECIDED — founder, 2026-11-08, §32.107]** Emptying every window of a 31-day period
-    # that began with them full costs at most what a paid plan's 49% ceiling leaves for usage,
+    # that began with them full costs at most what a paid plan's ceiling leaves for usage,
     # at its lowest revenue: `7.2 × (general_5d + web_search_5d + absorbed_5d) × $0.001`. Each
     # 5-hour capacity is the 5-day one over 3.25, rounded down (`EULEN_UNIT_ECONOMICS.md`
     # §10.3's decided ratio). The windows shape use; `eulen.accounts.cost_ceiling`'s gate is the

@@ -37,7 +37,8 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
-from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerLine
+from eulen.accounts.entitlements import capacities_for
+from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerLine, Pool
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -371,6 +372,21 @@ async def test_every_cost_of_a_shared_turn_lands_on_the_participant_who_asked(
     assert lines and set(lines) == {circle.member_id}
 
 
+async def _fill_window(chatting: ChatRuntime, user_id: uuid.UUID) -> None:
+    """Spend a student's 5-hour window down to less than one credit with holds of their own.
+
+    Two holds that sum to the window, and a message holds a whole number of credits: nothing a
+    turn holds fits."""
+    async with chatting.database.session() as session:
+        plan = await resolve_subscription(session, user_id)
+    window = capacities_for(chatting.metered.credits.settings, plan.tier, Pool.GENERAL).five_hour
+    for hold in (Decimal(40), window - Decimal(40)):
+        held = await chatting.metered.credits.reserve(
+            plan, action=Action.ATTACHMENT_PROCESSING, now=datetime.now(UTC), hold=hold
+        )
+        assert held.reservation is not None
+
+
 async def test_a_members_exhausted_window_blocks_them_alone(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -391,18 +407,7 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     )
     assert turned.status_code == status.HTTP_200_OK, turned.text
     owner_before = await _remaining(api, OWNER)
-    async with chatting.database.session() as session:
-        member_plan = await resolve_subscription(session, circle.member_id)
-        # Plus's 5-hour window is 88 credits and a message holds a whole number of them, so
-        # two holds that sum to the window leave less than one: nothing a turn holds fits.
-        for hold in (Decimal(40), Decimal(48)):
-            held = await chatting.metered.credits.reserve(
-                member_plan,
-                action=Action.ATTACHMENT_PROCESSING,
-                now=datetime.now(UTC),
-                hold=hold,
-            )
-            assert held.reservation is not None
+    await _fill_window(chatting, circle.member_id)
 
     blocked = await _send(api, thread_id, MEMBER)
     owner_turn = await _send(api, thread_id, OWNER)
@@ -427,16 +432,7 @@ async def test_a_members_full_window_holds_back_their_message_alone(
     window never stalls a group's thread, and never draws on anyone else's."""
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
-    async with chatting.database.session() as session:
-        member_plan = await resolve_subscription(session, circle.member_id)
-        for hold in (Decimal(40), Decimal(48)):
-            held = await chatting.metered.credits.reserve(
-                member_plan,
-                action=Action.ATTACHMENT_PROCESSING,
-                now=datetime.now(UTC),
-                hold=hold,
-            )
-            assert held.reservation is not None
+    await _fill_window(chatting, circle.member_id)
 
     waiting = asyncio.create_task(_send(api, thread_id, MEMBER))
 
