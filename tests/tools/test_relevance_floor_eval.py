@@ -162,7 +162,7 @@ async def test_the_gateway_answering_in_the_upstreams_name_is_the_registered_mod
     monkeypatch: pytest.MonkeyPatch, settings: AppSettings, tmp_path: Path
 ) -> None:
     # Run 49020994998: OpenRouter answers a request for `qwen/qwen3-embedding-4b` as
-    # `Qwen/Qwen3-Embedding-4B` (`visual_embedding.SERVED_AS`), and an exact comparison
+    # `Qwen/Qwen3-Embedding-4B` (`catalog.SERVED_AS`), and an exact comparison
     # refused the first batch of every recording.
     _registered(monkeypatch, settings, "Qwen/Qwen3-Embedding-4B")
     destination = relevance_floor_eval.vectors_path("qwen/qwen3-embedding-4b", tmp_path)

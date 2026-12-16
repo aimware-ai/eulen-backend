@@ -198,7 +198,7 @@ async def test_the_gateway_answering_in_the_upstreams_name_is_the_registered_mod
     texts: list[tuple[str, str]],
 ) -> None:
     """OpenRouter answers a request for `qwen/qwen3-embedding-4b` as `Qwen/Qwen3-Embedding-4B`
-    (`visual_embedding.SERVED_AS`; run 49020994998), which is that model, not another."""
+    (`catalog.SERVED_AS`; run 49020994998), which is that model, not another."""
     _route(monkeypatch, settings, _Provider(served="Qwen/Qwen3-Embedding-4B"))
     document = await stop_embeddings.emit(
         tmp_path / "vectors.json", tmp_path / "journal.jsonl", Decimal("1"), []

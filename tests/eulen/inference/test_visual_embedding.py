@@ -20,6 +20,7 @@ import httpx2
 import pytest
 from PIL import Image
 
+from eulen.accounts.pricing.catalog import served_by
 from eulen.inference import visual_embedding
 from eulen.inference.client import (
     CapabilityState,
@@ -35,7 +36,6 @@ from eulen.inference.client import (
 from eulen.inference.visual_embedding import (
     VisualEmbeddingClient,
     VisualEmbeddingNotConfiguredError,
-    served_by,
 )
 from tests.eulen.knowledge.ingestion.conftest import png
 

@@ -45,9 +45,9 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import ComputePurpose
+from eulen.accounts.pricing.catalog import served_by
 from eulen.agent.stopcondition import unit
 from eulen.inference.runtime import build_gateway_client
-from eulen.inference.visual_embedding import served_by
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS
 from tools import clients, spend
 from tools.evaluation import gold as gold_set

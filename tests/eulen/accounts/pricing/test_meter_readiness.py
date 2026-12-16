@@ -103,6 +103,28 @@ def test_a_call_that_names_no_served_model_is_priced_as_requested() -> None:
     assert priced.served_model_priced is True
 
 
+def test_a_model_answered_under_its_upstream_name_is_priced_as_served(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The gateway answers `qwen/qwen3-embedding-4b` as `Qwen/Qwen3-Embedding-4B`
+    (`catalog.SERVED_AS`; run 49020994998). That is the model asked for, not a substitute: it is
+    priced at its rate, not flagged, and logs nothing."""
+    with caplog.at_level(logging.ERROR):
+        priced = meter().price_call(
+            model_requested=EMBEDDER,
+            model_served="Qwen/Qwen3-Embedding-4B",
+            at=NOW,
+            input_tokens=1_000_000,
+            cached_input_tokens=0,
+            output_tokens=0,
+        )
+
+    assert priced.served_model_priced is True
+    assert priced.model_served == "Qwen/Qwen3-Embedding-4B"
+    assert priced.usd == Decimal("0.02")
+    assert caplog.records == []
+
+
 def test_an_uncatalogued_substitute_is_priced_as_requested_flagged_and_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -72,9 +72,9 @@ import httpx
 import numpy as np
 
 from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.pricing.catalog import default_catalog
+from eulen.accounts.pricing.catalog import default_catalog, served_by
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.inference.visual_embedding import provider_input_type, served_by
+from eulen.inference.visual_embedding import provider_input_type
 from eulen.knowledge.corpus import Embedded, EmbedManyFn, build_embedder
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS, VISUAL_EMBEDDING_DIMENSIONS
 

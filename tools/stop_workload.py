@@ -32,7 +32,7 @@ from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, Purpose
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import Language, User
-from eulen.accounts.pricing.catalog import ModelKey, default_catalog
+from eulen.accounts.pricing.catalog import ModelKey, default_catalog, served_by
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import deep_research
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus
@@ -42,7 +42,6 @@ from eulen.chat.runtime import build_embedder
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_runtime
-from eulen.inference.visual_embedding import served_by
 from eulen.knowledge import corpus
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS, CorpusChunk
 from eulen.knowledge.runtime import build_knowledge_runtime

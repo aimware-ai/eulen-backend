@@ -6,10 +6,12 @@ ledger and a figure in a run report cannot be priced by two pieces of arithmetic
 
 **A call is priced by the model that served it.** The provider names the model it actually
 ran in every response (`inference.client.Usage.model_served`). Where that model is
-catalogued, that is the price. Where it is not — a provider re-routing a request to a model
-Eulen never priced — the call is priced at the *requested* model's rate, flagged, and logged
-as an error: the student asked for, and was offered, that model's price, and the flag is
-what makes the discrepancy visible to the monthly invoice reconciliation
+catalogued, that is the price. A model the provider answers under its upstream's own name
+(`catalog.SERVED_AS`: the gateway answers `qwen/qwen3-embedding-4b` as `Qwen/Qwen3-Embedding-4B`)
+is the model asked for, and is priced as served. Where it is neither — a provider re-routing a
+request to a model Eulen never priced — the call is priced at the *requested* model's rate,
+flagged, and logged as an error: the student asked for, and was offered, that model's price,
+and the flag is what makes the discrepancy visible to the monthly invoice reconciliation
 (`tools.reconcile_invoice`) instead of silent.
 """
 
@@ -27,6 +29,7 @@ from eulen.accounts.pricing.catalog import (
     PriceCatalog,
     UnpricedModelError,
     VendorPrice,
+    served_by,
 )
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.pricing.vendors import Vendor
@@ -136,9 +139,11 @@ class Meter:
         served = model_served or model_requested
         priced_as_served = True
         try:
-            price = self.model_price(served, at)
+            price = self.model_price(
+                model_requested if served_by(model_requested, served) else served, at
+            )
         except UnpricedModelError:
-            if served == model_requested:
+            if served_by(model_requested, served):
                 raise
             price = self.model_price(model_requested, at)
             priced_as_served = False
