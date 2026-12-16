@@ -59,8 +59,9 @@ from eulen.accounts.pricing.bounds import (
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.agent.council import (
     PANELIST_ROLES,
-    REVIEW_INSTRUCTION_TEMPLATE,
     SYNTHESIS_INSTRUCTION,
+    review_message,
+    take_message,
 )
 from eulen.chat.runtime import pooled_vector
 from eulen.inference.prompt import region_a
@@ -744,7 +745,7 @@ async def council(
         prefix = (region_a(language), Message.user(question))
         takes = await stage(
             Purpose.COUNCIL_TAKE,
-            [(*prefix, Message.user(role)) for role in PANELIST_ROLES],
+            [(*prefix, Message.user(take_message(index))) for index in range(len(PANELIST_ROLES))],
         )
         reviews = await stage(
             Purpose.COUNCIL_REVIEW,
@@ -752,8 +753,8 @@ async def council(
                 (
                     *prefix,
                     Message.user(
-                        REVIEW_INSTRUCTION_TEMPLATE.format(
-                            others="\n\n".join(
+                        review_message(
+                            "\n\n".join(
                                 take for other, take in enumerate(takes) if other != position
                             )
                         )

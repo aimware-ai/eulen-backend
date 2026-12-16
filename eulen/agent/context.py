@@ -29,10 +29,10 @@ boundaries above.
 
 **Tenant and entitlement boundaries belong to the caller.** This reads a thread by id and
 checks nothing itself: every caller has already proved the run's owner may read that thread
-before it asks — Deep Research through `chat.service.postable`, since its report is posted
-there, and Council through `chat.service.readable`, since it only reads — so what is returned is
-only ever what that owner may read. It is read **once, at admission**, and kept
-with the run — the hold is sized against it, so the calls must send exactly it.
+before it asks — Deep Research and Council both through `chat.service.postable`, since each
+delivers its answer there — so what is returned is only ever what that owner may read. It is
+read **once, at admission**, and kept with the run — the hold is sized against it, so the calls
+must send exactly it.
 """
 
 from __future__ import annotations

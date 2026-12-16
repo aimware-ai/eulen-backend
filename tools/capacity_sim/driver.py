@@ -541,8 +541,19 @@ class Driver:
             "sent": self.clock(),
         }
         try:
+            # Council is asked in a thread (founder, 2026-12-15), as a new chat asks it: the
+            # thread first, then the question in it.
+            opened = await client.post("/v1/threads", headers=headers)
+            if opened.status_code != 201:
+                entry.update(
+                    status_code=opened.status_code,
+                    end=self.clock(),
+                    outcome="http_error",
+                    detail=opened.text[:300],
+                )
+                return
             started = await client.post(
-                "/v1/council/sessions",
+                f"/v1/threads/{opened.json()['id']}/council",
                 headers=headers,
                 json={"question": marked(self.rng.choice(QUESTIONS), nonce)},
             )

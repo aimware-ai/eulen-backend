@@ -318,7 +318,7 @@ async def test_the_report_streams_after_its_delivery_and_before_done(world: Worl
 
 def test_a_report_is_cut_into_fragments_that_join_back_into_it_whole() -> None:
     for text in ("", "short", REPORT, "يفصل الانقسام المتساوي الكروموسومات " * 40, "x" * 1_000):
-        pieces = deep_research.fragments(text)
+        pieces = trail.fragments(text)
         assert "".join(pieces) == text
         assert all(pieces)
         for piece, following in pairwise(pieces):

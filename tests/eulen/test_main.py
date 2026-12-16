@@ -104,10 +104,12 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/deep-research/{run_id}/cancel",
         "/v1/deep-research/{run_id}/stream",
         "/v1/deep-research/{run_id}/trail",
-        "/v1/council/sessions",
+        # Council is a mode of Chat (founder, 2026-12-15): asked in a thread, read by its session.
+        "/v1/threads/{thread_id}/council",
         "/v1/council/sessions/{session_id}",
         "/v1/council/sessions/{session_id}/cancel",
         "/v1/council/sessions/{session_id}/stream",
+        "/v1/council/sessions/{session_id}/trail",
         "/v1/tasks",
         "/v1/tasks/{task_id}",
         "/v1/tasks/{task_id}/runs",

@@ -71,7 +71,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal
@@ -83,7 +84,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.agent import runs
 from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearchTrailItem
-from eulen.chat.streaming import Event, GenerationStream, research_trail, research_trail_reset
+from eulen.chat.streaming import (
+    Event,
+    GenerationStream,
+    delta,
+    research_trail,
+    research_trail_reset,
+)
 from eulen.data.engine import Database
 from eulen.knowledge.passages import Passage
 
@@ -285,7 +292,7 @@ async def snapshot(session: AsyncSession, run: DeepResearchRun) -> DeepResearchT
         run_id=run.id,
         status=run.status,
         items=items,
-        last_seq=max([issued, *(row.seq for row in stored)]),
+        last_seq=last_position(issued, [row.seq for row in stored]),
     )
 
 
@@ -352,6 +359,89 @@ client that misses one sees the next position jump and reads the trail again."""
 PUBLISH_BACKOFF_SECONDS: Final = 0.2
 
 
+class StepLog:
+    """What every activity trail shares — a Deep Research run's (`TrailWriter`) and a Council
+    session's (`council_trail`): one executor's steps reach the stream in the order of their
+    positions, and each is offered to it a few times.
+
+    A writer takes `ordered()` from before it gives out positions until it has published them,
+    so steps written at once by tasks running together reach the stream in position order."""
+
+    def __init__(
+        self, stream: GenerationStream, stream_id: uuid.UUID, *, failure: str, extra: dict[str, str]
+    ) -> None:
+        self._stream = stream
+        self._stream_id = stream_id
+        self._failure = failure
+        self._extra = extra
+        self._order = asyncio.Lock()
+
+    @asynccontextmanager
+    async def ordered(self) -> AsyncIterator[None]:
+        async with self._order:
+            yield
+
+    async def publish(self, events: Sequence[Event]) -> None:
+        """Offer `events` to the stream, in order, up to `PUBLISH_ATTEMPTS` times. A courtesy like
+        every stream event: the rows already say the same, and a client that misses one notices
+        the gap in positions and reads them."""
+        for attempt in range(1, PUBLISH_ATTEMPTS + 1):
+            try:
+                await self._stream.publish_many(str(self._stream_id), list(events))
+                return
+            except Exception:
+                if attempt == PUBLISH_ATTEMPTS:
+                    logger.warning(self._failure, exc_info=True, extra=self._extra)
+                    return
+                await asyncio.sleep(PUBLISH_BACKOFF_SECONDS * attempt)
+
+
+def last_position(issued: int, stored: Sequence[int]) -> int:
+    """The highest position a trail's read accounts for: what its owner has given out, read
+    before its steps, or the highest step read, whichever is later — so nothing the read returns
+    arrives again."""
+    return max([issued, *stored])
+
+
+DELIVERED_FRAGMENT_CHARACTERS: Final = 400
+"""About how much of a delivered answer one `delta` carries: a fragment ends at the first
+whitespace after this many characters, so no word is split between two."""
+
+
+def fragments(text: str) -> list[str]:
+    """`text` in `delta`-sized pieces that join back into exactly `text`."""
+    pieces: list[str] = []
+    start = 0
+    while start < len(text):
+        end = start + DELIVERED_FRAGMENT_CHARACTERS
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        pieces.append(text[start:end])
+        start = end
+    return pieces
+
+
+async def stream_delivered(
+    stream: GenerationStream,
+    stream_id: uuid.UUID,
+    text: str,
+    *,
+    failure: str,
+    extra: dict[str, str],
+) -> None:
+    """A delivered answer — a Deep Research report, a Council answer — on its job's own stream,
+    as `delta`s ahead of its `done`.
+
+    Only once its delivery is committed, so no fragment can be of an answer that is then
+    corrected or withheld (`EventKind.DELTA`). One round trip. A courtesy like the rest of the
+    stream — the message already holds the answer, and a client that missed the fragments reads
+    it there."""
+    try:
+        await stream.publish_many(str(stream_id), [delta(piece) for piece in fragments(text)])
+    except Exception:
+        logger.warning(failure, exc_info=True, extra=extra)
+
+
 @dataclass(frozen=True, slots=True)
 class _Pending:
     kind: TrailKind
@@ -376,31 +466,22 @@ class TrailWriter:
         known: Known,
     ) -> None:
         self._database = database
-        self._stream = stream
         self._run_id = run_id
         self._lock = lock
         self._checkpoint = checkpoint
         self._documents = known.documents
         self._listed = known.sub_questions
-        self._order = asyncio.Lock()
+        self._log = StepLog(
+            stream,
+            run_id,
+            failure="A run's trail could not be published; its rows say it",
+            extra={"deep_research_run_id": str(run_id)},
+        )
 
     async def publish(self, events: Sequence[Event]) -> None:
-        """Offer `events` to the stream, in order, up to `PUBLISH_ATTEMPTS` times. A courtesy like
-        every stream event: the rows already say the same, and a client that misses one notices
-        the gap in positions and reads them (`DeepResearchTrailResponse`)."""
-        for attempt in range(1, PUBLISH_ATTEMPTS + 1):
-            try:
-                await self._stream.publish_many(str(self._run_id), list(events))
-                return
-            except Exception:
-                if attempt == PUBLISH_ATTEMPTS:
-                    logger.warning(
-                        "A run's trail could not be published; its rows say it",
-                        exc_info=True,
-                        extra={"deep_research_run_id": str(self._run_id)},
-                    )
-                    return
-                await asyncio.sleep(PUBLISH_BACKOFF_SECONDS * attempt)
+        """Offer `events` to the run's stream (`StepLog.publish`); a client that misses one
+        notices the gap in positions and reads them (`DeepResearchTrailResponse`)."""
+        await self._log.publish(events)
 
     async def plan(self, round_number: int, sub_questions: Sequence[tuple[int, str]]) -> None:
         if not sub_questions:
@@ -492,7 +573,7 @@ class TrailWriter:
         in the order of their positions however many tasks write at once. A lost lease is raised
         before anything is written; any other failure writes nothing, gives out no position, and
         is logged rather than ending the research. Returns whether anything was written."""
-        async with self._order:
+        async with self._log.ordered():
             pending: list[_Pending] = []
             documents: set[uuid.UUID] = set()
             for step in steps:
@@ -560,6 +641,7 @@ class TaskTrail:
 
 
 __all__ = [
+    "DELIVERED_FRAGMENT_CHARACTERS",
     "PUBLISH_ATTEMPTS",
     "DeepResearchTrailResponse",
     "Known",
@@ -567,6 +649,7 @@ __all__ = [
     "PlanStep",
     "SearchingStep",
     "SourceStep",
+    "StepLog",
     "SubQuestionState",
     "TaskTrail",
     "TrailItem",
@@ -575,7 +658,10 @@ __all__ = [
     "TrailWriter",
     "WritingStep",
     "describe",
+    "fragments",
     "known",
+    "last_position",
     "rewind",
     "snapshot",
+    "stream_delivered",
 ]

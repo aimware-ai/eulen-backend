@@ -214,7 +214,7 @@ header, and it is named here so the policy states every header a client relies o
 leaving one to the standard's list.
 
 `Link` and `X-Next-Cursor` announce a list's next page (`services.pagination.announce`). The
-Library, Writer documents, card sets and Council sessions answer with a bare array and put the
+Library, Writer documents, card sets and standing tasks answer with a bare array and put the
 next page only there, so a browser client that cannot read them sees every list end at its
 first page. `X-Next-Cursor` is `pagination.NEXT_CURSOR_HEADER`, which this package sits beneath
 and cannot import; `tests/eulen/security/test_headers.py` holds the two names together."""

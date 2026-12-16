@@ -206,7 +206,6 @@ from eulen.chat.streaming import (
     GenerationStream,
     NotificationStream,
     ThreadActivity,
-    delta,
     done,
     error,
     research_progress,
@@ -1096,24 +1095,6 @@ async def announce(
         )
 
 
-REPORT_FRAGMENT_CHARACTERS: Final = 400
-"""About how much of a report one `delta` carries: a fragment ends at the first whitespace after
-this many characters, so no word is split between two."""
-
-
-def fragments(text: str) -> list[str]:
-    """`text` in `delta`-sized pieces that join back into exactly `text`."""
-    pieces: list[str] = []
-    start = 0
-    while start < len(text):
-        end = start + REPORT_FRAGMENT_CHARACTERS
-        while end < len(text) and not text[end].isspace():
-            end += 1
-        pieces.append(text[start:end])
-        start = end
-    return pieces
-
-
 @dataclass(frozen=True, slots=True)
 class _Report:
     text: str
@@ -1891,22 +1872,16 @@ class _Execution:
         return Outcome(status)
 
     async def _stream_report(self, text: str) -> None:
-        """The delivered report, on the run's own stream, as `delta`s ahead of its `done`.
-
-        Only now: the report has passed the citation check and its delivery is committed, so no
-        fragment can be of a report that is then corrected or withheld (`EventKind.DELTA`). One
-        round trip. A courtesy like the rest of the stream — the message already holds the
-        report, and a client that missed the fragments reads it there."""
-        try:
-            await self.c.stream.publish_many(
-                str(self.claimed.run_id), [delta(fragment) for fragment in fragments(text)]
-            )
-        except Exception:
-            logger.warning(
-                "A run's report could not be streamed; its message holds it",
-                exc_info=True,
-                extra={"deep_research_run_id": str(self.claimed.run_id)},
-            )
+        """The delivered report, on the run's own stream, as `delta`s ahead of its `done`
+        (`trail.stream_delivered`): only now, once it has passed the citation check and its
+        delivery is committed."""
+        await trail.stream_delivered(
+            self.c.stream,
+            self.claimed.run_id,
+            text,
+            failure="A run's report could not be streamed; its message holds it",
+            extra={"deep_research_run_id": str(self.claimed.run_id)},
+        )
 
     async def _finish_cancelled(
         self, session: AsyncSession, run: DeepResearchRun, now: datetime

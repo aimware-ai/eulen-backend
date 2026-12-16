@@ -19,8 +19,9 @@ its generations, citations and **retrieval events**
 state, its memories **including superseded rows**, its Library and the documents and passages behind
 it, its imported references and its reference-manager connections, its Writer documents with
 revisions, citations and **assistant edit requests**, its card sets, cards and **reviews**, its
-exports, its scheduled tasks and runs, its Deep Research runs, Council sessions and takes, its
-skills and their publication state, its credit ledger with every `ledger_lines` row that priced it,
+exports, its scheduled tasks and runs, its Deep Research runs and Council sessions with their
+takes and activity trails, its skills and their publication state, its credit ledger with every
+`ledger_lines` row that priced it,
 its notifications and notification preferences, the announcements it closed, its daily activity and
 recaps, the audit rows of its own exports, the student lists it downloaded as an institution's
 admin and the designations that made it one or ended that, and its part in every study group
@@ -653,6 +654,7 @@ def extracts(
         contributed.take("deep_research_trail_items"),
         contributed.take("council_sessions"),
         contributed.take("council_takes"),
+        contributed.take("council_trail_items"),
         (
             "credit_ledger",
             select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == subject_user_id),
