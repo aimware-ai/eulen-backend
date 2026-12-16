@@ -1833,6 +1833,9 @@ given (`TURN_SKILL_TOKENS`, 543 input tokens), the most it may bring back from e
 conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120) and its conversation's work record
 (`TURN_WORK_RECORD_TOKENS`, 2,500), which round into the same credits. Holding out each scenario in
 turn, 13 of 432 turns (3.0%) went over their hold (`eval/reservations/hold_validation.json`).
+The record is stale in `eulen/agent/council.py`, `deep_research.py` and `findings.py` by founder
+decision (2026-12-16): Council as a mode of Chat (#198) changed them after this measurement, and
+the re-measurement is deferred in `eval/economics/holds/deferred_remeasurement.json`.
 
 **What moved since the measurement of 2026-11-10** (runs `42795630635` and `42803595322`, holds
 8 / 20 / 18 / 44, retention 3). Most of the retention is the work record's maintenance (architecture
