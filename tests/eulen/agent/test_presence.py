@@ -51,7 +51,9 @@ from tests.eulen.agent.conftest import signed_in_fresh
 Subscribe = Callable[..., Awaitable[Subscription]]
 
 AWAY_AFTER = timedelta(milliseconds=600)
-LEASE = timedelta(milliseconds=900)
+# Well past AWAY_AFTER: a test that waits for "away" and then renews must not lose its lease to a
+# slow runner in between (a 900 ms lease went offline under a full gate's load).
+LEASE = timedelta(milliseconds=2_400)
 GRACE = timedelta(milliseconds=300)
 
 
