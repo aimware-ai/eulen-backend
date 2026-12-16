@@ -1,4 +1,4 @@
-# Eulen plans, prices and the 49% cost ceiling
+# Eulen plans, prices and the cost ceilings
 
 Founder brief of 2026-11-08, the closure brief of 2026-11-10, and the decisions of 2026-11-11. The
 decision record is `EULEN_BACKEND_ARCHITECTURE.md` §32.107, §32.109 and §32.110; the arithmetic is
@@ -12,7 +12,7 @@ founder decision: revenue here is the price before any tax.
 |---|---|---|---|---|
 | Monthly | Free | **$9** | **$19** | **$39** |
 | Annual | n/a | **$89** ($7.42 a month) | **$179** ($14.92 a month) | **$359** ($29.92 a month) |
-| General credits, 5h / 5d | see §3 | 88 / 289 | 200 / 653 | 422 / 1,374 |
+| General credits, 5h / 5d | see §3 | 124 / 405 | 281 / 914 | 422 / 1,374 |
 | Web-search credits, 5h / 5d | see §3 | 14 / 48 | 28 / 97 | 54 / 181 |
 | Absorbed-failure budget per 5 days | see §3 | 48 | 48 | 68.7 |
 | Deep Research | none | 1 run per 5 days | 2 runs per 5 days | full |
@@ -20,14 +20,17 @@ founder decision: revenue here is the price before any tax.
 | Eulen's skills (every one, founder 2026-11-12) | yes | yes | yes | yes |
 | Queue priority | standard | priority | priority | highest |
 
-The prices are founder decisions and are not derived here. The windows are derived from the
-prices. A credit is $0.001 of cost at DeepSeek's peak rate.
+The prices are founder decisions and are not derived here. Max's windows are derived from its
+price and its 49% ceiling. Plus's and Pro's general windows are 1.40× what their price first sized
+at 49%, the measured rise in a turn's mean cost on DeepSeek-V4.1-Flash-1214, and their ceiling is
+62% so those windows fit it **[DECIDED — founder, 2026-12-15]**. Their web-search windows, and
+every other figure on this page, are unchanged. A credit is $0.001 of cost at DeepSeek's peak rate.
 
 **Pro is the new middle plan.** Today's Pro is Max, unchanged in what it can do. **[DECIDED —
 founder, 2026-11-11]** Pro has the same features as Plus, about twice the usage, twice the Deep
-Research (2 runs per 5 days against 1), and no Council, which is Max's alone. Its windows are the
-ones the 49% ceiling sizes, 2.27× Plus's: the founder kept them rather than make them exactly
-double. The entitlement table (`eulen/accounts/entitlements.py`) is the one place to change it.
+Research (2 runs per 5 days against 1), and no Council, which is Max's alone. Its windows are
+2.26× Plus's, both grown 1.40× on 2026-12-15 from the 2.27× the 49% ceiling first sized: the
+founder kept them rather than make them exactly double. The entitlement table (`eulen/accounts/entitlements.py`) is the one place to change it.
 
 ### The annual discount schedule
 
@@ -54,20 +57,23 @@ seat fallback (`StripeGateway.sellable_price`, architecture §32.111).
 
 ## 2. The ceiling
 
-Over any 31 days, one paying student costs at most 49% of the lowest monthly revenue of their plan.
-Worst case, with windows full on day one, at DeepSeek's peak price:
+Over any 31 days, one paying student costs at most their plan's ceiling of the lowest monthly
+revenue of their plan: **62% for Plus and Pro, 49% for Max** (founder, 2026-11-08; Plus and Pro
+raised 2026-12-15). Each plan has its own setting (`cost_ceiling_fraction_plus`, `_pro`, `_max`),
+so one plan's ceiling moves nothing for another. Worst case, with windows full on day one, at
+DeepSeek's peak price:
 
 | USD per 31 days | Plus | Pro | Max |
 |---|---|---|---|
 | Lowest monthly revenue (annual price / 12) | 7.4167 | 14.9167 | 29.9167 |
-| **49% ceiling** | **3.6342** | **7.3092** | **14.6592** |
+| **Ceiling (62% / 62% / 49%)** | **4.5983** | **9.2483** | **14.6592** |
 | Card processing (4.4% + $0.30 on the annual charge, over 12) | 0.3513 | 0.6813 | 1.3413 |
 | Shared-cost contribution, 5% of revenue | 0.3708 | 0.7458 | 1.4958 |
 | Weekly recaps, 5 at their hard bound | 0.1260 | 0.1260 | 0.1260 |
-| Left for the student's usage | 2.7860 | 5.7560 | 11.6960 |
-| Windows fully emptied: 7.2 × (general + web search + absorbed) | 2.7720 | 5.7456 | 11.6906 |
-| **Total worst case** | **3.6202** | **7.2988** | **14.6538** |
-| **Share of revenue** | **48.81%** | **48.93%** | **48.98%** |
+| Left for the student's usage | 3.7502 | 7.6952 | 11.6960 |
+| Windows fully emptied: 7.2 × (general + web search + absorbed) | 3.6072 | 7.6248 | 11.6906 |
+| **Total worst case** | **4.4554** | **9.1780** | **14.6538** |
+| **Share of revenue** | **60.07%** | **61.53%** | **48.98%** |
 
 ### Why the windows are not the guarantee
 
@@ -145,6 +151,6 @@ and the fraction should be lowered before it reaches 100%.
 - **Plans are not exactly proportional to price.** Plus, Pro and Max windows are about 1 : 2.3 : 4.8
   against annual prices of 1 : 2.0 : 4.0. The processor's fixed fee, the recap bound and the absorbed
   floor are the same dollar amounts on every plan, so they weigh most on the cheapest.
-- **Institutional seats** are limited to about 10% to 11% off (Plus 11.2%, Pro 10.5%, Max 10.2%),
+- **Institutional seats** are limited to about 9% to 12% off (Plus 11.7%, Pro 8.8%, Max 10.2%),
   because a seat keeps its plan's windows whatever it sold for. A deeper discount is refused at
   provisioning.

@@ -35,8 +35,8 @@ window costs."""
 
 DECIDED_CAPACITIES: dict[str, tuple[int, int, int, int]] = {
     "idle": (1500, 1500, 300, 300),
-    "plus": (88, 289, 14, 48),
-    "pro": (200, 653, 28, 97),
+    "plus": (124, 405, 14, 48),
+    "pro": (281, 914, 28, 97),
     "max": (422, 1374, 54, 181),
 }
 """Each tier's decided windows in credits -- general 5h, general 5d, web-search 5h,

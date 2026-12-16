@@ -20,28 +20,28 @@
   "Plus ($89/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.5363,
+    "one_message_at_a_time": 0.6558,
     "three_at_once": 0.0
    },
-   "per_call_gate_largest_share_reached": 0.9809,
+   "per_call_gate_largest_share_reached": 0.9942,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9314,
-    "min": 0.8779
+    "mean": 0.9477,
+    "min": 0.8907
    },
-   "usage_cap_credits": 2786.0
+   "usage_cap_credits": 3750.17
   },
   "Pro ($179/yr)": {
    "ceiling_ever_exceeded": false,
    "per_action_gate_share_of_cap_reached": {
-    "one_message_at_a_time": 0.7753,
-    "three_at_once": 0.3204
+    "one_message_at_a_time": 0.8324,
+    "three_at_once": 0.4918
    },
-   "per_call_gate_largest_share_reached": 0.9933,
+   "per_call_gate_largest_share_reached": 0.9963,
    "per_call_gate_share_of_cap_reached": {
-    "mean": 0.9663,
-    "min": 0.9376
+    "mean": 0.9758,
+    "min": 0.9573
    },
-   "usage_cap_credits": 5756.0
+   "usage_cap_credits": 7695.17
   }
  },
  "seed": 20261108,

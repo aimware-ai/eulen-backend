@@ -246,10 +246,12 @@ def test_capacities_match_the_decided_values() -> None:
     # web-search windows keep the calls each tier bought (`tests/config/test_worst_case.py`).
     # Re-decided 2026-11-08 (§32.107): the paid windows are the largest inside the 49% ceiling
     # at the annual price, and Idle's are set where they can never be its limit.
+    # Re-decided 2026-12-15: Plus's and Pro's general windows are 1.40x those, inside a 62%
+    # ceiling; their web-search windows and every Max and Idle window are unchanged.
     expected = {
         Tier.IDLE: ((1500, 1500), (300, 300)),
-        Tier.PLUS: ((88, 289), (14, 48)),
-        Tier.PRO: ((200, 653), (28, 97)),
+        Tier.PLUS: ((124, 405), (14, 48)),
+        Tier.PRO: ((281, 914), (28, 97)),
         Tier.MAX: ((422, 1374), (54, 181)),
     }
     for tier, ((general_5h, general_5d), (search_5h, search_5d)) in expected.items():

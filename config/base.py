@@ -1138,10 +1138,18 @@ class AppSettings(BaseSettings):
     plan_price_max_year_usd: float = Field(default=359.0, gt=0.0)
     """Max, billed yearly. **[DECIDED — founder, 2026-11-08]**"""
 
-    cost_ceiling_fraction: float = Field(default=0.49, gt=0.0, le=0.49)
-    """The share of a plan's lowest monthly revenue that one student may cost, over any 31 days,
-    everything included (`eulen.accounts.cost_ceiling`). **[DECIDED — founder, 2026-11-08]**
-    Bounded at 0.49 here, so no environment can raise it."""
+    cost_ceiling_fraction_plus: float = Field(default=0.62, gt=0.0, le=0.62)
+    """The share of Plus's lowest monthly revenue that one student may cost, over any 31 days,
+    everything included (`eulen.accounts.cost_ceiling`). **[DECIDED — founder, 2026-12-15]**,
+    raised from 49% so Plus's windows could grow with the measured cost of a turn on
+    DeepSeek-V4.1-Flash-1214. Bounded at 0.62 here, so no environment can raise it."""
+
+    cost_ceiling_fraction_pro: float = Field(default=0.62, gt=0.0, le=0.62)
+    """Pro's ceiling, as `cost_ceiling_fraction_plus`. **[DECIDED — founder, 2026-12-15]**"""
+
+    cost_ceiling_fraction_max: float = Field(default=0.49, gt=0.0, le=0.49)
+    """Max's ceiling, as `cost_ceiling_fraction_plus`, unchanged at 49%. **[DECIDED — founder,
+    2026-11-08]** Bounded at 0.49 here, so no environment can raise it."""
 
     shared_cost_contribution_fraction: float = Field(default=0.05, ge=0.0, le=0.2)
     """The share of revenue set aside toward the bills every student shares: Firecrawl, the
@@ -1176,17 +1184,22 @@ class AppSettings(BaseSettings):
     credits_idle_5d: float = Field(default=1500.0, ge=0.0)
     """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""
 
-    credits_plus_5h: float = Field(default=88.0, ge=0.0)
-    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+    credits_plus_5h: float = Field(default=124.0, ge=0.0)
+    """Plus's 5-hour general-pool capacity (§18.1). [DECIDED — founder, 2026-12-15] 1.40× the
+    88 the plan's price first sized, the measured rise in a turn's mean cost on
+    DeepSeek-V4.1-Flash-1214 (§32.109), inside Plus's 62% ceiling."""
 
-    credits_plus_5d: float = Field(default=289.0, ge=0.0)
-    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.289 of cost."""
+    credits_plus_5d: float = Field(default=405.0, ge=0.0)
+    """Plus's 5-day general-pool capacity (§18.1, §32.107). [DECIDED — founder, 2026-12-15]
+    1.40× the 289 first sized; $0.405 of cost."""
 
-    credits_pro_5h: float = Field(default=200.0, ge=0.0)
-    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
+    credits_pro_5h: float = Field(default=281.0, ge=0.0)
+    """Pro's 5-hour general-pool capacity (§18.1). [DECIDED — founder, 2026-12-15] 1.40× the
+    200 the plan's price first sized, inside Pro's 62% ceiling."""
 
-    credits_pro_5d: float = Field(default=653.0, ge=0.0)
-    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED] $0.653 of cost."""
+    credits_pro_5d: float = Field(default=914.0, ge=0.0)
+    """Pro's 5-day general-pool capacity (§18.1, §32.107). [DECIDED — founder, 2026-12-15]
+    1.40× the 653 first sized; $0.914 of cost."""
 
     credits_max_5h: float = Field(default=422.0, ge=0.0)
     """Max's 5-hour general-pool capacity (§18.1). [DECIDED] Derived from the plan's price."""
