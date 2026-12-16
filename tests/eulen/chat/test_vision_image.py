@@ -94,3 +94,26 @@ async def test_an_image_that_cannot_be_decoded_goes_as_its_text_alone() -> None:
     storage = _Storage(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
 
     assert await attachment_context._image(storage, _row(uuid.uuid4().hex)) is None  # type: ignore[arg-type]
+
+
+def test_a_turn_reads_no_pixels_where_no_object_storage_is_configured() -> None:
+    """A deployment with no bucket still answers about an image, from its text."""
+    from config import Environment, load_settings
+    from eulen.chat.runtime import vision_storage
+    from eulen.data.objects import ObjectStorage
+
+    settings = load_settings(Environment.TEST)
+    unconfigured = ObjectStorage(settings.model_copy(update={"object_storage_endpoint": None}))
+    configured = ObjectStorage(
+        settings.model_copy(
+            update={
+                "object_storage_endpoint": "https://storage.test",
+                "object_storage_access_key_id": "id",
+                "object_storage_secret_access_key": "secret",
+                "object_storage_bucket": "bucket",
+            }
+        )
+    )
+
+    assert vision_storage(unconfigured) is None
+    assert vision_storage(configured) is configured
