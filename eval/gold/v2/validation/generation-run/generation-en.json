@@ -1,39 +1,79 @@
 {
   "wrote": "/home/runner/work/eulen-backend/eulen-backend/eval/gold/v2/answers.jsonl",
-  "answered": 106,
+  "answered": 96,
   "requested": 106,
   "resumed_from": 0,
   "per_language": {
-    "en": 106
+    "en": 96
   },
-  "grounded": 106,
+  "grounded": 96,
   "descent_timeout_seconds": 8.0,
   "relevance_floor": 0.42,
   "embedding_model": "qwen/qwen3-embedding-4b",
   "corpus_vectors": "qwen/qwen3-embedding-4b",
   "inference_model": "deepseek-flash",
   "rung_states": {
-    "academic:ok": 106,
-    "book_library:empty": 1,
-    "book_library:ok": 105,
+    "academic:ok": 96,
+    "book_library:ok": 96,
     "paper_passages:not_checked:rung_ceiling_reached": 6,
-    "paper_passages:not_checked:satisfied_higher": 100,
-    "personal_material:absent": 106,
+    "paper_passages:not_checked:satisfied_higher": 90,
+    "personal_material:absent": 96,
     "web_search:not_checked:rung_ceiling_reached": 6,
-    "web_search:not_checked:satisfied_higher": 100
+    "web_search:not_checked:satisfied_higher": 90
   },
   "passages_by_rung": {
-    "academic": 615,
-    "book_library": 214,
+    "academic": 550,
+    "book_library": 198,
     "paper_passages": 0,
     "personal_material": 0,
     "web_search": 0
   },
   "router_named": {
-    "academic": 106,
-    "book_library": 86,
-    "paper_passages": 105,
-    "web_search": 50
+    "academic": 96,
+    "book_library": 69,
+    "paper_passages": 96,
+    "web_search": 47
   },
-  "failures": []
+  "failures": [
+    {
+      "pair_id": "en-070",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-071",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-073",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-077",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-078",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-085",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-088",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-099",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-104",
+      "error": "ApiError('window_exhausted')"
+    },
+    {
+      "pair_id": "en-106",
+      "error": "ApiError('window_exhausted')"
+    }
+  ]
 }
