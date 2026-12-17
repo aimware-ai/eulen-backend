@@ -15,7 +15,9 @@ producing the recorded numbers (latency aside).
 ## How
 
 **The conversation.** One per language: the first recorded question-and-answer pairs of
-`eval/gold/v2`, in order, as if one student had asked them all. 82 messages each, 14,684 tokens in
+`eval/gold/v2`, in order, as if one student had asked them all. They are the answers generated on
+2026-10-22, pinned unchanged in `answers-2026-10-22.jsonl` when the gold set's answers were
+regenerated (2026-12-12), because every probe asks for words one of these answers holds. 82 messages each, 14,684 tokens in
 English and 26,239 in Arabic, 41 unrelated subjects. The answers are the product's own.
 
 **The probes.** `probes-v1.jsonl`, 24 per language. Each is a short follow-up about one earlier

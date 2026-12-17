@@ -45,6 +45,7 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import ComputePurpose
+from eulen.accounts.pricing.catalog import served_by
 from eulen.agent.stopcondition import unit
 from eulen.inference.runtime import build_gateway_client
 from eulen.knowledge.models import EMBEDDING_DIMENSIONS
@@ -206,7 +207,7 @@ async def emit(
                 )
                 usage = answered.usage
                 if (
-                    usage.model_served != MODEL
+                    not served_by(MODEL, usage.model_served)
                     or type(usage.input_tokens) is not int
                     or not 0 <= usage.input_tokens <= CONTEXT * len(batch)
                     or usage.cached_input_tokens

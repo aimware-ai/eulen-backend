@@ -154,27 +154,16 @@ def load_samples(
     `grounded_only` drops the turns that retrieved nothing — see this module's docstring
     for why a sample with no contexts cannot discriminate between judges.
     """
-    path = directory / "answers.jsonl"
+    path = directory / tier2.ANSWERS_FILE
     if not path.exists():
         return ()
-    rows = [
-        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    chosen = [
+        sample
+        for sample in tier2.read_samples(path)
+        if (language is None or sample.language == language)
+        and (sample.retrieved_contexts or not grounded_only)
     ]
-    arabic = [row for row in rows if language is None or row["language"] == language]
-    if grounded_only:
-        arabic = [row for row in arabic if row["retrieved_contexts"]]
-    arabic.sort(key=lambda row: str(row["pair_id"]))
-    return tuple(
-        tier2.Sample(
-            pair_id=str(row["pair_id"]),
-            language=str(row["language"]),
-            question=str(row["question"]),
-            answer=str(row["answer"]),
-            retrieved_contexts=tuple(str(value) for value in row["retrieved_contexts"]),
-            reference=str(row["reference"]),
-        )
-        for row in arabic
-    )
+    return tuple(sorted(chosen, key=lambda sample: sample.pair_id))
 
 
 def rated_sample(
@@ -203,11 +192,12 @@ def rated_sample(
     return found
 
 
-def draw(samples: tuple[tier2.Sample, ...], size: int) -> tuple[tier2.Sample, ...]:
+def draw[Drawn](samples: tuple[Drawn, ...], size: int) -> tuple[Drawn, ...]:
     """`size` samples, evenly spaced over the ordered set.
 
     Deterministic and reproducible: the same `answers.jsonl` yields the same sample, with
-    no seed to mislay and no clustering on whichever topics sort first.
+    no seed to mislay and no clustering on whichever topics sort first. Generic, because
+    `tools.evidence_judge` draws its samples of citations and answers by the same rule.
     """
     if size >= len(samples):
         return samples
@@ -277,6 +267,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         json.dumps(
             {
                 "judge_model": settings.inference_model,
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "relevancy_instrument": INSTRUMENT,
                 "metrics": sorted(metrics),
                 "samples": [sample.pair_id for sample in drawn],
@@ -435,6 +426,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
         "bands": [0.0, BANDS[0], BANDS[1], 1.0],
         "minimum_agreement": tier2.MINIMUM_AGREEMENT,
         "judge_model": judge_blob.get("judge_model"),
+        "judge_reasoning_effort": judge_blob.get("judge_reasoning_effort"),
         "relevancy_instrument": judge_blob.get("relevancy_instrument"),
         "evaluator": evaluator_blob.get("evaluator"),
         **result,
@@ -468,6 +460,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
                     ),
                     "measured_at": evaluator_blob.get("scored_at"),
                     "judge_model": judge_blob.get("judge_model"),
+                    "judge_reasoning_effort": judge_blob.get("judge_reasoning_effort"),
                     "relevancy_instrument": judge_blob.get("relevancy_instrument"),
                     "evaluator": evaluator_blob.get("evaluator"),
                     "statistic": "three-band judgment agreement",
@@ -562,6 +555,7 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         "derived_floor": population_floor(means),
         "previous_floor": manifest.get("thresholds", {}).get("tier2_answer_relevancy"),
         "judge_model": settings.inference_model,
+        "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
         "relevancy_instrument": INSTRUMENT,
         "usage": client.usage.as_json(),
         "spend": spend,

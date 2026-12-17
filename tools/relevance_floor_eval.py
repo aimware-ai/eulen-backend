@@ -62,7 +62,7 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.pricing.catalog import default_catalog
+from eulen.accounts.pricing.catalog import default_catalog, served_by
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_gateway_client
@@ -210,7 +210,9 @@ async def record(destination: Path, evidence: Path, budget: Decimal, priors: lis
                     raise ValueError("The embedder must answer with one vector per text.")
                 used = spend.Usage()
                 for call in answered.calls:
-                    if call.model_served != model:
+                    # The gateway answers in the upstream's own name for the model
+                    # (`catalog.SERVED_AS`), never anything else.
+                    if not served_by(model, call.model_served):
                         raise ValueError("Embedding usage must match the registered model.")
                     used = used + spend.Usage(
                         input_tokens=call.input_tokens,

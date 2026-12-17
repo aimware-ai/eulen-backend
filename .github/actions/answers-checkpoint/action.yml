@@ -1,0 +1,28 @@
+name: Answers checkpoint
+description: >-
+  Commit what the answer-generation job has produced so far to answers-evidence/<run> and push
+  it. Called after every paid step, so a later failure, step timeout or cancel loses nothing that
+  step already paid for (run 49949083744 lost 115 answers and every judgment that way). The
+  first call creates the branch; each later one adds a commit on top. A call with nothing new
+  commits nothing.
+
+inputs:
+  message:
+    description: What this checkpoint holds, for the commit message.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MESSAGE: ${{ inputs.message }}
+      run: |
+        branch="answers-evidence/${GITHUB_RUN_ID}"
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        if [ "$(git branch --show-current)" != "$branch" ]; then git checkout -b "$branch"; fi
+        git add --force eval/gold/v2/answers.jsonl eval/gold/v2/evidence eval/gold/v2/validation
+        if git diff --cached --quiet; then echo "Nothing new to preserve"; exit 0; fi
+        git commit --message "Answer generation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: ${MESSAGE}"
+        git push origin "$branch"

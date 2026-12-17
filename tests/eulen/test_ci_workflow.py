@@ -39,6 +39,16 @@ def test_the_option_is_a_dispatch_input_that_is_off_by_default() -> None:
     assert "inputs" not in triggers["push"] and "inputs" not in (triggers["pull_request"] or {})
 
 
+def test_a_dispatch_declares_no_more_inputs_than_github_accepts() -> None:
+    """GitHub refuses every dispatch of a workflow declaring more than 25 inputs (HTTP 422,
+    "you may only define up to 25 `inputs`"), and says so only when one is dispatched: a push
+    still runs, so two branches each adding an input merge into a workflow nobody can dispatch.
+    That happened on 2026-12-16, when main held 24 and `answer_generation` brought two."""
+    triggers = _workflow().get("on") or _workflow()[True]
+
+    assert len(triggers["workflow_dispatch"]["inputs"]) <= 25
+
+
 def test_only_a_manual_dispatch_that_asks_skips_the_image_build() -> None:
     condition = _steps()["Diagram browser"]["if"]
 
@@ -228,3 +238,61 @@ def test_the_account_email_end_to_end_run_gates_every_build_and_reads_no_secret(
     assert "python -m tools.account_email_e2e" in steps["Run the account emails end to end"]["run"]
     assert "account-email-e2e" in jobs["build"]["needs"]
     assert "needs.account-email-e2e.result == 'success'" in jobs["build"]["if"]
+
+
+_CHECKPOINT = "$/.github/actions/answers-checkpoint"
+_PAID = ("INFERENCE_API_KEY", "MODEL_GATEWAY_API_KEY")
+
+
+def _answer_generation_steps() -> list[dict[str, Any]]:
+    return list(_workflow()["jobs"]["answer-generation"]["steps"])
+
+
+def test_every_paid_answer_generation_step_is_followed_by_a_checkpoint_that_always_runs() -> None:
+    """Run 49949083744 answered 115 pairs, then the job's limit cancelled it mid-judgment and
+    its one push, gated `!cancelled()` at the very end, never ran: every answer and judgment
+    was paid for and lost. Each paid step's output now leaves the runner before the next one
+    starts, under `always()`, because a push spends nothing."""
+    steps = _answer_generation_steps()
+    paid = [i for i, step in enumerate(steps) if any(key in step.get("env", {}) for key in _PAID)]
+
+    assert len(paid) == 5
+    for index in paid:
+        following = steps[index + 1]
+        assert following.get("uses") == _CHECKPOINT, steps[index]["name"]
+        assert following["if"] == "${{ always() }}"
+    assert steps[-1].get("uses") == _CHECKPOINT
+    assert not any("git push" in step.get("run", "") for step in steps)
+
+
+def test_the_paid_steps_time_out_alone_inside_the_jobs_limit() -> None:
+    """A step that outlives its own limit fails alone and the checkpoints after it run; one that
+    outlives the job's cancels the job. So every paid step has a limit, and together they leave
+    the setup and the checkpoints room under the job's own, which GitHub caps at 360."""
+    job = _workflow()["jobs"]["answer-generation"]
+    spending = [
+        step
+        for step in job["steps"]
+        if any(key in step.get("env", {}) for key in _PAID)
+        or "MODEL_GATEWAY_API_KEY" in yaml.safe_dump(step)
+    ]
+
+    assert all("timeout-minutes" in step for step in spending), [s["name"] for s in spending]
+    assert sum(step["timeout-minutes"] for step in spending) + 20 <= job["timeout-minutes"] <= 360
+
+
+def test_the_checkpoint_creates_the_branch_once_and_pushes_only_what_is_new() -> None:
+    action = yaml.safe_load(
+        (WORKFLOW.parents[1] / "actions" / "answers-checkpoint" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    (step,) = action["runs"]["steps"]
+    script = step["run"]
+
+    assert step["shell"] == "bash"
+    assert 'branch="answers-evidence/${GITHUB_RUN_ID}"' in script
+    assert 'if [ "$(git branch --show-current)" != "$branch" ]; then git checkout -b' in script
+    assert "if git diff --cached --quiet; then" in script
+    assert script.rstrip().endswith('git push origin "$branch"')
+    assert "${{ inputs.message }}" not in script, "the message reaches the shell as data"

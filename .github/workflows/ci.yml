@@ -155,6 +155,21 @@ on:
         default: none
         type: choice
         options: [none, tune, followup, tune-extraction, holdout, confirm, d11, report]
+      answer_generation:
+        description: >-
+          §32.45's generation pass, on the committed serving configuration. `full` records the
+          gold corpus's vectors for the configured embedder where none are recorded, regenerates
+          eval/gold/v2/answers.jsonl through the shipping turn path, then judges the new answers:
+          Tier 2 and the evidence judgments in English, and the Arabic validation samples for
+          both judges' second raters. `resume` answers only the pairs the committed
+          answers.jsonl lacks, keeping every row already in it, then judges as `full` does, for a
+          generation that failed part-way and whose rows were committed. `judge_only` judges the
+          committed answers again, for a run whose judging failed after its answers were
+          committed. Spends provider credit, so it is never implied by a push.
+        required: false
+        default: none
+        type: choice
+        options: [none, full, resume, judge_only]
       judge_validation:
         description: >-
           Re-validate the Arabic Tier-2 judge on the committed configuration (§32.45): score
@@ -238,8 +253,11 @@ on:
         required: false
         default: "3"
         type: string
-      stop_embedding_budget_usd:
-        description: Separate approved embedding cap when running adjudicate-embed.
+      embedding_budget_usd:
+        description: >-
+          The approved cap on corpus embedding, in US dollars, for whichever dispatch embeds:
+          `stop_evaluation`'s adjudicate-embed, and `answer_generation`'s vectors step where the
+          configured embedder has none recorded (`tools.relevance_floor_eval record --budget-usd`).
         required: false
         default: "0.25"
         type: string
@@ -396,7 +414,7 @@ jobs:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
           APPROVED_BUDGET: >-
             ${{ inputs.stop_evaluation == 'adjudicate-embed' &&
-                inputs.stop_embedding_budget_usd || inputs.stop_budget_usd }}
+                inputs.embedding_budget_usd || inputs.stop_budget_usd }}
         run: |
           set -a
           source eval/economics/calibration.env
@@ -1824,6 +1842,195 @@ jobs:
           git add --force eval/launch/memory_parameters.json || true
           git commit --message "Memory evaluation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, report"
           git push origin "$branch"
+
+  # §32.45's generation pass, on an explicit dispatch only (`answer_generation`). Recorded
+  # answers describe the models and code that produced them, and every judgment of them —
+  # Tier 2, the evidence judgments, both judges' Arabic validations — is evidence only for
+  # that generation, so a change to the serving configuration is followed by this. It runs the
+  # shipping turn path against the committed serving configuration with real services, and
+  # its answers, vectors and reports leave the runner as a commit to `answers-evidence/<run>`,
+  # written whatever the judgments found.
+  answer-generation:
+    name: Answer generation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.answer_generation != 'none' }}
+    needs: type-check
+    runs-on: ubuntu-24.04
+    environment: ci
+    # Two languages through the shipping path took 70 and 162 minutes in 2026-10-22's run, and
+    # 10 English and 105 Arabic answers 42 minutes in run 49949083744. Every paid step below has
+    # its own `timeout-minutes`, together 330, so a slow step fails alone and the checkpoints
+    # after it still run: in run 49949083744 the job's own limit cancelled it mid-judgment, and
+    # the one push at its end never ran. 355 leaves the setup and the checkpoints 25 minutes
+    # within GitHub's 360.
+    timeout-minutes: 355
+    permissions:
+      contents: write # commit the evidence to answers-evidence/<run>
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+      REPORTS: eval/gold/v2/validation/generation-run
+
+    steps:
+      # This job commits its evidence to a branch of its own, so the checkout's token has to
+      # persist; nothing it uploads is or contains `.git`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      # A regeneration replaces the answers every recorded rating was made on. Rated evidence
+      # left in place would be read as this generation's (`judge_validation.rated_sample`
+      # re-draws the old rater's sample), so it must be archived beside its own generation first.
+      - name: Refuse to regenerate over another generation's ratings
+        if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
+        run: |
+          for rated in eval/gold/v2/validation/evaluator_scores.json eval/gold/v2/validation/claims/rater_verdicts.json; do
+            if [ -f "$rated" ]; then
+              echo "::error::$rated rates the committed answers; archive it with their generation before regenerating"
+              exit 1
+            fi
+          done
+
+      - name: Record the corpus vectors for the configured embedder
+        if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
+        timeout-minutes: 25
+        shell: bash
+        env:
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+          BUDGET_USD: ${{ inputs.embedding_budget_usd }}
+        run: |
+          mkdir -p "$REPORTS"
+          vectors=eval/gold/v2/evidence/vectors-qwen--qwen3-embedding-4b.jsonl.gz
+          if [ -f "$vectors" ]; then echo "$vectors is recorded; nothing to embed"; exit 0; fi
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.relevance_floor_eval record \
+            --journal eval/gold/v2/evidence/vectors-qwen--qwen3-embedding-4b.journal.jsonl \
+            --budget-usd "$BUDGET_USD" 2>&1 | tee "$REPORTS/vectors.log"
+
+      - name: Checkpoint the vectors
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: corpus vectors
+
+      # Every judgment below runs only over answers this job generated: judging the committed
+      # answers it failed to replace would spend credit measuring the generation it exists to
+      # retire. `!cancelled()` rather than `always()`, so a cancelled run stops spending. The
+      # checkpoints are the opposite: they spend nothing, so they run `always()`, after every
+      # paid step, and a later failure cannot take back what an earlier step paid for.
+      # The two languages run one after the other into the same file: the first replaces the
+      # old answers, the second appends to them, so no merge step can drop or reorder a row.
+      # `resume` replaces nothing: each language answers only the pairs the file lacks (§8.10).
+      - name: Answer every gold pair
+        id: generate
+        if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
+        # A generation cut short keeps every row it wrote: `resume` answers the rest (§8.10).
+        timeout-minutes: 110
+        # bash, so `pipefail` keeps the tool's exit status through `tee`.
+        shell: bash
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+          WEB_SEARCH_API_KEY: ${{ secrets.WEB_SEARCH_API_KEY }}
+          MODE: ${{ inputs.answer_generation }}
+        run: |
+          if [ "$MODE" = resume ]; then first=--resume; second=--resume; else first=; second=--append; fi
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.gold_answers --language en $first | tee "$REPORTS/generation-en.json"
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.gold_answers --language ar $second | tee "$REPORTS/generation-ar.json"
+
+      - name: Checkpoint the answers
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: answers
+
+      - name: Tier 2 in English
+        shell: bash
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
+        timeout-minutes: 90
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.retrieval_eval --tier 2 --language en | tee "$REPORTS/tier2-en.json"
+
+      - name: Checkpoint Tier 2
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: Tier 2 in English
+
+      - name: Evidence judgments in English
+        shell: bash
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
+        timeout-minutes: 60
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.evidence_judge judge --language en | tee "$REPORTS/evidence-judge-en.json"
+
+      - name: Checkpoint the evidence judgments
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: evidence judgments in English
+
+      # The judge side of both Arabic validations. Neither rater's side is produced here: the
+      # Tier-2 sheet goes to its blind evaluators, and the evidence judges' sheet to a person.
+      - name: Arabic validation samples
+        shell: bash
+        if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
+        timeout-minutes: 45
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.judge_validation emit | tee "$REPORTS/judge-validation-emit.json"
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.evidence_judge emit | tee "$REPORTS/evidence-judge-emit.json"
+
+      - name: Checkpoint the Arabic validation samples
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: Arabic validation samples
 
   # §32.45's judge validation, on an explicit dispatch only (`judge_validation`). An agreement
   # rate describes the judge and embedding models it was measured on, and Tier 2 refuses Arabic

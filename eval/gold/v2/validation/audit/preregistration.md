@@ -1,86 +1,35 @@
 # Evaluator audit — pre-registration
 
-Written 2026-10-22, before the judge or any evaluator has scored this sample. It applies to the
-measurement on the 2026-10-22 answers the audit the founder decided on 2026-10-21. Its voiding
-criteria are copied unchanged from the protocol used on the 2026-10-21 answers
-(`../archive-2026-10-21/audit/preregistration.md`), with only the ten V3 sample ids redrawn from
-this sheet by the same positions, so nothing here was chosen after seeing a result.
+Written 2026-12-16, while CI run 49891074186 regenerates `eval/gold/v2/answers.jsonl` on the
+V4.1-Flash-1214 serving path. No judge or evaluator has scored this generation's sample. The
+founder asked on 2026-12-16 for separate blind AI evaluators for the Arabic Tier 2 validation of
+the regenerated answers.
 
-## Why there is an audit
+The protocol is the one the 2026-10-22 measurement ran under:
+`archive-2026-10-22/audit/preregistration.md` (SHA-256
+`f01a76193c3015487924ad5f2955fa53b0ac9a2ad3d83523a3dee365da498f37`). The following carry over
+unchanged:
+- the four voiding criteria V1 to V4, with their thresholds;
+- what follows from each outcome;
+- what is reported but not decisive;
+- the procedure.
 
-`eval/gold/v2/answers.jsonl` was regenerated on 2026-10-22 at `9961d6f` (`../generation.json`). Each
-retrieved context now carries the line the model read above the passage, so the judge and the
-evaluator score the contexts the model actually saw. A rate is only evidence for the answers it was
-measured on, so the Arabic judge validation (§32.45) is run again: the judge scores the 40 samples
-`tools.judge_validation` draws from these answers, and a blind AI evaluator (fresh context, not a
-human) scores the same sheet without seeing any judge score.
+Only the following differs.
 
-The founder's decision on the 2026-10-20 measurement was that a measurement is audited before it is
-believed. The audit is applied whatever the rate turns out to be.
+- **The answers are those of run 49891074186.** The judge side is the `tools.judge_validation
+  emit` that run makes over the 40 Arabic samples it draws from them. The sheet the evaluators
+  score must be byte-identical to the one that `emit` wrote, or V1 fires.
+- **The V3 samples are the samples at sheet positions 0, 4, 8, ..., 36** (zero-based; 40
+  judgments), as before. The sheet is drawn deterministically from the answers and carries no
+  score, so the ten ids follow from it. They are named in `result.md`.
+- **The brief is `../evaluator_brief.md` as committed** (SHA-256
+  `1892777b520b9d100e9d9b391b8b8f8cadfba4041d6cf97b47c4f350a0a0d8a4`). V1 fires if it changes
+  while any rater works.
+- **The raters are separate fresh-context agents.** Each works in a directory that holds only:
+  - the brief and the sheet; or
+  - for the V3 repeat, the brief and its ten samples; or
+  - for the V4 reviewer, the material `archive-2026-10-22/audit/preregistration.md` names.
 
-## What follows from the outcome
-
-- **If no criterion fires and the rate meets 0.70,** `../../judge_agreement.json` is committed exactly
-  as `tools.judge_validation agree` wrote it, and Arabic Tier 2 is no longer refused for this
-  generation.
-- **If no criterion fires and the rate is under 0.70,** the rate stands, no `judge_agreement.json` is
-  committed, and Arabic Tier 2 stays refused.
-- **If any criterion fires,** the measurement is void and no `judge_agreement.json` is committed, so
-  Arabic Tier 2 stays refused. A new, pre-registered measurement is put to the founder.
-
-## What would void the measurement
-
-The measurement is void if **any** of the following is found. They are fixed here, before the audit
-runs, and are applied as written.
-
-- **V1 — integrity.** The measurement fails this check if any of the following holds:
-  - the sheet, the judge scores and the evaluator scores do not cover the same 40 pair ids and four
-    metrics, with no duplicate or missing judgment and every value inside [0, 1];
-  - the sheet carried a judge score;
-  - the evaluator's own notes show it read anything outside its isolated directory.
-- **V2 — the evaluator side is not reproducible between evaluators.** A second blind evaluator
-  (fresh context, the same brief and the same sheet, no sight of the first evaluator's scores or the
-  judge's) agrees with the first evaluator on fewer than 0.70 of the 160 judgments, by the same
-  three-band rule `tools/judge_validation.py` uses between judge and evaluator.
-- **V3 — the evaluator is not consistent with itself.** A fresh instance repeats the first
-  evaluator's procedure (same model, brief and slice-by-slice procedure, no sight of the first
-  scores) on the ten samples at sheet positions 0, 4, 8, ..., 36 (zero-based; 40 judgments). These
-  are ar-000, ar-010, ar-020, ar-032, ar-043, ar-054, ar-064, ar-075, ar-087 and ar-097. The
-  criterion fires if the repeat agrees with the first evaluator's scores on those samples on fewer
-  than 0.70 of those judgments.
-- **V4 — the rubric was misread.** A reviewer works in a fresh context. It is given the brief, the
-  sheet, the first evaluator's scores and reasons, and both sides' values for every
-  `answer_relevancy` and `faithfulness` judgment. It labels each judgment on which the two sides
-  fall in different bands as one of:
-  - `evaluator-departs-from-brief`;
-  - `judge-departs-from-brief`;
-  - `defensible-either-way`.
-
-  An `evaluator-departs-from-brief` label must quote the sentence of `evaluator_brief.md` it
-  contradicts and state the rule the evaluator applied. The measurement is void if **five or more**
-  judgments carry the same stated rule.
-
-None of the following is a ground for voiding:
-- a difference between what the brief asks and what the judge's metric implements (for example, how
-  an embedding-based relevancy score treats a declined answer);
-- random scoring error;
-- how near the result is to 0.70.
-
-A construct difference is a finding about the judge and is reported as one.
-
-## Reported, not decisive
-
-- The judge's agreement with the second evaluator, per metric and overall.
-- The rate with any metric `../agreement.json` flags `degenerate` left out. The gate's rule counts
-  every metric, and `tools/judge_validation.py` thresholds no diagnostic ("reported alongside, and
-  never thresholded"), so this figure does not change the outcome.
-
-## Procedure that fixes the rest
-
-- Evaluators work only from `evaluator_brief.md` and `evaluator_sheet.json`, in a directory that
-  holds nothing else, a few samples at a time. They are told the brief's output format, and they keep
-  any working file inside their own directory.
-- The agreement statistic is `tools.judge_validation.compare`'s three-band rule, with bands cut at
-  1/3 and 2/3 of [0, 1].
-- The outcome is recorded in `result.md` in this directory, together with the SHA-256 of this file.
-- The audit spends no judge call.
+  Each agent's tool calls are read from its transcript for V1.
+- **What this cannot establish is unchanged.** Every rater is an AI model of one family, not a
+  human. §32.45's "human-scored" wording stays unmet, as `judge_agreement.json` records.

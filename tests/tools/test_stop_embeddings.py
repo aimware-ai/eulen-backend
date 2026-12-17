@@ -191,6 +191,21 @@ async def test_an_answer_outside_the_registration_is_not_evidence(
     assert not destination.exists()
 
 
+async def test_the_gateway_answering_in_the_upstreams_name_is_the_registered_model(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: AppSettings,
+    tmp_path: Path,
+    texts: list[tuple[str, str]],
+) -> None:
+    """OpenRouter answers a request for `qwen/qwen3-embedding-4b` as `Qwen/Qwen3-Embedding-4B`
+    (`catalog.SERVED_AS`; run 49020994998), which is that model, not another."""
+    _route(monkeypatch, settings, _Provider(served="Qwen/Qwen3-Embedding-4B"))
+    document = await stop_embeddings.emit(
+        tmp_path / "vectors.json", tmp_path / "journal.jsonl", Decimal("1"), []
+    )
+    assert document["count"] == len(texts)
+
+
 async def test_only_the_production_embedding_model_is_collected(
     monkeypatch: pytest.MonkeyPatch, settings: AppSettings, tmp_path: Path
 ) -> None:

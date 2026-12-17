@@ -5,6 +5,7 @@ Two tiers behind one command, because they answer the same question at two costs
 ```
 uv run python -m tools.retrieval_eval --tier 1          # every merge, zero inference
 uv run python -m tools.retrieval_eval --tier 2          # nightly and per release candidate
+uv run python -m tools.retrieval_eval --compare BEFORE.json AFTER.json
 ```
 
 **Tier 1 gates merges and exits non-zero on a breach.** That is the whole point of it being
@@ -21,6 +22,16 @@ it silently, because a null `tsvector` matches nothing rather than raising.
 only meaningful beside the pairs it was measured over, so lowering one is a visible edit to a
 data file in a pull request rather than a constant somebody adjusted until the build went
 green.
+
+**Tier 1 also audits the recorded answers' evidence, in code** (`evaluation/evidence.py`): every
+citation in `answers.jsonl` is re-verified by §10.12's own `citations.verify` against the passages
+the model read, and one that does not verify is a breach — the guarantee says it never reaches a
+student. An answer given the gold passage that does not cite it is named, and a language whose
+answers do so too often breaches the manifest's `evidence_reference_cited`.
+
+**`--compare` puts two reports side by side, pair by pair** (`evaluation/statistics.py`): each
+metric both scored, as the paired difference with its 95% interval. It reads two saved reports
+and calls nothing.
 
 **Tier 2 refuses to score Arabic until the judge is validated** (§32.45). See
 `tools/evaluation/tier2.py`: an unvalidated Arabic judge produces numbers that look
@@ -62,9 +73,9 @@ from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
 from tools import clients
+from tools.evaluation import evidence, statistics, tier1, tier2
 from tools.evaluation import gold as gold_set
 from tools.evaluation import memory as memory_set
-from tools.evaluation import tier1, tier2
 from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -118,16 +129,33 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
     finally:
         await scratch_database.drop()
 
+    answers = directory / tier2.ANSWERS_FILE
+    if not answers.exists():
+        audit_breaches: tuple[str, ...] = (
+            f"no {tier2.ANSWERS_FILE} in {directory}, so no recorded answer's evidence was audited",
+        )
+        audited: dict[str, Any] | None = None
+    else:
+        try:
+            audit = evidence.audit(tier2.read_samples(answers))
+        except (KeyError, TypeError, ValueError) as malformed:
+            return EXIT_UNRUNNABLE, {
+                "tier": 1,
+                "error": f"{answers.name} could not be audited: {malformed!r}",
+            }
+        audit_breaches, audited = audit.failures(gold.manifest.thresholds), audit.as_json()
     breaches = (
         *report.failures(gold.manifest.thresholds),
         *memory_report.failures(memory_gold.thresholds()),
         *memory_disagreements(memory_report, record["production"]),
+        *audit_breaches,
     )
     payload: dict[str, object] = {
         "tier": 1,
         "counts": gold_set.counts(gold),
         **report.as_json(),
         "memory": memory_report.as_json(),
+        "evidence": audited,
         "breaches": list(breaches),
     }
     return (EXIT_BREACH if breaches else EXIT_OK), payload
@@ -205,7 +233,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
             "error": f"{tier2.AGREEMENT_FILE} could not be read: {malformed!r}",
         }
 
-    samples_path = directory / "answers.jsonl"
+    samples_path = directory / tier2.ANSWERS_FILE
     if not samples_path.exists():
         return EXIT_UNRUNNABLE, {
             "tier": 2,
@@ -238,20 +266,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     # exception exits `1`, which is `EXIT_BREACH`.
     try:
         samples = tuple(
-            tier2.Sample(
-                pair_id=str(row["pair_id"]),
-                language=str(row["language"]),
-                question=str(row["question"]),
-                answer=str(row["answer"]),
-                retrieved_contexts=tuple(str(value) for value in row["retrieved_contexts"]),
-                reference=str(row["reference"]),
-            )
-            for row in (
-                json.loads(line)
-                for line in samples_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            )
-            if row["language"] in languages
+            sample for sample in tier2.read_samples(samples_path) if sample.language in languages
         )
     except (KeyError, TypeError, ValueError) as malformed:
         return EXIT_UNRUNNABLE, {
@@ -332,6 +347,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--tier", type=int, choices=(1, 2), default=1)
     parser.add_argument(
+        "--compare",
+        nargs=2,
+        type=Path,
+        metavar=("BEFORE", "AFTER"),
+        default=None,
+        help="Compare two saved reports pair by pair instead of running a tier.",
+    )
+    parser.add_argument(
         "--gold",
         type=Path,
         default=None,
@@ -355,6 +378,17 @@ def main(argv: list[str] | None = None) -> int:
     second, since a person can read JSON and a script cannot read a table.
     """
     arguments = _parser().parse_args(argv)
+    if arguments.compare is not None:
+        try:
+            before, after = (
+                json.loads(path.read_text(encoding="utf-8")) for path in arguments.compare
+            )
+            compared = statistics.compare(before, after)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as unreadable:
+            print(json.dumps({"error": f"the reports could not be compared: {unreadable!r}"}))  # noqa: T201
+            return EXIT_UNRUNNABLE
+        print(json.dumps({"compare": compared}, ensure_ascii=False, indent=2))  # noqa: T201
+        return EXIT_OK
     directory = arguments.gold or gold_set.default_directory(REPOSITORY_ROOT)
 
     try:

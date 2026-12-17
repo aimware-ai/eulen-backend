@@ -173,6 +173,7 @@ class TestAgree:
             json.dumps(
                 {
                     "judge_model": "m",
+                    "judge_reasoning_effort": "none",
                     "relevancy_instrument": "i",
                     "samples": ["a", "b"],
                     "scores": judge,
@@ -199,6 +200,7 @@ class TestAgree:
         assert written["evaluator"] == "e"
         assert tier2.read_validated_configuration(tmp_path) == {
             "judge_model": "m",
+            "judge_reasoning_effort": "none",
             "relevancy_instrument": "i",
         }
 
@@ -506,6 +508,7 @@ class TestSpendReachesTheLedger:
             )
         )
         assert written["spend"]["activity"] == "retrieval_eval_tier2"
+        assert written["judge_reasoning_effort"] == tier2.JUDGE_REASONING_EFFORT
 
     def test_a_run_that_fails_part_way_still_records_what_it_spent(
         self, monkeypatch: Any, tmp_path: Path
@@ -641,50 +644,70 @@ replacement: it is owed, and a judge change other than exactly this one still fa
 
 
 class TestCommittedValidation:
-    """The committed Arabic validation is what `agree` computes from the committed scores, and
-    the gate file stands exactly when that rate meets the minimum — a rate is never carried by
-    hand, and a refused one is never covered by a file left over from an earlier measurement."""
+    """Every committed Arabic validation is what `agree` computes from its committed scores, and
+    the gate file stands exactly when the current rate meets the minimum — a rate is never carried
+    by hand, and a refused or absent one is never covered by a file left over from an earlier
+    measurement or an earlier generation."""
 
     GOLD = REPOSITORY_ROOT / "eval" / "gold" / "v2"
+    CURRENT = GOLD / judge_validation.VALIDATION_DIR
+    ARCHIVED = CURRENT / "archive-2026-10-22"
+    """The 2026-10-22 answers' measurement, archived with them on the 2026-12-12 regeneration."""
 
-    def _evidence(self) -> dict[str, Any]:
-        path = self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE
-        return dict(json.loads(path.read_text(encoding="utf-8")))
+    @staticmethod
+    def _evidence(directory: Path) -> dict[str, Any] | None:
+        path = directory / judge_validation.AGREEMENT_EVIDENCE
+        return dict(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
 
-    def test_the_evidence_is_what_agree_computes(self, tmp_path: Path) -> None:
+    def _recomputed(self, source: Path, tmp_path: Path) -> Path:
         target = tmp_path / judge_validation.VALIDATION_DIR
         target.mkdir()
         for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
-            shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
-
+            shutil.copy(source / name, target / name)
         judge_validation.agree(tmp_path, write=True)
+        return target
 
+    @pytest.mark.parametrize("which", ["current", "archived"])
+    def test_the_evidence_is_what_agree_computes(self, tmp_path: Path, which: str) -> None:
+        source = self.CURRENT if which == "current" else self.ARCHIVED
+        theirs = self._evidence(source)
+        if theirs is None:
+            # No current measurement: the answers were regenerated and the validation is owed.
+            assert which == "current" and not (self.GOLD / tier2.AGREEMENT_FILE).exists()
+            return
+        target = self._recomputed(source, tmp_path)
         mine = json.loads(
             (target / judge_validation.AGREEMENT_EVIDENCE).read_text(encoding="utf-8")
         )
-        theirs = self._evidence()
         assert {key: theirs.get(key) for key in mine} == mine
 
-    def test_the_gate_file_stands_exactly_when_the_rate_meets_the_minimum(
+    def test_the_archived_gate_file_is_what_agree_wrote(self, tmp_path: Path) -> None:
+        self._recomputed(self.ARCHIVED, tmp_path)
+        mine = json.loads((tmp_path / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
+        theirs = json.loads((self.ARCHIVED / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
+        assert {key: theirs.get(key) for key in mine} == mine
+
+    def test_the_gate_file_stands_exactly_when_the_current_rate_meets_the_minimum(
         self, tmp_path: Path
     ) -> None:
-        meets = self._evidence()["agreement"] >= tier2.MINIMUM_AGREEMENT
+        evidence = self._evidence(self.CURRENT)
+        meets = evidence is not None and evidence["agreement"] >= tier2.MINIMUM_AGREEMENT
         assert (self.GOLD / tier2.AGREEMENT_FILE).exists() is meets
         if not meets:
             return
-        target = tmp_path / judge_validation.VALIDATION_DIR
-        target.mkdir()
-        for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
-            shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
-        judge_validation.agree(tmp_path, write=True)
+        self._recomputed(self.CURRENT, tmp_path)
         mine = json.loads((tmp_path / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
         theirs = json.loads((self.GOLD / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
         assert {key: theirs.get(key) for key in mine} == mine
 
     def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
         """The deployment's model as the judge, and the relevancy grade Tier 2 runs — or the
-        one judge replacement the founder authorized, which leaves the validation owed."""
-        evidence = self._evidence()
+        one judge replacement the founder authorized, which leaves the validation owed. With no
+        current measurement there is nothing to hold to it, and the gate is shut."""
+        evidence = self._evidence(self.CURRENT)
+        if evidence is None:
+            assert not (self.GOLD / tier2.AGREEMENT_FILE).exists()
+            return
         declared = economics_calibration.declared_configuration()["inference_model"]
         assert evidence["relevancy_instrument"] == relevancy.INSTRUMENT
         assert evidence["judge_model"] == declared or (
@@ -758,6 +781,7 @@ class TestPopulation:
         assert payload["previous_floor"] == 0.46
         assert payload["judge_model"] == "model"
         assert payload["relevancy_instrument"] == relevancy.INSTRUMENT
+        assert payload["judge_reasoning_effort"] == tier2.JUDGE_REASONING_EFFORT
         assert self.asked == ["model"]
         written = judge_validation.population_file(tmp_path, "model")
         assert len(json.loads(written.read_text(encoding="utf-8"))["scores"]) == 4

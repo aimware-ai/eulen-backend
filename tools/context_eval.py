@@ -7,9 +7,10 @@ uv run --env-file .env python -m tools.context_eval --live <dollars> --output <f
 
 The first is free, offline and deterministic: no provider, no database. It runs the shipping
 functions (`recall.excerpts`, `recall.evidence`, `citations.verify`) over one long conversation per
-language, built from the first recorded answers of `eval/gold/v2` and split where compaction splits
-it, and asks `eval/context/probes-v1.jsonl`'s questions about it. `eval/context/README.md` says how
-the probes were made and what the numbers do not show.
+language, built from the first recorded answers of `eval/gold/v2` as generated on 2026-10-22
+(`eval/context/answers-2026-10-22.jsonl`) and split where compaction splits it, and asks
+`eval/context/probes-v1.jsonl`'s questions about it. `eval/context/README.md` says how the probes
+were made and what the numbers do not show.
 
 **Three ways to carry the conversation are compared**, each judged by whether the exact words a
 question needs are in what the model would read, and by what it costs: the verbatim tail alone,
@@ -63,7 +64,10 @@ from tools.paths import REPOSITORY_ROOT
 
 logger = logging.getLogger(__name__)
 
-ANSWERS: Final = REPOSITORY_ROOT / "eval/gold/v2/answers.jsonl"
+ANSWERS: Final = REPOSITORY_ROOT / "eval/context/answers-2026-10-22.jsonl"
+"""The answers the measurement was built and recorded on: `eval/gold/v2/answers.jsonl` as generated
+on 2026-10-22 (`validation/archive-2026-10-22/generation.json`), pinned here unchanged
+when that file was regenerated (2026-12-12), because the probes ask for words those answers hold."""
 PROBES: Final = REPOSITORY_ROOT / "eval/context/probes-v1.jsonl"
 CONVERSATIONAL: Final = REPOSITORY_ROOT / "eval/router/conversational-v1.jsonl"
 LANGUAGES: Final = ("en", "ar")

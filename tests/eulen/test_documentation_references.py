@@ -41,6 +41,11 @@ REMOVED: Final = "removed; the document that names it says so"
 NOT_BUILT: Final = "a proposed specification, marked [OPEN] and not built, in its own document"
 NOT_TRACKED: Final = "written by a command and ignored by git"
 
+JUDGE_AGREEMENT_OWED: Final = (
+    "written by `tools.judge_validation agree` only when the Arabic judge is validated on the "
+    "committed answers; archived with the 2026-10-22 answers on the 2026-12-12 regeneration"
+)
+
 WHILE_DECLARED: Final = (
     "written only while a module is reconciled, and absent since the hold record of 2026-12-15 "
     "measured every module it does not defer"
@@ -71,6 +76,11 @@ DECLARED_ABSENT: Final[dict[tuple[str, str], str]] = {
         "eval/memory/PREREGISTRATION.md",
         "eval/memory/v2.freeze.json",
     ): "written once, before the held-out set is first read, which has not happened",
+    ("OPERATIONS.md", "eval/gold/v2/judge_agreement.json"): JUDGE_AGREEMENT_OWED,
+    (
+        "eval/gold/v2/validation/archive-2026-10-20/audit/preregistration.md",
+        "eval/gold/v2/judge_agreement.json",
+    ): JUDGE_AGREEMENT_OWED,
 }
 """Every (document, path) pair that is named and absent, and why that is right."""
 

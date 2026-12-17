@@ -19,13 +19,13 @@ import base64
 import io
 import logging
 import math
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
 
+from eulen.accounts.pricing.catalog import served_by
 from eulen.inference.client import (
     GATEWAY_DATA_POLICY,
     CapabilityState,
@@ -107,23 +107,6 @@ def _document_message(
     if text:
         content.append({"type": "text", "text": text[:page_text_characters]})
     return {"role": EmbedRole.DOCUMENT.value, "content": content}
-
-
-SERVED_AS: Final[Mapping[str, frozenset[str]]] = {
-    "cohere/embed-5-fast": frozenset({"embed-v5.0-fast"}),
-    "qwen/qwen3-embedding-4b": frozenset({"Qwen/Qwen3-Embedding-4B"}),
-}
-"""What the gateway answers a request for each embedder with: the upstream's own name for it
-(`eval/stop/validation/evidence/visual-42772203815-1.jsonl`), not the slug that was asked for."""
-
-
-def served_by(requested: str, answered: object) -> bool:
-    """Whether the model named in an answer is the one asked for, under either of its names.
-
-    Vectors from another model live in another space, and ranking against them would be noise
-    that looks like a ranking, so an answer from any other model is refused.
-    """
-    return answered == requested or answered in SERVED_AS.get(requested, frozenset())
 
 
 def provider_input_type(role: str) -> str:

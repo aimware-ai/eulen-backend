@@ -242,6 +242,7 @@ TIER_ONE_FLOORS: dict[str, float] = {
     "answerable_grounding_rate": 0.0,
     "unanswerable_fallback_rate": 0.0,
     "capability_correctness": 1.0,
+    "evidence_reference_cited": 1.0,
 }
 """Every floor Tier 1 checks.
 
@@ -267,6 +268,33 @@ def _write_gold(directory: Path, *, thresholds: dict[str, float]) -> Path:
     return directory
 
 
+def _tier_one_answers(directory: Path) -> None:
+    """Recorded answers whose one citation verifies and rests on the pair's gold evidence, so
+    the evidence audit Tier 1 runs over them passes."""
+    rows = (
+        ("en-1", "en", "Mitosis separates the chromosomes.", "separates the chromosomes"),
+        ("ar-1", "ar", "تنفصل الكروموسومات أثناء الانقسام.", "الكروموسومات"),
+    )
+    (directory / "answers.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "pair_id": pair_id,
+                    "language": language,
+                    "question": "q",
+                    "answer": f'"{reference}" [1].',
+                    "retrieved_contexts": [f"(1) course material — Mitosis\n{passage}"],
+                    "reference": reference,
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            for pair_id, language, passage, reference in rows
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_tier_one_scores_a_set_end_to_end(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, postgres_url: str
 ) -> None:
@@ -279,6 +307,7 @@ def test_tier_one_scores_a_set_end_to_end(
     set's real numbers are what the CI gate measures.
     """
     gold = _write_gold(tmp_path / "tiny", thresholds=TIER_ONE_FLOORS)
+    _tier_one_answers(gold)
 
     status, payload = _run(capsys, ["--tier", "1", "--gold", str(gold)], database_url=postgres_url)
 
@@ -300,6 +329,20 @@ def test_an_unreachable_threshold_is_a_breach_rather_than_a_crash(
 
     assert status == retrieval_eval.EXIT_BREACH
     assert payload["breaches"]
+
+
+def test_tier_one_without_recorded_answers_is_a_breach(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, postgres_url: str
+) -> None:
+    """No `answers.jsonl` means no answer's evidence was audited, which is not a pass."""
+    gold = _write_gold(tmp_path / "unanswered", thresholds=TIER_ONE_FLOORS)
+
+    status, payload = _run(capsys, ["--tier", "1", "--gold", str(gold)], database_url=postgres_url)
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        f"no answers.jsonl in {gold}, so no recorded answer's evidence was audited"
+    ]
 
 
 def _repository_root() -> Path:
@@ -505,6 +548,7 @@ def _tier_two_run(
             {
                 "agreement": {"ar": 0.9},
                 "judge_model": settings.inference_model,
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "relevancy_instrument": relevancy.INSTRUMENT,
             }
         ),
@@ -697,6 +741,7 @@ def test_a_judge_validated_on_another_configuration_is_unrunnable_rather_than_a_
             {
                 "agreement": {"ar": 0.9},
                 "judge_model": "another/judge",
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "relevancy_instrument": relevancy.INSTRUMENT,
             }
         ),

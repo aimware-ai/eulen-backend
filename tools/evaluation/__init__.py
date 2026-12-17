@@ -42,6 +42,13 @@ against a human-scored sample has been recorded, because an unvalidated Arabic j
 produces numbers that look like evidence and are not — and refuses again when the judge or
 embedding model being run is not the one that rate was measured on.
 
+**The evidence arm** (`evidence`, `claims`, `statistics`, 2026-12-12) checks the answers rather
+than the retrieval: Tier 1 re-verifies every recorded citation with §10.12's own check and locates
+the gold evidence among the passages, two judgments ask whether each citation's sentence claims
+what its passage says and whether every claim of an answer is supported by its own citation, and
+every number carries its standard error so a change is read against its noise rather than by
+eye.
+
 **The memory arm** (`memory`, B6) holds §11's memory layer to the same discipline: an authored
 bilingual gold set, a Tier-1 gate over the product's own retrieval and comparison set that reads
 recorded vectors rather than calling a provider, and floors and a decision record

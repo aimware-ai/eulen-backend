@@ -33,7 +33,7 @@ prefix — writing all of them would credit the judge with material the model ne
 than a filter, so an unscoped user would still retrieve a scoped document — just ranked
 below where a real student in that silo would see it. `tier1.score` builds its silo from
 the pair's own `university`/`major` for the same reason, and the users here are created
-per distinct scope to match.
+one per pair, each in that pair's silo, to match.
 
 **A scratch database, dropped afterwards**, for the reason `tools/retrieval_eval.py`
 gives: a harness run must never touch a developer's working data, and building the schema
@@ -209,43 +209,45 @@ class RecordingRunner(TurnRunner):
         )
 
 
-def _scope_key(pair: GoldPair) -> Scope:
-    return (pair.university, pair.major)
+def _account(pair: GoldPair, index: int) -> User:
+    """The student who asks `pair`: an account of its own, in the silo the pair names."""
+    return User(
+        email=f"gold-{index}@{EVAL_EMAIL_DOMAIN}",
+        university_id=tier1.scope_id(pair.university),
+        major_id=tier1.scope_id(pair.major),
+    )
 
 
-Scope = tuple[str | None, str | None]
+async def _students(database: Database, gold: GoldSet) -> dict[str, uuid.UUID]:
+    """One account per pair, each on Max and in the pair's own silo.
 
+    **One per pair, not one per silo,** because the gold set is 211 students' questions,
+    not a few students asking dozens each. A shared account spends one usage window on
+    every pair of its silo. Under the 2026-12-15 holds, that window ran out on the tenth
+    English pair from the end (run 49891074186, `window_exhausted`). A per-silo account
+    also made a pair's admission depend on how many pairs of its silo came before it.
 
-async def _students(database: Database, gold: GoldSet) -> dict[Scope, uuid.UUID]:
-    """One account per distinct silo the pairs name, each on Max.
-
-    **Max rather than Idle**, because Idle's 5-hour window holds fewer credits than
-    this run spends and a bucket that hard-blocks halfway through would leave the evidence
-    half-written. That is the entitlement a student running these turns would need, not a
-    bypass: the reservation, the settlement and the ledger row are the ordinary ones.
+    **Max rather than Idle**, because Idle's one session holds fewer credits than a
+    grounded turn can spend. That is the entitlement a student running these turns would
+    need, not a bypass: the reservation, the settlement and the ledger row are the ordinary
+    ones.
 
     **The row is written directly rather than through `subscriptions.transition`.** Every
     `TransitionReason` names something that did not happen here — no checkout completed,
     no seat was redeemed — and `transition` would additionally raise a Track A event about
     a plan change nobody made. A false audit row is not worth the convenience of a helper.
     """
-    scopes = {_scope_key(pair) for pair in gold.pairs}
-    ordered = sorted(scopes, key=lambda item: (item[0] or "", item[1] or ""))
-    students: dict[Scope, uuid.UUID] = {}
+    students: dict[str, uuid.UUID] = {}
     async with database.session() as session:
-        for index, (university, major) in enumerate(ordered):
-            user = User(
-                email=f"gold-{index}@{EVAL_EMAIL_DOMAIN}",
-                university_id=tier1.scope_id(university),
-                major_id=tier1.scope_id(major),
-            )
+        for index, pair in enumerate(sorted(gold.pairs, key=lambda item: item.id)):
+            user = _account(pair, index)
             session.add(user)
             await session.flush()
             session.add(
                 Subscription(user_id=user.id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE)
             )
             await session.flush()
-            students[(university, major)] = user.id
+            students[pair.id] = user.id
     return students
 
 
@@ -409,7 +411,7 @@ async def generate(
                 )
 
                 for pair in pairs:
-                    user_id = students[_scope_key(pair)]
+                    user_id = students[pair.id]
                     async with database.session() as session:
                         subscription = await resolve_subscription(session, user_id)
                         session.expunge(subscription)

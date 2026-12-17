@@ -1,0 +1,102 @@
+{
+  "what": "How eval/gold/v2/answers.jsonl was produced (§32.45's generation pass), regenerated on 2026-12-12 on the serving configuration that replaced the retired provider (2026-11-06): deepseek-flash served by DeepSeek directly, qwen/qwen3-embedding-4b through the model gateway, and the 2026-10-23 bare-number rule (citations.strip_bare) in force. The 2026-10-22 record and its validation evidence are kept in archive-2026-10-22/.",
+  "tool": "python -m tools.gold_answers",
+  "generated_on": "2026-12-12",
+  "code": "3d46cdfd (feat/evidence-evaluation), CI run 49022406516, job Answer generation, the CI dispatch `answer_generation`",
+  "path": "the shipping TurnRunner.prepare/run, one thread per pair, one account per silo",
+  "command": "python -m tools.gold_answers --language en, then --language ar --append, into the same file, under --env-file eval/economics/calibration.env",
+  "embedding_model": "qwen/qwen3-embedding-4b",
+  "corpus_vectors": "qwen/qwen3-embedding-4b",
+  "embedding_note": "The gold corpus and queries were embedded once for this generation by tools.relevance_floor_eval record in the same job (evidence/vectors-qwen--qwen3-embedding-4b.jsonl.gz, journal beside it): 614 texts, 88,102 input tokens, $0.0019 catalogued. Two earlier attempts (runs 49019261414 and 49020994998) were refused after the first batch because the gateway answers in the upstream's name for the model (Qwen/Qwen3-Embedding-4B); fixed in 3d46cdfd.",
+  "inference_model": "deepseek-flash",
+  "relevance_floor": 0.42,
+  "retrieval_descent_timeout_seconds": 8.0,
+  "contexts": "Each retrieved context is the passage as the model read it, its label line and then its text, as since the 2026-10-22 generation.",
+  "inputs": {
+    "corpus.jsonl": "5440adaf561d5e27cb43501e7fdb16ff4aaa7fcf2b3090bd175c529efc3a5d37",
+    "pairs.jsonl": "cca6acc3e1f76465bd2bcdc39882a25318f0407d8e2b33b65bf6a29735bead36",
+    "manifest.json": "50ed3367f9925bbf2920bdb6b85ef2f18544e66e8eae1e83c6612c3a1acf0656"
+  },
+  "output": {
+    "answers.jsonl": "056e98be3f6ed0ba8fe30e4a0cfdc5582521159038dec4cff768d7992288a867",
+    "note": "Rows en then ar, in set order, LF-terminated; one file, written by both processes in turn."
+  },
+  "run": {
+    "status_log": [
+      "2026-12-12T20:38:38Z start en at 3d46cdfd",
+      "2026-12-12T20:56:27Z end en exit 0 rows 106",
+      "2026-12-12T21:21:33Z end ar exit 0 rows 105"
+    ],
+    "services": "pgvector/pgvector:pg18 and redis:8-alpine as CI service containers, per-silo scratch databases dropped at the end of each run",
+    "spend": "Product spend through the metered turn path. CI holds no analytics sink, so no cost-ledger row was written and the generation's own provider spend is not recorded here; the DeepSeek account reached a zero balance 68 minutes into the Tier 2 judging that followed (first 402 at 22:29:13Z).",
+    "judge_pass": false
+  },
+  "per_language": {
+    "en": {
+      "answered": 106,
+      "requested": 106,
+      "grounded": 106,
+      "failures": [],
+      "rung_states": {
+        "academic:ok": 106,
+        "book_library:empty": 1,
+        "book_library:ok": 105,
+        "paper_passages:not_checked:rung_ceiling_reached": 6,
+        "paper_passages:not_checked:satisfied_higher": 100,
+        "personal_material:absent": 106,
+        "web_search:not_checked:rung_ceiling_reached": 6,
+        "web_search:not_checked:satisfied_higher": 100
+      },
+      "passages_by_rung": {
+        "academic": 615,
+        "book_library": 214,
+        "paper_passages": 0,
+        "personal_material": 0,
+        "web_search": 0
+      },
+      "router_named": {
+        "academic": 106,
+        "book_library": 86,
+        "paper_passages": 105,
+        "web_search": 50
+      }
+    },
+    "ar": {
+      "answered": 105,
+      "requested": 105,
+      "grounded": 105,
+      "failures": [],
+      "rung_states": {
+        "academic:empty": 1,
+        "academic:not_checked:router_did_not_select": 1,
+        "academic:not_checked:satisfied_higher": 1,
+        "academic:ok": 102,
+        "book_library:empty": 5,
+        "book_library:ok": 100,
+        "paper_passages:not_checked:router_did_not_select": 1,
+        "paper_passages:not_checked:rung_ceiling_reached": 13,
+        "paper_passages:not_checked:satisfied_higher": 91,
+        "personal_material:absent": 104,
+        "personal_material:not_checked:satisfied_higher": 1,
+        "web_search:not_checked:not_entitled": 1,
+        "web_search:not_checked:rung_ceiling_reached": 13,
+        "web_search:not_checked:satisfied_higher": 91
+      },
+      "passages_by_rung": {
+        "academic": 595,
+        "book_library": 194,
+        "paper_passages": 0,
+        "personal_material": 0,
+        "web_search": 0
+      },
+      "router_named": {
+        "academic": 104,
+        "book_library": 100,
+        "paper_passages": 99,
+        "personal_material": 1,
+        "web_search": 89
+      }
+    }
+  },
+  "evidence_audit": "Tier 1's audit (evaluation/evidence.py) over these answers: every one of 1,143 citations verifies (en 667, ar 476); the gold supporting quote reached the model on en 106 of 106 and ar 92 of 105 turns; of those, the answer cited that passage on en 91 (0.8585) and ar 77 (0.8370), above evidence_reference_cited 0.70; five bare numbers remain, in three answers, against 876 in the generation this replaces."
+}

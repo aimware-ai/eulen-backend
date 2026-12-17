@@ -255,10 +255,11 @@ class TestCorpusVectors:
         assert (gold / gold_answers.ANSWERS_FILE).read_text(encoding="utf-8") == "kept\n"
 
 
-class TestScopeKey:
-    def test_a_pair_is_keyed_by_its_own_silo(self) -> None:
+class TestAccount:
+    def test_each_pair_is_asked_by_a_student_of_its_own_in_its_own_silo(self) -> None:
         """§10.5's boost is read from the *user's* row, so each pair is asked by a student
-        in the silo the pair names — `tier1.score` builds its silo the same way."""
+        in the silo the pair names — `tier1.score` builds its silo the same way. Each pair has
+        an account of its own, so no pair spends another's usage window (run 49891074186)."""
 
         def pair(university: str | None, major: str | None) -> GoldPair:
             return GoldPair(
@@ -271,8 +272,14 @@ class TestScopeKey:
                 major=major,
             )
 
-        assert gold_answers._scope_key(pair("JUST", "Education")) == ("JUST", "Education")
-        assert gold_answers._scope_key(pair(None, None)) == (None, None)
+        scoped = gold_answers._account(pair("JUST", "Education"), 0)
+        unscoped = gold_answers._account(pair(None, None), 1)
+
+        assert scoped.university_id == tier1.scope_id("JUST")
+        assert scoped.major_id == tier1.scope_id("Education")
+        assert unscoped.university_id is None
+        assert unscoped.major_id is None
+        assert scoped.email != unscoped.email
 
 
 class TestResume:

@@ -1141,14 +1141,18 @@ the vendors whose spend the dollar total omits.
 | thinking level — third judge | `uv run python -m tools.thinking_subagent emit --split primary`, then launch the sub-agents, then `... ingest --split primary` | Judge C is an independent Claude sub-agent rather than a purchased model (founder decision, `PREREGISTRATION.md` §12b), so it costs no provider credit. `emit` writes blinded batches carrying the same system prompt and rubric the other two judges see; the arm-to-id map stays in `manifest.json`, which no sub-agent is given. `ingest` validates every score through the same `parse_judgment` the models go through |
 | thinking level — statistics | `uv run python -m tools.thinking_report --split primary` | Applies `eval/thinking/PREREGISTRATION.md` §9–§10 to the raw rows. Network-free, so the arithmetic can be re-checked without re-spending. `--cost-ceiling` supplies §10 step 4's founder-approved ceiling; without it the run reports the candidate and flags the decision as pending |
 | §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
-| §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language; includes the memory arm, which must also reproduce `eval/launch/memory_parameters.json`'s production scores |
+| §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language; includes the memory arm, which must also reproduce `eval/launch/memory_parameters.json`'s production scores, and the evidence audit of `answers.jsonl` (`evaluation/evidence.py`): a recorded citation that does not verify is a breach, and so is a language whose answers cited the gold passage they were given less often than `evidence_reference_cited` (0.70), naming each answer that did not |
 | B6 — memory parameters, live | `gh workflow run ci.yml --ref <branch> -f memory_eval=<tune\|followup\|tune-extraction\|holdout\|confirm\|d11> -f memory_arms=<arms> -f memory_similar_vectors=<MODEL[:VARIANT]> -f tests=<a short selection>` | **Settled 2026-10-03** — `eval/launch/memory_parameters.json`. Embeds, lexes, times and judges the memory gold set, preserving its evidence as a commit to `memory-evidence/<run>`. Spends provider credit (B6's memory measurements in full: about $0.35) |
 | B6 — decision record | `uv run python -m tools.memory_eval report --check` (CI runs it beside Tier 1) | Re-derives every memory decision from the committed evidence; `report` without `--check` writes it. `-f memory_eval=report` re-derives in CI without measuring |
 | Embedding-model change | `python -m eulen.memory.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run |
 | §10.2 router decision | `uv run --env-file <env> python -m tools.router_eval --label <arm>` | Whether the router retrieves where it must and not where it must not: 211 gold, 500 C4 and 100 conversational cases (`eval/router/`); about $0.09 an arm. Needs a local Redis ("A Redis for harness runs") |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
-| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** (today it is: 0.8125 on the answers regenerated 2026-10-22, after a pre-registered audit; `answer_relevancy` agrees under 0.70), and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
+| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** (today it is: 0.8438 on the answers regenerated 2026-10-22, re-measured 2026-10-24 on the fitted relevancy grade after a pre-registered audit; every metric agrees at 0.70 or above), and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
+| §10.13 comparison | `uv run python -m tools.retrieval_eval --compare BEFORE.json AFTER.json` | Two saved reports (Tier 2 or the evidence judgments), metric by metric, as the paired difference over the samples both scored with its 95% interval and the runs' correlation. Network-free. Reports written before per-sample scores were kept (2026-12-12) are refused rather than compared on means |
+| §10.13 evidence judgments | `uv run python -m tools.evidence_judge judge --language en` | Citation alignment: whether each verified citation's sentence claims what its passage says, three verdicts per citation, clustered by answer, with figure-bearing claims as their own stratum. Claim support: the share of each answer's claims fully supported by a citation in their own sentence, three trials per answer. Exits 1 under `claims_citation_alignment` (0.90) or `claims_claim_support` (0.80), on a missing floor, or under `tier2_min_coverage`. **Refuses Arabic until a human rater has validated both.** Spends provider credit (`activity = retrieval_eval_tier2`): three calls per citation and three per answer |
+| §32.45 evidence-judgment validation | `uv run python -m tools.evidence_judge emit`, then a person writes `validation/claims/rater_verdicts.json` from the blind `rater_sheet.json` with `"rater_kind": "human"`, then `... agree` | Writes `claims_agreement.json` only for a human rater, at 0.70 or above for both judgments, with neither side degenerate; Cohen's kappa is reported beside it. `emit` spends provider credit |
+| §32.45 answer generation | CI dispatch `answer_generation` (`full`, `resume` or `judge_only`; `embedding_budget_usd` caps the vectors step) | Records the gold corpus's vectors for the configured embedder if none are recorded, regenerates `answers.jsonl` through the shipping turn path on `eval/economics/calibration.env` (`resume` answers only the pairs the committed file lacks), runs Tier 2 and the evidence judgments in English with the judge's thinking off (`tier2.JUDGE_REASONING_EFFORT`), and emits both Arabic validation samples. Pushes to `answers-evidence/<run>` after every paid step, and each paid step has its own time limit, so a failure or timeout keeps what the earlier steps produced. Spends provider credit; the generation itself is metered as product spend |
 
 **What returns to the founders rather than being applied:** any outcome that would change
 a user-visible entitlement or price, which is outside the standing selection rule's
@@ -1950,11 +1954,18 @@ credit. **Total spend under $2.**
 **Re-derive both timeouts if the default effort ever moves** — they are properties of the
 level, not of the route.
 
-### The Arabic Tier-2 judge gate — open on the current answers, and what that rests on
+### The Arabic Tier-2 judge gate — refused on the current answers, and what reopens it
 
 `tools.retrieval_eval --tier 2` refuses to score Arabic until `eval/gold/v2/judge_agreement.json`
-records an agreement rate, and it refuses again below 0.70 (§32.45). **That file exists for the
-current answers, so Arabic Tier 2 is not refused.**
+records an agreement rate, and it refuses again below 0.70 (§32.45). **That file is absent for the
+current answers, so Arabic Tier 2 is refused.** `answers.jsonl` was regenerated on 2026-12-12 on
+the serving configuration (`validation/generation.json`). The 2026-10-22 agreement belonged to the
+answers it was measured on, and to `deepseek-ai/DeepSeek-V4-Flash-0731`, a judge no longer served.
+So it was archived with those answers and its audit in
+`eval/gold/v2/validation/archive-2026-10-22/`. The account below describes that archived
+measurement. A new one follows the same protocol on the new answers: `tools.judge_validation emit`
+through the `answer_generation` dispatch (`judge_only` once the answers are committed), then blind
+evaluators, the pre-registered audit, and `agree`.
 
 `eval/gold/v2/answers.jsonl` was regenerated on 2026-10-22 from `9961d6f`, after the Tier 2
 follow-ups (§10.13), and the agreement was measured again on it. A rate is only meaningful for
@@ -1986,7 +1997,7 @@ carries the line the model read above the passage (its kind of source, its title
 both sides judge what the model saw.
 
 **The measurement was audited before it was believed** (founder decision, 2026-10-21). The four
-voiding criteria were copied unchanged into `eval/gold/v2/validation/audit/preregistration.md`
+voiding criteria were copied unchanged into `eval/gold/v2/validation/archive-2026-10-22/audit/preregistration.md`
 (SHA-256 `f01a7619…8f37`) and committed before the judge or any evaluator scored. The first judge
 pass left one judgment unscored after a provider overload (HTTP 429 `engine_overloaded`), so V1
 voided it (`audit/void-judge-pass-1/`). The headline rate was not computed before the founder

@@ -122,6 +122,26 @@ class ModelKey:
     service_tier: str
 
 
+SERVED_AS: Final[Mapping[str, frozenset[str]]] = {
+    "cohere/embed-5-fast": frozenset({"embed-v5.0-fast"}),
+    "qwen/qwen3-embedding-4b": frozenset({"Qwen/Qwen3-Embedding-4B"}),
+}
+"""What the gateway answers a request for each catalogued model with, where that is not the
+slug asked for: the upstream's own name for the same model
+(`eval/stop/validation/evidence/visual-42772203815-1.jsonl`; run 49020994998 for the text
+embedder). A model missing here is answered under the name it was asked for."""
+
+
+def served_by(requested: str, answered: object) -> bool:
+    """Whether the model named in an answer is the one asked for, under either of its names.
+
+    Vectors from another model live in another space, and ranking against them would be noise
+    that looks like a ranking, so an embedding answered by any other model is refused; and a
+    call answered under the requested model's other name is that model, priced at its rate.
+    """
+    return answered == requested or answered in SERVED_AS.get(requested, frozenset())
+
+
 @dataclass(frozen=True, slots=True)
 class ModelPrice:
     """One catalogued model rate, in force from `effective_from` until superseded."""
@@ -608,6 +628,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 __all__ = [
     "CATALOG_PATH",
     "LOCK_PATH",
+    "SERVED_AS",
     "CatalogError",
     "CataloguedPrice",
     "ModelKey",
@@ -625,4 +646,5 @@ __all__ = [
     "locked_versions",
     "main",
     "parse",
+    "served_by",
 ]
