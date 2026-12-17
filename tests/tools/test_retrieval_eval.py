@@ -548,6 +548,7 @@ def _tier_two_run(
             {
                 "agreement": {"ar": 0.9},
                 "judge_model": settings.inference_model,
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "relevancy_instrument": relevancy.INSTRUMENT,
             }
         ),
@@ -740,6 +741,7 @@ def test_a_judge_validated_on_another_configuration_is_unrunnable_rather_than_a_
             {
                 "agreement": {"ar": 0.9},
                 "judge_model": "another/judge",
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "relevancy_instrument": relevancy.INSTRUMENT,
             }
         ),

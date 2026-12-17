@@ -171,6 +171,7 @@ async def emit(directory: Path, *, citations: int, answers: int) -> tuple[int, d
         json.dumps(
             {
                 "judge_model": model,
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "instruments": dict(claims.INSTRUMENTS),
                 "trials": claims.TRIALS,
                 "citations": {entry.unit.id: list(entry.verdicts) for entry in judged},
@@ -301,6 +302,10 @@ def agree(directory: Path) -> tuple[int, dict[str, Any]]:
         return EXIT_UNRUNNABLE, {
             "error": "the judges' verdicts were given on other instruments; run emit again"
         }
+    if judged.get("judge_reasoning_effort") != tier2.JUDGE_REASONING_EFFORT:
+        return EXIT_UNRUNNABLE, {
+            "error": "the judges' verdicts were given at another reasoning level; run emit again"
+        }
     stale = sorted(k for k, v in rated["citations"].items() if v not in claims.VERDICTS)
     stale += sorted(
         k
@@ -336,6 +341,7 @@ def agree(directory: Path) -> tuple[int, dict[str, Any]]:
             else {}
         ),
         "judge_model": judged["judge_model"],
+        "judge_reasoning_effort": judged["judge_reasoning_effort"],
         "instruments": dict(claims.INSTRUMENTS),
         "rater_kind": rated.get("rater_kind"),
         "rater": rated.get("rater"),

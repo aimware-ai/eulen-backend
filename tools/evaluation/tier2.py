@@ -105,6 +105,23 @@ Generous rather than exact, because the cost of being slightly too high is a few
 tokens and the cost of being too low is a metric that disappears without saying so.
 """
 
+JUDGE_REASONING_EFFORT: Final = "none"
+"""The reasoning level every judge call is sent: thinking off.
+
+**Sent, never left to the route.** The served model reasons when a request names no level, and
+its reasoning is counted against `JUDGE_MAX_TOKENS`. Run 49949083744 (2026-12-17) lost 75 of
+106 English faithfulness scores and 73 claim-support judgments to `IncompleteOutputException`
+that way, and run 49022406516 (2026-12-12) lost faithfulness on 83 of 106. A probe on en-003
+through this module's judge measured it: with no level sent the two faithfulness calls spent
+3,722 and 4,150 of their completion tokens reasoning and the claim-support call spent all
+8,192, returning nothing; with `none` they answered in 511, 1,872 and 530 tokens with no
+reasoning. `none` is what `tools.deepseek_probe` already sends its own judge.
+
+Part of the judge's identity: a validation records it beside `judge_model`, and a recorded
+agreement measured at another level is refused (`require_validated_judge`), because the same
+model reasoning and not reasoning are two different judges.
+"""
+
 FAITHFULNESS: Final = "faithfulness"
 ANSWER_RELEVANCY: Final = "answer_relevancy"
 CONTEXT_PRECISION: Final = "context_precision"
@@ -183,11 +200,12 @@ class JudgeNotCalibratedError(RuntimeError):
 class JudgeConfigurationChangedError(RuntimeError):
     """The judge being run is not the configuration its recorded agreement was measured on.
 
-    A rate describes a judge model and the relevancy grade it ran (`relevancy.INSTRUMENT`), so a
-    change to either leaves the recorded rate describing a judge that is no longer the one
-    running — and the gate open on a validation of something else. The configuration is checked
-    rather than trusted for that reason. Before answer relevancy became a graded judgment
-    (2026-10-24) the second half was the embedding model its cosine read, and B6's change of
+    A rate describes a judge model, the reasoning level it was sent (`JUDGE_REASONING_EFFORT`)
+    and the relevancy grade it ran (`relevancy.INSTRUMENT`), so a change to any of them leaves
+    the recorded rate describing a judge that is no longer the one running — and the gate open
+    on a validation of something else. The configuration is checked rather than trusted for that
+    reason. Before answer relevancy became a graded judgment (2026-10-24) the grade's place was
+    held by the embedding model its cosine read, and B6's change of
     `EMBEDDING_MODEL` was exactly the case this caught; a record from then names no instrument
     and is refused.
     """
@@ -470,6 +488,7 @@ class Report:
             "version": self.version,
             "at": self.at.isoformat(),
             "judge_model": self.judge_model,
+            "judge_reasoning_effort": JUDGE_REASONING_EFFORT,
             "metrics": list(self.metrics),
             "judge_calls": self.judge_calls,
             "agreement": {
@@ -496,10 +515,14 @@ def read_agreement(directory: Path) -> dict[str, float]:
 
 
 def read_validated_configuration(directory: Path) -> dict[str, str | None]:
-    """The judge model and relevancy grade the recorded agreement was measured on."""
+    """The judge model, its reasoning level and the relevancy grade the recorded agreement was
+    measured on."""
     path = directory / AGREEMENT_FILE
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {key: raw.get(key) for key in ("judge_model", "relevancy_instrument")}
+    return {
+        key: raw.get(key)
+        for key in ("judge_model", "judge_reasoning_effort", "relevancy_instrument")
+    }
 
 
 def require_validated_judge(
@@ -529,7 +552,11 @@ def require_validated_judge(
         if rate < MINIMUM_AGREEMENT:
             raise JudgeNotCalibratedError(language, rate)
         recorded = read_validated_configuration(directory)
-        configured = {"judge_model": judge_model, "relevancy_instrument": INSTRUMENT}
+        configured = {
+            "judge_model": judge_model,
+            "judge_reasoning_effort": JUDGE_REASONING_EFFORT,
+            "relevancy_instrument": INSTRUMENT,
+        }
         if recorded != configured:
             raise JudgeConfigurationChangedError(recorded, configured)
     return agreement
@@ -635,7 +662,13 @@ def build_judge(*, client: Any, model: str) -> dict[str, Any]:
 
     from tools.evaluation.relevancy import CalibratedAnswerRelevancy
 
-    judge = llm_factory(model, provider="openai", client=client, max_tokens=JUDGE_MAX_TOKENS)
+    judge = llm_factory(
+        model,
+        provider="openai",
+        client=client,
+        max_tokens=JUDGE_MAX_TOKENS,
+        reasoning_effort=JUDGE_REASONING_EFFORT,
+    )
     metrics: dict[str, Any] = {
         FAITHFULNESS: Faithfulness(llm=judge),
         CONTEXT_PRECISION: ContextPrecisionWithReference(llm=judge),
@@ -756,6 +789,8 @@ __all__ = [
     "CONTEXT_PRECISION",
     "CONTEXT_RECALL",
     "FAITHFULNESS",
+    "JUDGE_MAX_TOKENS",
+    "JUDGE_REASONING_EFFORT",
     "METRICS",
     "MINIMUM_AGREEMENT",
     "MINIMUM_COVERAGE",

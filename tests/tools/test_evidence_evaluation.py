@@ -18,7 +18,7 @@ import json
 import math
 import statistics as stdlib_statistics
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -504,11 +504,30 @@ class TestClaimSupport:
         assert english[statistics.PER_SAMPLE][claims.CLAIM_SUPPORT] == {"en-1": 0.5, "en-2": 1.0}
 
 
+async def test_the_claim_judges_are_sent_with_thinking_off() -> None:
+    """Run 49949083744 lost 73 claim-support judgments to a judge that reasoned through all of
+    `JUDGE_MAX_TOKENS` and answered nothing; the level is asserted where the provider reads it."""
+    from tests.tools.test_evaluation import recording_client
+
+    bodies: list[dict[str, Any]] = []
+    judges = claims.build_judges(client=recording_client(bodies), model="a-model")
+
+    judged = cast(
+        "claims.ClaimSupport",
+        await judges.llm.agenerate("Classify the claims.", claims.ClaimSupport),
+    )
+
+    assert judged.claims == []
+    assert [body["reasoning_effort"] for body in bodies] == [tier2.JUDGE_REASONING_EFFORT]
+    assert [body["max_tokens"] for body in bodies] == [tier2.JUDGE_MAX_TOKENS]
+
+
 class TestValidationGate:
     def _record(self, directory: Path, **overrides: Any) -> None:
         record = {
             "agreement": {"ar": {claims.CITATION_ALIGNMENT: 0.8, claims.CLAIM_SUPPORT: 0.75}},
             "judge_model": "m",
+            "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
             "instruments": claims.INSTRUMENTS,
             "rater_kind": "human",
             **overrides,
@@ -533,6 +552,8 @@ class TestValidationGate:
                 "citation_alignment agreement 0.69",
             ),
             ({"judge_model": "other"}, "re-run the validation"),
+            ({"judge_reasoning_effort": "high"}, "re-run the validation"),
+            ({"judge_reasoning_effort": None}, "re-run the validation"),
             ({"instruments": {**claims.INSTRUMENTS, "claim_support": "0" * 16}}, "re-run"),
         ],
     )
@@ -605,6 +626,7 @@ class TestAgreement:
             json.dumps(
                 {
                     "judge_model": "m",
+                    "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                     "instruments": claims.INSTRUMENTS,
                     "citations": citations_judged,
                     "answers": answers_judged,
@@ -642,6 +664,7 @@ class TestAgreement:
         }
         written = json.loads((tmp_path / claims.AGREEMENT_FILE).read_text(encoding="utf-8"))
         assert written["instruments"] == claims.INSTRUMENTS and written["rater_kind"] == "human"
+        assert written["judge_reasoning_effort"] == tier2.JUDGE_REASONING_EFFORT
         claims.require_validated(tmp_path, ("ar",), judge_model="m")
 
     def test_an_ai_rater_never_validates_however_well_it_agrees(self, tmp_path: Path) -> None:
@@ -679,6 +702,13 @@ class TestAgreement:
         status, record = evidence_judge.agree(other)
         assert status == retrieval_eval.EXIT_UNRUNNABLE
         assert "other instruments" in record["error"]
+        reasoned = tmp_path / "reasoned"
+        self._evidence(
+            reasoned, {"a": ["supported"]}, {"a": "supported"}, judge_reasoning_effort="high"
+        )
+        status, record = evidence_judge.agree(reasoned)
+        assert status == retrieval_eval.EXIT_UNRUNNABLE
+        assert "another reasoning level" in record["error"]
         third = tmp_path / "third"
         self._evidence(third, {"a": ["supported"]}, {"a": "supported"}, answers_rated={"ar-0": 1.5})
         status, record = evidence_judge.agree(third)

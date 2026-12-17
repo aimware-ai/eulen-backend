@@ -14,10 +14,12 @@ is a harness that agrees with whatever it does.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -509,8 +511,13 @@ async def test_the_capability_fixtures_force_each_condition() -> None:
 # ------------------------------------------------------- Tier 2's standing obligation ---
 
 _JUDGE = {"judge_model": "judge/model"}
-_VALIDATED = {**_JUDGE, "relevancy_instrument": relevancy.INSTRUMENT}
-"""What a validation of the running judge records: its model and the grade it ran."""
+_VALIDATED = {
+    **_JUDGE,
+    "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
+    "relevancy_instrument": relevancy.INSTRUMENT,
+}
+"""What a validation of the running judge records: its model, its reasoning level and the grade
+it ran."""
 
 
 def test_an_arabic_run_is_refused_without_a_recorded_judge_agreement(tmp_path: Path) -> None:
@@ -548,6 +555,10 @@ def test_a_validated_judge_is_accepted(tmp_path: Path) -> None:
     [
         {**_VALIDATED, "judge_model": "another/judge"},
         {**_VALIDATED, "relevancy_instrument": "0123456789abcdef"},
+        # The same model reasoning is another judge (run 49949083744), and a record from
+        # before the level was recorded names none.
+        {**_VALIDATED, "judge_reasoning_effort": "high"},
+        {k: v for k, v in _VALIDATED.items() if k != "judge_reasoning_effort"},
         # The cosine metric's validations, before 2026-10-24: they name the embedding model
         # its cosine read, or nothing (`eval/gold/v1`), and no grade.
         {**_JUDGE, "embedding_model": "BAAI/bge-m3"},
@@ -753,6 +764,68 @@ def test_the_judge_reads_no_embedding_model() -> None:
 
     assert isinstance(metrics[tier2.ANSWER_RELEVANCY], relevancy.CalibratedAnswerRelevancy)
     assert not any(hasattr(metric, "embeddings") for metric in metrics.values())
+
+
+def recording_client(bodies: list[dict[str, Any]]) -> Any:
+    """An `AsyncOpenAI` whose every request body is kept, answered with an empty claim list."""
+    import httpx
+    from openai import AsyncOpenAI
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "c",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "a-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"claims": []}'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    return AsyncOpenAI(
+        api_key="x" * 32,
+        base_url="https://inference.invalid/v1",
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+
+
+async def test_every_judge_call_is_sent_with_thinking_off() -> None:
+    """Run 49949083744: with no level sent the served model reasoned, its reasoning counted
+    against `JUDGE_MAX_TOKENS`, and 75 of 106 faithfulness scores were lost to truncation. The
+    level is asserted on the wire, where the provider reads it."""
+    bodies: list[dict[str, Any]] = []
+    metrics = tier2.build_judge(client=recording_client(bodies), model="a-model")
+
+    with contextlib.suppress(Exception):
+        await tier2.score_one(tier2.FAITHFULNESS, metrics[tier2.FAITHFULNESS], _sample("en"))
+
+    assert bodies
+    assert {body["reasoning_effort"] for body in bodies} == {tier2.JUDGE_REASONING_EFFORT}
+    assert {body["max_tokens"] for body in bodies} == {tier2.JUDGE_MAX_TOKENS}
+    assert tier2.JUDGE_REASONING_EFFORT == "none"
+
+
+def test_the_report_names_the_judges_reasoning_level() -> None:
+    report = tier2.Report(
+        metrics=(tier2.FAITHFULNESS,),
+        version="v1",
+        at=datetime.now(UTC),
+        judge_model="a-model",
+        per_language={},
+        agreement={},
+    )
+
+    assert report.as_json()["judge_reasoning_effort"] == tier2.JUDGE_REASONING_EFFORT
 
 
 # --------------------------------------------------------------- the dependency line ---

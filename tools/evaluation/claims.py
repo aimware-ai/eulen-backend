@@ -64,7 +64,12 @@ from ragas.llms.base import InstructorBaseRagasLLM
 from eulen.knowledge import citations
 from tools.evaluation import evidence, statistics, tier2
 from tools.evaluation import gold as gold_set
-from tools.evaluation.tier2 import JUDGE_MAX_TOKENS, MINIMUM_AGREEMENT, Sample
+from tools.evaluation.tier2 import (
+    JUDGE_MAX_TOKENS,
+    JUDGE_REASONING_EFFORT,
+    MINIMUM_AGREEMENT,
+    Sample,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -436,7 +441,15 @@ def build_judges(*, client: Any, model: str) -> Judges:
     """The judges over Eulen's own provider client, built as `tier2.build_judge` builds its own."""
     from ragas.llms import llm_factory
 
-    return Judges(llm_factory(model, provider="openai", client=client, max_tokens=JUDGE_MAX_TOKENS))
+    return Judges(
+        llm_factory(
+            model,
+            provider="openai",
+            client=client,
+            max_tokens=JUDGE_MAX_TOKENS,
+            reasoning_effort=JUDGE_REASONING_EFFORT,
+        )
+    )
 
 
 async def judge(found: Sequence[Unit], judges: Judges) -> tuple[Judged, ...]:
@@ -602,6 +615,7 @@ class Report:
         return {
             "version": self.version,
             "judge_model": self.judge_model,
+            "judge_reasoning_effort": JUDGE_REASONING_EFFORT,
             "instruments": dict(INSTRUMENTS),
             "trials": TRIALS,
             "agreement": {k: dict(v) for k, v in sorted(self.agreement.items())},
@@ -621,8 +635,8 @@ def require_validated(
 
     Valid means recorded in `AGREEMENT_FILE` by a rater the record names as `human` — never an
     AI evaluator, for these two judgments (founder decision, 2026-12-12) — with each judgment's
-    agreement at least `MINIMUM_AGREEMENT`, measured on the judge model being run and these
-    `INSTRUMENTS`. English is exempt, as in `tier2`.
+    agreement at least `MINIMUM_AGREEMENT`, measured on the judge model being run, at its
+    `JUDGE_REASONING_EFFORT`, and these `INSTRUMENTS`. English is exempt, as in `tier2`.
     """
     path = directory / AGREEMENT_FILE
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -651,8 +665,12 @@ def require_validated(
                     f"The recorded {language} {metric} agreement {rate} is not at least "
                     f"{MINIMUM_AGREEMENT}."
                 )
-        recorded = (raw.get("judge_model"), raw.get("instruments"))
-        if recorded != (judge_model, INSTRUMENTS):
+        recorded = (
+            raw.get("judge_model"),
+            raw.get("judge_reasoning_effort"),
+            raw.get("instruments"),
+        )
+        if recorded != (judge_model, JUDGE_REASONING_EFFORT, INSTRUMENTS):
             raise ClaimsNotValidatedError(
                 f"The {language} agreement was measured on another judge or instrument; "
                 "re-run the validation on this one."

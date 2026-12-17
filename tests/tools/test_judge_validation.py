@@ -173,6 +173,7 @@ class TestAgree:
             json.dumps(
                 {
                     "judge_model": "m",
+                    "judge_reasoning_effort": "none",
                     "relevancy_instrument": "i",
                     "samples": ["a", "b"],
                     "scores": judge,
@@ -199,6 +200,7 @@ class TestAgree:
         assert written["evaluator"] == "e"
         assert tier2.read_validated_configuration(tmp_path) == {
             "judge_model": "m",
+            "judge_reasoning_effort": "none",
             "relevancy_instrument": "i",
         }
 
@@ -506,6 +508,7 @@ class TestSpendReachesTheLedger:
             )
         )
         assert written["spend"]["activity"] == "retrieval_eval_tier2"
+        assert written["judge_reasoning_effort"] == tier2.JUDGE_REASONING_EFFORT
 
     def test_a_run_that_fails_part_way_still_records_what_it_spent(
         self, monkeypatch: Any, tmp_path: Path
@@ -778,6 +781,7 @@ class TestPopulation:
         assert payload["previous_floor"] == 0.46
         assert payload["judge_model"] == "model"
         assert payload["relevancy_instrument"] == relevancy.INSTRUMENT
+        assert payload["judge_reasoning_effort"] == tier2.JUDGE_REASONING_EFFORT
         assert self.asked == ["model"]
         written = judge_validation.population_file(tmp_path, "model")
         assert len(json.loads(written.read_text(encoding="utf-8"))["scores"]) == 4

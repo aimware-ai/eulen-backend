@@ -267,6 +267,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         json.dumps(
             {
                 "judge_model": settings.inference_model,
+                "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
                 "relevancy_instrument": INSTRUMENT,
                 "metrics": sorted(metrics),
                 "samples": [sample.pair_id for sample in drawn],
@@ -425,6 +426,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
         "bands": [0.0, BANDS[0], BANDS[1], 1.0],
         "minimum_agreement": tier2.MINIMUM_AGREEMENT,
         "judge_model": judge_blob.get("judge_model"),
+        "judge_reasoning_effort": judge_blob.get("judge_reasoning_effort"),
         "relevancy_instrument": judge_blob.get("relevancy_instrument"),
         "evaluator": evaluator_blob.get("evaluator"),
         **result,
@@ -458,6 +460,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
                     ),
                     "measured_at": evaluator_blob.get("scored_at"),
                     "judge_model": judge_blob.get("judge_model"),
+                    "judge_reasoning_effort": judge_blob.get("judge_reasoning_effort"),
                     "relevancy_instrument": judge_blob.get("relevancy_instrument"),
                     "evaluator": evaluator_blob.get("evaluator"),
                     "statistic": "three-band judgment agreement",
@@ -552,6 +555,7 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         "derived_floor": population_floor(means),
         "previous_floor": manifest.get("thresholds", {}).get("tier2_answer_relevancy"),
         "judge_model": settings.inference_model,
+        "judge_reasoning_effort": tier2.JUDGE_REASONING_EFFORT,
         "relevancy_instrument": INSTRUMENT,
         "usage": client.usage.as_json(),
         "spend": spend,
