@@ -1856,8 +1856,13 @@ jobs:
     needs: type-check
     runs-on: ubuntu-24.04
     environment: ci
-    # Two languages through the shipping path took 70 and 162 minutes in 2026-10-22's run.
-    timeout-minutes: 340
+    # Two languages through the shipping path took 70 and 162 minutes in 2026-10-22's run, and
+    # 10 English and 105 Arabic answers 42 minutes in run 49949083744. Every paid step below has
+    # its own `timeout-minutes`, together 330, so a slow step fails alone and the checkpoints
+    # after it still run: in run 49949083744 the job's own limit cancelled it mid-judgment, and
+    # the one push at its end never ran. 355 leaves the setup and the checkpoints 25 minutes
+    # within GitHub's 360.
+    timeout-minutes: 355
     permissions:
       contents: write # commit the evidence to answers-evidence/<run>
 
@@ -1920,6 +1925,7 @@ jobs:
 
       - name: Record the corpus vectors for the configured embedder
         if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
+        timeout-minutes: 25
         shell: bash
         env:
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1933,15 +1939,25 @@ jobs:
             --journal eval/gold/v2/evidence/vectors-qwen--qwen3-embedding-4b.journal.jsonl \
             --budget-usd "$BUDGET_USD" 2>&1 | tee "$REPORTS/vectors.log"
 
+      - name: Checkpoint the vectors
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: corpus vectors
+
       # Every judgment below runs only over answers this job generated: judging the committed
       # answers it failed to replace would spend credit measuring the generation it exists to
-      # retire. `!cancelled()` rather than `always()`, so a cancelled run stops spending.
+      # retire. `!cancelled()` rather than `always()`, so a cancelled run stops spending. The
+      # checkpoints are the opposite: they spend nothing, so they run `always()`, after every
+      # paid step, and a later failure cannot take back what an earlier step paid for.
       # The two languages run one after the other into the same file: the first replaces the
       # old answers, the second appends to them, so no merge step can drop or reorder a row.
       # `resume` replaces nothing: each language answers only the pairs the file lacks (§8.10).
       - name: Answer every gold pair
         id: generate
         if: ${{ inputs.answer_generation == 'full' || inputs.answer_generation == 'resume' }}
+        # A generation cut short keeps every row it wrote: `resume` answers the rest (§8.10).
+        timeout-minutes: 110
         # bash, so `pipefail` keeps the tool's exit status through `tee`.
         shell: bash
         env:
@@ -1956,9 +1972,16 @@ jobs:
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.gold_answers --language ar $second | tee "$REPORTS/generation-ar.json"
 
+      - name: Checkpoint the answers
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: answers
+
       - name: Tier 2 in English
         shell: bash
         if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
+        timeout-minutes: 90
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1966,20 +1989,34 @@ jobs:
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.retrieval_eval --tier 2 --language en | tee "$REPORTS/tier2-en.json"
 
+      - name: Checkpoint Tier 2
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: Tier 2 in English
+
       - name: Evidence judgments in English
         shell: bash
         if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
+        timeout-minutes: 60
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
         run: |
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.evidence_judge judge --language en | tee "$REPORTS/evidence-judge-en.json"
 
+      - name: Checkpoint the evidence judgments
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: evidence judgments in English
+
       # The judge side of both Arabic validations. Neither rater's side is produced here: the
       # Tier-2 sheet goes to its blind evaluators, and the evidence judges' sheet to a person.
       - name: Arabic validation samples
         shell: bash
         if: ${{ !cancelled() && (steps.generate.outcome == 'success' || inputs.answer_generation == 'judge_only') }}
+        timeout-minutes: 45
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           MODEL_GATEWAY_API_KEY: ${{ secrets.MODEL_GATEWAY_API_KEY }}
@@ -1989,16 +2026,11 @@ jobs:
           uv run --frozen --env-file eval/economics/calibration.env \
             python -m tools.evidence_judge emit | tee "$REPORTS/evidence-judge-emit.json"
 
-      - name: Preserve the evidence
-        if: ${{ !cancelled() }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          branch="answers-evidence/${GITHUB_RUN_ID}"
-          git checkout -b "$branch"
-          git add --force eval/gold/v2/answers.jsonl eval/gold/v2/evidence eval/gold/v2/validation
-          git commit --message "Answer generation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: vectors, answers, judgments"
-          git push origin "$branch"
+      - name: Checkpoint the Arabic validation samples
+        if: ${{ always() }}
+        uses: $/.github/actions/answers-checkpoint
+        with:
+          message: Arabic validation samples
 
   # §32.45's judge validation, on an explicit dispatch only (`judge_validation`). An agreement
   # rate describes the judge and embedding models it was measured on, and Tier 2 refuses Arabic
