@@ -214,7 +214,7 @@ service, because a token the widget issues is verified by whichever of the two t
 | Widget | Hostname Management lists exactly |
 |---|---|
 | `production` | `app.eulen.ai` |
-| `staging` | `app-staging.eulen.ai` |
+| `staging` | `app-staging.eulen.ai`, plus each open `web` preview that needs to sign in (below) |
 
 **Never list `eulen.ai` itself.** Cloudflare's rule is that "adding a hostname automatically
 authorizes all of its subdomains", and wildcard characters are not accepted
@@ -223,7 +223,7 @@ authorizes all of its subdomains", and wildcard characters are not accepted
 same page sets the size of the list: at most 10 hostnames per widget on the free plan, 200 on
 Enterprise.
 
-**Pull-request previews are not covered, and cannot be by a pattern.** A preview's hostname,
+**Pull-request previews cannot be covered by a pattern.** A preview's hostname,
 `web-eulen-frontend-pr-<n>.up.railway.app`, has no parent Eulen owns: the only parent that would
 cover every preview is `up.railway.app`, which by the subdomain rule would authorize the widget on
 every site anyone hosts on Railway, so it is never listed. On a hostname that is not listed the
@@ -235,10 +235,17 @@ password grant, `/recover`, `/otp`, `/magiclink` and `/resend`). Cloudflare's te
 (`1x00000000000000000000AA`) runs on any hostname, but it issues a dummy token that "production
 secret keys will reject" (`developers.cloudflare.com/turnstile/troubleshooting/testing/`, read
 2026-12-18), so it would work on a preview only if staging's secrets were the matching test secret —
-which would switch staging's bot defence off. **Which of the two a preview does — the preview's
-hostname added to the staging widget by hand while it is open (inside the ten-hostname limit), or
-staging run on the test keys — is not decided**; until it is, a preview can show signed-out screens
-but cannot sign up or sign in.
+which would switch staging's bot defence off, so staging keeps its real keys.
+
+**Each preview that needs to sign in is added by hand (founder, 2026-12-18).** When a pull-request
+preview of the `web` service needs sign-up or password sign-in, its exact hostname,
+`web-eulen-frontend-pr-<n>.up.railway.app`, is added to the **staging** widget's Hostname Management
+list in the Cloudflare dashboard, and removed when the preview closes (the pull request is merged or
+closed). The staging list therefore holds `app-staging.eulen.ai` and at most nine open previews,
+inside the free plan's ten. Production's widget never lists a preview. A preview whose hostname is
+not listed still shows its signed-out screens; its sign-up, sign-in and password reset fail with
+`110200` until the hostname is added. The site's previews (`site-…`) render no widget and are never
+listed.
 
 ### The attachment bucket's CORS rule
 
