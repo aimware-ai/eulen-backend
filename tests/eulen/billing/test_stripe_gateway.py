@@ -9,6 +9,7 @@ in `test_webhook.py`, against real payloads.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -19,7 +20,7 @@ import pytest
 import stripe
 
 from config import Environment, load_settings
-from eulen.accounts.subscriptions import BillingInterval, Tier, plan_price_usd
+from eulen.accounts.subscriptions import PLANS_REUSE, BillingInterval, Tier, plan_price_usd
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.service import OverageRate
@@ -128,13 +129,13 @@ def test_checkout_needs_both_return_urls() -> None:
     """A client-supplied return URL is an open redirect wearing a checkout flow's
     clothes, so they are server configuration — and a half-configured deployment must
     refuse rather than send a student to `None`."""
-    half = gateway(secret_key="sk_test_x", checkout_success_url="https://eulen.ai/done")
+    half = gateway(secret_key="sk_test_x", checkout_success_url="https://app.eulen.ai/done")
     assert half.can_checkout is False
 
     whole = gateway(
         secret_key="sk_test_x",
-        checkout_success_url="https://eulen.ai/done",
-        checkout_cancel_url="https://eulen.ai/cancelled",
+        checkout_success_url="https://app.eulen.ai/done",
+        checkout_cancel_url="https://app.eulen.ai/cancelled",
     )
     assert whole.can_checkout is True
 
@@ -353,9 +354,9 @@ def configured(
     built = gateway(
         secret_key="sk_test_unreachable",
         cache=Cache(redis),
-        checkout_success_url="https://eulen.ai/billing/done",
-        checkout_cancel_url="https://eulen.ai/billing/cancelled",
-        portal_return_url="https://eulen.ai/settings/billing",
+        checkout_success_url="https://app.eulen.ai/billing/done",
+        checkout_cancel_url="https://app.eulen.ai/billing/cancelled",
+        portal_return_url="https://app.eulen.ai/settings/billing",
     )
     client = SimpleNamespace(
         v1=SimpleNamespace(
@@ -504,6 +505,75 @@ async def test_the_catalogue_offers_only_what_may_be_sold(redis: RedisConnection
     assert [(offer.tier, offer.interval, offer.amount_usd) for offer in offers] == [
         (Tier.PLUS, BillingInterval.YEAR, Decimal("96.00"))
     ]
+
+
+class Clock:
+    """A monotonic clock a test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_the_catalogue_asks_stripe_once_per_interval_however_many_ask(
+    redis: RedisConnection,
+) -> None:
+    """`GET /v1/plans` reads no credential, so its traffic must not become Stripe traffic.
+
+    A failed read is not cached by the gateway, so without the catalogue's reuse every request
+    during an outage would be a Stripe call per configured price. Fifty requests arriving at once
+    are one read; the next read happens only once `PLANS_REUSE` has passed."""
+    built, prices, _, _ = configured(redis, prices=StubPrices(unreachable()))
+    reference = unique_ref()
+    built._prices = (reference,)
+    clock = Clock()
+    catalogue = StripeCatalogue(built, clock=clock)
+
+    answers = await asyncio.gather(*(catalogue.offers() for _ in range(50)))
+
+    assert answers == [()] * 50
+    assert prices.calls == [reference.price_id]
+
+    clock.now += PLANS_REUSE.total_seconds() - 1
+    assert await catalogue.offers() == ()
+    assert prices.calls == [reference.price_id]
+
+    clock.now += 1
+    assert await catalogue.offers() == ()
+    assert prices.calls == [reference.price_id] * 2
+
+
+async def test_the_catalogue_reuses_a_priced_answer_and_then_reads_it_again(
+    redis: RedisConnection,
+) -> None:
+    """A price is reused for the interval, and the read after it goes through the gateway's
+    cache again — so a price change shows within the cache's TTL plus `PLANS_REUSE`."""
+    built, prices, _, _ = configured(redis, prices=StubPrices(stripe_price(amount_minor=9600)))
+    reference = unique_ref("96.00")
+    built._prices = (reference,)
+    clock = Clock()
+    catalogue = StripeCatalogue(built, clock=clock)
+    read_terms = 0
+    original = built._terms
+
+    async def counted(price_id: str) -> Any:
+        nonlocal read_terms
+        read_terms += 1
+        return await original(price_id)
+
+    built._terms = counted  # type: ignore[method-assign]
+
+    first = await catalogue.offers()
+    again = await catalogue.offers()
+    clock.now += PLANS_REUSE.total_seconds()
+    later = await catalogue.offers()
+
+    assert [offer.amount_usd for offer in first] == [Decimal("96.00")]
+    assert first == again == later
+    assert read_terms == 2
+    assert prices.calls == [reference.price_id]
 
 
 @pytest.mark.parametrize(("amount_minor", "offered"), [(8900, 1), (9600, 0)])
@@ -660,8 +730,8 @@ async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(
     parameters, _ = checkout.calls[0]
     assert parameters["mode"] == "subscription"
     assert parameters["line_items"] == [{"price": "price_plus_year", "quantity": 1}]
-    assert parameters["success_url"] == "https://eulen.ai/billing/done"
-    assert parameters["cancel_url"] == "https://eulen.ai/billing/cancelled"
+    assert parameters["success_url"] == "https://app.eulen.ai/billing/done"
+    assert parameters["cancel_url"] == "https://app.eulen.ai/billing/cancelled"
     assert parameters["client_reference_id"] == "user-1"
 
 
@@ -806,7 +876,7 @@ async def test_the_portal_names_the_customer_and_the_return_url(
     parameters, _ = portal.calls[0]
     assert parameters == {
         "customer": "cus_known",
-        "return_url": "https://eulen.ai/settings/billing",
+        "return_url": "https://app.eulen.ai/settings/billing",
     }
 
 

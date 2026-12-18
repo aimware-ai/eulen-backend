@@ -394,6 +394,16 @@ class AppSettings(BaseSettings):
     infrastructure control and returns a bare `429`: it is never conflated with credit
     metering, which has honest user-visible exhaustion copy (§18.8)."""
 
+    plans_rate_limit_per_address_per_minute: int = Field(default=120, gt=0)
+    """Requests one client address may make to `GET /v1/plans` per minute (§6.4).
+
+    The one `/v1` read that takes no credential — the public pricing page — so there is no
+    principal to count against and the address is counted instead. Sized for a campus: one
+    address can be a whole university network, every browser on it may reuse the response for a
+    minute (`Cache-Control`), and a hundred and twenty a minute is still far below what a flood
+    needs. Stripe is not what this protects — the catalogue already asks it at most once per
+    process a minute (`PLANS_REUSE`) — but the `api` process itself."""
+
     # ---------------------------------------------- transactional email (§6.2) — P3 ---
 
     email_api_key: str | None = None
@@ -426,10 +436,12 @@ class AppSettings(BaseSettings):
     """The client's public origin — `https://<host>`, no path, no trailing slash — and the base
     of every link an email carries: an account email's, which is always `<client_origin>/verify`
     (§32.115, `FRONTEND_TECH_STACK.md` §3.15), and a notification email's button, which is
-    `<client_origin>/` (§32.116). Read by `api` and by every worker that sends notification
-    email; a process without it sends notification email without a button. Also where a
-    reference manager's OAuth callback sends the student back, `<client_origin>/library/import`
-    (§32.53); without it the callback answers in JSON.
+    `<client_origin>/` (§32.116). The web app's origin — `https://app.eulen.ai` in production — and
+    never the marketing site's, which has no session and nothing to return a student to. Read by
+    `api` and by every worker that sends notification email; a process without it sends
+    notification email without a button. Also where a reference manager's OAuth callback sends
+    the student back, `<client_origin>/library/import` (§32.53); without it the callback answers
+    in JSON.
 
     Configuration rather than anything the request carries: the identity provider's own
     `redirect_to` is a caller's value, and a link built from it would let a caller choose
@@ -2550,11 +2562,14 @@ class AppSettings(BaseSettings):
 
     cors_allowed_origins: tuple[str, ...] = ()
     """Client origins permitted by CORS. Explicitly configured, never left permissive
-    (§21.7). Supplied as a JSON array, e.g. `["https://eulen.ai"]`."""
+    (§21.7). Supplied as a JSON array, e.g. `["https://app.eulen.ai", "https://eulen.ai"]` — the
+    web app, and the marketing site whose pricing page reads `GET /v1/plans` (`OPERATIONS.md` §1,
+    "Browser origins")."""
 
     cors_allowed_origin_regex: str | None = None
     """A pattern for client origins that cannot be listed ahead of time: the hostnames the
-    platform generates for a pull request's preview of the web client (§21.7).
+    platform generates for a pull request's preview of the web app and of the marketing site
+    (§21.7).
 
     **Unset everywhere except the staging environment.** Production lists its origins in
     `cors_allowed_origins` and sets no pattern; staging and production both run the

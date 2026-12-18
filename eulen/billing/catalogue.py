@@ -13,35 +13,63 @@ checkout and a seat's fallback charge get, so this view can never offer what the
 return is dropped rather than guessed. A pricing surface that showed a plan it could not
 sell would send a student to a checkout that fails; one that invented an amount would be
 worse.
+
+**One answer per process per `PLANS_REUSE`, whoever asks.** `GET /v1/plans` reads no credential,
+so the price cache alone would leave anonymous traffic able to reach Stripe on every request
+whenever a price is not cached — after it expires, and on every request while Stripe is failing,
+because a failed read is not cached. The answer, empty or partial included, is therefore reused
+for `PLANS_REUSE`, and one lock makes the requests that arrive while it is being read wait for
+that read rather than start their own.
 """
 
 from __future__ import annotations
 
-from eulen.accounts.subscriptions import PlanOffer
+import asyncio
+import time
+from collections.abc import Callable
+
+from eulen.accounts.subscriptions import PLANS_REUSE, PlanOffer
 from eulen.billing.stripe_gateway import StripeGateway, UnsellablePriceError
 
 
 class StripeCatalogue:
     """`PlanSource` backed by the Stripe gateway."""
 
-    def __init__(self, gateway: StripeGateway) -> None:
+    def __init__(
+        self, gateway: StripeGateway, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._gateway = gateway
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._held: tuple[float, tuple[PlanOffer, ...]] | None = None
 
     async def offers(self) -> tuple[PlanOffer, ...]:
-        """Every configured plan, priced from Stripe (§19.3).
+        """Every configured plan, priced from Stripe, reused for `PLANS_REUSE` (§19.3).
 
         Returns an empty tuple when Stripe is unconfigured — the honest state, and the
         one the capabilities endpoint renders as a pricing surface with no prices rather
-        than as an error (§32.44).
+        than as an error (§32.44). A read that raised (the price cache's broker is down) is
+        not held: it reached no processor, and the next request asks again.
+        """
+        if not self._gateway.is_configured:
+            return ()
+        async with self._lock:
+            if self._held is not None:
+                read_at, held = self._held
+                if self._clock() - read_at < PLANS_REUSE.total_seconds():
+                    return held
+            offers = await self._read()
+            self._held = (self._clock(), offers)
+            return offers
+
+    async def _read(self) -> tuple[PlanOffer, ...]:
+        """Every configured plan, priced from Stripe through the price cache (§19.3).
 
         Ordering follows the configured catalogue, which follows the tier ladder. The
         *presentation* decision — three tiers shown together with Plus visually central
         (§19.3) — is the client's to make from a stable order, not the server's to encode
         in one.
         """
-        if not self._gateway.is_configured:
-            return ()
-
         offers: list[PlanOffer] = []
         for reference in self._gateway.catalogue:
             try:

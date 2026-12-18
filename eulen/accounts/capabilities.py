@@ -35,14 +35,21 @@ import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Final
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
+from eulen.accounts import errors
 from eulen.accounts.credits import Budget, CreditService, FreeAllowance, Usage
-from eulen.accounts.dependencies import PrincipalDep, runtime_of
+from eulen.accounts.dependencies import (
+    RATE_LIMIT_WINDOW,
+    AccountsRuntime,
+    PrincipalDep,
+    runtime_of,
+)
 from eulen.accounts.entitlements import (
     MATRIX,
     DashboardAccess,
@@ -61,14 +68,29 @@ from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.pricing.vendors import billed_as
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.subscriptions import (
+    PLANS_REUSE,
     BillingInterval,
     Subscription,
     SubscriptionStatus,
     Tier,
     personal_plan_in_force,
 )
+from eulen.data.redis import BROKER_UNAVAILABLE, RedisNotConfiguredError
+from eulen.security.abuse import attributable_address
 
 logger = logging.getLogger(__name__)
+
+_BROKER_UNAVAILABLE: Final[tuple[type[Exception], ...]] = (
+    *BROKER_UNAVAILABLE,
+    RedisNotConfiguredError,
+)
+"""What "the broker cannot run" is for `GET /v1/plans`: unreachable, or never configured."""
+
+PLANS_CACHE_CONTROL: Final = f"public, max-age={int(PLANS_REUSE.total_seconds())}"
+"""How long a browser or shared cache may reuse `GET /v1/plans` — exactly as long as the server
+reuses the offers it is built from (`PLANS_REUSE`), so a cached copy is never older than what the
+server would answer. Public, because the response reads no credential and is the same for
+everyone."""
 
 router = APIRouter(prefix="/v1", tags=["capabilities"])
 
@@ -240,29 +262,24 @@ class ReasoningResponse(BaseModel):
     """The level a student who has not chosen one is served at."""
 
 
-class CapabilitiesResponse(BaseModel):
-    """`GET /v1/capabilities` (§26.2)."""
+class PlansResponse(BaseModel):
+    """`GET /v1/plans`: what every plan costs and includes, with nothing about who asks (§19.3,
+    §26.2).
+
+    The plan-level half of `CapabilitiesResponse`, which extends it — so the public pricing page
+    and the signed-in plan surface are built by one function (`_published`) and cannot describe a
+    plan differently. Nothing here is about an account: no tier, status, usage or billing fact,
+    because the route that serves it reads no credential.
+    """
 
     model_config = ConfigDict(frozen=True)
 
-    tier: Tier
-    """The tier whose entitlements currently apply. Idle for a paused subscriber
-    (§19.5)."""
+    plans: tuple[PlanResponse, ...]
+    """Every plan this deployment can sell, priced from Stripe; empty where none can be priced
+    (§32.44) — the honest state, never an invented amount."""
 
-    held_tier: Tier
-    """The tier the account holds. Differs from `tier` exactly when `dormant` is true,
-    and it is what a resume restores — nothing was deleted to make them differ
-    (§32.58)."""
-
-    status: SubscriptionStatus
-    dormant: bool
-    """Whether entitlements are paused rather than absent (§19.5). What lets a client say
-    "your tasks are paused, not gone" instead of showing a Max subscriber an empty
-    room."""
-
-    capabilities: CapabilityMatrix
+    default_interval: BillingInterval
     reasoning: ReasoningResponse
-    limits: tuple[PoolLimits, ...]
     costs: tuple[ActionCost, ...]
     tiers: dict[Tier, CapabilityMatrix]
     """The whole matrix, not only this account's row.
@@ -285,8 +302,29 @@ class CapabilitiesResponse(BaseModel):
     `deep_research` is `limited` — what `limited` means — and null where it is `none` or
     `full`. Read from the cap the start endpoint refuses past (`deep_research_run_cap`)."""
 
-    plans: tuple[PlanResponse, ...]
-    default_interval: BillingInterval
+
+class CapabilitiesResponse(PlansResponse):
+    """`GET /v1/capabilities` (§26.2): `PlansResponse`, and what applies to this account."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tier: Tier
+    """The tier whose entitlements currently apply. Idle for a paused subscriber
+    (§19.5)."""
+
+    held_tier: Tier
+    """The tier the account holds. Differs from `tier` exactly when `dormant` is true,
+    and it is what a resume restores — nothing was deleted to make them differ
+    (§32.58)."""
+
+    status: SubscriptionStatus
+    dormant: bool
+    """Whether entitlements are paused rather than absent (§19.5). What lets a client say
+    "your tasks are paused, not gone" instead of showing a Max subscriber an empty
+    room."""
+
+    capabilities: CapabilityMatrix
+    limits: tuple[PoolLimits, ...]
     account: AccountBillingResponse
 
 
@@ -407,39 +445,16 @@ async def usage_snapshot(
     return _usage(usage, allowance, near_at)
 
 
-@router.get("/capabilities", summary="Entitlements, caps and limits")
-async def read_capabilities(request: Request, principal: PrincipalDep) -> CapabilitiesResponse:
-    """§26.2's capabilities endpoint.
+async def _published(runtime: AccountsRuntime) -> PlansResponse:
+    """Every plan-level fact both routes publish, assembled once (§19.3, §26.2).
 
-    Static per tier, so it does not read the buckets: what a plan *permits* and what a
-    student has *left* are different questions, and folding them together would make
-    every capability read a Redis round trip. `GET /v1/usage` answers the second.
+    The one builder `GET /v1/plans` and `GET /v1/capabilities` share, so the public pricing page
+    and the signed-in plan surface cannot describe a plan differently. Reads no account: what a
+    plan costs and includes is the same whoever asks.
     """
-    runtime = runtime_of(request)
-    entitlements = principal.entitlements
-    tier = entitlements.tier
     levels = reasoning_levels(runtime.settings)
-
-    published = _costs(runtime.credits, runtime.settings, datetime.now(UTC))
-
     offers = await runtime.plans.offers() if runtime.plans is not None else ()
-    return CapabilitiesResponse(
-        tier=tier,
-        held_tier=entitlements.held_tier,
-        status=entitlements.subscription.status,
-        dormant=entitlements.dormant,
-        capabilities=_matrix(entitlements.capabilities, levels),
-        reasoning=ReasoningResponse(levels=levels.levels, default=levels.default),
-        limits=_limits(runtime.settings, tier),
-        costs=published,
-        tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
-        tier_limits={name: _limits(runtime.settings, name) for name in MATRIX},
-        deep_research_runs_per_5d={
-            name: deep_research_run_cap(runtime.settings, name)
-            if row.deep_research is DeepResearchAccess.LIMITED
-            else None
-            for name, row in MATRIX.items()
-        },
+    return PlansResponse(
         plans=tuple(
             PlanResponse(
                 tier=offer.tier,
@@ -451,6 +466,99 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
             for offer in offers
         ),
         default_interval=DEFAULT_BILLING_INTERVAL,
+        reasoning=ReasoningResponse(levels=levels.levels, default=levels.default),
+        costs=_costs(runtime.credits, runtime.settings, datetime.now(UTC)),
+        tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
+        tier_limits={name: _limits(runtime.settings, name) for name in MATRIX},
+        deep_research_runs_per_5d={
+            name: deep_research_run_cap(runtime.settings, name)
+            if row.deep_research is DeepResearchAccess.LIMITED
+            else None
+            for name, row in MATRIX.items()
+        },
+    )
+
+
+@router.get("/plans", summary="Plans, prices and what each includes")
+async def read_plans(request: Request, response: Response) -> PlansResponse:
+    """The public pricing surface: `GET /v1/capabilities` without the account (§19.3).
+
+    **Reads no credential.** It is listed in `PUBLIC_PATHS`, declares no principal, and never
+    looks at `Authorization`, so a page with no session — the pricing page — reads exactly what a
+    signed-in student's plan surface reads, from the same builder.
+
+    **Anonymous traffic cannot reach Stripe per request.** Prices come from the catalogue, which
+    reuses one answer per process for `PLANS_REUSE` (`accounts.subscriptions`) on top of the
+    price cache, so however many requests arrive, the processor is asked at most once per process
+    per interval. Each address is also counted against `plans_rate_limit_per_address_per_minute`
+    (§6.4), the way §19.6's redemption limit counts one.
+
+    **Cached by the browser for as long as the server reuses the answer** (`Cache-Control`), so a
+    cached copy is never older than what the server itself would answer.
+
+    A broker that cannot run answers `billing_unavailable` (`503`): the limiter and the price
+    cache both live there, and a surface that stopped limiting when its control was down would
+    be a surface with no limit.
+    """
+    runtime = runtime_of(request)
+    try:
+        await _count_address(request, runtime)
+        published = await _published(runtime)
+    except _BROKER_UNAVAILABLE:
+        logger.warning("Plans could not be read: the broker is unavailable", exc_info=True)
+        raise errors.billing_unavailable() from None
+    response.headers["Cache-Control"] = PLANS_CACHE_CONTROL
+    return published
+
+
+async def _count_address(request: Request, runtime: AccountsRuntime) -> None:
+    """Count one anonymous request against its address's window, or refuse it (§6.4).
+
+    Keyed on the address the request can be attributed to (`attributable_address`), as §19.6's
+    redemption limit is. Where none can be — the peer is a proxy whose forwarding entry is
+    missing — the bucket is skipped rather than keyed on the proxy, which would let one caller
+    spend every visitor's allowance; that is a deployment defect, so it is logged at error.
+    """
+    address = attributable_address(
+        dict(request.headers),
+        request.client.host if request.client is not None else None,
+        trusted_networks=runtime.settings.trusted_proxy_networks,
+    )
+    if address is None:
+        logger.error("No client address could be attributed; plans are read unlimited")
+        return
+    decision = await runtime.limiter.check(
+        "plans",
+        "address",
+        address,
+        limit=runtime.settings.plans_rate_limit_per_address_per_minute,
+        window=RATE_LIMIT_WINDOW,
+        label="plans_address",
+    )
+    if not decision.allowed:
+        raise errors.rate_limited(decision.retry_after_seconds)
+
+
+@router.get("/capabilities", summary="Entitlements, caps and limits")
+async def read_capabilities(request: Request, principal: PrincipalDep) -> CapabilitiesResponse:
+    """§26.2's capabilities endpoint: `GET /v1/plans`, and what applies to this account.
+
+    Static per tier, so it does not read the buckets: what a plan *permits* and what a
+    student has *left* are different questions, and folding them together would make
+    every capability read a Redis round trip. `GET /v1/usage` answers the second.
+    """
+    runtime = runtime_of(request)
+    entitlements = principal.entitlements
+    tier = entitlements.tier
+    published = await _published(runtime)
+    return CapabilitiesResponse(
+        **dict(published),
+        tier=tier,
+        held_tier=entitlements.held_tier,
+        status=entitlements.subscription.status,
+        dormant=entitlements.dormant,
+        capabilities=_matrix(entitlements.capabilities, reasoning_levels(runtime.settings)),
+        limits=_limits(runtime.settings, tier),
         account=await _account(request, entitlements.subscription),
     )
 

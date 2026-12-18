@@ -21,6 +21,7 @@ catalogue's cached read is the real one and the network path is simply never rea
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -30,6 +31,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from config import Environment, load_settings
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
@@ -43,6 +45,7 @@ from eulen.accounts.entitlements import (
     permits,
     permitted_levels,
 )
+from eulen.accounts.errors import ErrorCode
 from eulen.accounts.institutions import HeldSeat, cover, provision, redeem
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
 from eulen.accounts.reasoning import reasoning_levels
@@ -518,6 +521,160 @@ async def test_capabilities_needs_authentication(api: httpx2.AsyncClient) -> Non
     response = await api.get("/v1/capabilities")
 
     assert response.status_code == 401
+
+
+# ------------------------------------------------------------- GET /v1/plans ---
+
+PLAN_LEVEL_FIELDS: frozenset[str] = frozenset(
+    {
+        "plans",
+        "default_interval",
+        "reasoning",
+        "costs",
+        "tiers",
+        "tier_limits",
+        "deep_research_runs_per_5d",
+    }
+)
+"""What `GET /v1/plans` publishes: `GET /v1/capabilities` without the account."""
+
+CALLER_FIELDS: frozenset[str] = frozenset(
+    {"tier", "held_tier", "status", "dormant", "capabilities", "limits", "account"}
+)
+"""What only `GET /v1/capabilities` may say, because it is about the caller."""
+
+
+def _visitor() -> dict[str, str]:
+    """Headers presenting a request as one visitor's, behind the platform's edge.
+
+    The ASGI transport's peer is `127.0.0.1`, which the default `trusted_proxy_networks` reads as
+    a proxy, so the right-most `X-Forwarded-For` entry is the address the limiter keys on. A fresh
+    documentation-range address per call, because the suite's Redis is shared and never flushed:
+    a window inherited from another test or run would fail on history rather than behaviour."""
+    host = (0x20010DB8 << 96) | (uuid.uuid4().int & ((1 << 96) - 1))
+    return {"X-Forwarded-For": str(ipaddress.ip_address(host))}
+
+
+def _priced(api_app: FastAPI) -> str:
+    """Put a catalogue holding one Plus price on the application, Stripe never reachable — the
+    price is seeded into the gateway's own cache, as `test_a_configured_price_is_published_…`
+    does."""
+    accounts = _accounts(api_app)
+    price_id = f"price_plus_year_{uuid.uuid4().hex}"
+    settings = accounts.settings.model_copy(
+        update={"stripe_price_plus_year": price_id, "stripe_secret_key": "sk_test_unreachable"}
+    )
+    gateway = build_stripe_gateway(settings, api_app.state.redis)
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(accounts, plans=StripeCatalogue(gateway)),
+    )
+    return price_id
+
+
+async def test_plans_are_published_without_a_credential(api: httpx2.AsyncClient) -> None:
+    """The pricing page has no session, so the route reads none — and says so to a cache."""
+    response = await api.get("/v1/plans")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "public, max-age=60"
+    body = response.json()
+    assert body["plans"] == []
+    assert body["default_interval"] == BillingInterval.YEAR
+    assert set(body["tiers"]) == {tier.value for tier in MATRIX}
+
+
+async def test_plans_never_read_the_authorization_header(api: httpx2.AsyncClient) -> None:
+    """A token nobody issued would be a `401` on any route that looked at it."""
+    response = await api.get("/v1/plans", headers=bearer("never-issued"))
+
+    assert response.status_code == 200
+
+
+async def test_plans_publish_exactly_the_plan_level_fields(api: httpx2.AsyncClient) -> None:
+    """Nothing about a caller: there is none, and a field that described one would be a lie."""
+    body = (await api.get("/v1/plans")).json()
+
+    assert set(body) == PLAN_LEVEL_FIELDS
+    assert not set(body) & CALLER_FIELDS
+
+
+async def test_plans_say_exactly_what_capabilities_says_about_every_plan(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """One builder serves both, so the pricing page and a signed-in student's plan surface
+    cannot disagree — priced, so the comparison covers the amounts too."""
+    price_id = _priced(api_app)
+    await Cache(api_app.state.redis).set(
+        PRICE_CACHE_SEGMENT, price_id, value="89.00|USD|1|year", ttl=timedelta(minutes=5)
+    )
+
+    public = (await api.get("/v1/plans")).json()
+    signed_in = await _capabilities(api)
+
+    assert len(public["plans"]) == 1
+    assert set(signed_in) == PLAN_LEVEL_FIELDS | CALLER_FIELDS
+    assert public == {name: signed_in[name] for name in PLAN_LEVEL_FIELDS}
+
+
+async def test_each_address_is_limited_and_told_when_to_come_back(
+    api: httpx2.AsyncClient, api_app: FastAPI
+) -> None:
+    """§6.4's bare `429`, keyed on the visitor's address because there is no principal."""
+    accounts = _accounts(api_app)
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(
+            accounts,
+            settings=accounts.settings.model_copy(
+                update={"plans_rate_limit_per_address_per_minute": 2}
+            ),
+        ),
+    )
+    visitor, other = _visitor(), _visitor()
+
+    statuses = [(await api.get("/v1/plans", headers=visitor)).status_code for _ in range(2)]
+    refused = await api.get("/v1/plans", headers=visitor)
+
+    assert statuses == [200, 200]
+    assert refused.status_code == 429
+    assert refused.json()["error"]["code"] == ErrorCode.RATE_LIMITED.value
+    assert 0 < float(refused.headers["retry-after"]) <= 60
+    assert "cache-control" not in refused.headers
+    assert (await api.get("/v1/plans", headers=other)).status_code == 200
+
+
+class _BrokerDown:
+    """A limiter, or a plan source, whose broker is unreachable."""
+
+    async def check(self, *_parts: str, **_options: object) -> object:
+        raise RedisConnectionError("unreachable")
+
+    async def offers(self) -> tuple[object, ...]:
+        raise RedisConnectionError("unreachable")
+
+
+@pytest.mark.parametrize("collaborator", ["limiter", "plans"])
+async def test_a_broker_that_cannot_run_is_an_honest_refusal(
+    api: httpx2.AsyncClient, api_app: FastAPI, collaborator: str
+) -> None:
+    """The limiter and the price cache live in the broker. Down, the route answers the
+    product's own envelope with `503` — never a bare `500`, and never unlimited."""
+    accounts = _accounts(api_app)
+    down: Any = _BrokerDown()
+    patched = (
+        replace(accounts, limiter=down)
+        if collaborator == "limiter"
+        else replace(accounts, plans=down)
+    )
+    setattr(api_app.state, STATE_ATTRIBUTE, patched)
+
+    response = await api.get("/v1/plans", headers=_visitor())
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == ErrorCode.BILLING_UNAVAILABLE.value
 
 
 # --------------------------------------------------------------- GET /v1/usage ---
