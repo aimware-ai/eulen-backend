@@ -108,9 +108,9 @@ class ScriptedGateway(StripeGateway):
             cache_ttl=timedelta(minutes=5),
             prices=(plus_monthly(PLUS_MONTH, Decimal("10.00")),),
             overage_price_id=None,
-            checkout_success_url="https://eulen.ai/billing/done",
-            checkout_cancel_url="https://eulen.ai/billing/cancelled",
-            portal_return_url="https://eulen.ai/settings/billing",
+            checkout_success_url="https://app.eulen.ai/billing/done",
+            checkout_cancel_url="https://app.eulen.ai/billing/cancelled",
+            portal_return_url="https://app.eulen.ai/settings/billing",
         )
         self.amount = Decimal("10.00")
         self.card: str | None = CARD

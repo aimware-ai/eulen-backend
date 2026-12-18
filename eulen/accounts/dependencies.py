@@ -101,6 +101,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/reference-managers/zotero/callback",
         "/v1/reference-managers/mendeley/callback",
         "/v1/notifications/unsubscribe",
+        "/v1/plans",
         "/docs",
         "/openapi.json",
     }
@@ -146,6 +147,13 @@ no bearer token at all. Authentication is a short-lived, single-use `state` toke
 backend minted and cached at the start of the flow (`eulen/workspace/reference_manager_
 router.py`), which is the OAuth-standard mechanism for exactly this callback shape rather
 than a weaker substitute for a bearer token.
+
+`/v1/plans` is the public pricing surface (§19.3): what every plan costs and includes, which is
+the same whoever asks and is what a page with no session — the pricing page — has to show. It
+reads no credential and no account, is built by the same function as `GET /v1/capabilities`'s
+plan-level half (`accounts.capabilities`), and is counted per address instead of per principal;
+the catalogue it reads asks the processor at most once per process per `PLANS_REUSE`, so
+anonymous traffic cannot be turned into processor calls.
 
 `/docs` and `/openapi.json` are FastAPI's own schema surface, not product API, and only the
 local and test profiles mount them (`eulen/main.py`). FastAPI writes the document from the

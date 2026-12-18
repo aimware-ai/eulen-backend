@@ -54,6 +54,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # Phase 4 — §26.2's Capabilities, Usage & billing, and Institutional admin areas
         # (§18.8, §19.2, §19.3, §19.6).
         "/v1/capabilities",
+        "/v1/plans",
         "/v1/usage",
         "/v1/billing/checkout",
         "/v1/billing/portal",

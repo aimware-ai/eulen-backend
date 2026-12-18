@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Protocol
@@ -762,6 +762,17 @@ class PlanOffer:
     so it cannot drift from the price it describes."""
 
 
+PLANS_REUSE: Final = timedelta(seconds=60)
+"""How long one process reuses a `PlanSource`'s answer before asking again (§19.3, §6.4).
+
+What keeps the public pricing route (`GET /v1/plans`, which reads no credential) from turning
+anonymous traffic into processor calls: however many requests arrive, the processor is asked at
+most once per process per interval — including when it failed, so an outage is not retried by
+every visitor. Short beside the price cache (`billing_price_cache_seconds`, an hour by default),
+so it adds at most a minute to how long a price change takes to show. The route's
+`Cache-Control` lets a browser reuse the response for exactly this long."""
+
+
 class PlanSource(Protocol):
     """Where priced plans come from, without `accounts` importing `billing`.
 
@@ -777,7 +788,8 @@ class PlanSource(Protocol):
     """
 
     async def offers(self) -> tuple[PlanOffer, ...]:
-        """Every plan this deployment can actually sell, priced.
+        """Every plan this deployment can actually sell, priced — one answer per process per
+        `PLANS_REUSE`, whoever asks.
 
         An empty tuple is a legitimate answer, and the honest one when Stripe is
         unconfigured or unreachable (§32.44): a pricing surface with no prices is a

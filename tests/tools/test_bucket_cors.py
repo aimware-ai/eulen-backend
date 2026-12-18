@@ -28,7 +28,7 @@ from tools.bucket_cors import Deployment
 BUCKET = "eulen-test"
 
 API_PREVIEW_PATTERN = re.compile(
-    r"^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$"
+    r"^https://(web|site)-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$"
 )
 """The API's staging `CORS_ALLOWED_ORIGIN_REGEX` (`OPERATIONS.md`, "Browser origins")."""
 
@@ -99,16 +99,18 @@ class TestTheRule:
         # lists it in `Access-Control-Request-Headers`, so naming it would allow nothing.
         assert "content-length" not in bucket_cors.REQUEST_HEADERS
 
-    def test_production_admits_only_the_production_client(self) -> None:
-        assert bucket_cors.ORIGINS[Deployment.PRODUCTION] == ("https://eulen.ai",)
-        assert not _admitted(Deployment.PRODUCTION, "https://staging.eulen.ai")
+    def test_production_admits_only_the_production_app(self) -> None:
+        assert bucket_cors.ORIGINS[Deployment.PRODUCTION] == ("https://app.eulen.ai",)
+        # The marketing site never touches storage, in either environment.
+        assert not _admitted(Deployment.PRODUCTION, "https://eulen.ai")
+        assert not _admitted(Deployment.PRODUCTION, "https://app-staging.eulen.ai")
         assert not _admitted(
             Deployment.PRODUCTION, "https://web-eulen-frontend-pr-24.up.railway.app"
         )
         assert not _admitted(Deployment.PRODUCTION, "http://localhost:5173")
 
-    def test_staging_admits_every_origin_the_api_admits_there(self) -> None:
-        for origin in ("https://eulen.ai", "https://staging.eulen.ai"):
+    def test_staging_admits_every_app_origin_the_api_admits_there(self) -> None:
+        for origin in ("https://app.eulen.ai", "https://app-staging.eulen.ai"):
             assert _admitted(Deployment.STAGING, origin)
         for number in (1, 9, 24, 999, 9999):
             origin = f"https://web-eulen-frontend-pr-{number}.up.railway.app"
@@ -123,6 +125,10 @@ class TestTheRule:
             "https://web-eulen-backend-pr-24.up.railway.app",
             "https://web-eulen-frontend-pr-24.up.railway.app.example.com",
             "https://web-eulen-frontend-pr-24.example.com",
+            # The marketing site and its previews: the API admits them, the bucket does not.
+            "https://eulen.ai",
+            "https://staging.eulen.ai",
+            "https://site-eulen-frontend-pr-24.up.railway.app",
             "https://example.com",
             "null",
             "http://localhost:5173",
@@ -150,7 +156,7 @@ class TestTheRule:
             "http://localhost:8080",
             "http://127.0.0.1:4180",
         )
-        assert not _admitted(Deployment.LOCAL, "https://eulen.ai")
+        assert not _admitted(Deployment.LOCAL, "https://app.eulen.ai")
 
     def test_every_origin_is_a_bare_origin_with_at_most_one_wildcard(self) -> None:
         shape = re.compile(r"^https?://[^/*:]*\*?[^/*:]*(:[0-9]+)?$")
@@ -185,7 +191,7 @@ class TestReconcile:
             [
                 {
                     "ID": "browser",
-                    "AllowedOrigins": ["https://eulen.ai"],
+                    "AllowedOrigins": ["https://app.eulen.ai"],
                     "AllowedMethods": ["GET", "PUT"],
                     "AllowedHeaders": ["Content-Type"],
                     "ExposeHeaders": [],

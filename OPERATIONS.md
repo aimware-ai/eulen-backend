@@ -82,26 +82,67 @@ volume needs a migration with downtime (`docs.railway.com/deployments/regions`).
 
 ### Browser origins: CORS and sign-in redirects
 
-The web client is served from `https://eulen.ai` in production, `https://staging.eulen.ai` in
-staging, and a generated hostname in each pull request's preview, which runs against staging
-(`FRONTEND_TECH_STACK.md` §8.3). Staging and production both run the `production` profile, so
-these are per-environment variables, not profile rules. Set them on `api` (the only process that
-answers a browser) and on the identity service:
+Two browser clients call the API, both built from the `eulen-frontend` repository (founder
+decision, 2026-12-18):
+
+| Client | `production` | `staging` | Pull-request preview (runs against staging) | Calls |
+|---|---|---|---|---|
+| The web app (Railway service `web`) | `https://app.eulen.ai` | `https://app-staging.eulen.ai` | `https://web-eulen-frontend-pr-<n>.up.railway.app` | everything, with a bearer token |
+| The marketing site (Railway service `site`) | `https://eulen.ai` | `https://staging.eulen.ai` | `https://site-eulen-frontend-pr-<n>.up.railway.app` | `GET /v1/plans` only, with no token |
+
+Until 2026-12-18 the app was at `https://eulen.ai` and `https://staging.eulen.ai`; those are now the
+site's. Staging and production both run the `production` profile, so these are per-environment
+variables, not profile rules (`FRONTEND_TECH_STACK.md` §8.3). Set them on `api` (the only process
+that answers a browser) and on the identity service:
 
 | Service | Variable | `production` | `staging` |
 |---|---|---|---|
-| `api` | `CORS_ALLOWED_ORIGINS` | `["https://eulen.ai"]` | `["https://eulen.ai", "https://staging.eulen.ai"]` |
-| `api` | `CORS_ALLOWED_ORIGIN_REGEX` | **unset** (not blank: a blank value stops the boot) | `^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$` |
-| identity | `GOTRUE_SITE_URL` | `https://eulen.ai` | `https://staging.eulen.ai` |
-| identity | `GOTRUE_URI_ALLOW_LIST` | `https://eulen.ai,https://eulen.ai/**` | the staging pair, then the preview entries below |
+| `api` | `CORS_ALLOWED_ORIGINS` | `["https://app.eulen.ai", "https://eulen.ai"]` | `["https://app.eulen.ai", "https://app-staging.eulen.ai", "https://eulen.ai", "https://staging.eulen.ai"]` |
+| `api` | `CORS_ALLOWED_ORIGIN_REGEX` | **unset** (not blank: a blank value stops the boot) | `^https://(web\|site)-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$` |
+| `api`, workers | `CLIENT_ORIGIN` | `https://app.eulen.ai` | `https://app-staging.eulen.ai` |
+| identity | `GOTRUE_SITE_URL` | `https://app.eulen.ai` | `https://app-staging.eulen.ai` |
+| identity | `GOTRUE_URI_ALLOW_LIST` | `https://app.eulen.ai,https://app.eulen.ai/**` | the staging pair, then the preview entries below |
 
-**Status, 2026-12-03: none of these is set anywhere**, because neither environment exists yet
+The `\|` in the pattern is this table's escape for `|`; the value is
+`^https://(web|site)-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$`.
+
+**Only the app signs in, sends mail links and is returned to.** `CLIENT_ORIGIN`, `GOTRUE_SITE_URL`
+and `GOTRUE_URI_ALLOW_LIST` name the app's origins and never the site's: the site has no session,
+and a sign-in redirect allowed to it would deliver a sign-in's result to a page that has no use for
+it. Everything a student is sent back to is built from `CLIENT_ORIGIN` — account-email links
+(`<CLIENT_ORIGIN>/verify`), notification buttons (`<CLIENT_ORIGIN>/`, `/plan`), and a reference
+manager's return (`<CLIENT_ORIGIN>/library/import`) — so moving the app is this variable, not code.
+Stripe's return pages are their own three variables, `BILLING_CHECKOUT_SUCCESS_URL`,
+`BILLING_CHECKOUT_CANCEL_URL` and `BILLING_PORTAL_RETURN_URL`, full URLs on the app's origin
+(`https://app.eulen.ai/…` in production, `https://app-staging.eulen.ai/…` in staging). The Zotero
+and Mendeley applications register **this API's** callback (`ZOTERO_REDIRECT_URI`,
+`MENDELEY_REDIRECT_URI`, `/v1/reference-managers/<vendor>/callback`), not the client's, so the
+app's move changes nothing registered with either vendor.
+
+**Why the site is a CORS origin, and why that is safe.** The site's pricing page reads
+`GET /v1/plans` in the browser, so its origin must be admitted. Starlette's CORS middleware is one
+policy for the whole application, and scoping an origin to one route would mean a second, hand-built
+CORS layer in front of it — more code on the security boundary for no gain, because admitting the
+site grants nothing a page without a token could use: the API authenticates only with an
+`Authorization` bearer header, never a cookie, and `allow_credentials` is off
+(`eulen/security/headers.py`), so a script on the site's origin can read exactly what `curl` can,
+which is the routes in `PUBLIC_PATHS` and nothing else. A bearer token lives in the app's origin and
+is never readable from the site's.
+
+**Why staging also admits the production origins.** Staging's list has carried production's origin
+beside its own since it was written (2026-12-03); no record states why. The move keeps that shape
+rather than deciding it: each client's production origin is admitted by staging as well as by
+production. It grants nothing beyond what the paragraph above describes — no credential crosses
+environments, since each has its own identity service.
+
+**Status, 2026-12-18: none of these is set anywhere**, because neither environment exists yet
 (Region, above). They are applied when each environment is provisioned.
 
 **The preview hostname.** Railway names a pull request's environment `<repository>-pr-<number>`
 and gives each service with a Railway-provided domain `<service>-<environment>.up.railway.app`.
-So the web client's preview for pull request 24 would be
-`https://web-eulen-frontend-pr-24.up.railway.app`. Established from the Railway GitHub bot's
+So the web app's preview for pull request 24 would be
+`https://web-eulen-frontend-pr-24.up.railway.app`, and the site's
+`https://site-eulen-frontend-pr-24.up.railway.app`. Established from the Railway GitHub bot's
 comments on the public example repository of Railway's own PR-environments guide
 (`WillRaphaelson/railway-content`, pull requests 1–4: environment `railway-content-pr-2`, service
 `frontend`, `https://frontend-railway-content-pr-2.up.railway.app`); Railway's documentation does
@@ -112,17 +153,19 @@ together if it differs. A preview whose hostname does not match is refused by bo
 wrong pattern fails closed: the preview cannot call the API or finish signing in.
 
 **`CORS_ALLOWED_ORIGIN_REGEX`** is matched against the whole `Origin` header. It admits only the
-`web` service of `eulen-frontend`'s previews, pull requests 1–9999: escaped dots, a fixed
-`.up.railway.app` suffix, and digits where the number goes, so neither another service's preview,
-another repository's, a longer hostname ending in someone else's domain, nor plain `http` passes.
+`web` and `site` services of `eulen-frontend`'s previews, pull requests 1–9999: a fixed
+alternative of the two service names, escaped dots, a fixed `.up.railway.app` suffix, and digits
+where the number goes, so neither another service's preview, another repository's, a longer
+hostname ending in someone else's domain, nor plain `http` passes.
 The settings refuse a pattern that does not compile or that admits an unrelated origin
 (`config/base.py`, `_cors_origin_pattern_is_narrow`), and the tests prove the staging value against
 the lookalikes. Production sets none.
 
-**`GOTRUE_URI_ALLOW_LIST` in staging** is, as one comma-separated value with no spaces:
+**`GOTRUE_URI_ALLOW_LIST` in staging** is, as one comma-separated value with no spaces — the app's
+previews only (`web-…`), because the site never signs in:
 
 ```
-https://staging.eulen.ai,https://staging.eulen.ai/**,https://web-eulen-frontend-pr-[1-9].up.railway.app,https://web-eulen-frontend-pr-[1-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app/**
+https://app-staging.eulen.ai,https://app-staging.eulen.ai/**,https://web-eulen-frontend-pr-[1-9].up.railway.app,https://web-eulen-frontend-pr-[1-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9].up.railway.app/**,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app,https://web-eulen-frontend-pr-[1-9][0-9][0-9][0-9].up.railway.app/**
 ```
 
 Written against GoTrue v2.197.0's own matching, read from its source: the variable is split on
@@ -138,10 +181,12 @@ so the staging pair keeps the template's form rather than adding anything.
 
 **The accepted risk in staging, and the rule that bounds it.** A `*.up.railway.app` hostname
 belongs to whichever Railway project claims it first, so while no preview holds
-`web-eulen-frontend-pr-<n>`, another Railway user can create it. For CORS that matters little: the
+`web-eulen-frontend-pr-<n>` (or `site-eulen-frontend-pr-<n>`), another Railway user can create it.
+For CORS that matters little: the
 API takes bearer tokens and no cookies, so a page at that hostname gains nothing a page anywhere
 else lacks. For the identity service it matters: a sign-in link whose `redirect_to` names such a
-hostname delivers that sign-in's result to it. Production allows none of these hostnames, and
+hostname delivers that sign-in's result to it, which is why the identity service's list names the
+app's previews (`web-…`) and never the site's. Production allows none of these hostnames, and
 staging's identity service and database are staging's own, so the exposure is staging accounts
 only.
 
@@ -150,6 +195,57 @@ staging's allow list: the preview entries are accepted, and staging holds only t
 accounts — never real student data and never real credentials.** This is binding on every
 operator. It is revisited if staging ever holds real users, or if the previews move to custom
 domains under `eulen.ai`.
+
+### The Turnstile widget's hostnames
+
+The web app renders Cloudflare's Turnstile widget (sign-up, sign-in, password reset, and §6.3's
+security check); the marketing site renders none. A Turnstile widget runs only on the hostnames
+listed under its **Hostname Management** in the Cloudflare dashboard (*Turnstile → the widget →
+Settings*), and that list is the only hostname check there is: neither the API
+(`eulen/security/turnstile.py` reads Siteverify's `success` and nothing else) nor the identity
+service (GoTrue v2.197.0, `internal/api/middleware.go`, `verifyCaptcha`, which decodes `hostname`
+and checks only `success`) compares the token's `hostname`. So the list is set here, per
+environment, and nothing in either service changes with it.
+
+One widget per environment. Its site key is the web app's `VITE_TURNSTILE_SITE_KEY`, and its secret
+is both `TURNSTILE_SECRET_KEY` on `api` and `GOTRUE_SECURITY_CAPTCHA_SECRET` on the identity
+service, because a token the widget issues is verified by whichever of the two the request reaches.
+
+| Widget | Hostname Management lists exactly |
+|---|---|
+| `production` | `app.eulen.ai` |
+| `staging` | `app-staging.eulen.ai`, plus each open `web` preview that needs to sign in (below) |
+
+**Never list `eulen.ai` itself.** Cloudflare's rule is that "adding a hostname automatically
+authorizes all of its subdomains", and wildcard characters are not accepted
+(`developers.cloudflare.com/turnstile/additional-configuration/hostname-management/`, read
+2026-12-18): listing the apex would authorize every subdomain, the marketing site included. The
+same page sets the size of the list: at most 10 hostnames per widget on the free plan, 200 on
+Enterprise.
+
+**Pull-request previews cannot be covered by a pattern.** A preview's hostname,
+`web-eulen-frontend-pr-<n>.up.railway.app`, has no parent Eulen owns: the only parent that would
+cover every preview is `up.railway.app`, which by the subdomain rule would authorize the widget on
+every site anyone hosts on Railway, so it is never listed. On a hostname that is not listed the
+widget fails with error `110200`, "Domain not authorized" (Cloudflare's client-side error-code
+table, `developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/`, read
+2026-12-18), no token is issued, and staging's identity service refuses sign-up, password sign-in
+and password reset for want of one (GoTrue's `verifyCaptcha` guards `/signup`, `/token` for the
+password grant, `/recover`, `/otp`, `/magiclink` and `/resend`). Cloudflare's test site key
+(`1x00000000000000000000AA`) runs on any hostname, but it issues a dummy token that "production
+secret keys will reject" (`developers.cloudflare.com/turnstile/troubleshooting/testing/`, read
+2026-12-18), so it would work on a preview only if staging's secrets were the matching test secret —
+which would switch staging's bot defence off, so staging keeps its real keys.
+
+**Each preview that needs to sign in is added by hand (founder, 2026-12-18).** When a pull-request
+preview of the `web` service needs sign-up or password sign-in, its exact hostname,
+`web-eulen-frontend-pr-<n>.up.railway.app`, is added to the **staging** widget's Hostname Management
+list in the Cloudflare dashboard, and removed when the preview closes (the pull request is merged or
+closed). The staging list therefore holds `app-staging.eulen.ai` and at most nine open previews,
+inside the free plan's ten. Production's widget never lists a preview. A preview whose hostname is
+not listed still shows its signed-out screens; its sign-up, sign-in and password reset fail with
+`110200` until the hostname is added. The site's previews (`site-…`) render no widget and are never
+listed.
 
 ### The attachment bucket's CORS rule
 
@@ -160,12 +256,13 @@ The web client uploads an attachment's bytes straight to the bucket with the pre
 every upload from the web client fails at its preflight. The rule is `tools/bucket_cors.py`'s, and
 its docstring gives the reason for each part (founder decision, 2026-12-06: `PUT` and `GET` from
 Eulen's web origins, on the attachment bucket only — Eulen has one bucket, `OBJECT_STORAGE_BUCKET`,
-and a CORS rule belongs to a bucket, not a prefix):
+and a CORS rule belongs to a bucket, not a prefix). Only the app's origins: the marketing site
+never touches storage. Staging admits the production app as the API's staging list does (above):
 
 | Bucket serving | `AllowedOrigins` |
 |---|---|
-| `production` | `https://eulen.ai` |
-| `staging` | `https://eulen.ai`, `https://staging.eulen.ai`, `https://web-eulen-frontend-pr-*.up.railway.app` |
+| `production` | `https://app.eulen.ai` |
+| `staging` | `https://app.eulen.ai`, `https://app-staging.eulen.ai`, `https://web-eulen-frontend-pr-*.up.railway.app` |
 | a development or test stack (`local`) | `http://localhost:5173`, `http://localhost:8080`, `http://127.0.0.1:4180` |
 
 Every bucket: `AllowedMethods` `PUT`, `GET`; `AllowedHeaders` `content-type`; no
@@ -209,7 +306,7 @@ from an allowed origin is `200` with `Access-Control-Allow-Origin` naming it, an
 origin it is `403` with no CORS headers.
 
 ```
-curl -si -X OPTIONS "<presigned PUT url>" -H "Origin: https://eulen.ai" \
+curl -si -X OPTIONS "<presigned PUT url>" -H "Origin: https://app.eulen.ai" \
   -H "Access-Control-Request-Method: PUT" -H "Access-Control-Request-Headers: content-type"
 ```
 
@@ -244,7 +341,7 @@ one asking for another header and one asking for `DELETE` were each refused `403
 signed headers succeeded with `Access-Control-Allow-Origin`, one with a different `Content-Length`
 or `Content-Type` failed `SignatureDoesNotMatch`; the presigned `GET` carried
 `Access-Control-Allow-Origin` for the allowed origin and none for an unlisted one. Under the
-`staging` rule a preview hostname and `https://staging.eulen.ai` passed, and
+`staging` rule a preview hostname and `https://staging.eulen.ai` (then the app's staging origin) passed, and
 `https://web-eulen-frontend-pr-24.up.railway.app.example.com` and `http://127.0.0.1:4180` were
 refused.
 
@@ -1060,7 +1157,7 @@ presented — those rows say so.
 | `EMAIL_API_KEY` | `api`, workers | Create the new key in Resend, set it, redeploy `api` and the workers, then delete the old key | Notification email is skipped; **the durable row still exists** (§17.4). **Account emails fail closed**: while `api` holds a key Resend refuses, every sign-up confirmation and password reset fails and the student is asked to retry (§32.115) — so the old key is deleted only after the new one is live |
 | `ACCOUNT_EMAIL_HOOK_SECRETS` (`api`) and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (`auth`) | `api`; the identity service | **One value in two services, rotated so neither ever lacks the other's.** Generate the new secret: `python -c "import base64,secrets;print('v1,whsec_'+base64.b64encode(secrets.token_bytes(32)).decode())"`. 1) Set `api`'s to `<old>\|<new>` and redeploy `api`: it accepts either. 2) Set `auth`'s to `<new>` and redeploy `auth`: it signs with the new one. 3) Set `api`'s to `<new>` and redeploy `api`. Never the other order: an identity service signing with a secret `api` does not hold is a `401` on every account email | Between a wrong step and its correction every sign-up confirmation and password reset fails (GoTrue logs `Hook requires authorization token`); nothing is sent with a wrong signature and nothing is lost but the requests in the gap, which students retry |
 | `NOTIFICATION_UNSUBSCRIBE_SECRETS` | `api`, workers | Generate a new key; set `<new>\|<old>` everywhere and redeploy `api` and the workers (links already sent keep working); after a year and a day (the links' lifetime), set `<new>` alone | While a process lacks the key that signed a link, that link answers "doesn't work anymore" and the student uses the settings; nothing else is affected. Leaked, it can only switch emails off, so rotate it then |
-| `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
+| `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy. The widget's hostnames are listed in Cloudflare, per environment (§1, "The Turnstile widget's hostnames") | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
 | `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
@@ -1542,7 +1639,8 @@ the runbook's §2 table are all still to be supplied.
 | Every request outside `PUBLIC_PATHS` (`eulen/accounts/dependencies.py`) | **The backend**, once per ten minutes at most: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
 | First request of a new student | The backend creates the account from the verified token's `sub` and `email` (`accounts/dependencies.py`), after the abuse ladder (§6.3) | Reads two claims, nothing more |
 | Every account email — sign-up confirmation, password reset, sign-in link, email change, reauthentication code | **The identity service calls the backend**: `POST /webhooks/account-email`, signed with the shared Standard Webhooks secret (§32.115). The backend renders the message in the student's language and sends it through Resend | **Yes, in reverse** — a backend that cannot answer within five seconds, or cannot send, fails the student's sign-up or reset request (they retry); no token is minted without its email |
-| `/health`, `/webhooks/stripe`, `/webhooks/account-email`, `/internal/*`, the Zotero and Mendeley callbacks | Nobody with a bearer token | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
+| `/health`, `/webhooks/stripe`, `/webhooks/account-email`, `/internal/*`, the Zotero and Mendeley callbacks, `/v1/notifications/unsubscribe` | Nobody with a bearer token | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
+| `GET /v1/plans` | The marketing site's pricing page, and anyone | **No** — public by design, reads no token and no account, counted per address (`PUBLIC_PATHS`) |
 | Chat, library, billing, memory, agent, everything student-facing | Nobody directly | Transitively: each needs the principal above |
 
 **The four backend settings** must agree with the service's, byte for byte, and `worker-scheduled`
@@ -1590,8 +1688,9 @@ student's language — and sends it through Resend. The contract and the upstrea
 `vendors/supabase_auth/README.md` §8; what an operator needs is here.
 
 *Configuration.* On `api`: `ACCOUNT_EMAIL_HOOK_SECRETS` (generated as in §6), `CLIENT_ORIGIN` (the
-client's origin, `https://<host>`, equal to the identity service's `GOTRUE_SITE_URL`; every mail
-link is `<CLIENT_ORIGIN>/verify`), `EMAIL_API_KEY` and `EMAIL_FROM_ADDRESS` (`Eulen <no-reply@<domain>>`,
+web app's origin — `https://app.eulen.ai` in production, `https://app-staging.eulen.ai` in staging,
+never the marketing site's — equal to the identity service's `GOTRUE_SITE_URL`; every mail link is
+`<CLIENT_ORIGIN>/verify`), `EMAIL_API_KEY` and `EMAIL_FROM_ADDRESS` (`Eulen <no-reply@<domain>>`,
 an address on the Resend-verified domain). A production `api` **refuses to start** without all four
 (`RequiredExtensionError: account_email`). On the identity service:
 `GOTRUE_HOOK_SEND_EMAIL_ENABLED=true`, `GOTRUE_HOOK_SEND_EMAIL_URI=https://<api origin>/webhooks/account-email`

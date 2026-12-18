@@ -198,9 +198,9 @@ def recording_gateway(
         cache_ttl=timedelta(minutes=5),
         prices=(month, year),
         overage_price_id=overage,
-        checkout_success_url="https://eulen.ai/billing/done",
-        checkout_cancel_url="https://eulen.ai/billing/cancelled",
-        portal_return_url="https://eulen.ai/settings/billing",
+        checkout_success_url="https://app.eulen.ai/billing/done",
+        checkout_cancel_url="https://app.eulen.ai/billing/cancelled",
+        portal_return_url="https://app.eulen.ai/settings/billing",
     )
 
 
