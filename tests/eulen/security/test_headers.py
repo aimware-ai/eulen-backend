@@ -14,6 +14,8 @@ Three properties, and each is the one that would be wrong if this were boilerpla
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -139,12 +141,12 @@ def test_no_configured_origin_means_no_cors_middleware_at_all() -> None:
 def test_a_configured_origin_is_allowed_and_others_are_not() -> None:
     """§21.7: "CORS explicitly configured for the known client origins rather than left
     permissive"."""
-    client = bare(origins=("https://eulen.ai",))
+    client = bare(origins=("https://app.eulen.ai",))
 
     allowed = client.options(
         "/thing",
         headers={
-            "Origin": "https://eulen.ai",
+            "Origin": "https://app.eulen.ai",
             "Access-Control-Request-Method": "GET",
         },
     )
@@ -156,7 +158,7 @@ def test_a_configured_origin_is_allowed_and_others_are_not() -> None:
         },
     )
 
-    assert allowed.headers["access-control-allow-origin"] == "https://eulen.ai"
+    assert allowed.headers["access-control-allow-origin"] == "https://app.eulen.ai"
     assert "access-control-allow-origin" not in refused.headers
 
 
@@ -168,8 +170,8 @@ def test_a_browser_may_read_every_header_a_client_relies_on() -> None:
     hides them, and the third is listed so the policy names every header a client reads.
     `Link` and `X-Next-Cursor` are a list's next page (BLK-8): hidden, every paged list ended at
     its first page in a browser."""
-    response = bare(origins=("https://eulen.ai",)).get(
-        "/thing", headers={"Origin": "https://eulen.ai"}
+    response = bare(origins=("https://app.eulen.ai",)).get(
+        "/thing", headers={"Origin": "https://app.eulen.ai"}
     )
 
     exposed = {
@@ -192,10 +194,10 @@ def test_credentials_are_never_allowed() -> None:
     Turning credentials on would permit cookies this product does not use, and it is the
     one setting under which a misconfigured origin becomes a session-riding vulnerability.
     """
-    response = bare(origins=("https://eulen.ai",)).options(
+    response = bare(origins=("https://app.eulen.ai",)).options(
         "/thing",
         headers={
-            "Origin": "https://eulen.ai",
+            "Origin": "https://app.eulen.ai",
             "Access-Control-Request-Method": "GET",
         },
     )
@@ -239,10 +241,10 @@ def test_a_preflight_permits_the_headers_the_routes_require() -> None:
     request is sent — and the server sees a save with no concurrency check, or a signup
     with no device signal, neither of which is an error it can report.
     """
-    response = bare(origins=("https://eulen.ai",)).options(
+    response = bare(origins=("https://app.eulen.ai",)).options(
         "/thing",
         headers={
-            "Origin": "https://eulen.ai",
+            "Origin": "https://app.eulen.ai",
             "Access-Control-Request-Method": "PATCH",
             "Access-Control-Request-Headers": "if-match, x-device-signal",
         },
@@ -266,7 +268,7 @@ def test_the_default_profile_configures_no_origin() -> None:
 def test_a_configured_deployment_registers_the_middleware() -> None:
     """The wiring, end to end: `create_app` reads the setting and the policy is live."""
     settings = load_settings(Environment.LOCAL).model_copy(
-        update={"cors_allowed_origins": ("https://eulen.ai",)}
+        update={"cors_allowed_origins": ("https://app.eulen.ai",)}
     )
     app: FastAPI = create_app(settings)
 
@@ -274,25 +276,37 @@ def test_a_configured_deployment_registers_the_middleware() -> None:
         response = client.options(
             "/health",
             headers={
-                "Origin": "https://eulen.ai",
+                "Origin": "https://app.eulen.ai",
                 "Access-Control-Request-Method": "GET",
             },
         )
 
-    assert response.headers["access-control-allow-origin"] == "https://eulen.ai"
+    assert response.headers["access-control-allow-origin"] == "https://app.eulen.ai"
 
 
 # ------------------------------------------------- pull-request preview origins ---
 
-STAGING_ORIGINS: tuple[str, ...] = ("https://eulen.ai", "https://staging.eulen.ai")
-"""Staging's `CORS_ALLOWED_ORIGINS`, as `OPERATIONS.md` §1 records it."""
+PRODUCTION_ORIGINS: tuple[str, ...] = ("https://app.eulen.ai", "https://eulen.ai")
+"""Production's `CORS_ALLOWED_ORIGINS`, as `OPERATIONS.md` §1 records it: the web app, and the
+marketing site, whose pricing page reads `GET /v1/plans`."""
 
-STAGING_ORIGIN_PATTERN = r"^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$"
-"""Staging's `CORS_ALLOWED_ORIGIN_REGEX`, as `OPERATIONS.md` §1 records it: the `web` service of
-the `eulen-frontend` repository's pull-request environments, which the platform names
-`<repository>-pr-<number>` and serves at `<service>-<environment>.up.railway.app`."""
+STAGING_ORIGINS: tuple[str, ...] = (
+    "https://app.eulen.ai",
+    "https://app-staging.eulen.ai",
+    "https://eulen.ai",
+    "https://staging.eulen.ai",
+)
+"""Staging's `CORS_ALLOWED_ORIGINS`, as `OPERATIONS.md` §1 records it: both clients' staging
+origins, and their production ones beside them."""
+
+STAGING_ORIGIN_PATTERN = r"^https://(web|site)-eulen-frontend-pr-[1-9][0-9]{0,3}\.up\.railway\.app$"
+"""Staging's `CORS_ALLOWED_ORIGIN_REGEX`, as `OPERATIONS.md` §1 records it: the `web` (app) and
+`site` (marketing) services of the `eulen-frontend` repository's pull-request environments,
+which the platform names `<repository>-pr-<number>` and serves at
+`<service>-<environment>.up.railway.app`."""
 
 PREVIEW_ORIGIN = "https://web-eulen-frontend-pr-24.up.railway.app"
+SITE_PREVIEW_ORIGIN = "https://site-eulen-frontend-pr-24.up.railway.app"
 
 LOOKALIKE_ORIGINS: tuple[str, ...] = (
     # Somebody else's hostname on the same platform domain.
@@ -309,6 +323,18 @@ LOOKALIKE_ORIGINS: tuple[str, ...] = (
     # Another service in the same preview, or another repository's previews.
     "https://api-eulen-frontend-pr-24.up.railway.app",
     "https://web-eulen-backend-pr-24.up.railway.app",
+    "https://site-eulen-backend-pr-24.up.railway.app",
+    # The two service names are an exact alternative, not a prefix, a suffix or a mixture.
+    "https://websit-eulen-frontend-pr-24.up.railway.app",
+    "https://website-eulen-frontend-pr-24.up.railway.app",
+    "https://xsite-eulen-frontend-pr-24.up.railway.app",
+    "https://sitex-eulen-frontend-pr-24.up.railway.app",
+    "https://web|site-eulen-frontend-pr-24.up.railway.app",
+    "https://-eulen-frontend-pr-24.up.railway.app",
+    "https://site.eulen-frontend-pr-24.up.railway.app",
+    "https://site-eulen-frontend-pr-24.up.railway.app.evil.com",
+    "http://site-eulen-frontend-pr-24.up.railway.app",
+    "https://site-eulen-frontend-pr-0.up.railway.app",
     # Not a pull-request number.
     "https://web-eulen-frontend-pr-0.up.railway.app",
     "https://web-eulen-frontend-pr-024.up.railway.app",
@@ -338,9 +364,10 @@ def test_the_staging_pattern_admits_a_preview_and_nothing_that_merely_resembles_
     no credentials): a lookalike hostname is one somebody else can register."""
     client = bare(origins=STAGING_ORIGINS, origin_regex=STAGING_ORIGIN_PATTERN)
 
-    for number in ("1", "24", "9999"):
-        origin = f"https://web-eulen-frontend-pr-{number}.up.railway.app"
-        assert preflight(client, origin) == (200, origin)
+    for service in ("web", "site"):
+        for number in ("1", "24", "9999"):
+            origin = f"https://{service}-eulen-frontend-pr-{number}.up.railway.app"
+            assert preflight(client, origin) == (200, origin)
     for origin in LOOKALIKE_ORIGINS:
         assert preflight(client, origin) == (400, None), origin
 
@@ -366,13 +393,44 @@ def test_the_exact_origins_still_apply_beside_the_pattern() -> None:
     assert simple.headers["access-control-allow-origin"] == PREVIEW_ORIGIN
 
 
-def test_production_admits_its_origin_and_no_preview() -> None:
-    """Production sets `CORS_ALLOWED_ORIGINS=["https://eulen.ai"]` and no pattern."""
-    client = bare(origins=("https://eulen.ai",))
+def test_production_admits_its_two_origins_and_no_preview() -> None:
+    """Production sets `CORS_ALLOWED_ORIGINS` to the app and the site, and no pattern."""
+    client = bare(origins=PRODUCTION_ORIGINS)
 
-    assert preflight(client, "https://eulen.ai") == (200, "https://eulen.ai")
-    assert preflight(client, "https://staging.eulen.ai") == (400, None)
-    assert preflight(client, PREVIEW_ORIGIN) == (400, None)
+    for origin in PRODUCTION_ORIGINS:
+        assert preflight(client, origin) == (200, origin)
+    for origin in (
+        "https://app-staging.eulen.ai",
+        "https://staging.eulen.ai",
+        "https://www.eulen.ai",
+        PREVIEW_ORIGIN,
+        SITE_PREVIEW_ORIGIN,
+    ):
+        assert preflight(client, origin) == (400, None), origin
+
+
+def test_the_marketing_origin_can_read_the_public_plans_under_production_origins() -> None:
+    """The pricing page's request, end to end through `create_app`: a `GET` with no credential,
+    whose preflight a browser sends only if the page adds a non-safelisted header — so both the
+    preflight and the simple request's `Access-Control-Allow-Origin` are proved."""
+    settings = load_settings(Environment.LOCAL).model_copy(
+        update={"cors_allowed_origins": PRODUCTION_ORIGINS}
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.options(
+            "/v1/plans",
+            headers={
+                "Origin": "https://eulen.ai",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "accept-language",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "https://eulen.ai"
+    assert "GET" in response.headers["access-control-allow-methods"]
+    assert "access-control-allow-credentials" not in response.headers
 
 
 def test_a_pattern_alone_is_enough_to_register_the_middleware() -> None:
@@ -410,5 +468,5 @@ def test_the_runbook_records_the_values_these_tests_prove() -> None:
     runbook = (REPOSITORY_ROOT / "OPERATIONS.md").read_text(encoding="utf-8")
 
     assert f"`{STAGING_ORIGIN_PATTERN}`" in runbook
-    assert '`["https://eulen.ai", "https://staging.eulen.ai"]`' in runbook
-    assert '`["https://eulen.ai"]`' in runbook
+    assert "`" + json.dumps(list(STAGING_ORIGINS)) + "`" in runbook
+    assert "`" + json.dumps(list(PRODUCTION_ORIGINS)) + "`" in runbook

@@ -86,10 +86,11 @@ class Deployment(StrEnum):
 
 
 PREVIEW_ORIGIN: Final = "https://web-eulen-frontend-pr-*.up.railway.app"
-"""Every `eulen-frontend` pull-request preview, which runs against staging.
+"""Every pull-request preview of the web app (`eulen-frontend`'s `web` service), which runs against
+staging. The marketing site's previews (`site-…`) are not admitted: the site never touches storage.
 
 **Wider than the API's pattern, because the bucket cannot be told what the API is.** The API
-matches previews with `^https://web-eulen-frontend-pr-[1-9][0-9]{0,3}\\.up\\.railway\\.app$`
+matches previews with `^https://(web|site)-eulen-frontend-pr-[1-9][0-9]{0,3}\\.up\\.railway\\.app$`
 (`OPERATIONS.md`, "Browser origins"). A bucket's `AllowedOrigins` takes no regular expression:
 Cloudflare R2 accepts at most one `*` per origin, which may span dots, and S3 the same single `*`.
 This is the narrowest pattern that admits the preview hostnames — fixed scheme, fixed service and
@@ -100,16 +101,18 @@ a response only with a presigned URL, which only the API issues, after a staging
 """
 
 ORIGINS: Final[Mapping[Deployment, tuple[str, ...]]] = {
-    Deployment.PRODUCTION: ("https://eulen.ai",),
-    Deployment.STAGING: ("https://eulen.ai", "https://staging.eulen.ai", PREVIEW_ORIGIN),
+    Deployment.PRODUCTION: ("https://app.eulen.ai",),
+    Deployment.STAGING: ("https://app.eulen.ai", "https://app-staging.eulen.ai", PREVIEW_ORIGIN),
     Deployment.LOCAL: (
         "http://localhost:5173",
         "http://localhost:8080",
         "http://127.0.0.1:4180",
     ),
 }
-"""The web client's origins per deployment — the same set the API's `CORS_ALLOWED_ORIGINS`
-admits there (`OPERATIONS.md`, "Browser origins").
+"""The web app's origins per deployment — the app's share of what the API's `CORS_ALLOWED_ORIGINS`
+admits there (`OPERATIONS.md`, "Browser origins"). The API also admits the marketing site, which
+reads `GET /v1/plans` and never touches storage, so the bucket does not. Staging admits the
+production app beside its own, as the API's staging list does.
 
 `LOCAL` is the client's development server (`5173`), its production image served locally
 (`8080`), and the end-to-end suite's page (`127.0.0.1:4180`); a port cannot be a wildcard, so each

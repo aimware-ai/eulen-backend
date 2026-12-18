@@ -276,8 +276,8 @@ async def test_a_lost_dispute_keeps_the_credits_and_ends_overage_purchases(
             update={
                 "stripe_secret_key": "sk_test_never_called",
                 "stripe_price_overage_credits": "price_overage_test",
-                "billing_checkout_success_url": "https://eulen.ai/billing/done",
-                "billing_checkout_cancel_url": "https://eulen.ai/billing/cancelled",
+                "billing_checkout_success_url": "https://app.eulen.ai/billing/done",
+                "billing_checkout_cancel_url": "https://app.eulen.ai/billing/cancelled",
             }
         ),
         billing_app.state.redis,

@@ -72,8 +72,8 @@ def fallback_gateway(
     """A keyed gateway whose client is the recorders, with Checkout's return URLs set or not."""
     urls: dict[str, object] = (
         {
-            "checkout_success_url": "https://eulen.ai/billing/done",
-            "checkout_cancel_url": "https://eulen.ai/billing/cancelled",
+            "checkout_success_url": "https://app.eulen.ai/billing/done",
+            "checkout_cancel_url": "https://app.eulen.ai/billing/cancelled",
         }
         if checkout
         else {}
@@ -420,8 +420,8 @@ async def test_a_setup_session_saves_a_card_against_the_students_own_customer() 
         "mode": "setup",
         "currency": SETUP_CURRENCY,
         "customer": "cus_1",
-        "success_url": "https://eulen.ai/billing/done",
-        "cancel_url": "https://eulen.ai/billing/cancelled",
+        "success_url": "https://app.eulen.ai/billing/done",
+        "cancel_url": "https://app.eulen.ai/billing/cancelled",
         "metadata": metadata,
         "setup_intent_data": {"metadata": metadata},
     }

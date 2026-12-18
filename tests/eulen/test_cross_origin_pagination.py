@@ -35,7 +35,7 @@ from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import signed_in
 from tests.eulen.workspace.test_writer_content import DIAGRAM_BOUND
 
-ORIGIN = "https://eulen.ai"
+ORIGIN = "https://app.eulen.ai"
 TOKEN = "cross-origin-pager"
 
 SAFELISTED = frozenset(
