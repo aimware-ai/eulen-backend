@@ -1,2 +1,0 @@
-HTTP Request: POST https://openrouter.ai/api/v1/embeddings "HTTP/1.1 200 OK"
-refused: Embedding usage must match the registered model.

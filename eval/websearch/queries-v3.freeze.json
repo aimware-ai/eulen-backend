@@ -1,9 +1,0 @@
-{
-  "set": "websearch-queries-v3-confirmation",
-  "file": "eval/websearch/queries-v3.json",
-  "queries": 200,
-  "content_sha256": "8f09dbb3b498e578b2edc7328586261fe17ede1eda4e20bb6a5dc4719f84153c",
-  "per_cell": 10,
-  "max_similarity_to_earlier_sets": 0.4118,
-  "note": "The digest is over the canonical JSON of (id, language, discipline, shape, text) for every query, in file order. It changes if any question is edited, added, removed or reordered. A change after this pin is a new confirmation set, never an edit."
-}
